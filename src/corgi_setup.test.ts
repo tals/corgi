@@ -1240,7 +1240,7 @@ test("UI Style sets the workspace tint on a second slider, keyed and dragged on 
   expect(menu.cursor).toBe(3);
   expect(menu.finishSlider()).toEqual({ kind: "corgi_intensity", value: 20 });
   // A short frame gives up the preview before either slider.
-  const middle = draw(menu, 60, 22, 0, s, prefs).join("\n");
+  const middle =draw(menu, 60, 22, 0, s, prefs).join("\n");
   expect(middle).toContain("Left");
   expect(middle).toContain("100 Bright");
   expect(middle).toMatch(/Workspace tint +80%/);
@@ -1256,6 +1256,16 @@ test("UI Style sets the workspace tint on a second slider, keyed and dragged on 
   expect(short()).toMatch(/Workspace tint +80%/);
   expect(short()).toContain("100 Strong");
   expect(short()).not.toContain("Preview");
+  // At every height each slider shows once, its option above its bar.
+  for (let rows = 12; rows <= 40; rows++) {
+    const lines = draw(menu, 100, rows, 0, s, prefs);
+    for (const label of ["Intensity", "Workspace tint"]) {
+      const at = lines.flatMap((line, y) => (line.includes(label) ? [y] : []));
+      expect(at.length, `${label} at ${rows} rows`).toBeLessThanOrEqual(1);
+    }
+    expect(lines.filter(line => line.includes("100 Strong")).length, `${rows} rows`).toBeLessThanOrEqual(1);
+    expect(lines.filter(line => line.includes("100 Bright")).length, `${rows} rows`).toBeLessThanOrEqual(1);
+  }
 });
 
 test("the theme under the cursor previews until Enter keeps it", () => {
