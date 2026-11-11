@@ -8,6 +8,7 @@ import * as current_release from "../current_release";
 import * as paneBrowser from "../pane_browser";
 import { Provider, adapter } from "../providers";
 import * as surface from "./surface";
+import { Acknowledgements } from "../input_ack";
 import type { Link } from "./hyperlinks";
 import { toBuffer, type Pointer } from "bun:ffi";
 import type { PickResult, PickUnit, Wire } from "../protocol";
@@ -55,6 +56,7 @@ export class Terminal extends EventEmitter {
   sent_at = 0;
   /** Distinguishes writes even when two callers send input in the same millisecond. */
   input_revision = 0;
+  readonly input_ack = new Acknowledgements();
   static create(cols: number, rows: number): Terminal {
     return new Terminal(cols, rows);
   }
@@ -263,12 +265,14 @@ export class Terminal extends EventEmitter {
       this.waiting = (tick & 2) !== 0;
     }
     this.arm();
+    // Only viewers care that input settled; nothing on screen changed.
+    if (this.input_ack.advance()) this.emit("acknowledged");
     return changed || dirty;
   }
   /** Whether the daemon's tick has work here: output to follow up on, or
    * something waiting on time rather than output. */
   due(): boolean {
-    return this.dirty || this.waiting || this.redrawing;
+    return this.dirty || this.waiting || this.redrawing || this.input_ack.waiting;
   }
   /** Compress one step of cold scrollback once scrollback activity is idle. */
   compressIdle(): boolean {
@@ -288,6 +292,7 @@ export class Terminal extends EventEmitter {
       if (result) throw Error(result === -2 ? "InputBackpressure" : "OutOfMemory");
       this.sent_at = Date.now();
       this.input_revision++;
+      this.input_ack.sent();
     }
     this.arm();
   }

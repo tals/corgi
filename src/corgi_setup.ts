@@ -39,9 +39,10 @@ import type { Snapshot as TerminalSnapshot } from "./terminal_info";
 import type { Source as LinkSource } from "./link_tooltip";
 import type { Link as DrawnLink } from "./pane/hyperlinks";
 import * as os from "./os";
-import { Writer, clamp, directoryLabel, displayWidth, shortPath, writeEllipsis, sat, wrap } from "./text";
+import { Writer, clamp, clipped, directoryLabel, displayWidth, shortPath, writeEllipsis, sat, wrap } from "./text";
 import { Dialog, View as DialogView, writeField } from "./name_dialog";
 import * as keys from "./keys";
+import * as dropdown from "./dropdown";
 import type { Key } from "./keyboard";
 import * as worktreeFolder from "./worktree_folder";
 import * as shellPicker from "./shell_picker";
@@ -118,6 +119,7 @@ export type Item =
   | "shell"
   | "keyboard"
   | "agents"
+  | "remote"
   | "source_control"
   | "terminal"
   | "about"
@@ -138,6 +140,7 @@ const list = (): ListRow[] => [
   "theme",
   "language",
   "keyboard",
+  "remote",
   null,
   "clever_corgi",
   "agents",
@@ -171,6 +174,7 @@ const labels = (): Record<Item, string> => ({
   terminal: i18n.t`Terminal capabilities`,
   about: i18n.t`About`,
   report_bug: i18n.t`Report a bug`,
+  remote: i18n.t`Remote`,
   import_tmux: "tmux",
   import_herdr: "Herdr",
   import_cmux: "cmux",
@@ -197,6 +201,7 @@ function reportSettings(s: Status, prefs: Preferences): bugReport.Settings {
 /** What Enter or a click asks the controller to do. */
 export type Apply =
   | { kind: "summaries"; choice: Summarizer; model?: string; account?: string }
+  | { kind: "instant_typing"; mode: Preferences["instant_typing"]; dim?: boolean }
   | { kind: "inference_use"; use: Use; on: boolean }
   | { kind: "readings" | "smart_links" | "auto_retry" | "ghostty"; on: boolean }
   | { kind: "corgi_intensity"; value: number }
@@ -232,6 +237,7 @@ export type Hit =
   | { item: Item }
   | { option: number }
   | { models: { x: number; y: number } }
+  | { prediction: number }
   | { picker: importPicker.Hit }
   | { manager: Rect }
   | { intensity: number }
@@ -512,6 +518,13 @@ function layout(cols: number, rows: number, grown: number, expanded = 0): Layout
   };
 }
 
+const predictionChoices = () => [
+  { text: i18n.t`Off`, mode: "off" as const, dim: false },
+  { text: i18n.t`On`, mode: "auto" as const, dim: false },
+  { text: i18n.t`On (dim unacknowledged typing)`, mode: "auto" as const, dim: true },
+];
+const predictionIndex = (prefs: Preferences) => (prefs.instant_typing === "off" ? 0 : prefs.dim_predictions ? 2 : 1);
+
 export class Menu implements LinkSource {
   item: Item = "ui_style";
   /** The same model and manager the new-tab picker uses. */
@@ -579,6 +592,7 @@ export class Menu implements LinkSource {
   after_prefix = false;
   /** Places provider marks where the host shows images. */
   marks: Marks | null = null;
+  private prediction_cursor: number | null = null;
   /** The model picker Clever Corgi's Model opens, the prompt's own. */
   private model_picker: modelPicker.Picker | null = null;
   /** What the open picker was last given, and from which status and
@@ -857,6 +871,11 @@ export class Menu implements LinkSource {
       else this.cursor = this.log_card.index;
       return;
     }
+    if (this.prediction_cursor !== null) {
+      const next_index = this.prediction_cursor + (next ? 1 : -1);
+      this.prediction_cursor = wrap ? (next_index + 3) % 3 : clamp(next_index, 0, 2);
+      return;
+    }
     if (this.editing) return;
     const models = this.models(s);
     if (models) {
@@ -909,6 +928,7 @@ export class Menu implements LinkSource {
     if (this.focus !== "options") return false;
     if (
       this.log ||
+      this.prediction_cursor !== null ||
       this.model_picker?.searching ||
       this.model_picker?.editing ||
       this.onSlider(s, prefs) ||
@@ -923,6 +943,10 @@ export class Menu implements LinkSource {
     if (this.log) {
       if (this.log.leaveSearch()) return true;
       this.log = null;
+      return true;
+    }
+    if (this.prediction_cursor !== null) {
+      this.prediction_cursor = null;
       return true;
     }
     if (this.intensity_drag !== null) {
@@ -952,6 +976,7 @@ export class Menu implements LinkSource {
   /** Enter: an on/off setting flips from the list; the rest open their options. */
   enter(s: Status, prefs: Preferences): Apply | null {
     this.clearAim();
+    if (this.prediction_cursor !== null) return this.pickPrediction(this.prediction_cursor);
     if (this.editing) {
       // A template with a problem stays open; the line under it says why.
       // Saving an empty field saves the default it shows.
@@ -972,7 +997,8 @@ export class Menu implements LinkSource {
         return null;
       }
       if (option?.choice !== undefined) {
-        this.openModels(s);
+        if (this.item === "remote") this.prediction_cursor = predictionIndex(prefs);
+        else this.openModels(s);
         return null;
       }
       return option && !option.disabled ? option.apply : null;
@@ -1000,6 +1026,12 @@ export class Menu implements LinkSource {
   /** A click: the list selects, then opens; an option applies. */
   click(hit: Hit, s: Status, prefs: Preferences): Apply | null {
     this.clearAim();
+    if (this.prediction_cursor !== null) {
+      if ("prediction" in hit) return this.pickPrediction(hit.prediction);
+      this.prediction_cursor = null;
+      return null;
+    }
+    if ("prediction" in hit) return null;
     if ("manager" in hit) return null;
     if ("intensity" in hit) {
       this.focus = "options";
@@ -1060,6 +1092,10 @@ export class Menu implements LinkSource {
       hit = this.hit(cols, rows, x, y, s, prefs),
       from = this.aim;
     this.pending_item = null;
+    if (this.prediction_cursor !== null) {
+      if (hit && "prediction" in hit) this.prediction_cursor = hit.prediction;
+      return;
+    }
     if (l && !l.single && l.list > 0 && this.focus === "list" && this.model_picker === null) {
       if (hit && "item" in hit && hit.item === this.item) {
         const on = from !== null && from.at === null && from.item === this.item && from.y === y;
@@ -1143,6 +1179,11 @@ export class Menu implements LinkSource {
   hit(cols: number, rows: number, x: number, y: number, s: Status, prefs: Preferences): Hit | null {
     const l = this.rest(cols, rows);
     if (!l) return null;
+    const prediction = this.predictionBox(l);
+    if (prediction) {
+      const index = dropdown.hit(prediction, 3, x, y);
+      if (index !== null) return { prediction: index };
+    }
     if (y === l.b.y) {
       const spot = this.releaseAt(l);
       if (spot === null || x < spot.link || x >= spot.link + displayWidth(releaseLabel.short(this.release)))
@@ -1250,7 +1291,27 @@ export class Menu implements LinkSource {
         });
       else w.write(at(area.x + 2, area.y + 1) + text + i18n.t`Make the terminal taller to manage agents.`);
     }
+    const prediction = this.predictionBox(l);
+    if (prediction) dropdown.draw(w, prediction, this.predictionRows(prefs));
     return b;
+  }
+  private predictionRows(prefs: Preferences | null = null): dropdown.Choice[] {
+    return predictionChoices().map((choice, index) => ({
+      text: choice.text,
+      note: "",
+      current: prefs !== null && index === predictionIndex(prefs),
+      hovered: index === this.prediction_cursor,
+    }));
+  }
+  private predictionBox(l: Layout): Rect | null {
+    if (this.prediction_cursor === null) return null;
+    const width = Math.min(l.options.w, dropdown.width(this.predictionRows()));
+    return new Rect(l.options.x + l.options.w - width, l.b.y + 6, width, 5);
+  }
+  private pickPrediction(index: number): Apply | null {
+    this.prediction_cursor = null;
+    const choice = predictionChoices()[index];
+    return choice ? { kind: "instant_typing", mode: choice.mode, dim: choice.dim } : null;
   }
   /** The setting the options belong to, on the top border while the list is hidden. */
   private crumb(l: Layout): string | null {
@@ -1721,7 +1782,8 @@ export class Menu implements LinkSource {
         disabled: o.disabled,
         glyph: o.glyph,
       });
-    if (o.choice !== undefined) return settingRow.drawChoice(w, x, y, width, o.label, o.choice.text, o.choice.on, here);
+    if (o.choice !== undefined)
+      return settingRow.drawChoice(w, x, y, width, o.label, clipped(o.choice.text, sat(width, 12)), o.choice.on, here);
     if (o.edit) return this.drawField(w, x0, y, right, prefs);
     const p = settingRow.fill(w, x, y, width, here);
     if (o.mark !== "none")
@@ -1979,6 +2041,23 @@ export class Menu implements LinkSource {
           blank,
           { tag: "note", text: i18n.t`Sampling stops once every viewer turns it off.` },
         ];
+      case "remote": {
+        const choice = predictionChoices()[predictionIndex(prefs)];
+        return [
+          title(i18n.t`Remote`),
+          blank,
+          lead(i18n.t`Predictive Rendering`),
+          option({
+            label: "",
+            detail: "",
+            mark: "none",
+            apply: null,
+            action: i18n.t`change`,
+            choice: { text: choice.text, on: choice.mode !== "off" },
+          }),
+          { tag: "brief", text: i18n.t`Shows typing before the remote echoes it.` },
+        ];
+      }
       case "clever_corgi": {
         const second = note(s.choice, s);
         return [
@@ -2342,6 +2421,8 @@ export class Menu implements LinkSource {
         return { text: this.shell.path ? this.shell.path.split("/").pop()! : "", tone: "muted" };
       case "keyboard":
         return { text: km.name(prefs.preset), tone: "muted" };
+      case "remote":
+        return { text: "", tone: "faint" };
       case "source_control":
         return prefs.worktree_folder === worktreeFolder.default_template
           ? { text: "", tone: "faint" }
@@ -2403,6 +2484,12 @@ export class Menu implements LinkSource {
         ["end", i18n.t`bright`],
         ["↑↓", i18n.t`move`],
         ["←→", i18n.t`adjust`],
+        ["esc", i18n.t`back`],
+      ];
+    if (this.prediction_cursor !== null)
+      return [
+        ["↑↓", i18n.t`move`],
+        ["enter", i18n.t`use`],
         ["esc", i18n.t`back`],
       ];
     if (this.model_picker)
