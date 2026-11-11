@@ -235,6 +235,8 @@ test("preferences round trip, each field in its file, and fall back to defaults"
     p.sidebar_render = "dual_all";
     p.sidebar_sorts = { dual_all: "manual" };
     p.language = "ja";
+    p.instant_typing = "off";
+    p.dim_predictions = false;
     write(p, where);
     expect(read(where)).toEqual(p);
     p.sidebar_render = "dual_workspace";
@@ -255,19 +257,23 @@ test("preferences round trip, each field in its file, and fall back to defaults"
       review_tree_rows: 14,
       agent_scroll: { workspace: 2, offset: 7 },
       workspace_order: p.workspace_order,
+      instant_typing: "off",
     });
     expect(await json(where.config)).toMatchObject({
       language: "ja",
       preset: "corgi",
       sidebar_render: "dual_all",
       sidebar_sorts: { dual_workspace: "activity", dual_all: "manual" },
+      instant_typing: "off",
     });
     expect(await json(where.config)).not.toHaveProperty("sidebar_width");
     expect(await json(where.viewer)).toMatchObject({ sidebar_width: 44, format: current });
     expect(await json(where.viewer)).not.toHaveProperty("sidebar_render");
     expect(await json(where.viewer)).not.toHaveProperty("sidebar_sorts");
+    expect(await json(where.viewer)).not.toHaveProperty("instant_typing");
     await put(where.config, '{"resources":{"enabled":false,"io":false,"alerts":true}}');
     expect(read(where).resources).toEqual({ enabled: false });
+    expect(read(where)).toMatchObject({ instant_typing: "auto", dim_predictions: true });
     await put(where.config, '{"preset":"cmux"}');
     expect(read(where).preset).toBe(process.platform === "darwin" ? "cmux" : "corgi");
     await put(where.config, '{"theme":"animal_style","corgi_intensity":0}');

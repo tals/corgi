@@ -141,3 +141,15 @@ test("latencyMs tracks round-trip time and jitter, ignores failures, and only ap
   expect(remote.machine.latency()).toBe(remote.stats.latencyMs);
   expect(remote.machine.timeout(150)).toBe(150 + remote.stats.latencyMs);
 });
+
+test("prediction budgets cover slow input and surface round trips and stay bounded", () => {
+  const stats = new Stats();
+  expect(stats.predictionMs).toBe(750);
+  for (let i = 0; i < 30; i++) stats.answer(2000, false);
+  expect(stats.predictionMs).toBeGreaterThan(6000);
+  const budget = stats.predictionMs;
+  stats.answer(90000, true);
+  expect(stats.predictionMs).toBe(budget);
+  for (let i = 0; i < 30; i++) stats.answer(60000, false);
+  expect(stats.predictionMs).toBe(30000);
+});
