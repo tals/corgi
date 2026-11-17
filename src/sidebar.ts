@@ -3870,30 +3870,30 @@ function compactWorktreeRange(v: View, ws: WorkspaceEntry): { start: number; wid
   return width > 0 ? { start: end - width, width } : null;
 }
 export function worktreeBadge(v: View, workspaces: WorkspaceEntry[], id: viewerRef.Workspace): Rect | null {
+  if (v.framed()) {
+    const badge = worktreeBadge(v.lists(), workspaces, id);
+    return badge && new Rect(badge.x + lists_x, badge.y, badge.w, badge.h);
+  }
   if (v.width === 0) return null;
   if (v.compact) {
-    const inner = v.lists();
-    const base_x = v.framed() ? lists_x : 0;
-    if (inner.columns !== null) {
+    if (v.columns !== null) {
       for (const col of [0, 1] as const) {
-        const sub = inner.colView(col);
+        const sub = v.colView(col);
         const slot = sub.compactWorkspaceSlot(id);
         if (!slot) continue;
         const ws = workspaces.find(row => row.id === id);
         if (!ws || ws.unavailable) return null;
         const range = compactWorktreeRange(sub, ws);
-        return range
-          ? new Rect(base_x + (col === 1 ? inner.columnSplit() : 0) + range.start, slot.y + 1, range.width, 1)
-          : null;
+        return range ? new Rect((col === 1 ? v.columnSplit() : 0) + range.start, slot.y + 1, range.width, 1) : null;
       }
       return null;
     }
-    const slot = inner.compactWorkspaceSlot(id);
+    const slot = v.compactWorkspaceSlot(id);
     if (!slot) return null;
     const ws = workspaces.find(row => row.id === id);
     if (!ws || ws.unavailable) return null;
-    const range = compactWorktreeRange(inner, ws);
-    return range ? new Rect(base_x + range.start, slot.y + 1, range.width, 1) : null;
+    const range = compactWorktreeRange(v, ws);
+    return range ? new Rect(range.start, slot.y + 1, range.width, 1) : null;
   }
   const index = workspaces.findIndex(ws => ws.id === id),
     slot = index - v.workspace_offset;
