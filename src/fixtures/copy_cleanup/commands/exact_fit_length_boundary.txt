@@ -3,6 +3,6 @@ start_x: 2
 first_indent: 2
 
   cp -r abcd /tmp/x
-  bbbbbbbbbbb
+  bbbbbbb.txt
 ---
-cp -r abcd /tmp/x bbbbbbbbbbb
+cp -r abcd /tmp/x bbbbbbb.txt

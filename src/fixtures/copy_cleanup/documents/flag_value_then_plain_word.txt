@@ -1,0 +1,9 @@
+width: 28
+start_x: 2
+first_indent: 2
+
+  terraform plan -out=p.out
+  terraform apply p.out
+---
+terraform plan -out=p.out
+terraform apply p.out

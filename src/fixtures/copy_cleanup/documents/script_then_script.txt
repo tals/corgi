@@ -1,0 +1,9 @@
+width: 30
+start_x: 2
+first_indent: 2
+
+  bash ./scripts/deploy.sh
+  ./scripts/verify.sh
+---
+bash ./scripts/deploy.sh
+./scripts/verify.sh

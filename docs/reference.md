@@ -122,10 +122,12 @@ A line the terminal wrapped copies as one line.
 tidies what a drag copies, after [Trimmy](https://github.com/steipete/Trimmy).
 A command an agent wrapped onto up to four indented rows, split with trailing
 backslashes, or continued after `|` or `&&`, pastes as one line, without its
-indent or a leading `$ ` prompt; a wrapped row that starts with a command such
-as `make` or `git` stays a separate command. Other text, such as YAML, a list,
-a stack trace or a code block, keeps its lines and loses only the indent they
-all share. A triple-click over several lines is tidied the same way; a single
+indent or a leading `$ ` prompt. A wrapped row that could be a command of its
+own, starting with a plain word such as `make` or `helm` or with a `./script`,
+stays separate unless the row above ends in a flag or an open quote: `npm install react` wrapped
+before `vite` keeps its two lines. Other text, such as YAML, a list, a stack
+trace, a here-document or a code block, keeps its lines and loses only the
+indent they all share. A triple-click over several lines is tidied the same way; a single
 line is only trimmed and loses a leading `$ ` prompt. A path the agent split
 exactly at the pane edge can join the next word without a space, because it
 looks the same as a long URL running on. Hold Alt or Ctrl when you press to

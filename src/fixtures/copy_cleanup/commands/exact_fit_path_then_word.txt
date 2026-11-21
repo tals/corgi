@@ -3,6 +3,6 @@ start_x: 2
 first_indent: 2
 
   tar -czf out.tgz /tmp
-  extra
+  x.txt
 ---
-tar -czf out.tgz /tmp extra
+tar -czf out.tgz /tmp x.txt

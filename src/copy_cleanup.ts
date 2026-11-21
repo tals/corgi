@@ -162,8 +162,24 @@ export function isWrap(s: Snapshot, i: number, margin = wrap_margin): boolean {
  * where backslash and newline stay literal, and not on the last row, whose
  * newline the selection doesn't hold. Quotes carry across rows. */
 export function continuations(lines: readonly string[]): boolean[] {
-  let quote: "'" | '"' | null = null;
+  return shellRows(lines).map(row => row.continues);
+}
+type Quote = "'" | '"' | null;
+/** A here-document's `<<EOF`, not a `<<<` string or a shift such as `1 << 2`. */
+const here_document = /^<<-?\s*["'\\]?[A-Za-z_]/;
+interface ShellRow {
+  /** The quote still open at the row's end. */
+  quote: Quote;
+  comment: boolean;
+  here_document: boolean;
+  continues: boolean;
+}
+/** Shell state at each row's end; comments cannot join onto another row. */
+function shellRows(lines: readonly string[]): ShellRow[] {
+  let quote: Quote = null;
   return lines.map((line, row) => {
+    let comment = false,
+      document = false;
     for (let i = 0; i < line.length; i++) {
       const c = line[i];
       if (quote === "'") {
@@ -172,8 +188,16 @@ export function continuations(lines: readonly string[]): boolean[] {
       else if (quote === '"') {
         if (c === '"') quote = null;
       } else if (c === "'" || c === '"') quote = c;
+      else if (line.startsWith("<<<", i)) i += 2;
+      else if (c === "<" && here_document.test(line.slice(i))) document = true;
+      else if (c === "#" && (i === 0 || (/[\s;|&()<>]/.test(line[i - 1]) && !escaped(line, i - 1)))) {
+        comment = true;
+        break;
+      }
     }
-    return row < lines.length - 1 && quote !== "'" && line.endsWith("\\") && !escaped(line, line.length - 1);
+    const continues =
+      !comment && row < lines.length - 1 && quote !== "'" && line.endsWith("\\") && !escaped(line, line.length - 1);
+    return { quote, comment, here_document: document, continues };
   });
 }
 /** `line` without a `$ ` prompt, when a command follows it. */
@@ -308,7 +332,10 @@ const max_continued_rows = 10;
  * and its text reads as one. */
 function isCommand(s: Snapshot): boolean {
   const { lines } = s;
-  const continues = continuations(lines);
+  const syntax = shellRows(lines);
+  // A comment ends with its row, and a here-document's rows are its text.
+  if (syntax.some(row => row.comment || row.here_document)) return false;
+  const continues = syntax.map(row => row.continues);
   const limit = continues.some(Boolean) ? max_continued_rows : max_wrapped_rows;
   if (lines.length > limit) return false;
   const own = dedent(s);
@@ -318,7 +345,7 @@ function isCommand(s: Snapshot): boolean {
     const words = own[i].trim().split(/\s+/);
     const token = (words.length === 1 ? carry : "") + words[words.length - 1];
     const split = splits(s, i, token);
-    if (!joins(s, own, continues, i, split)) return false;
+    if (!joins(s, own, syntax, i, split)) return false;
     carry = split ? token : "";
   }
   return !isList(own) && looksLikeCommand(own);
@@ -326,21 +353,38 @@ function isCommand(s: Snapshot): boolean {
 /** Whether `row` ends in `|`, `&&` or `;` outside quotes, and unescaped:
  * `find … -exec rm {} \;` ends in text. */
 function endsWithOperator(row: string): boolean {
+  // Blanked out, a quoted last word would bare the operator before it.
+  if (quoted(row)[row.trimEnd().length - 1]) return false;
   const text = unquoted(row).trimEnd();
   const operator = /(\||&&|;)$/.exec(text);
   return operator !== null && !escaped(text, operator.index);
 }
 /** Whether the break after row `i` goes on with the same command: a
  * backslash, or `|`, `&&` or `;` ending the row, as a shell reads them; a
- * pipe opening the next row after a command or a pipe; or a harness wrap, unless the
- * next row starts a command of its own rather than the rest of a `split`
- * word. */
-function joins(s: Snapshot, own: readonly string[], continues: readonly boolean[], i: number, split: boolean): boolean {
-  if (continues[i] || endsWithOperator(own[i])) return true;
+ * pipe opening the next row after a command or a pipe; or a harness wrap
+ * that shows it goes on. In a quote only a wrap does: its operators are
+ * text, and a line break it holds is too. */
+function joins(s: Snapshot, own: readonly string[], syntax: readonly ShellRow[], i: number, split: boolean): boolean {
+  if (syntax[i].continues) return true;
   const next = own[i + 1].trimStart();
-  const row = withoutPrompt(own[i].trimStart());
-  if (/^(\||&&)/.test(next) && (isCommandLine(row) || /^(\||&&)/.test(row))) return true;
-  return isWrap(s, i) && (split || !(isCommandWord(firstWord(next)) || /^\$\s/.test(next)));
+  if (syntax[i].quote === null) {
+    if (endsWithOperator(own[i])) return true;
+    const row = withoutPrompt(own[i].trimStart());
+    if (/^(\||&&)/.test(next) && (isCommandLine(row) || /^(\||&&)/.test(row))) return true;
+  }
+  if (!isWrap(s, i)) return false;
+  // A quote that a later row closes holds the wrapped text.
+  return split || (syntax[i].quote !== null && syntax.at(-1)!.quote === null) || goesOn(own[i], next);
+}
+/** Whether wrapped row `next` reads as the rest of `row`'s command, not as
+ * one of its own. A plain word or a `./script` could be either, as `helm`
+ * after `rm -rf ./build`, so it goes on only after a flag that may want a
+ * value: a missed join is easy to fix by hand, while a wrong one runs
+ * something else. */
+function goesOn(row: string, next: string): boolean {
+  const word = firstWord(next);
+  if (/^\$\s/.test(next) || isCommandWord(word)) return false;
+  return !/^(\.\.?\/|[A-Za-z_][\w+-]*$)/.test(word) || /(^|\s)-[^\s=]*$/.test(row.trimEnd());
 }
 
 /** The command on one line: indents, a `$ ` prompt and backslash
@@ -350,22 +394,27 @@ function flatten(s: Snapshot): string {
   // Each row without the indent the rows share, so a continuation's own
   // indent still shows.
   const own = dedent(s);
-  const continues = continuations(s.lines);
+  const syntax = shellRows(s.lines);
   let out = "";
   // The token a split carried onto this row, if any.
   let carry = "";
   s.lines.forEach((raw, i) => {
-    let line = raw.trim();
+    let line = i > 0 && syntax[i - 1].quote === '"' ? own[i] : raw.trim();
     if (i === 0) line = withoutPrompt(line);
-    const backslash = continues[i];
+    const backslash = syntax[i].continues;
     // A shell deletes backslash-newline, so a word goes on unless whitespace
     // stood before the backslash or starts the next row.
     let tight = false;
     if (backslash) {
       const body = line.slice(0, -1);
       const next = own[i + 1] ?? "";
-      tight = body !== "" && !/\s$/.test(body) && next !== "" && !/^\s/.test(next);
-      line = body.trimEnd();
+      if (syntax[i].quote === '"') {
+        tight = true;
+        line = body;
+      } else {
+        line = trimSeparator(body);
+        tight = body !== "" && line === body && next !== "" && !/^\s/.test(next);
+      }
     }
     if (line === "") {
       carry = "";
@@ -380,6 +429,12 @@ function flatten(s: Snapshot): string {
     if (!joined) out += " ";
   });
   return out.trimEnd();
+}
+/** `text` without trailing whitespace, but with a space its last backslash
+ * escapes, which belongs to the word. */
+function trimSeparator(text: string): string {
+  const end = text.trimEnd().length;
+  return text.slice(0, end < text.length && escaped(text, end) ? end + 1 : end);
 }
 /** Whether row `i` ends inside `token`, a word the harness split at the
  * edge: the row reaches the wrap column, the next row goes on with neither a

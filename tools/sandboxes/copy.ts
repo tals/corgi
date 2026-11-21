@@ -4,7 +4,7 @@
  *
  * - commands: commands a fake agent wraps at the pane's width, redrawn when
  *   the pane resizes; each note says what a drag over the rows copies.
- * - text: YAML, prose, a list, and the cases cleanup still gets wrong.
+ * - text: YAML, prose, a list, and a case cleanup still gets wrong.
  * - shell: long lines the terminal wraps, then a shell for your own.
  * - less: the commands in `less --mouse`, which keeps plain drags.
  *
@@ -87,7 +87,7 @@ const text: Item[] = [
     lines: () => ["1. Build the native layer with bun build.ts", "2. Run bun test src", "3. Open a sandbox"],
   },
   {
-    note: "still wrong: a prompt and its output join",
+    note: "a prompt and its output → two lines",
     lines: width => [filling("$ ls -la ./build/output", width), "total 0"],
   },
   {
@@ -207,7 +207,7 @@ export const world: World = {
         ["drag", "copies the block cleaned up; the notice says when it joined a line"],
         ["Alt+drag", "copies exactly as shown (Ctrl too, outside macOS Ghostty)"],
         ["resize", "the commands and text tabs rewrap at the new width; Enter redraws"],
-        ["tab text", "YAML, prose, a list, and two cases cleanup still joins wrongly"],
+        ["tab text", "YAML, prose, a list, and a case cleanup still joins wrongly"],
         ["tab shell", "lines the terminal wrapped copy whole; type your own"],
         ["tab less", "less takes the mouse: Shift+drag selects, and copies raw"],
         [`${s.prefixName} i`, "Clever Corgi › Smart Copy turns it off and on"],
