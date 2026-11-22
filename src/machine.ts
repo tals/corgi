@@ -130,6 +130,9 @@ export class Machine {
   timeout(ms: number): number {
     return ms + Math.max(0, this.latency());
   }
+  /** Whether `runtime.tricks` came over the connection as it is now: false
+   * from a drop until the next sync brings the daemon's drawings again. */
+  tricks_current = true;
   presence: () => Presence = () => ({
     online: true,
     link_quality: null,
