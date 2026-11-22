@@ -834,6 +834,15 @@ export class Controller {
     this.summary_turns.clear();
     this.summary_wanted = "";
   }
+  /** The title items of the first machine this viewer attached to, whichever
+   * is shown; none while its connection is down, and none pressable before
+   * its daemon knows this viewer to press as. */
+  titleTricks(): tricks.Title[] {
+    const home = this.machines[0];
+    if (!home?.tricks_current || !home.presence().online) return [];
+    const titles = home.runtime.tricks.filter((view): view is tricks.Title => view.kind === "title");
+    return home.viewer_id ? titles : titles.map(({ action: _action, slot: _slot, ...item }) => item);
+  }
   /** Takes `machine` among those this viewer shows: its tasks' failures and
    * replies come here. */
   adopt(machine: Machine): void {
@@ -1857,6 +1866,7 @@ export class Controller {
     view.corgi_badge = this.host.corgi_badge;
     // A compact row's name starts past its agent's mark only where marks show.
     view.supports_kitty_graphics = this.host.supports_kitty_graphics;
+    view.title_items = this.titleTricks();
     return view;
   }
   private agentSelectionBinding(target: viewerRef.Agent): protocol.AgentIdentity | null {
@@ -4853,7 +4863,7 @@ export class Controller {
             : this.trick_controls.hits.find(hit => hit.slot === this.trick_controls.focus)?.action;
         if (!action || !this.trick_controls.hits.some(hit => hit.action === action)) break;
         const owner = this.machines.find(machine =>
-          machine.runtime.tricks.some(view => tricks.actions(view.content).includes(action)),
+          machine.runtime.tricks.some(view => tricks.viewActions(view).includes(action)),
         );
         if (!owner || !owner.viewer_id) break;
         // The viewer stays put; a callback's corgi.focus switches machines.
@@ -12974,6 +12984,7 @@ export class Controller {
       this.height,
       render.ui({
         tricks: this.runtime.tricks,
+        title_tricks: this.titleTricks(),
         agent_tricks: target => this.rowOf(target)?.machine.runtime.tricks ?? [],
         workspace_id: this.current().id,
         trick_controls: this.trick_controls,
