@@ -160,6 +160,7 @@ export async function replace(
     throw error;
   }
   // Connections stay open and hold their requests until the candidate commits or fails.
+  await server.tricks.stop();
   server.pause();
   log.event({ kind: "daemon.reloading", message: "started live handoff" });
   const fds = new Int32Array(2);

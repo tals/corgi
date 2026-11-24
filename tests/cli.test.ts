@@ -156,6 +156,7 @@ class AgentCli extends Runtime {
     const helpArgs = [
       ["--help"],
       ["--skill"],
+      ["--skill", "tricks"],
       ["--skill", "--help"],
       ["tab"],
       ["pane"],
@@ -175,6 +176,11 @@ class AgentCli extends Runtime {
         ),
       );
     this.assertIn("Otherwise run: corgi --skill", await this.run_cli("help", "--all"));
+    this.assertIn("corgi --skill tricks", await this.run_cli("--skill"));
+    const trickSkill = await this.run_cli("--skill", "tricks");
+    this.assertIn("register(on, corgi)", trickSkill);
+    this.assertIn("ui:agent.sidebar", trickSkill);
+    this.assertIn("corgi tricks palette set", trickSkill);
     this.assertEqual(
       await this.cli(["pane", "split", "current", "--right"], {
         error: "NoCallerPane",

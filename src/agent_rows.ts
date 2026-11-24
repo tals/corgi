@@ -3,6 +3,7 @@
 import * as viewerRef from "./viewer_ref";
 import * as agentOrder from "./agent_order";
 import * as startup from "./startup";
+import * as trickUi from "./trick_ui";
 import * as sidebar from "./sidebar";
 import * as mirror from "./mirror";
 import * as subagentTooltip from "./subagent_tooltip";
@@ -60,6 +61,14 @@ export function rows(
   }
   const rows: Row[] = tabs.flat().map(p => ({
     entry: sidebar.entry<agentOrder.Target, number>({
+      decoration: trickUi.decoration(runtime.tricks, {
+        id: `pane:${p.id}`,
+        provider: p.agent.provider ?? undefined,
+        account: p.agent.account,
+        workspace: ws.id,
+        session: p.agent.session,
+        state: p.agent.state,
+      }),
       conversation: p.agent.conversation,
       target: { pane: p.id },
       starred: starred({ pane: p.id }),
@@ -87,6 +96,14 @@ export function rows(
   for (const session of sessions(runtime)) {
     if (session.workspace !== ws.id) continue;
     const entry = sidebar.entry<agentOrder.Target, number>({
+      decoration: trickUi.decoration(runtime.tricks, {
+        id: `headless:${session.id}`,
+        provider: session.provider,
+        account: session.agent?.account,
+        workspace: ws.id,
+        session: session.session,
+        state: session.state,
+      }),
       target: { headless: session.id },
       starred: starred({ headless: session.id }),
       starting: starting({ headless: session.id }),
