@@ -255,3 +255,14 @@ test("a workspace's menu shows its folder under Change folder, shortened rather 
     at = rows.findIndex(row => row.includes("Change folder"));
   expect(rows[at + 1]).toContain("/private/var/…/T/project");
 });
+
+test("the selection menu uses plain action labels without counts", () => {
+  const star = new TabMenu({ tab: 0, anchor_x: 0, selection: { confirm: false } });
+  expect(star.entries().map(entry => entry.label)).toEqual(["Star", "Mark as unread", "Close"]);
+  expect(star.entries().map(entry => entry.rule)).toEqual([false, false, true]);
+  const unstar = new TabMenu({ tab: 0, anchor_x: 0, starred: true, selection: { confirm: false } });
+  expect(unstar.entries().map(entry => entry.label)).toEqual(["Unstar", "Mark as unread", "Close"]);
+  const confirm = new TabMenu({ tab: 0, anchor_x: 0, selection: { confirm: true } });
+  expect(confirm.entries().map(entry => entry.label)).toEqual(["Cancel", "Close"]);
+  expect(confirm.entries().map(entry => entry.rule)).toEqual([false, true]);
+});
