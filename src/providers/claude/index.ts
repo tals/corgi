@@ -79,7 +79,7 @@ export const adapter: Adapter = {
   },
   watch: () => new Watcher(),
   hook(v) {
-    const hook = hooks.decode(v);
+    const hook = conversation.decoded(hooks.decode(v), v);
     if (hook?.kind === "stop" && field(v, "corgi_team_complete") === true) hook.outcome = "completed";
     return hook;
   },
