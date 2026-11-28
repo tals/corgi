@@ -20,7 +20,7 @@ function recount(registry: Registry, parent: Actor, now: number) {
 }
 
 /** Child lifecycle never acts as parent activity or changes its binding. */
-export function child(registry: Registry, parent: Actor, event: Hook, now: number) {
+export function child(registry: Registry, parent: Actor, event: Hook, _seq: bigint, now: number) {
   if (!event?.subagent || !["subagent_start", "subagent_stop"].includes(event.kind)) return;
   let actor: Actor;
   try {
