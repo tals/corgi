@@ -357,6 +357,36 @@ test "plain file paths carry the line and column their text gives" {
     }
 }
 
+test "plain file paths carry line ranges and underline them whole" {
+    const t = try terminal.Terminal.create(100, 8);
+    defer t.destroy();
+    t.feed("see src/providers/antigravity/account.ts:313-316 and a.ts:10:4-12:8\r\n" ++
+        "same a.ts:10:4-18 or b.ts#L5-L9 or c.ts#L5-9 or d.ts#L5C2-L9C6\r\n" ++
+        "paren Foo.cs(42-45) and Bar.cs(42,7-45,9), reversed x.ts:20-10 and eq y.ts:8-8");
+    try t.updateRender();
+    const expected = [_]struct { []const u8, usize, usize, usize }{
+        .{ "src/providers/antigravity/account.ts:313-316", 0, 4, 48 },
+        .{ "a.ts:10:4-12:8", 0, 53, 67 },
+        .{ "a.ts:10:4", 1, 5, 17 },
+        .{ "b.ts:5-9", 1, 21, 31 },
+        .{ "c.ts:5-9", 1, 35, 44 },
+        .{ "d.ts:5:2-9:6", 1, 48, 62 },
+        .{ "Foo.cs:42-45", 2, 6, 19 },
+        .{ "Bar.cs:42:7-45:9", 2, 24, 41 },
+        .{ "x.ts:20", 2, 52, 59 },
+        .{ "y.ts:8", 2, 70, 78 },
+    };
+    const links = t.hyperlinks();
+    try std.testing.expectEqual(expected.len, links.len);
+    for (expected, links) |want, link| {
+        try std.testing.expectEqualStrings(want[0], link.uri);
+        try std.testing.expect(link.path);
+        try std.testing.expectEqual(want[1], link.row);
+        try std.testing.expectEqual(want[2], link.start);
+        try std.testing.expectEqual(want[3], link.end);
+    }
+}
+
 test "plain file paths underline on hover without a host link" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();

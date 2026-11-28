@@ -5,16 +5,23 @@ import { join } from "node:path";
 import { Canvas } from "./canvas";
 import { Source } from "./file_source";
 import { Reader } from "./file_view";
+import * as palette from "./palette";
 
 const dirs: string[] = [];
 const opened: Source[] = [];
-async function reader(name: string, text: string, line: number | null = null): Promise<Reader> {
+async function reader(
+  name: string,
+  text: string,
+  line: number | null = null,
+  column: number | null = null,
+  end_line: number | null = null,
+): Promise<Reader> {
   const dir = mkdtempSync(join(tmpdir(), "corgi-view-"));
   dirs.push(dir);
   writeFileSync(join(dir, name), text);
   const source = await Source.open(join(dir, name), { follow: false });
   opened.push(source);
-  return new Reader(source, line);
+  return new Reader(source, line, column, end_line);
 }
 afterEach(async () => {
   for (const source of opened.splice(0)) await source.close();
@@ -55,6 +62,30 @@ test("centers the line the text named", async () => {
   expect(r.target).toBe(49);
   expect(r.top).toBe(44);
   expect(rows(r, 30, 11)[5]).toContain("50 const v50");
+});
+
+test("centers and highlights a named line range, keeping the start below pins for tall ranges", async () => {
+  const lines = Array.from({ length: 400 }, (_, i) => `const v${i + 1} = ${i + 1};`).join("\n");
+  const r = await reader("account.ts", lines, 313, 7, 316);
+  r.sync(11);
+  expect(r.target).toBe(312);
+  expect(r.top).toBe(309);
+  const c = new Canvas(0, 0, 30, 11);
+  r.draw(c, 0, 0, 30, 11, { bg: null });
+  const selected = palette.colors.selected;
+  const mark = palette.mix(selected, palette.colors.accent, 35);
+  // Rows 3..6 are lines 313..316; only line 313 gets the column mark.
+  for (let row = 0; row < 11; row++) {
+    const in_range = row >= 3 && row <= 6;
+    expect(c.cells[row][0].bg).toEqual(in_range ? selected : null);
+  }
+  const text_col = r.textColumn(false);
+  expect(c.cells[3][text_col + 6].bg).toEqual(mark);
+  expect(c.cells[4][text_col + 6].bg).toEqual(selected);
+  // A range taller than the view still starts below the two pinned context rows.
+  const tall = await reader("account.ts", lines, 313, null, 360);
+  tall.sync(11);
+  expect(tall.top).toBe(310);
 });
 
 test("pins the lines that open the blocks above the top row", async () => {

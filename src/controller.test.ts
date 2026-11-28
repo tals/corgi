@@ -5037,6 +5037,58 @@ test("a file's name peeks after the pointer rests on it, and a click opens it in
   }
 });
 
+test("source peeking a line range centers the range for both plain paths and file:// links", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-peek-range-")));
+  mkdirSync(join(dir, "src"));
+  const file = join(dir, "src", "account.ts");
+  writeFileSync(file, Array.from({ length: 400 }, (_, i) => `const v${i + 1} = ${i + 1};`).join("\n"));
+  const s: any = new Controller({ request: transport(async () => ({})).request });
+  const snapshot: any = folders(dir);
+  snapshot.panes[0].cwd = dir;
+  s.receiveSnapshot(snapshot);
+  s.width = 120;
+  s.height = 40;
+  s.input_state.attached = true;
+  setSystemTime(new Date(1000));
+  const rect = s.layoutView().placements(s.area())[0].rect;
+  const native = NativeTerminal.create(rect.w, rect.h);
+  try {
+    native.feed(
+      `  src/account.ts:313-316\r\n  \x1b]8;;file://${file}#L313-L316\x1b\\src/account.ts:313-316\x1b]8;;\x1b\\`,
+    );
+    s.pane(1).terminal.receive(native.surface(1));
+    const mouse = (button: number, [x, y]: number[], release = false) =>
+      mouseInput(s, `\x1b[<${button};${x};${y}${release ? "m" : "M"}`);
+    for (const [label, pt] of [
+      // Hovering over the `-316` tail of the plain path still peeks the full range.
+      ["plain", [rect.x + 24, rect.y + 1]],
+      // Hovering over an OSC 8 file://...#L313-L316 link peeks the range instead of line 1.
+      ["osc8", [rect.x + 8, rect.y + 2]],
+    ] as const) {
+      await mouse(35, [...pt]);
+      s.frame();
+      await Promise.all(s.file_refs.checks);
+      s.frame();
+      await s.file_peeks.current.opened;
+      clock.advance(200);
+      const shown = s.frame().replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+      expect(shown, label).toContain("account.ts:313-316");
+      expect(shown, label).toContain("313 const v313 = 313;");
+      expect(shown, label).toContain("316 const v316 = 316;");
+      expect(shown, label).not.toContain("1 const v1 = 1;");
+      // Move off the link so the next iteration opens fresh.
+      await mouse(35, [rect.x + 1, rect.y + 5]);
+      s.frame();
+    }
+  } finally {
+    native.destroy();
+    setSystemTime();
+    clock.reset();
+    viewer.close(s);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a pane that names a file shows it from this viewer, and its keys scroll here", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-file-pane-")));
   const file = join(dir, "app.ts");
