@@ -632,8 +632,8 @@ export class Card {
     if (name_width > 0) this.cell(row, text_width - name_width, name_width, name, "faint", true);
     this.tokenColumns(row, child.usage, child.agent.state === "working", child.usage.known ? "strong" : "muted");
   }
-  /** Token columns plus a trailing column in reference-model tokens, which
-   * the table ranks by. Null draws the column headings. */
+  /** Token columns plus a trailing column in reference-model tokens.
+   * Null draws the column headings. */
   overviewRow(row: number, name: string, model: string, value: UsageView | null, equivalent: string, tone: Tone) {
     const nw = this.numbers();
     const columns = new Card(this.w, this.x, this.width - (nw + 1));
@@ -805,6 +805,21 @@ interface Ranked {
   price: prices.Price | null;
   // Uncached input plus output in reference-model tokens; raw for unknown models.
   equivalent: bigint;
+  /** Hours since the row last ran or spent tokens; 0 while active or undated. */
+  age_hours: number;
+  /** Equivalent spend decayed by idle age (HN-style): equivalent / (age + 2)^1.8. */
+  score: number;
+}
+const rank_base_hours = 2;
+const rank_gravity = 1.8;
+function ageHours(item: Conversation | null, usage: UsageView, system_working: boolean, now_ms: number): number {
+  const active = item === null ? system_working : item.agent.state === "working" || item.agent.state === "blocked";
+  if (active) return 0;
+  const at_ms = usage.updated_at > 0 ? usage.updated_at : item !== null ? Math.floor(item.agent.changed_at / 1000) : 0;
+  return at_ms > 0 ? Math.max(0, (now_ms - at_ms) / 3_600_000) : 0;
+}
+function rankScore(equivalent: bigint, age_hours: number): number {
+  return Number(equivalent) / (age_hours + rank_base_hours) ** rank_gravity;
 }
 /** The first `shown` rows, keeping Corgi's own row in place of the last
  * visible agent if needed. */
@@ -901,9 +916,12 @@ export function drawOverview(
       model_name: system_model_name,
       price: prices.lookup(system_model),
       equivalent: 0n,
+      age_hours: 0,
+      score: 0,
     },
   ];
   const now = microTimestamp();
+  const now_ms = accounts.now !== 0 ? accounts.now * 1000 : Math.floor(now / 1000);
   // Rows use exclusive own usage. Parents never include their children here.
   for (const item of all) {
     add(total, item.usage);
@@ -917,9 +935,11 @@ export function drawOverview(
         model_name: item.model_name,
         price: item.model_price ?? prices.lookup(item.model),
         equivalent: 0n,
+        age_hours: 0,
+        score: 0,
       });
   }
-  // Rank by spend: express every row in tokens of the priciest listed model.
+  // Rank by spend decayed by idle age: express every row in tokens of the priciest listed model.
   let reference: prices.Price | null = null;
   for (const row of ranked) {
     const price = row.price;
@@ -938,11 +958,16 @@ export function drawOverview(
       reference !== null && price !== null
         ? prices.equivalent(price, reference, uncached, row.value.tokens.output)
         : satAdd(uncached, row.value.tokens.output);
+    row.age_hours = ageHours(row.conversation, row.value, system_working, now_ms);
+    row.score = rankScore(row.equivalent, row.age_hours);
   }
   const id = (row: Ranked) => (row.conversation !== null ? row.conversation.id : 0);
-  ranked = ranked.sort((lhs, rhs) =>
-    lhs.equivalent === rhs.equivalent ? id(lhs) - id(rhs) : lhs.equivalent > rhs.equivalent ? -1 : 1,
-  );
+  ranked = ranked.sort((lhs, rhs) => {
+    if (lhs.score !== rhs.score) return lhs.score > rhs.score ? -1 : 1;
+    if (lhs.equivalent !== rhs.equivalent) return lhs.equivalent > rhs.equivalent ? -1 : 1;
+    if (lhs.age_hours !== rhs.age_hours) return lhs.age_hours < rhs.age_hours ? -1 : 1;
+    return id(lhs) - id(rhs);
+  });
   // This total is observed runtime usage, rather than full session history.
   total.partial = false;
   const shown = Math.min(Math.min(10, ranked.length), rows - 9);
