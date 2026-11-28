@@ -846,6 +846,83 @@ test("overview ranks by tokens of the priciest listed model", () => {
   for (const text of ["≈opus", "claude-opus-5", "8.4k", "11k", "42k", "?"]) expect(frame).toContain(text);
 });
 
+test("overview decays stale idle agents so fresh work outranks older heavy sessions", () => {
+  const now = 1_800_000_000;
+  const now_ms = now * 1000;
+  const hour = 3_600_000;
+  const accounts = new Accounts({ now });
+  const all = [
+    convo({
+      id: 1,
+      attachments: 1,
+      model: "claude-opus-5",
+      agent: agent({
+        provider: "claude",
+        state: "idle",
+        name: "Two-day idle giant",
+        changed_at: (now_ms - hour) * 1000,
+      }),
+      // Reopened/touched recently, but last token usage was 48h ago.
+      usage: usage({ input: 2_000_000 }, { updated_at: now_ms - 48 * hour }),
+    }),
+    convo({
+      id: 2,
+      attachments: 1,
+      model: "claude-opus-5",
+      agent: agent({ provider: "claude", state: "idle", name: "Recent heavy" }),
+      usage: usage({ input: 400_000 }, { updated_at: now_ms - 2 * hour }),
+    }),
+    convo({
+      id: 3,
+      attachments: 1,
+      model: "claude-opus-5",
+      agent: agent({ provider: "codex", state: "working", name: "Active worker" }),
+      // Actively working counts as fresh even if its last token sample is hours old.
+      usage: usage({ input: 80_000 }, { updated_at: now_ms - 10 * hour }),
+    }),
+    convo({
+      id: 4,
+      attachments: 1,
+      model: "claude-opus-5",
+      agent: agent({ provider: "codex", state: "idle", name: "Small fresh" }),
+      usage: usage({ input: 10_000 }, { updated_at: now_ms - 60_000 }),
+    }),
+  ];
+  const system = usage({ input: 500_000 }, { updated_at: now_ms - 24 * hour });
+  const frame = unstyled(
+    render(w => drawOverview(w, all, system, false, "claude-opus-5", "Opus 5", {}, accounts, 100, 30)),
+  );
+  // 400k / (2+2)^1.8 ≈ 33.0k > 80k / 2^1.8 ≈ 23.0k > 10k / 2^1.8 ≈ 2.8k > 500k / 26^1.8 ≈ 1.4k > 2M / 50^1.8 ≈ 1.7k
+  expect(frame.indexOf("Recent heavy")).toBeLessThan(frame.indexOf("Active worker"));
+  expect(frame.indexOf("Active worker")).toBeLessThan(frame.indexOf("Small fresh"));
+  expect(frame.indexOf("Small fresh")).toBeLessThan(frame.indexOf("Two-day idle giant"));
+  expect(frame.indexOf("Two-day idle giant")).toBeLessThan(frame.indexOf("Corgi (Activity summarizer)"));
+
+  // While the summarizer is working, it is treated as fresh and jumps to the top.
+  const active_system = unstyled(
+    render(w => drawOverview(w, all, system, true, "claude-opus-5", "Opus 5", {}, accounts, 100, 30)),
+  );
+  expect(active_system.indexOf("Corgi (Activity summarizer)")).toBeLessThan(active_system.indexOf("Recent heavy"));
+
+  // Zero-token agents tie-break by fresher activity (changed_at) without outranking spent ones.
+  const zeros = [
+    convo({
+      id: 1,
+      attachments: 1,
+      agent: agent({ provider: "claude", state: "idle", name: "Older zero", changed_at: (now_ms - 5 * hour) * 1000 }),
+    }),
+    convo({
+      id: 2,
+      attachments: 1,
+      agent: agent({ provider: "claude", state: "idle", name: "Newer zero", changed_at: (now_ms - hour) * 1000 }),
+    }),
+  ];
+  const zero_frame = unstyled(
+    render(w => drawOverview(w, zeros, new UsageView(), false, "", "", {}, accounts, 100, 30)),
+  );
+  expect(zero_frame.indexOf("Newer zero")).toBeLessThan(zero_frame.indexOf("Older zero"));
+});
+
 test("unavailable or stale child discovery makes no subagent claims", () => {
   const now = microTimestamp();
   const parent_agent = agent({
