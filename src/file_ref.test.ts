@@ -10,20 +10,142 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-test("reads a found path's line and column", () => {
-  expect(fileRef.parse("src/a.ts", true)).toEqual({ path: "src/a.ts", line: null, column: null });
-  expect(fileRef.parse("src/a.ts:12", true)).toEqual({ path: "src/a.ts", line: 12, column: null });
-  expect(fileRef.parse("src/a.ts:12:3", true)).toEqual({ path: "src/a.ts", line: 12, column: 3 });
-  expect(fileRef.parse("~/x.py:4", true)).toEqual({ path: "~/x.py", line: 4, column: null });
+test("reads a found path's line, range and column", () => {
+  expect(fileRef.parse("src/a.ts", true)).toEqual({ path: "src/a.ts", line: null, end_line: null, column: null });
+  expect(fileRef.parse("src/a.ts:12", true)).toEqual({ path: "src/a.ts", line: 12, end_line: null, column: null });
+  expect(fileRef.parse("src/a.ts:12:3", true)).toEqual({ path: "src/a.ts", line: 12, end_line: null, column: 3 });
+  expect(fileRef.parse("~/x.py:4", true)).toEqual({ path: "~/x.py", line: 4, end_line: null, column: null });
+  expect(fileRef.parse("src/providers/antigravity/account.ts:313-316", true)).toEqual({
+    path: "src/providers/antigravity/account.ts",
+    line: 313,
+    end_line: 316,
+    column: null,
+  });
+  expect(fileRef.parse("src/a.ts:313:4-316:8", true)).toEqual({
+    path: "src/a.ts",
+    line: 313,
+    end_line: 316,
+    column: 4,
+  });
+  expect(fileRef.parse("src/a.ts:313:4-L316", true)).toEqual({
+    path: "src/a.ts",
+    line: 313,
+    end_line: 316,
+    column: 4,
+  });
+  expect(fileRef.parse("src/a.ts:313:4-12", true)).toEqual({
+    path: "src/a.ts",
+    line: 313,
+    end_line: null,
+    column: 4,
+  });
+  // Degenerate or reversed ranges collapse to the starting line.
+  expect(fileRef.parse("src/a.ts:313-313", true)).toEqual({
+    path: "src/a.ts",
+    line: 313,
+    end_line: null,
+    column: null,
+  });
+  expect(fileRef.parse("src/a.ts:316-313", true)).toEqual({
+    path: "src/a.ts",
+    line: 316,
+    end_line: null,
+    column: null,
+  });
 });
 
-test("reads file links on this machine, with lines after the path or in the fragment", () => {
-  expect(fileRef.parse("file:///tmp/a%20b.ts", false)).toEqual({ path: "/tmp/a b.ts", line: null, column: null });
-  expect(fileRef.parse("file:///tmp/a.ts:7:2", false)).toEqual({ path: "/tmp/a.ts", line: 7, column: 2 });
-  expect(fileRef.parse("file:///tmp/a.ts#L9", false)).toEqual({ path: "/tmp/a.ts", line: 9, column: null });
+test("reads file links on this machine, with lines or ranges after the path or in the fragment", () => {
+  expect(fileRef.parse("file:///tmp/a%20b.ts", false)).toEqual({
+    path: "/tmp/a b.ts",
+    line: null,
+    end_line: null,
+    column: null,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts:7:2", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 7,
+    end_line: null,
+    column: 2,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts:313-316", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 313,
+    end_line: 316,
+    column: null,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts:313:4-316:8", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 313,
+    end_line: 316,
+    column: 4,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts#L9", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 9,
+    end_line: null,
+    column: null,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts#L313-L316", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 313,
+    end_line: 316,
+    column: null,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts#L313-316", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 313,
+    end_line: 316,
+    column: null,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts#313-316", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 313,
+    end_line: 316,
+    column: null,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts#L313C4-L316C8", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 313,
+    end_line: 316,
+    column: 4,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts#L313:4-316:8", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 313,
+    end_line: 316,
+    column: 4,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts#L313C4-C8", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 313,
+    end_line: null,
+    column: 4,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts#L313-L313", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: 313,
+    end_line: null,
+    column: null,
+  });
+  expect(fileRef.parse("file:///tmp/a.ts#heading-name", false)).toEqual({
+    path: "/tmp/a.ts",
+    line: null,
+    end_line: null,
+    column: null,
+  });
   // Lines count from 1: a line 0 names none.
-  expect(fileRef.parse("file:///tmp/a.log#L0", false)).toEqual({ path: "/tmp/a.log", line: null, column: null });
-  expect(fileRef.parse("file:///tmp/a.log:0:0", false)).toEqual({ path: "/tmp/a.log", line: null, column: null });
+  expect(fileRef.parse("file:///tmp/a.log#L0", false)).toEqual({
+    path: "/tmp/a.log",
+    line: null,
+    end_line: null,
+    column: null,
+  });
+  expect(fileRef.parse("file:///tmp/a.log:0:0", false)).toEqual({
+    path: "/tmp/a.log",
+    line: null,
+    end_line: null,
+    column: null,
+  });
   expect(fileRef.parse(`file://${hostname()}/tmp/a.ts`, false)?.path).toBe("/tmp/a.ts");
   expect(fileRef.parse("file://elsewhere.example/tmp/a.ts", false)).toBeNull();
   expect(fileRef.parse("https://example.com/a.ts", false)).toBeNull();
@@ -46,7 +168,7 @@ test("checks names in the background and only files count", async () => {
   writeFileSync(join(dir, "src", "a.ts"), "x");
   let woke = 0;
   const resolver = new fileRef.Resolver(() => woke++, fileAccess.local("/nowhere"));
-  const ask = (path: string) => resolver.get({ path, line: null, column: null }, dir, 0);
+  const ask = (path: string) => resolver.get({ path, line: null, end_line: null, column: null }, dir, 0);
   expect(ask("src/a.ts").kind).toBe("pending");
   expect(ask("src").kind).toBe("pending");
   expect(ask("nope.ts").kind).toBe("pending");
@@ -55,7 +177,7 @@ test("checks names in the background and only files count", async () => {
   expect(ask("src").kind).toBe("missing");
   expect(ask("nope.ts").kind).toBe("missing");
   expect(woke).toBe(3);
-  expect(resolver.get({ path: "a/src/a.ts", line: 3, column: null }, dir, 0).kind).toBe("pending");
+  expect(resolver.get({ path: "a/src/a.ts", line: 3, end_line: null, column: null }, dir, 0).kind).toBe("pending");
   await Promise.all(resolver.checks);
-  expect(resolver.get({ path: "a/src/a.ts", line: 3, column: null }, dir, 0).kind).toBe("file");
+  expect(resolver.get({ path: "a/src/a.ts", line: 3, end_line: null, column: null }, dir, 0).kind).toBe("file");
 });

@@ -82,8 +82,12 @@ test("a screen with only a dotfile or a name and its line still finds them", () 
     ["open résumé.txt", "résumé.txt"],
     ["open notes-.txt", "notes-.txt"],
     ["error at build_:42", "build_:42"],
+    ["see src/providers/antigravity/account.ts:313-316", "src/providers/antigravity/account.ts:313-316"],
+    ["see Makefile:10-20", "Makefile:10-20"],
+    ["see Makefile#L10-L20", "Makefile:10-20"],
+    ["see Makefile(10-20)", "Makefile:10-20"],
   ]) {
-    const t = Terminal.create(40, 2);
+    const t = Terminal.create(60, 2);
     try {
       t.feed(text);
       expect(all(t).filter(link => link.path)).toEqual([expect.objectContaining({ uri })]);

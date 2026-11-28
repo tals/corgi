@@ -44,6 +44,9 @@ export function progressLabel(n: number, p: lineIndex.Progress): string {
 /** What a click on the peek's body row means. */
 export type Hit = { kind: "find" } | { kind: "line"; line: number | null };
 
+const peekKey = (path: string, ref: fileRef.Ref) =>
+  `${path}:${ref.line ?? ""}:${ref.end_line ?? ""}:${ref.column ?? ""}`;
+
 export class Peek {
   reader: Reader | null = null;
   error: string | null = null;
@@ -61,12 +64,12 @@ export class Peek {
     /** The most scanned for the line before the card asks first. */
     budget = fileAccess.ask_after,
   ) {
-    this.key = `${path}:${ref.line ?? ""}:${ref.column ?? ""}`;
+    this.key = peekKey(path, ref);
     const opts = { line: ref.line, budget, changed: wake, signal: this.abort.signal, files };
     this.opened = Source.open(path, opts).then(
       source => {
         if (this.closed) return void source.close();
-        this.reader = new Reader(source, ref.line, ref.column);
+        this.reader = new Reader(source, ref.line, ref.column, ref.end_line);
         wake();
       },
       error => {
@@ -115,7 +118,7 @@ export class Peeks {
   constructor(private wake: () => void) {}
   /** The peek at `path` and `ref`'s line among `files`, read now when it's new. */
   get(path: string, ref: fileRef.Ref, files: fileAccess.Files = fileAccess.here): Peek {
-    const key = `${path}:${ref.line ?? ""}:${ref.column ?? ""}`;
+    const key = peekKey(path, ref);
     if (this.current?.key === key && this.current.files === files) return this.current;
     this.current?.close();
     return (this.current = new Peek(path, ref, this.wake, files));
@@ -161,8 +164,13 @@ export function draw(w: Writer, rect: Rect, peek: Peek, pointer: { x: number; y:
   for (let r = 1; r < rect.h - 1; r++) edge(r, "│", "│");
   edge(rect.h - 1, "╰", "╯");
   reader?.sync(peek.body);
-  // The name and the line, the folder, then what it holds and whether it's live.
-  const line = peek.ref.line !== null ? `:${peek.ref.line}` : "";
+  // The name and the line or range, the folder, then what it holds and whether it's live.
+  const line =
+    peek.ref.line !== null
+      ? peek.ref.end_line !== null
+        ? `:${peek.ref.line}-${peek.ref.end_line}`
+        : `:${peek.ref.line}`
+      : "";
   const meta = reader ? metadata(reader) : [];
   const meta_w = meta.reduce((n, [text]) => n + displayWidth(text), 0);
   let x = c.text(2, 1, basename(peek.path) + line, colors.strong, bg, true, rect.w - 4);

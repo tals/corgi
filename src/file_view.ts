@@ -65,6 +65,8 @@ export class Reader {
   target: number | null = null;
   /** That line's number, to find its row again after the window moves. */
   private target_line: number | null = null;
+  /** The last 1-based line of a named range, when it spans past `target_line`. */
+  private readonly end_line: number | null;
   /** The end of the file last asked to go to, until the window is there:
    * a jump that lands after a later one doesn't undo it. */
   private jump: "start" | "end" | null = null;
@@ -82,11 +84,13 @@ export class Reader {
     readonly source: Source,
     line: number | null = null,
     column: number | null = null,
+    end_line: number | null = null,
   ) {
     const name = basename(source.path).toLowerCase();
     this.lang = /\.(?:jsonl|ndjson)$/.test(name) ? "json" : syntax.language(source.path);
     this.log = this.lang === null || (source.mode === "tail" && /\.(?:log|out|err|txt)\b/.test(name));
     this.column = column;
+    this.end_line = line !== null && end_line !== null && end_line > line ? end_line : null;
     this.center = line;
     this.following = source.mode === "tail" && line === null;
   }
@@ -139,7 +143,15 @@ export class Reader {
       this.target = s.rowOf(this.center);
       this.target_line = this.target === null ? null : this.center;
       this.center = null;
-      if (this.target !== null) this.top = this.shownIndex(this.target) - Math.floor((h - 1) / 2);
+      if (this.target !== null) {
+        const start = this.shownIndex(this.target);
+        const end_row =
+          this.end_line !== null ? (s.rowOf(this.end_line) ?? Math.max(this.target, s.count - 1)) : this.target;
+        const span = Math.max(1, this.shownIndex(end_row) - start + 1);
+        const min_above = h >= 10 ? 2 : h >= 6 ? 1 : 0;
+        const above = Math.min(Math.floor((h - 1) / 2), Math.max(min_above, Math.floor((h - span) / 2)));
+        this.top = start - above;
+      }
       // A log whose line wasn't found shows its end.
       else this.following = s.mode === "tail";
     }
@@ -321,6 +333,12 @@ export class Reader {
     if (this.log) return logSyntax.spans(shown);
     return this.lang ? syntax.lineSpans(this.lang, shown) : [];
   }
+  /** Whether `row` is the named line or inside its range. */
+  private inTarget(row: number): boolean {
+    if (this.target_line === null) return false;
+    const number = this.source.number(row);
+    return number !== null && number >= this.target_line && number <= (this.end_line ?? this.target_line);
+  }
   /** The column a line's text starts at, past the fold marks and the line numbers. */
   textColumn(folds: boolean): number {
     const last = this.source.number(this.source.count - 1);
@@ -351,7 +369,7 @@ export class Reader {
       const shown: Shown | undefined = at === null ? { row: pinned[r] } : rows[at];
       if (!shown) break;
       const row = shown.row,
-        target = at !== null && row === this.target,
+        target = at !== null && this.inTarget(row),
         hover = r === look.hover,
         row_bg =
           at === null
@@ -382,7 +400,8 @@ export class Reader {
           row_bg,
           target,
         );
-      const end = this.drawLine(c, text_x, y + r, text_w, row, row_bg, target ? this.column : null, look.shift ?? 0);
+      const col = target && number === this.target_line ? this.column : null;
+      const end = this.drawLine(c, text_x, y + r, text_w, row, row_bg, col, look.shift ?? 0);
       if (shown.to !== undefined) {
         const hidden = shown.to - row,
           pill = i18n.t` ⋯ ${hidden} lines `,

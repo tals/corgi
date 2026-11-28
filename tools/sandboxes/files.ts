@@ -46,6 +46,7 @@ export const world: World = {
     copyFileSync(join(root, "docs/images/manage-agents/manage.png"), join(s.dir, "shots", "manage-agents.png"));
     // About 600 MB and 6.5 million lines: a line deep in it is asked about before it's scanned for.
     huge(join(s.dir, "logs", "trace.log"), 65_536, 100);
+    const highlight = join(s.dir, "src", "highlight.ts");
     s.write(
       join(s.dir, "transcript.txt"),
       [
@@ -56,8 +57,8 @@ export const world: World = {
         "  ⎿ yesterday's run in logs/trace.log; the stall starts at logs/trace.log:6000000",
         "",
         "⏺ Coloring isn't the slow part. The highlighter at",
-        "  src/highlight.ts:382 lexes lazily, 200 lines a chunk,",
-        "  and keeps the lexer state at each chunk start.",
+        "  src/highlight.ts:382-385 lexes lazily, 200 lines a chunk,",
+        `  filling each chunk in \x1b]8;;file://${highlight}#L399-L403\x1b\\src/highlight.ts:399-403\x1b]8;;\x1b\\.`,
         "",
         "⏺ Bash(bun test src/highlight.test.ts)",
         "  ⎿ ✗ colors a block comment that ends mid-line",

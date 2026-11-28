@@ -23,8 +23,13 @@ function file(name: string, text: string): string {
   writeFileSync(join(dir, name), text);
   return join(dir, name);
 }
-async function peek(path: string, line: number | null = null, budget?: number): Promise<filePeek.Peek> {
-  const p = new filePeek.Peek(path, { path, line, column: null }, () => {}, fileAccess.here, budget);
+async function peek(
+  path: string,
+  line: number | null = null,
+  budget?: number,
+  end_line: number | null = null,
+): Promise<filePeek.Peek> {
+  const p = new filePeek.Peek(path, { path, line, end_line, column: null }, () => {}, fileAccess.here, budget);
   peeks.push(p);
   await p.opened;
   return p;
@@ -59,6 +64,29 @@ test("shows the named line amid its context, and the line under a click", async 
   expect(p.lineAt(filePeek.bodyRow(rect, 10, 2 + 5)!)).toBe(120);
   filePeek.wheel(p, false);
   expect(p.lineAt(0)).toBe(118);
+});
+
+test("shows a named line range in the header and centers it", async () => {
+  const lines = Array.from({ length: 400 }, (_, i) => `const v${i + 1} = ${i + 1};`).join("\n");
+  const path = file("account.ts", lines);
+  const p = await peek(path, 313, undefined, 316);
+  const rect = new Rect(0, 0, 80, filePeek.rows + 3);
+  const text = shown(p, rect);
+  expect(text).toContain("account.ts:313-316");
+  expect(text).toContain("313 const v313 = 313;");
+  expect(text).toContain("316 const v316 = 316;");
+  expect(p.lineAt(3)).toBe(313);
+  expect(p.lineAt(6)).toBe(316);
+  // Different end lines do not reuse the same peek.
+  const store = new filePeek.Peeks(() => {});
+  try {
+    const a = store.get(path, { path, line: 313, end_line: 316, column: null });
+    const b = store.get(path, { path, line: 313, end_line: 320, column: null });
+    expect(b).not.toBe(a);
+    await b.opened;
+  } finally {
+    store.clear();
+  }
 });
 
 test("follows a log's end, and pauses once scrolled up", async () => {

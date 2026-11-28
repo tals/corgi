@@ -196,16 +196,26 @@ fn imagePath(bytes: []const u8, start: usize) ?usize {
 
 const max_path = 1024;
 /// A file path in plain text: `end` closes what is underlined, `path_end`
-/// the path itself. Its line and column follow the path as `:12`, `:12:3`,
-/// `(12)`, `(12,3)` or `#L12`, or a quoted path as in Python's `", line 12`.
+/// the path itself. Its line, range and column follow the path as `:12`,
+/// `:12-20`, `:12:3`, `(12)`, `(12-20)`, `(12,3)` or `#L12` / `#L12-L20`,
+/// or a quoted path as in Python's `", line 12`.
 const Found = struct {
     end: usize,
     path_end: usize,
     line: ?u32 = null,
+    end_line: ?u32 = null,
     column: ?u32 = null,
+    end_column: ?u32 = null,
     fn uri(f: Found, allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
         const line = f.line orelse return allocator.dupe(u8, path);
-        if (f.column) |column| return std.fmt.allocPrint(allocator, "{s}:{d}:{d}", .{ path, line, column });
+        if (f.column) |column| {
+            if (f.end_line) |end_line| {
+                if (f.end_column) |end_column| return std.fmt.allocPrint(allocator, "{s}:{d}:{d}-{d}:{d}", .{ path, line, column, end_line, end_column });
+                return std.fmt.allocPrint(allocator, "{s}:{d}:{d}-L{d}", .{ path, line, column, end_line });
+            }
+            return std.fmt.allocPrint(allocator, "{s}:{d}:{d}", .{ path, line, column });
+        }
+        if (f.end_line) |end_line| return std.fmt.allocPrint(allocator, "{s}:{d}-{d}", .{ path, line, end_line });
         return std.fmt.allocPrint(allocator, "{s}:{d}", .{ path, line });
     }
 };
@@ -259,35 +269,133 @@ fn lineSuffix(bytes: []const u8, start: usize, found: *Found) void {
     switch (bytes[at]) {
         ':' => {
             at += 1;
-            found.line = number(bytes, &at) orelse return;
+            const line = number(bytes, &at) orelse return;
+            found.line = line;
             found.end = at;
             if (at < bytes.len and bytes[at] == ':') {
                 var after = at + 1;
                 if (number(bytes, &after)) |column| {
                     found.column = column;
                     found.end = after;
+                    if (after < bytes.len and bytes[after] == '-') {
+                        var range = after + 1;
+                        if (number(bytes, &range)) |second| {
+                            if (range < bytes.len and bytes[range] == ':') {
+                                var end_col_at = range + 1;
+                                if (number(bytes, &end_col_at)) |end_column| if (second > line or (second == line and end_column >= column)) {
+                                    if (second > line) {
+                                        found.end_line = second;
+                                        found.end_column = end_column;
+                                    }
+                                    found.end = end_col_at;
+                                };
+                            } else if (second >= column) {
+                                found.end = range;
+                            }
+                        }
+                    }
                 }
+            } else if (at < bytes.len and bytes[at] == '-') {
+                var after = at + 1;
+                if (after < bytes.len and bytes[after] == 'L') after += 1;
+                if (number(bytes, &after)) |end_line| if (end_line >= line) {
+                    if (end_line > line) found.end_line = end_line;
+                    found.end = after;
+                };
             }
         },
         '(' => {
             at += 1;
             const line = number(bytes, &at) orelse return;
+            var end_line: ?u32 = null;
             var column: ?u32 = null;
+            var end_column: ?u32 = null;
             if (at < bytes.len and bytes[at] == ',') {
                 at += 1;
                 if (at < bytes.len and bytes[at] == ' ') at += 1;
                 column = number(bytes, &at) orelse return;
+                if (at < bytes.len and bytes[at] == '-') {
+                    at += 1;
+                    const second = number(bytes, &at) orelse return;
+                    if (at < bytes.len and bytes[at] == ',') {
+                        at += 1;
+                        if (at < bytes.len and bytes[at] == ' ') at += 1;
+                        const end_col = number(bytes, &at) orelse return;
+                        if (second < line or (second == line and end_col < column.?)) return;
+                        if (second > line) {
+                            end_line = second;
+                            end_column = end_col;
+                        }
+                    } else if (second < column.?) return;
+                }
+            } else if (at < bytes.len and bytes[at] == '-') {
+                at += 1;
+                const second = number(bytes, &at) orelse return;
+                if (second < line) return;
+                if (second > line) end_line = second;
             }
             if (at >= bytes.len or bytes[at] != ')') return;
             found.line = line;
+            found.end_line = end_line;
             found.column = column;
+            found.end_column = end_column;
             found.end = at + 1;
         },
         '#' => {
             if (at + 1 >= bytes.len or bytes[at + 1] != 'L') return;
             at += 2;
-            found.line = number(bytes, &at) orelse return;
+            const line = number(bytes, &at) orelse return;
+            found.line = line;
             found.end = at;
+            if (at < bytes.len and (bytes[at] == 'C' or bytes[at] == ':')) {
+                var after = at + 1;
+                if (number(bytes, &after)) |column| {
+                    found.column = column;
+                    found.end = after;
+                    at = after;
+                }
+            }
+            if (at < bytes.len and bytes[at] == '-') {
+                var after = at + 1;
+                if (after < bytes.len and bytes[after] == 'L') {
+                    after += 1;
+                    if (number(bytes, &after)) |end_line| if (end_line >= line) {
+                        var end_col: ?u32 = null;
+                        if (after < bytes.len and (bytes[after] == 'C' or bytes[after] == ':')) {
+                            var col_at = after + 1;
+                            if (number(bytes, &col_at)) |c| {
+                                end_col = c;
+                                after = col_at;
+                            }
+                        }
+                        if (end_line > line) {
+                            found.end_line = end_line;
+                            found.end_column = end_col;
+                        }
+                        found.end = after;
+                    };
+                } else if (found.column) |column| {
+                    const explicit_col = after < bytes.len and bytes[after] == 'C';
+                    if (explicit_col) after += 1;
+                    if (number(bytes, &after)) |second| {
+                        if (!explicit_col and after < bytes.len and (bytes[after] == 'C' or bytes[after] == ':')) {
+                            var col_at = after + 1;
+                            if (number(bytes, &col_at)) |end_col| if (second > line or (second == line and end_col >= column)) {
+                                if (second > line) {
+                                    found.end_line = second;
+                                    found.end_column = end_col;
+                                }
+                                found.end = col_at;
+                            };
+                        } else if (second >= column) {
+                            found.end = after;
+                        }
+                    }
+                } else if (number(bytes, &after)) |end_line| if (end_line >= line) {
+                    if (end_line > line) found.end_line = end_line;
+                    found.end = after;
+                };
+            }
         },
         '"' => {
             // The path alone stays underlined; its line comes after the quote.
