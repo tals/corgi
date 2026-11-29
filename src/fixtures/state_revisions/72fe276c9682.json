@@ -1,0 +1,9 @@
+{
+  "parent": "824b2a5fd0b2",
+  "structures": {
+    "checkpoint": "8b429acbc3a7ab1ec92efe87c7a7ad26416f0407dcfb332ae36557b1fb5564e6",
+    "handoff": "f6e0fec939ab4328770ffa1d64207b79c4d35548c510c622fae9977e65db4d03",
+    "protocol": "48f7ae3c49d15dad0ad6ce6978a8306fc8b14792d5924924b136edd01a9acb7a",
+    "viewer": "0019c179968597eacf49c1a0cfde0f3b2c933a12074bdc8d11a9ffd59d75708a"
+  }
+}

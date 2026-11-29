@@ -745,7 +745,13 @@ function build(r: Runtime, viewer: boolean) {
       restoring: p.restoring(),
       forking: p.ghost?.fork !== null && p.ghost !== null,
       dormant: p.dormant,
-      view: p.view && { path: p.view.path, line: p.view.line, column: p.view.column },
+      view: p.view && {
+        path: p.view.path,
+        line: p.view.line,
+        end_line: p.view.end_line,
+        column: p.view.column,
+        switchable: p.view.switchable,
+      },
     })),
     headless_sessions: r.sessions.map(s => ({
       agent: agentView(r, s.attachment.agent(), s.attachment.actor?.id ?? 0),

@@ -555,12 +555,22 @@ export interface Pane {
 export interface FileView {
   path: string;
   line: number | null;
+  end_line: number | null;
   column: number | null;
+  switchable?: boolean;
 }
 function fileView(value: any): FileView | null {
   if (typeof value?.path !== "string") return null;
   const whole = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : null);
-  return { path: value.path, line: whole(value.line), column: whole(value.column) };
+  const line = whole(value.line),
+    end = whole(value.end_line);
+  return {
+    path: value.path,
+    line,
+    end_line: line !== null && end !== null && end > line ? end : null,
+    column: whole(value.column),
+    switchable: value.switchable === true,
+  };
 }
 /** protocol.zig's `Workspace`, with its model parsed. */
 export interface Workspace {

@@ -796,7 +796,14 @@ const requests = {
   "pane.agent": { pane: "u32", provider: ["?provider", null], owner: "i32" },
   // `corgi __view` names the file its pane's viewers show in its place, or
   // with no path takes the pane back; see file_pane.ts.
-  "pane.view": { pane: "u32", path: ["?string", null], line: ["?u32", null], column: ["?u32", null] },
+  "pane.view": {
+    pane: "u32",
+    path: ["?string", null],
+    line: ["?u32", null],
+    end_line: ["?u32", null],
+    column: ["?u32", null],
+    switchable: ["bool", false],
+  },
   "pane.acknowledge": {
     pane: "u32",
     session: ["string", ""],

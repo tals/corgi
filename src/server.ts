@@ -14,8 +14,9 @@ import type { Worker as SummaryWorker } from "./activity/worker";
 import type { Worker as UsageWorker } from "./usage/worker";
 import { existsSync, readFileSync, renameSync, rmSync, watch, type FSWatcher } from "node:fs";
 import { spawn } from "node:child_process";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { Runtime, type CommandWait } from "./runtime";
+import { label } from "./pane/label";
 import * as agentEffort from "./agent_effort";
 import { Store, Workspace } from "./workspace";
 import { Client, Reply, type Transport } from "./peer";
@@ -1049,10 +1050,13 @@ export class Server {
         reply.ok({});
         return;
       case "pane.view": {
-        const { pane: id, path, line, column } = request.payload,
+        const { pane: id, path, line, end_line, column, switchable } = request.payload,
           pane = this.runtime.pane(id);
         if (!pane) throw Error("NoPane");
-        pane.view = path === null ? null : { path, line, column, owner: cl };
+        const end = line !== null && end_line !== null && end_line > line ? end_line : null;
+        const switched = pane.view !== null && path !== null && pane.view.path !== path;
+        pane.view = path === null ? null : { path, line, end_line: end, column, switchable, owner: cl };
+        if (switched) pane.label = label(basename(path));
         this.dirty = true;
         this.runtime.changed();
         reply.ok({});

@@ -284,6 +284,7 @@ export class State {
       this.chosen = null;
       return false;
     }
+    if (!this.shown && target.file && target.link) this.target = target;
     this.shown = now - this.since >= delay(target);
     return this.shown;
   }

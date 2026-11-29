@@ -107,7 +107,9 @@
     "pane": 1,
     "path": "/tmp/app.ts",
     "line": 42,
-    "column": 7
+    "end_line": 45,
+    "column": 7,
+    "switchable": true
   },
   "conversation.list": {},
   "conversation.acknowledge": {
