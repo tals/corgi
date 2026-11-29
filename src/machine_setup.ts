@@ -103,7 +103,7 @@ export interface Installation {
   unchanged?: boolean;
 }
 export interface Options {
-  verifiedId?: string;
+  verifiedId?: () => string | undefined;
   /** A machine already running this build is left as it is, as automatic updates do. */
   automatic?: boolean;
   progress?: progress.Report;
@@ -139,11 +139,8 @@ export async function reconcile(
   const reuseLogin = !!process.env.CORGI_MACHINE_SYNC;
   const launcherRoot = "s/^root='\\(.*\\)'$/\\1/p";
   // A verified deployment only needs the checksum again when the installed build changes.
-  const probeArgs = !deployment
-    ? " --identity"
-    : options.verifiedId
-      ? " --if-changed " + quote(options.verifiedId)
-      : "";
+  const verifiedId = options.verifiedId?.();
+  const probeArgs = !deployment ? " --identity" : verifiedId ? " --if-changed " + quote(verifiedId) : "";
   const output = await remote(
     host,
     `set -eu
@@ -202,7 +199,8 @@ if [ -n "$p" ]; then ${deployment || options.automatic ? "CORGI_MACHINE_PROBE=1 
     installed?.runtime_id &&
     installed.target === target &&
     build.compare(local, installed) === "match" &&
-    options.verifiedId === installed.runtime_id
+    verifiedId === installed.runtime_id &&
+    options.verifiedId?.() === verifiedId
   ) {
     return matching(installed.runtime_id);
   }
@@ -217,6 +215,16 @@ if [ -n "$p" ]; then ${deployment || options.automatic ? "CORGI_MACHINE_PROBE=1 
       if (prepared) deployment?.record({ runtime_id: installed.runtime_id, target, stamp: prepared.stamp });
       process.stderr.write(`Corgi builds match on ${host}.\n`);
       return matching(installed.runtime_id);
+    }
+    if (installed?.runtime_id && !installed.build_id) {
+      // Pin the transfer to the build probed above, even if another installer replaced its path.
+      const verified = build.parse(
+        lastJSON(await remote(host, ssh.command(executable, ["__update-info"]))),
+        target,
+        executable,
+      );
+      if (verified.runtime_id !== installed.runtime_id || !verified.build_id) throw Error("InstallationChanged");
+      installed.build_id = verified.build_id;
     }
     process.stderr.write(`${installed ? "Switching to" : "Installing"} Corgi ${local.version} on ${host}…\n`);
     if (!deployment && build.released(local.version)) {
