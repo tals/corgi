@@ -68,7 +68,25 @@ jobs:
       - name: Typecheck
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: bun typecheck.ts --ci
-      # tools/benchmarks need Linux and run by hand.
+      - name: Disk I/O playbook
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        shell: bash
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y strace
+          fi
+          bun test tools/benchmarks/disk_io_trace.test.ts
+          report="$RUNNER_TEMP/disk-io/summary.md"
+          trap 'if [[ -f "$report" ]]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi' EXIT
+          bun tools/benchmarks/disk_io.ts "$RUNNER_TEMP/disk-io"
+      - name: Publish disk I/O timeline
+        if: always() && runner.os == 'Linux' && runner.arch == 'X64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: disk-io-timeline
+          path: ${{ runner.temp }}/disk-io/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Unit tests
         run: bun test src ./tools/*.test.ts
       # Suites that never start corgi-test; the integration shards leave them out.

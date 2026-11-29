@@ -1,3 +1,4 @@
+import * as telemetry from "./telemetry";
 import { basename, dirname, join, isAbsolute } from "node:path";
 import { mkdir, open, rename, readFile, realpath, stat } from "node:fs/promises";
 import { Model, boundLabel, max_label, max_workspaces } from "./layout";
@@ -129,6 +130,7 @@ export class Store {
       2,
     );
     if (data === previous) return data;
+    const started = telemetry.begin();
     await mkdir(dirname(path), { recursive: true });
     const temp = path + ".tmp";
     const f = await open(temp, "w", 0o600);
@@ -139,6 +141,7 @@ export class Store {
       await f.close();
     }
     await rename(temp, path);
+    telemetry.end("workspace.save", started);
     return data;
   }
   async load(path: string) {
