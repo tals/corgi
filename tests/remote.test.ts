@@ -227,6 +227,10 @@ class Remote extends runtime.Runtime {
     const file = join(this.temp.name, name);
     const config = fs
       .readFileSync(join(runtime.ROOT, "src/build_config.ts"), "utf8")
+      .replace(
+        'export const buildId = ""',
+        `export const buildId = ${JSON.stringify(new Date().toISOString().replace(/[-:]/g, "") + "-" + "a".repeat(40) + "-dirty")}`,
+      )
       .replace('"bun-port"', JSON.stringify("a".repeat(40) + "-dirty"))
       .replace(
         'export const sourceHash = ""',
@@ -351,7 +355,7 @@ class Remote extends runtime.Runtime {
     this.assertNotEqual(failed.code, 0);
     expectCommands(true);
     this.assertEqual(hash(destination), hash(a));
-    this.assertEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).build_id, hash(a));
+    this.assertEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).build_id, viewer.runtime_id);
     const after = await this.remote!.rpc({ op: "session.snapshot" });
     this.assertEqual(
       after.panes.map((p: { pid: number }) => p.pid),
@@ -432,10 +436,10 @@ class Remote extends runtime.Runtime {
     );
     const recorded = () => JSON.parse(fs.readFileSync(receipt, "utf8"));
     const pid = (await this.remote!.rpc({ op: "hello", protocol: 1 })).server_pid;
-    fs.writeFileSync(receipt, JSON.stringify({ ...recorded(), hash: old }));
+    fs.writeFileSync(receipt, JSON.stringify({ ...recorded(), runtime_id: old }));
     const repaired = await command(ping);
     this.assertNotIn("Uploading", repaired.stderr);
-    this.assertEqual(recorded().hash, info.build_id);
+    this.assertEqual(recorded().runtime_id, info.runtime_id);
     this.assertEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).server_pid, pid);
     // A helper with the same source can finish work started under a different Git label.
     await command([
@@ -455,8 +459,8 @@ class Remote extends runtime.Runtime {
     const replaced = await command(ping);
     this.assertIn("Uploading", replaced.stderr);
     this.assertTrue(fs.readFileSync(destination).equals(fs.readFileSync(local)));
-    this.assertEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).build_id, info.build_id);
-    this.assertEqual(recorded().hash, info.build_id);
+    this.assertEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).build_id, info.runtime_id);
+    this.assertEqual(recorded().runtime_id, info.runtime_id);
     // A different local binary in the same checkout also invalidates a verified match.
     await run([foreign, ...ping], { env, timeout: 60000 });
     this.assertTrue(fs.readFileSync(destination).equals(fs.readFileSync(foreign)));
@@ -464,7 +468,7 @@ class Remote extends runtime.Runtime {
     await command(["machine", "remove", "work"]);
     fs.writeFileSync(receipt, "incomplete receipt");
     await command(["machine", "add", "work", "corgi-test-host", "--executable", destination]);
-    this.assertEqual(recorded().hash, info.build_id);
+    this.assertEqual(recorded().runtime_id, info.runtime_id);
   }
   async test_dev_connections_activate_the_installed_build_when_a_different_daemon_owns_the_socket() {
     await this.test_setup_installs_the_canonical_binary_over_real_ssh_and_preserves_shells();
@@ -531,7 +535,8 @@ class Remote extends runtime.Runtime {
       2,
     );
     const expected = createHash("sha256").update(fs.readFileSync(b)).digest("hex");
-    await this.until(async () => (await this.remote!.rpc({ op: "hello", protocol: 1 })).build_id === expected, 30);
+    const { runtime_id } = JSON.parse((await run([b, "__update-info", "--identity"], { env: this.env })).stdout);
+    await this.until(async () => (await this.remote!.rpc({ op: "hello", protocol: 1 })).build_id === runtime_id, 30);
     await this.until(() => this.text().includes("REMOTE_WORKSPACE"), 15);
     this.clickWorkspace("REMOTE");
     await this.sendRemote("REMOTE_AFTER_AUTO_UPDATE");
@@ -672,7 +677,8 @@ class Remote extends runtime.Runtime {
     const receipts = join(this.temp.name, "dist/dev-deploy");
     const receipt = fs.readdirSync(receipts).find(name => /^[a-f0-9]{64}\.json$/.test(name))!;
     const expected = createHash("sha256").update(fs.readFileSync(b)).digest("hex");
-    await this.until(() => JSON.parse(fs.readFileSync(join(receipts, receipt), "utf8")).hash === expected, 30);
+    const { runtime_id } = JSON.parse((await run([b, "__update-info", "--identity"], { env: this.env })).stdout);
+    await this.until(() => JSON.parse(fs.readFileSync(join(receipts, receipt), "utf8")).runtime_id === runtime_id, 30);
     const result = await run([b, "--machine", "work", "ping"], { env, timeout: 60000 });
     this.assertNotIn("Uploading", result.stderr);
     const destination = join(this.remote!.temp.name, ".local/bin/corgi");

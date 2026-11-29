@@ -1112,7 +1112,9 @@ export async function internal(args: string[], exe: string): Promise<boolean> {
       return true;
     case "__update-info": {
       const r = release(exe);
-      const installed = (await import("./machine_build")).describe(exe);
+      // Older setup clients request the installed artifact checksum without arguments.
+      const hash = args[1] !== "--identity" && !(args[1] === "--if-changed" && args[2] === config.buildId);
+      const installed = (await import("./machine_build")).describe(exe, { hash });
       let machine;
       if (process.env.CORGI_MACHINE_PROBE === "1") {
         const live = await new rpc_http.Client(installed.socket).discover(1000, 0, 0).catch(() => null);
@@ -1120,7 +1122,7 @@ export async function internal(args: string[], exe: string): Promise<boolean> {
         if (
           live &&
           "build_id" in live &&
-          live.build_id === installed.build_id &&
+          live.build_id === installed.runtime_id &&
           live.release_version === installed.version
         )
           machine = (await import("./machine_cli")).remoteInfo(exe);

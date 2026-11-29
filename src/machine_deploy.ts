@@ -114,26 +114,24 @@ function receiptFile(profile: Profile): string {
   const directory = path.join(root, "dist/dev-deploy");
   return path.join(directory, key);
 }
-type VerifiedBuild = { hash: string; target: builds.Target; stamp: string };
+type VerifiedBuild = { runtime_id: string; target: builds.Target; stamp: string };
 /** A renamed or rewritten artifact needs a fresh byte comparison. */
 export function fileStamp(file: string): string {
   const stat = fs.statSync(file, { bigint: true });
   return [stat.dev, stat.ino, stat.size, stat.ctimeNs].join(":");
 }
-export function recorded(profile: Profile, hash: string): boolean {
+export function verifiedId(profile: Profile): string | undefined {
   try {
-    if (!/^[a-f0-9]{64}$/.test(hash)) return false;
     const record = JSON.parse(fs.readFileSync(receiptFile(profile) + ".json", "utf8"));
-    if (record.hash !== hash) return false;
+    const id = record.runtime_id ?? record.hash;
+    if (typeof id !== "string" || !id) return;
     const target = builds.target(record.target);
     const file =
       target === `${process.platform}-${process.arch}`
         ? buildId.self()
         : path.join(checkout().root, "dist", `corgi-${target}`);
-    return fileStamp(file) === record.stamp;
-  } catch {
-    return false;
-  }
+    if (fileStamp(file) === record.stamp) return id;
+  } catch {}
 }
 /** Serialize updates from this checkout and remember the verified target for reattach. */
 export function open(profile: Profile) {

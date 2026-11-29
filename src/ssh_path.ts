@@ -78,6 +78,6 @@ export function sshEndpoint(profile: Profile, probe: Probe, host: Host): Endpoin
       : undefined,
     hello =>
       builds.compare(builds.viewer, builds.identity(hello)) === "match" &&
-      (!dev.enabled() || dev.recorded(profile, hello.build_id)),
+      (!dev.enabled() || dev.verifiedId(profile) === hello.build_id),
   );
 }

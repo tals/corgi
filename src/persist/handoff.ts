@@ -434,7 +434,7 @@ export async function importAndRun(
         BigInt(m.terminal_abi) !== terminal_abi)
     )
       throw Error("IncompatibleCheckpoint");
-    server = new Server(socket, executable, build_id.of(executable));
+    server = new Server(socket, executable, build_id.current());
     server.imported = true;
     restoreMetadata(server, m);
     for (const fd of m.transferred_handles ?? []) fdNative.fd_cloexec(fd);

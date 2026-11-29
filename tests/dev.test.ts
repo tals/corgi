@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Runtime, EXE, ROOT } from "./runtime";
@@ -17,6 +16,13 @@ class Dev extends Runtime {
         })
       ).stdout.trim();
     }
+  }
+  async expectedId() {
+    const probe = JSON.parse((await run([EXE, "__update-info", "--identity"], { env: this.env })).stdout);
+    this.assertEqual(probe.build_id, "");
+    this.assertRegex(probe.runtime_id, /^\d{8}T\d{6}\.\d{3}Z-/);
+    this.assertTrue(probe.runtime_id.endsWith("-" + probe.commit));
+    return probe.runtime_id;
   }
   async launch() {
     delete this.env.CORGI_PANE;
@@ -39,7 +45,7 @@ class Dev extends Runtime {
   }
   async test_unchanged_daemon_and_nested_client_relaunch() {
     const before = await this.rpc({ op: "hello" });
-    this.assertEqual(before.build_id, createHash("sha256").update(readFileSync(EXE)).digest("hex"));
+    this.assertEqual(before.build_id, await this.expectedId());
     const viewer = await this.launch(),
       panes = (await this.session()).panes.map((p: any) => [p.id, p.pid]);
     await this.command("pane.input", {
@@ -70,7 +76,7 @@ class Dev extends Runtime {
     const current = await this.rpc({ op: "hello" });
     this.assertNotEqual(old.build_id, current.build_id);
     this.assertEqual(current.executable, realpathSync(EXE));
-    this.assertEqual(current.build_id, createHash("sha256").update(readFileSync(EXE)).digest("hex"));
+    this.assertEqual(current.build_id, await this.expectedId());
     this.assertNotEqual(old.server_pid, current.server_pid);
     this.assertEqual(
       (await this.session()).panes.map((p: any) => [p.id, p.pid]),

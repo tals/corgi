@@ -14,6 +14,7 @@ import {
 import { dirname, join, basename } from "node:path";
 import * as updates from "./updates";
 import * as build from "./machine_build";
+import * as buildId from "./build_id";
 import * as rpc_http from "./rpc_http";
 import * as os from "./os";
 import * as transfer from "./persist/transfer";
@@ -47,23 +48,34 @@ async function reload(daemon: rpc_http.Client, target: string, expected: string)
 /** The installed file can match while another checkout serves this socket. */
 export async function activate(daemon: rpc_http.Client, executable: string, expected: string): Promise<void> {
   const target = realpathSync(executable);
+  const runtime = buildId.current();
+  // XXX: Remove for next protocol bump. Older setup clients pass the artifact checksum to --activate.
+  const legacy = expected !== runtime;
+  if (legacy && (!/^[a-f0-9]{64}$/.test(expected) || buildId.checksum(target) !== expected))
+    throw Error("InstallationChanged");
   const parent = dirname(dirname(target));
   const managed = basename(parent) === "releases";
   // In an installation, the daemon runs the current release's own file.
   const runs = (live: Awaited<ReturnType<typeof hello>>) =>
-    live?.build_id === expected && (!managed || live.executable === target);
+    live?.build_id === runtime && (!managed || live.executable === target);
   if (runs(await hello(daemon))) return;
   const unlock = await updates.setupLock(managed ? dirname(parent) : dirname(target), lock_ms);
   try {
     if (managed && readFileSync(join(dirname(parent), "current"), "utf8").trim() !== basename(dirname(target)))
       throw Error("InstallationChanged");
-    const incoming = build.describe(target);
-    if (incoming.build_id !== expected) throw Error("InstallationChanged");
     const live = await hello(daemon);
     if (!live) throw Error("UpdateRuntimeChanged");
     if (runs(live)) return;
+    // Another setup can replace the selected executable while we wait for its lock.
+    if (legacy) {
+      if (buildId.checksum(target) !== expected) throw Error("InstallationChanged");
+    } else {
+      const probe = Bun.spawnSync([target, "__update-info", "--identity"], { stderr: "ignore" });
+      if (!probe.success || JSON.parse(probe.stdout.toString()).runtime_id !== runtime)
+        throw Error("InstallationChanged");
+    }
     await check(daemon, target, live);
-    await reload(daemon, target, expected);
+    await reload(daemon, target, runtime);
   } finally {
     unlock();
   }
@@ -120,10 +132,10 @@ async function replace(
   moving: (build_id: string) => void,
 ): Promise<string> {
   if (!destination.startsWith("/") || /[\x00-\x1f\x7f]/.test(destination)) throw Error("InvalidInstallPath");
-  const incoming = build.describe(candidate);
+  const incoming = build.describe(candidate, { hash: true });
   const present = existsSync(destination);
   const canonical = present ? realpathSync(destination) : destination;
-  const holds = (file: string) => existsSync(file) && build.describe(file).build_id === incoming.build_id;
+  const holds = (file: string) => existsSync(file) && buildId.checksum(file) === incoming.build_id;
   if (basename(dirname(dirname(canonical))) === "releases") {
     const root = dirname(dirname(dirname(canonical)));
     const unlock = await updates.setupLock(root, lock_ms);
@@ -135,10 +147,7 @@ async function replace(
       // A copy a kill cut short.
       rmSync(target + ".partial", { force: true });
       const done = current === version && holds(target);
-      if (
-        !done &&
-        (join(root, "releases", current, "corgi") !== canonical || build.describe(canonical).build_id !== expected)
-      )
+      if (!done && (join(root, "releases", current, "corgi") !== canonical || buildId.checksum(canonical) !== expected))
         throw Error("InstallationChanged");
       if (manifest) updates.verifyArtifact(candidate, manifest);
       if (!done) {
@@ -148,7 +157,7 @@ async function replace(
         if (!holds(target)) place(candidate, target);
         if (manifest) copyFileSync(manifest, join(directory, "manifest.json"));
       }
-      await handoff(target, incoming.build_id, moving);
+      await handoff(target, incoming.runtime_id, moving);
       updates.moved(root, version);
       return target;
     } finally {
@@ -171,10 +180,10 @@ async function replace(
     if (!present && expected) throw Error("InstallationChanged");
     if (present !== existsSync(canonical)) throw Error("InstallationChanged");
     if (present && holds(canonical)) {
-      await handoff(canonical, incoming.build_id, moving);
+      await handoff(canonical, incoming.runtime_id, moving);
       return canonical;
     }
-    if (present && build.describe(canonical).build_id !== expected) throw Error("InstallationChanged");
+    if (present && buildId.checksum(canonical) !== expected) throw Error("InstallationChanged");
     const daemon = new rpc_http.Client(os.socketPath());
     const live = await hello(daemon);
     await check(daemon, candidate, live);
@@ -183,14 +192,14 @@ async function replace(
     if (present) copyFileSync(canonical, backup);
     renameSync(stage, canonical);
     replaced = true;
-    moving(incoming.build_id);
-    if (live) await reload(daemon, canonical, incoming.build_id);
+    moving(incoming.runtime_id);
+    if (live) await reload(daemon, canonical, incoming.runtime_id);
     return canonical;
   } catch (error) {
     if (replaced && existsSync(backup)) {
       try {
         const live = await hello(new rpc_http.Client(os.socketPath()));
-        if (live?.build_id === incoming.build_id) return canonical;
+        if (live?.build_id === incoming.runtime_id) return canonical;
         renameSync(backup, canonical);
       } catch {
         preserve = true;
