@@ -9,6 +9,7 @@ const build = (values: Partial<machine_build.Build> = {}): machine_build.Build =
   target: "linux-x64",
   executable: "/bin/corgi",
   build_id: "",
+  runtime_id: "",
   source_hash: "",
   socket: "/tmp/corgi.sock",
   update_abi: "1",

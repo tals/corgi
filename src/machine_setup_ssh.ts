@@ -206,7 +206,7 @@ export async function installDev(
   hash: string,
   status: progress.Progress,
   signal?: AbortSignal,
-): Promise<machines.Info> {
+): Promise<{ info: machines.Info; runtime_id: string }> {
   const quote = os.shellQuote;
   const dest = quote(executable);
   const targetSocket = socket || installed?.socket;
@@ -287,7 +287,7 @@ chmod 700 "$stage/corgi"
     if (await child.exited) throw Error("MachineSetupCommandFailed");
     const result = JSON.parse(response.toString());
     if (!verifying || result?.build_id !== hash) throw Error("RemoteUpgradeVerificationFailed");
-    return machines.info(result.info, socket);
+    return { info: machines.info(result.info, socket), runtime_id: result.runtime_id ?? hash };
   } catch (error) {
     if (!installing) signal?.throwIfAborted();
     if (timer.expired) throw Error("MachineSetupTimedOut");

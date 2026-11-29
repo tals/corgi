@@ -69,7 +69,10 @@ export interface Build {
   commit: string;
   target: Target;
   executable: string;
+  /** SHA-256 requested by installers and older setup clients. */
   build_id: string;
+  /** Embedded identity reported by the running daemon. Older builds report their checksum. */
+  runtime_id: string;
   source_hash: string;
   socket: string;
   update_abi: string;
@@ -86,14 +89,15 @@ export function target(value: string): Target {
       throw Error("UnsupportedRemotePlatform");
   }
 }
-export function describe(executable: string, { hash = true } = {}): Build {
+export function describe(executable: string, { hash = false } = {}): Build {
   const release = updates.release(executable);
   return {
     version: release.version,
     commit: release.commit,
     target: target(`${process.platform}-${process.arch}`),
     executable,
-    build_id: hash ? buildId.of(executable) : "",
+    build_id: hash ? buildId.checksum(executable) : "",
+    runtime_id: buildId.current(),
     source_hash: config.sourceHash,
     socket: os.socketPath(),
     update_abi: updates.abi,
@@ -117,6 +121,7 @@ export function parse(value: unknown, platform: Target, executable: string): Bui
     target: v.target === undefined ? platform : target(String(v.target)),
     executable: optional("executable") || executable,
     build_id: optional("build_id"),
+    runtime_id: optional("runtime_id") || optional("build_id"),
     source_hash: optional("source_hash"),
     socket: optional("socket"),
     // Absent on older binaries. Only the exact advertised protocol is usable.
@@ -124,6 +129,7 @@ export function parse(value: unknown, platform: Target, executable: string): Bui
   };
   for (const path of [result.executable, result.socket])
     if (path && (!path.startsWith("/") || /[\x00-\x1f\x7f]/.test(path))) throw Error("InvalidRemotePath");
+  if (result.runtime_id && !/^[a-zA-Z0-9._+-]{1,160}$/.test(result.runtime_id)) throw Error("InvalidRemoteBuild");
   for (const hash of [result.build_id, result.source_hash])
     if (hash && !/^[a-f0-9]{64}$/.test(hash)) throw Error("InvalidRemoteBuild");
   return result;
@@ -143,6 +149,7 @@ export function matches(local: Build, remote: Build): boolean {
     if (local.commit !== remote.commit) throw Error("ConflictingReleaseBuilds");
     return true;
   }
+  if (local.runtime_id && local.runtime_id === remote.runtime_id) return true;
   if (local.build_id && local.build_id === remote.build_id) return true;
   if (local.source_hash && remote.source_hash) return local.source_hash === remote.source_hash;
   return false;

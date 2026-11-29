@@ -200,7 +200,6 @@ export async function collect(
           hello,
           snapshot,
           extra,
-          exe,
           viewers.filter(v => v !== own),
         )
       : null,
@@ -217,12 +216,12 @@ export async function collect(
     inference: snapshot ? (await import("./corgi_setup")).status(snapshot.inference) : null,
   };
 }
-function daemonOf(hello: any, snapshot: any, extra: any, exe: string, others: Terminal[]): Daemon {
+function daemonOf(hello: any, snapshot: any, extra: any, others: Terminal[]): Daemon {
   const hooks: Record<string, number> = extra?.hooks ?? {},
     panes: any[] = snapshot?.panes ?? [];
   let same = false;
   try {
-    same = hello.build_id === build_id.of(exe);
+    same = hello.build_id === build_id.current();
   } catch {}
   return {
     pid: Number(hello.server_pid) || 0,

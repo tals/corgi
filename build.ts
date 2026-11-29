@@ -180,7 +180,8 @@ const builtAt =
   previous?.inputsSHA256 === inputsSHA256 && typeof previous.builtAt === "string"
     ? previous.builtAt
     : new Date().toISOString();
-const configSource = Object.entries({ ...config, builtAt, sourceHash: sourceSHA256 })
+const buildId = `${builtAt.replace(/[-:]/g, "")}-${config.releaseCommit}`;
+const configSource = Object.entries({ ...config, builtAt, buildId, sourceHash: sourceSHA256 })
   .map(([key, value]) => `export const ${key}=${JSON.stringify(value)};`)
   .join("\n");
 // Readers keep the old inode until the complete replacement is published.
