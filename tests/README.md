@@ -151,6 +151,14 @@ same protection. `go.ts --temp` environments survive detach, but the next
 PTY restoration checks compare `stty -g` snapshots on the same reusable
 terminal before and after the client, including control characters and speeds.
 
+## Disk I/O timeline
+
+After building `dist/corgi-test`, run `bun tools/benchmarks/disk_io.ts` on Linux with `strace` installed. The Linux x64 CI job runs it once. Open the job summary for the action-by-action counts, or load the artifact’s `timeline.json` in Perfetto to inspect individual calls alongside Corgi’s spans. Local output goes to `.zig-cache/disk-io/`. A positional argument selects another output directory. Pass `--no-strace` to time the identical playbook with application spans alone.
+
+The scenario drives a real viewer in a PTY. It verifies typed and pasted text, reads the screen, switches tabs, splits a pane and streams output, hibernates and wakes it, edits workspaces, switches within and across project directories, then watches deferred saves and idle activity. The test only measures the viewer, the daemon and their descendants. The trace recorder flushes after the observation windows.
+
+Each action has limits on mutations, syncs, read and write bytes, and path lookups across files. Each run starts with an empty native cache. The startup write budget allows one copy of each native helper at its extraction path, plus 512 KiB for other writes. Startup allows one executable read for daemons that use a SHA-256 build ID, and workspace switches allow for saving the selected workspace. A confirmed workspace rename also has to appear in the syscall trace. A budget failure keeps the timeline and lists the excess in the summary. Counts represent selected file syscalls and include page-cache hits. Memory-mapped page faults and physical device I/O are outside the measurement.
+
 ## Which tier
 
 Write a unit test beside the module (`src/foo.test.ts`) when the behavior is

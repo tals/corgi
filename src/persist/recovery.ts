@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { Runtime } from "../runtime";
 import { atomicWrite } from "../os";
 import { getLogger } from "../log";
+import * as telemetry from "../telemetry";
 import * as checkpoint from "./checkpoint";
 import * as json from "../json";
 import * as transfer from "./transfer";
@@ -19,9 +20,11 @@ export function path(socket: string): string {
   );
 }
 export async function save(r: Runtime, socket: string): Promise<void> {
+  const started = telemetry.begin();
   const dest = path(socket);
   mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
   atomicWrite(dest, json.stringify(transfer.recovery(r, checkpoint.capture(r, false))));
+  telemetry.end("recovery.save", started);
 }
 /** Where the daemon records a load that repaired the saved session, for the next viewer to report. */
 const repairedPath = (socket: string) => `${path(socket)}.repaired.json`;
