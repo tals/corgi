@@ -121,6 +121,7 @@ export function parse(value: unknown, platform: Target, executable: string): Bui
     target: v.target === undefined ? platform : target(String(v.target)),
     executable: optional("executable") || executable,
     build_id: optional("build_id"),
+    // XXX: Remove for next protocol bump. Older daemons advertise the artifact checksum.
     runtime_id: optional("runtime_id") || optional("build_id"),
     source_hash: optional("source_hash"),
     socket: optional("socket"),

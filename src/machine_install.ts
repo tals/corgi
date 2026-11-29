@@ -49,7 +49,7 @@ async function reload(daemon: rpc_http.Client, target: string, expected: string)
 export async function activate(daemon: rpc_http.Client, executable: string, expected: string): Promise<void> {
   const target = realpathSync(executable);
   const runtime = buildId.current();
-  // Older setup clients pass the artifact checksum to --activate.
+  // XXX: Remove for next protocol bump. Older setup clients pass the artifact checksum to --activate.
   const legacy = expected !== runtime;
   if (legacy && (!/^[a-f0-9]{64}$/.test(expected) || buildId.checksum(target) !== expected))
     throw Error("InstallationChanged");

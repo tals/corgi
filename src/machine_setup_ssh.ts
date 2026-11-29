@@ -287,6 +287,7 @@ chmod 700 "$stage/corgi"
     if (await child.exited) throw Error("MachineSetupCommandFailed");
     const result = JSON.parse(response.toString());
     if (!verifying || result?.build_id !== hash) throw Error("RemoteUpgradeVerificationFailed");
+    // XXX: Remove for next protocol bump. Older candidates report the verified checksum as their daemon ID.
     return { info: machines.info(result.info, socket), runtime_id: result.runtime_id ?? hash };
   } catch (error) {
     if (!installing) signal?.throwIfAborted();
