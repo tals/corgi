@@ -1,6 +1,6 @@
 /** Linux integration playbook. See tests/README.md for the timeline and budgets. */
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Recorder } from "../../src/telemetry";
 import { Runtime, EXE } from "../../tests/runtime";
@@ -251,6 +251,11 @@ try {
     budgets,
     traced,
   );
+} catch (error) {
+  const raw = join(output, "raw");
+  cpSync(scratch.name, raw, { recursive: true });
+  writeFileSync(join(raw, "playbook.json"), JSON.stringify(recorder.snapshot()));
+  throw error;
 } finally {
   scratch.cleanup();
 }
