@@ -369,14 +369,19 @@ class AgentStars extends AgentReorder {
     const third = await this.newViewer();
     this.assertEqual(this.labels(third), ["Agent-0", "Agent-2", "Agent-1"]);
     await first.action("star-agent", String(c));
-    this.assertEqual(await this.stars(), [{ pane: a }, { pane: c }]);
+    this.assertEqual(await this.stars(), [{ pane: c }, { pane: a }]);
     // Starred rows can reorder each other, but cannot be dragged out.
     await first.input(mouse(0, 6, 19) + mouse(32, 6, 17) + mouse(0, 6, 17, true));
-    this.assertEqual(await this.stars(), [{ pane: c }, { pane: a }]);
+    this.assertEqual(await this.stars(), [{ pane: a }, { pane: c }]);
     await first.input(mouse(0, 6, 19) + mouse(32, 6, 24) + mouse(0, 6, 24, true));
-    this.assertEqual(await this.stars(), [{ pane: c }, { pane: a }]);
+    this.assertEqual(await this.stars(), [{ pane: a }, { pane: c }]);
     await first.action("star-agent", String(a));
     this.assertEqual(await this.stars(), [{ pane: c }]);
+    // Unstarring raises a to the top of its destination section (ahead of b).
+    await this.until(async () => {
+      await first.poll();
+      return JSON.stringify(this.labels(first)) === JSON.stringify(["Agent-2", "Agent-0", "Agent-1"]);
+    });
     this.assertEqual((await this.session()).workspaces[0].model.tabs, tabs);
   }
 

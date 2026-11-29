@@ -33,7 +33,15 @@ import * as trackers from "./trackers";
 import { Model as AgentModel } from "./providers/model";
 import { Status as InferenceStatus } from "./inference/setup";
 import { View as UsageView } from "./usage/live";
-import { index, key as agentKey, live as liveAgents, section, type Section, type Target } from "./agent_order";
+import {
+  equal as sameTarget,
+  index,
+  key as agentKey,
+  live as liveAgents,
+  section,
+  type Section,
+  type Target,
+} from "./agent_order";
 import type { Session } from "./headless";
 import { Briefs } from "./worktree_briefs";
 import * as worktreeAgents from "./worktree_agents";
@@ -850,6 +858,12 @@ export class Runtime {
       }
       this.stopShell(p.terminal);
       p.sleep();
+      const ws = this.workspaces.owner(p.id),
+        key = agentKey({ pane: p.id });
+      if (ws) {
+        ws.starting.delete(key);
+        if (ws.sections.get(key) || ws.activity_order.has({ pane: p.id })) ws.restored.add(key);
+      }
       const actor = p.attachment.actor;
       if (!actor) p.attachment.provisional = p.agent().historical();
       else if (
@@ -872,7 +886,8 @@ export class Runtime {
     const sessions = this.sessions.filter(s => s.workspace_id === id && !s.exited && !s.corgi);
     const next = clone(ws.model);
     next.next_id = this.workspaces.next_pane_id;
-    const recovered: Pane[] = [];
+    const recovered: Pane[] = [],
+      replaced: { from: Target; to: Target }[] = [];
     try {
       for (const session of sessions) {
         const pane = next.newTab(session.agent().name.text() || session.provider);
@@ -880,6 +895,7 @@ export class Runtime {
         terminal.exited = true;
         const p = new Pane(pane, terminal, session.cwd);
         recovered.push(p);
+        replaced.push({ from: { headless: session.id }, to: { pane } });
         p.resume_hint = session.resume_hint;
         p.resume_hint.observe(session.agent());
         p.launch = new Launch({ provider: session.provider });
@@ -902,6 +918,18 @@ export class Runtime {
       ws.model = next;
       this.workspaces.next_pane_id = next.next_id;
       this.panes.push(...recovered);
+      const map = (t: Target) => replaced.find(r => sameTarget(r.from, t))?.to ?? t;
+      ws.agent_order.items = ws.agent_order.items.map(map);
+      ws.activity_order.items = ws.activity_order.items.map(map);
+      ws.pinned_agents.items = ws.pinned_agents.items.map(map);
+      for (const { from, to } of replaced) {
+        const oldKey = agentKey(from),
+          newKey = agentKey(to);
+        if (ws.sections.get(oldKey) || ws.activity_order.has(to)) ws.restored.add(newKey);
+        if (ws.agent_slots.has(oldKey)) ws.agent_slots.add(newKey);
+        const bound = ws.star_bindings.get(oldKey);
+        if (bound) ws.star_bindings.set(newKey, bound);
+      }
     }
     const panes = this.panes.filter(p => this.workspaces.owner(p.id)?.id === id);
     for (const p of panes) {
@@ -1062,9 +1090,12 @@ export class Runtime {
       p.terminal.destroy();
       p.terminal = t;
       p.dormant = false;
+      const ws = this.workspaces.owner(id)!,
+        key = agentKey({ pane: id });
+      if (ws.sections.get(key) || ws.activity_order.has({ pane: id })) ws.restored.add(key);
       if (staged !== null) t.prefill(staged);
       else p.manual_resume = false;
-      this.unarchiveWorkspace(this.workspaces.owner(id)!.id);
+      this.unarchiveWorkspace(ws.id);
       this.changed();
       return;
     }
@@ -1098,7 +1129,10 @@ export class Runtime {
     p.terminal.destroy();
     p.terminal = t;
     p.dormant = false;
-    this.unarchiveWorkspace(this.workspaces.owner(id)!.id);
+    const ws = this.workspaces.owner(id)!,
+      key = agentKey({ pane: id });
+    if (ws.sections.get(key) || ws.activity_order.has({ pane: id })) ws.restored.add(key);
+    this.unarchiveWorkspace(ws.id);
     if (!shell && run.effort) this.wanted_efforts.push(new WantedEffort(id, t, run.effort));
     if (frozen) {
       if (args) this.resumed(p, this.workspaces.owner(id)!.id, launch, hint, attached);
@@ -1264,11 +1298,14 @@ export class Runtime {
       if (!conversation) return;
     }
     ws.starred_sessions.set(conversation.provider, conversation.session, starred);
+    let after = target;
     for (const other of live) {
       const state = this.targetAgent(other);
       if (state?.provider !== conversation.provider || state.sessionId() !== conversation.session) continue;
-      if (starred && !ws.pinned_agents.has(other)) ws.pinned_agents.pin(live, other, null);
-      else if (!starred) ws.pinned_agents.unpin(live, other);
+      if (starred && !ws.pinned_agents.has(other)) {
+        ws.pinned_agents.pinAfter(live, other, after);
+        after = other;
+      } else if (!starred) ws.pinned_agents.unpin(live, other);
     }
   }
   private targetAgent(target: Target): Agent | null {
@@ -1295,7 +1332,7 @@ export class Runtime {
     if (ws.pinned_agents.has(target))
       changed = ws.starred_sessions.set(agent.provider, agent.sessionId(), true) || changed;
     else if (ws.starred_sessions.has(agent.provider, agent.sessionId())) {
-      ws.pinned_agents.pin(live, target, null);
+      ws.pinned_agents.raise(live, target);
       changed = true;
     }
     return changed;
@@ -1312,12 +1349,16 @@ export class Runtime {
           last = ws.sections.get(key),
           // Every move fills the order with all live agents, so being in it
           // doesn't mean an agent had a place there.
-          restored = ws.restored.delete(key) && last === undefined,
-          kind = this.startingSection(ws, target, key, last, restored);
+          restored = ws.restored.delete(key),
+          kind = this.startingSection(ws, target, key, last, restored && last === undefined);
         seen.add(key);
         changed = this.syncStar(ws, live, target, key) || changed;
-        ws.sections.set(key, kind);
-        if (kind === null) continue;
+        if (kind === null) {
+          ws.sections.set(key, null);
+          continue;
+        }
+        const shown: Section = ws.pinned_agents.has(target) ? "starred" : kind;
+        ws.sections.set(key, shown);
         const entered = last === null ? !ws.agent_slots.has(key) : last === undefined && index(placed, target) === null;
         ws.agent_slots.add(key);
         if (entered) {
@@ -1330,8 +1371,8 @@ export class Runtime {
           placed.push(target);
           changed = true;
         }
-        // A restored agent keeps its place until it moves on.
-        if (last === kind || restored) continue;
+        // Starred agents live in `pinned_agents`; restored ones keep their place until they move on.
+        if (shown === "starred" || last === shown || restored) continue;
         ws.activity_order.raise(live, target);
         changed = true;
       }

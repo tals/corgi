@@ -2195,15 +2195,17 @@ export class Controller {
             pin = ws.pinned_agents.findIndex(t => agentOrder.equal(t, entry.target)),
             rank = ws.activity_order.findIndex(t => agentOrder.equal(t, entry.target)),
             kind = agentSections.section(entry),
-            shown = this.agent_since.shown(key, kind, entry.focused);
+            starred = pin >= 0,
+            shown = starred ? kind : this.agent_since.shown(key, kind, entry.focused),
+            container: Section = starred ? "starred" : shown;
           items.push({
             key,
             entry: qualified,
             workspace,
             checkout: worktreeAgents.listedWorktree(ws.worktrees, entry.target, entry.cwd),
             section: shown,
-            since: this.agent_since.observe(key, shown, start, now_ms),
-            pin: pin < 0 ? null : pin,
+            since: this.agent_since.observe(key, container, start, now_ms),
+            pin: starred ? pin : null,
             rank: rank < 0 ? ws.activity_order.length : rank,
           });
           if (shown !== kind) held.add(key);
@@ -2211,7 +2213,20 @@ export class Controller {
       }
     }
     if (!sectioned) return entries;
-    this.agent_since.place(items, held);
+    const released = this.agent_since.place(items, held);
+    if (this.machine.connection)
+      for (const { item, before } of released) {
+        const target = this.resolveAgent(item.key as viewerRef.Agent),
+          dest = this.resolveAgent(before.key as viewerRef.Agent);
+        if (target && dest && target.machine === this.machine && dest.machine === this.machine)
+          this.optimistic({
+            "agent.place": {
+              workspace: viewerRef.parts(item.workspace).id,
+              target: target.target,
+              before: dest.target,
+            },
+          });
+      }
     const all = this.prefs.agents === "all";
     return agentSections.arrange(items, {
       all,

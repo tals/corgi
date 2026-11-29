@@ -998,3 +998,35 @@ test("the Corgi prompt's sessions survive a handoff but never a cold recovery", 
   // The prompt's session, still running when saved, opens no recovered pane.
   expect(recovered.panes).toEqual([]);
 });
+test("cold recovery of a headless session preserves its place in starred and activity orders", async () => {
+  const { Session } = await import("../headless");
+  using original = fresh();
+  const ws = original.workspaces.items[0];
+  show(original, original.conversations.get("claude", "first-star"));
+  const pane = original.panes[0];
+  const headless = new Session(1, "codex", "/tmp", new FakeClient());
+  headless.workspace_id = ws.id;
+  headless.attachment.select(original.conversations.get("codex", "second-star"));
+  original.sessions.push(headless);
+  original.next_session = 2;
+  original.starAgent(ws, { headless: headless.id }, true);
+  original.starAgent(ws, { pane: pane.id }, true);
+  ws.activity_order = Order.restore([{ pane: pane.id }, { headless: headless.id }]);
+  const cold = cp.capture(original, false);
+  using recovered = new Runtime();
+  await cp.restore(recovered, roundtrip(cold), false, "/tmp/unused-checkpoint.sock", "/bin/true", true);
+  const restoredWs = recovered.workspaces.get(ws.id)!,
+    recoveredPane = recovered.panes.find(p => p.id !== pane.id)!;
+  expect(recoveredPane).toBeDefined();
+  recovered.raiseEntered();
+  expect(restoredWs.pinned_agents.slice()).toEqual([
+    { pane: pane.id },
+    { headless: headless.id },
+    { pane: recoveredPane.id },
+  ]);
+  expect(restoredWs.activity_order.slice()).toEqual([
+    { pane: pane.id },
+    { headless: headless.id },
+    { pane: recoveredPane.id },
+  ]);
+});
