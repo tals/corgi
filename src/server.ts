@@ -247,7 +247,7 @@ export class Server {
     if (lifecycle) await recovery.save(this.runtime, this.socket);
     return { ...protocol.emptyResult(), ...result };
   }
-  private bindPanes(): void {
+  bindPanes(): void {
     for (const pane of this.runtime.panes)
       if (!this.watched.has(pane.terminal)) {
         this.watched.add(pane.terminal);
