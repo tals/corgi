@@ -126,6 +126,7 @@ export class Server {
   private durableAt = 0;
   private lastRecovery = 0;
   private workspaceWrites: Promise<void> = Promise.resolve();
+  private savedWorkspaces?: string;
   private collecting = false;
   private collected = -Infinity;
   // Test builds stop with the test process that owns their runtime.
@@ -166,9 +167,10 @@ export class Server {
   saveWorkspaces(): Promise<void> {
     this.workspaceWrites = this.workspaceWrites.then(async () => {
       try {
-        await this.runtime.workspaces.save(
+        this.savedWorkspaces = await this.runtime.workspaces.save(
           Store.statePath(this.socket),
           this.initialWorkspace()?.id ?? Workspace.Id.none,
+          this.savedWorkspaces,
         );
       } catch (error) {
         console.error("workspace save:", error);
@@ -236,6 +238,9 @@ export class Server {
       "pane.wake" in command;
     if (lifecycle) await recovery.save(this.runtime, this.socket);
     const result = await session.execute(this.runtime, { ...this.context(), defer }, protocol.decodeCommand(command));
+    // Pane I/O cannot change the workspace list or introduce a new terminal.
+    if ("pane.input" in command || "pane.keys" in command || "pane.send" in command || "pane.read" in command)
+      return result;
     this.bindPanes();
     this.dirty = true;
     await this.saveWorkspaces();
