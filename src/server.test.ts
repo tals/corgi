@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import * as wire_websocket from "./wire_websocket";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import * as agentModels from "./agent_models";
 import { Preview } from "./launch/preview";
 import { Launch, Pane } from "./runtime";
 import { Terminal } from "./pane/terminal";
-import { Workspace } from "./workspace";
+import { Store, Workspace } from "./workspace";
 import * as handoff from "./persist/handoff";
 import * as handoffRollback from "./persist/handoff_rollback";
 import * as json from "./json";
@@ -718,6 +718,35 @@ test("startup waits are shared, cancellable, and removed when their reporter dis
     );
   } finally {
     dispose();
+  }
+});
+
+test("pane I/O and layout edits keep the saved workspace list until a workspace changes", async () => {
+  const { server, dispose } = fixture(),
+    root = mkdtempSync(join(tmpdir(), "corgi-workspace-save-"));
+  using env = scopedEnv({ CORGI_ENV_DIR: root });
+  try {
+    const { pane, workspace } = await server.execute({ "workspace.create": { name: "Before", cwd: root } });
+    const file = Store.statePath(server.socket);
+    // Hold the inode so a later atomic replacement cannot reuse its number.
+    linkSync(file, join(root, "original"));
+    const inode = statSync(file).ino;
+    for (const command of [
+      { "pane.input": { target: pane, data: "x" } },
+      { "pane.keys": { target: pane, text: "left" } },
+      { "pane.send": { target: pane, text: "text" } },
+      { "pane.read": { target: pane, view: "screen" } },
+      { "pane.rename": { target: pane, name: "Shell" } },
+      { "workspace.edit": { target: workspace, name: "Before" } },
+    ] satisfies protocol.CommandInput[]) {
+      await server.execute(command);
+      expect(statSync(file).ino).toBe(inode);
+    }
+    await server.execute({ "workspace.edit": { target: workspace, name: "After" } });
+    expect(JSON.parse(readFileSync(file, "utf8")).workspaces[0].name).toBe("After");
+  } finally {
+    dispose();
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

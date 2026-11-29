@@ -94,6 +94,7 @@ export async function tick(server: Server): Promise<void> {
         executable: server.executable,
       });
     if (handed || copied) {
+      server.bindPanes();
       server.dirty = true;
       await server.saveWorkspaces();
     }
