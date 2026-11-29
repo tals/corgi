@@ -157,7 +157,7 @@ After building `dist/corgi-test`, run `bun tools/benchmarks/disk_io.ts` on Linux
 
 The scenario drives a real viewer in a PTY. It verifies typed and pasted text, reads the screen, switches tabs, splits a pane and streams output, hibernates and wakes it, edits workspaces, switches within and across project directories, then watches deferred saves and idle activity. The test only measures the viewer, the daemon and their descendants. The trace recorder flushes after the observation windows.
 
-Each action has limits on mutations, syncs, read and write bytes, and path lookups across files. Startup allows one executable read for daemons that use a SHA-256 build ID, and workspace switches allow for saving the selected workspace. A confirmed workspace rename also has to appear in the syscall trace. A budget failure keeps the timeline and lists the excess in the summary. Counts represent selected file syscalls and include page-cache hits. Memory-mapped page faults and physical device I/O are outside the measurement.
+Each action has limits on mutations, syncs, read and write bytes, and path lookups across files. Each run starts with an empty native cache. The startup write budget allows one copy of each native helper at its extraction path, plus 512 KiB for other writes. Startup allows one executable read for daemons that use a SHA-256 build ID, and workspace switches allow for saving the selected workspace. A confirmed workspace rename also has to appear in the syscall trace. A budget failure keeps the timeline and lists the excess in the summary. Counts represent selected file syscalls and include page-cache hits. Memory-mapped page faults and physical device I/O are outside the measurement.
 
 ## Which tier
 

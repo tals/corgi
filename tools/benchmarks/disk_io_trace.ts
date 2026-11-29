@@ -119,7 +119,13 @@ function add(n: Counts, call: NonNullable<ReturnType<typeof fileCall>>) {
     if (kind === "write") n.writeBytes += result;
   }
 }
-export type Budget = { mutations: number; syncs: number; lookups: number; readBytes?: number };
+export type Budget = {
+  mutations: number;
+  syncs: number;
+  lookups: number;
+  readBytes?: number;
+  writeAllowances?: Map<string, number>;
+};
 export function report(
   dir: string,
   home: string,
@@ -198,7 +204,7 @@ export function report(
     "| Playbook step | ms | Reads | Read bytes | Writes | Written bytes | Syncs | Renames | Other mutations¹ | Path lookups² | Failed calls |",
     "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
   ];
-  for (const { step, label, counts: n } of phases) {
+  for (const { step, label, counts: n, paths } of phases) {
     lines.push(
       `| ${label} | ${Math.round(step.dur / 1000)} | ${n.read} | ${n.readBytes} | ${n.write} | ${n.writeBytes} | ${n.sync} | ${n.rename} | ${n.change} | ${n.lookups} | ${n.failed} |`,
     );
@@ -208,9 +214,12 @@ export function report(
     const mutations = n.write + n.change + n.rename;
     if (mutations > budget.mutations)
       violations.push(`${label} had ${mutations} mutations (budget ${budget.mutations})`);
-    if (n.writeBytes > 512 * 1024 || n.readBytes > (budget.readBytes ?? 4 * 1024 * 1024))
+    let allowedWriteBytes = 512 * 1024;
+    for (const [path, bytes] of budget.writeAllowances ?? [])
+      allowedWriteBytes += Math.min(bytes, paths.get(path)?.writeBytes ?? 0);
+    if (n.writeBytes > allowedWriteBytes || n.readBytes > (budget.readBytes ?? 4 * 1024 * 1024))
       violations.push(
-        `${label} transferred ${n.readBytes} bytes read and ${n.writeBytes} bytes written (budgets ${budget.readBytes ?? 4 * 1024 * 1024} / 524288 bytes)`,
+        `${label} transferred ${n.readBytes} bytes read and ${n.writeBytes} bytes written (budgets ${budget.readBytes ?? 4 * 1024 * 1024} / ${allowedWriteBytes} bytes)`,
       );
     if (n.sync > budget.syncs) violations.push(`${label} had ${n.sync} syncs (budget ${budget.syncs})`);
     if (n.lookups > budget.lookups)

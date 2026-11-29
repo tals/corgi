@@ -1,7 +1,9 @@
 /** Linux integration playbook. See tests/README.md for the timeline and budgets. */
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import * as inputs from "../../scripts/build_inputs";
+import { nativeRoot } from "../../src/native_paths";
 import { Recorder } from "../../src/telemetry";
 import { Runtime, EXE } from "../../tests/runtime";
 import { Pty, deadline, tempDir, waitUntil } from "../../tests/support";
@@ -51,6 +53,7 @@ class Playbook extends Runtime {
     const home = this.temp.name;
     this.env = {
       HOME: home,
+      TMPDIR: home,
       PATH: "/usr/bin:/bin",
       SHELL: "/bin/sh",
       LANG: "C.UTF-8",
@@ -93,7 +96,7 @@ class Playbook extends Runtime {
 }
 const world = new Playbook();
 const focus = async () => (await world.rpc({ op: "viewer.list" })).viewers[0];
-const startup = { mutations: 120, syncs: 60, lookups: 12000, readBytes: 32 * 1024 * 1024 };
+const startup: trace.Budget = { mutations: 120, syncs: 60, lookups: 12000, readBytes: 32 * 1024 * 1024 };
 const quiet = { mutations: 14, syncs: 8, lookups: 1200 };
 const edit = { mutations: 24, syncs: 14, lookups: 1800 };
 async function main() {
@@ -123,7 +126,19 @@ async function main() {
       return (v?.pane === first || v?.pane === second) && v;
     }, 5);
     const hello = await world.rpc({ op: "hello" });
-    if (/^[a-f0-9]{64}$/.test(hello.build_id)) startup.readBytes += statSync(EXE).size;
+    if (/^[a-f0-9]{64}$/.test(hello.build_id)) startup.readBytes = 32 * 1024 * 1024 + statSync(EXE).size;
+    // A fresh native cache extracts each embedded asset once before serving requests.
+    const cache = `corgi-native-${process.getuid!()}`;
+    const [hash] = readdirSync(join(world.temp.name, cache));
+    assert.match(hash, /^[a-f0-9]{64}$/);
+    startup.writeAllowances = new Map(
+      inputs
+        .files(process.platform)
+        .map(file => [
+          `daemon ~/${cache}/${hash}/${file}.${hello.server_pid}.tmp`,
+          statSync(join(nativeRoot, file)).size,
+        ]),
+    );
     return {
       workspace,
       pane: view.pane,
