@@ -27,6 +27,13 @@ export class Openers {
     const code = await this.launch(resolved);
     if (code !== null && code !== 0) throw Error("OpenImageFailed");
   }
+  async openFile(path: string): Promise<void> {
+    if (!isAbsolute(path)) throw Error("NotAFile");
+    const resolved = await realpath(path);
+    if (!(await stat(resolved)).isFile()) throw Error("NotAFile");
+    const code = await this.launch(resolved);
+    if (code !== null && code !== 0) throw Error("OpenFileFailed");
+  }
   /** Starts an opener, which counts toward the limit until it exits: a
    * pane's program can ask for links and images. */
   private spawn(target: string): Bun.Subprocess {

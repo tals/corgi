@@ -5257,6 +5257,7 @@ test("on another computer, an image link's card shows the picture that computer'
     const frame = s.frame();
     expect(frame).toContain("Copy path");
     expect(frame).toContain("Open image");
+    expect(frame).toContain("Download");
     // The card places the picture, which the viewer sends ahead of the frame.
     const shown = s.host.images.present(),
       id = /\x1b_Ga=p,i=(\d+),/.exec(shown.draw)?.[1];
@@ -5267,17 +5268,167 @@ test("on another computer, an image link's card shows the picture that computer'
     // Opening it names that computer, whose copy the viewer opens here.
     await s.perform({ name: "open-image" });
     expect(s.effects).toEqual([{ open_image: path, machine: other.id }]);
-    // A viewer with no desktop of its own opens neither computer's.
+    // Downloading it queues a download from that computer.
+    s.clearEffects();
+    await s.input(Buffer.from("d"));
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+    // Clicking the remote image link directly downloads and opens it.
+    s.clearEffects();
+    clock.advance(clock.double_click_ms * 2);
+    await mouseInput(s, `\x1b[<0;${rect.x + 3};${rect.y + 1}M`);
+    await mouseInput(s, `\x1b[<0;${rect.x + 3};${rect.y + 1}m`);
+    clock.advance(clock.double_click_ms);
+    await s.expireInput();
+    expect(s.effects).toEqual([{ open_image: path, machine: other.id }]);
+    // A viewer with no desktop of its own hides Open image, but still offers Download.
     s.clearEffects();
     s.host.opens_desktop = false;
+    await mouseInput(s, `\x1b[<35;${rect.x + 20};${rect.y + 5}M`);
+    setSystemTime(new Date(1400));
+    await mouseInput(s, `\x1b[<35;${rect.x + 3};${rect.y + 1}M`);
+    s.frame();
+    setSystemTime(new Date(1600));
     const headless = s.frame();
     expect(headless).toContain("Copy path");
     expect(headless).not.toContain("Open image");
+    expect(headless).toContain("Download");
     await s.perform({ name: "open-image" });
+    expect(s.effects).toEqual([]);
+    await s.input(Buffer.from("d"));
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+  } finally {
+    native.destroy();
+    setSystemTime();
+    clock.reset();
+    viewer.close(s);
+    other.runtime.destroy();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("on another computer, a binary file's card offers Copy path, Open, Download and clicking downloads and opens it", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-binary-remote-")));
+  const path = join(dir, "report.pdf");
+  writeFileSync(path, Buffer.from("%PDF-1.7\n\x00binary-data"));
+  const asked: string[] = [];
+  const s: any = new Controller({ request: transport(async () => ({})).request });
+  const other = new Machine(
+    {
+      request: transport(async (op, fields) => {
+        if (!op.startsWith("file.")) return {};
+        asked.push(op);
+        return fileAccess.answer(protocol.decoded(op, fields) as any);
+      }).request,
+    },
+    "work",
+    true,
+  );
+  s.adopt(other);
+  const snapshot: any = folders(dir);
+  snapshot.panes[0].cwd = dir;
+  s.receiveSnapshot(folders("/a"));
+  s.receiveSnapshot(snapshot, other);
+  s.switchMachine(other);
+  s.width = 120;
+  s.height = 40;
+  s.input_state.attached = true;
+  s.host.opens_desktop = true;
+  setSystemTime(new Date(1000));
+  const created: unknown[][] = [];
+  s.create = async (...args: unknown[]) => {
+    created.push(args);
+    return 2;
+  };
+  const rect = s.layoutView().placements(s.area())[0].rect;
+  const native = NativeTerminal.create(rect.w, rect.h);
+  const mouse = (button: number, [x, y]: number[], release = false) =>
+    mouseInput(s, `\x1b[<${button};${x};${y}${release ? "m" : "M"}`);
+  try {
+    native.feed("  see report.pdf here");
+    s.pane(1).terminal.receive(native.surface(1));
+    const at = [rect.x + 7, rect.y + 1];
+    await mouse(35, at);
+    s.frame();
+    await Promise.all(s.file_refs.checks);
+    s.frame();
+    // It uses the link card rather than opening a file peek.
+    expect(s.file_peeks.current).toBeNull();
+    expect(asked).toEqual(["file.stat"]);
+    setSystemTime(new Date(1200));
+    const frame = s.frame();
+    expect(frame).toContain("Copy path");
+    expect(frame).toContain("Open");
+    expect(frame).not.toContain("Open image");
+    expect(frame).toContain("Download");
+
+    // Keyboard shortcuts on the card: c copies, o opens, d downloads.
+    await s.input(Buffer.from("c"));
+    expect(s.clipboard).toBe("report.pdf");
+    s.clearEffects();
+    await s.input(Buffer.from("o"));
+    expect(s.effects).toEqual([{ open_file: path, machine: other.id }]);
+    s.clearEffects();
+    await s.input(Buffer.from("d"));
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+
+    // Arrow navigation reaches Download and Enter runs it.
+    s.clearEffects();
+    await s.input(Buffer.from("\x1b[A"));
+    await s.input(Buffer.from("\r"));
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+    s.clearEffects();
+    await s.input(Buffer.from("\x1b[A"));
+    await s.input(Buffer.from("\r"));
+    expect(s.effects).toEqual([{ open_file: path, machine: other.id }]);
+
+    // Clicking Open and Download buttons on the card (SGR mouse coordinates are 1-based).
+    const card = s.linkCard();
+    const card_rect = s.linkCardRect(card);
+    s.clearEffects();
+    await mouse(0, [card_rect.x + 4, card_rect.y + 3]);
+    await mouse(0, [card_rect.x + 4, card_rect.y + 3], true);
+    expect(s.effects).toEqual([{ open_file: path, machine: other.id }]);
+    s.clearEffects();
+    await mouse(0, [card_rect.x + 4, card_rect.y + 4]);
+    await mouse(0, [card_rect.x + 4, card_rect.y + 4], true);
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+
+    // Clicking the binary file link directly downloads and opens it rather than spawning __view.
+    s.clearEffects();
+    clock.advance(clock.double_click_ms * 2);
+    await mouse(0, at);
+    await mouse(0, at, true);
+    clock.advance(clock.double_click_ms);
+    await s.expireInput();
+    expect(created).toHaveLength(0);
+    expect(s.effects).toEqual([{ open_file: path, machine: other.id }]);
+
+    // Without a desktop, Open is hidden and direct click does nothing, while Download still works.
+    s.clearEffects();
+    s.host.opens_desktop = false;
+    await mouse(35, [rect.x + 20, rect.y + 5]);
+    setSystemTime(new Date(2000));
+    await mouse(35, at);
+    s.frame();
+    setSystemTime(new Date(2200));
+    const headless = s.frame();
+    expect(headless).toContain("Copy path");
+    expect(headless).not.toContain("Open");
+    expect(headless).toContain("Download");
+    await s.input(Buffer.from("d"));
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+    s.clearEffects();
+    clock.advance(clock.double_click_ms * 2);
+    await mouse(0, at);
+    await mouse(0, at, true);
+    clock.advance(clock.double_click_ms);
+    await s.expireInput();
+    expect(created).toHaveLength(0);
     expect(s.effects).toEqual([]);
   } finally {
     native.destroy();
     setSystemTime();
+    clock.reset();
     viewer.close(s);
     other.runtime.destroy();
     rmSync(dir, { recursive: true, force: true });

@@ -84,7 +84,8 @@ export function candidates(path: string, cwd: string, home = homedir()): string[
   return out;
 }
 
-export type Status = { kind: "pending" } | { kind: "missing" } | { kind: "file"; path: string; size: number };
+export type Status =
+  { kind: "pending" } | { kind: "missing" } | { kind: "file"; path: string; size: number; binary: boolean };
 interface Entry {
   status: Status;
   at: number;
@@ -122,11 +123,18 @@ export class Resolver {
   }
   private async check(entry: Entry, path: string, cwd: string): Promise<void> {
     const info = await this.files.find(path, cwd).catch(() => null);
-    const found: Status = info ? { kind: "file", path: info.path, size: info.size } : { kind: "missing" };
+    const found: Status = info
+      ? { kind: "file", path: info.path, size: info.size, binary: info.binary }
+      : { kind: "missing" };
     entry.checking = false;
     const before = entry.status;
     entry.status = found;
-    if (before.kind !== found.kind || (before.kind === "file" && found.kind === "file" && before.path !== found.path))
+    if (
+      before.kind !== found.kind ||
+      (before.kind === "file" &&
+        found.kind === "file" &&
+        (before.path !== found.path || before.binary !== found.binary))
+    )
       this.wake();
   }
 }

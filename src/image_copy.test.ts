@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { png_base64 } from "./assets/corgi_badge";
 import * as fileAccess from "./file_access";
-import { Copies, copyName } from "./image_copy";
+import { Copies, copyName, defaultDownloadsDir } from "./image_copy";
 import * as protocol from "./protocol";
 import { Openers } from "./url_opener";
 
@@ -55,7 +55,7 @@ function lying(bytes: Uint8Array, size = bytes.length, extra = 0): { files: file
   };
   const files: fileAccess.Files = {
     limits: { ...fileAccess.remote_limits, whole: 100 },
-    find: async () => handle.info(),
+    find: async () => ({ ...(await handle.info()), binary: true }),
     open: async () => handle,
     watch: () => null,
     thumbnail: async () => {
@@ -228,4 +228,49 @@ test("a copy that finishes after the viewer exits is removed and opens nothing",
   await expect(copying).rejects.toThrow("Closed");
   await expect(copies.fetch(files, "/x/shot.png")).rejects.toThrow("Closed");
   expect(readdirSync(root)).toEqual([]);
+});
+
+test("another computer's binary file copies to temp to open and downloads without overwriting", async () => {
+  const there = folder(),
+    root = folder(),
+    downloads = folder();
+  const pdf = Buffer.from("%PDF-1.7\n\x00binary-body");
+  const pdf_path = join(there, "report.pdf");
+  const tar_path = join(there, "bundle.tar.gz");
+  writeFileSync(pdf_path, pdf);
+  writeFileSync(tar_path, Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x01]));
+  const { files, asked } = daemon();
+  const copies = new Copies(root);
+  try {
+    const opened = await copies.fetchFile(files, pdf_path);
+    expect(basename(opened)).toBe("report.pdf");
+    expect(readFileSync(opened)).toEqual(pdf);
+    expect(statSync(opened).mode & 0o777).toBe(0o600);
+    // Reused until the remote file changes.
+    asked.length = 0;
+    expect(await copies.fetchFile(files, pdf_path)).toBe(opened);
+    expect(asked).toEqual(["file.stat"]);
+
+    const first = await copies.download(files, pdf_path, downloads);
+    expect(first).toBe(join(downloads, "report.pdf"));
+    expect(readFileSync(first)).toEqual(pdf);
+    const second = await copies.download(files, pdf_path, downloads);
+    expect(second).toBe(join(downloads, "report (1).pdf"));
+    expect(readFileSync(second)).toEqual(pdf);
+    const first_tar = await copies.download(files, tar_path, downloads);
+    const second_tar = await copies.download(files, tar_path, downloads);
+    expect([basename(first_tar), basename(second_tar)]).toEqual(["bundle.tar.gz", "bundle (1).tar.gz"]);
+    // No temporary .part files left behind.
+    expect(readdirSync(downloads).filter(name => name.startsWith("."))).toEqual([]);
+  } finally {
+    copies.close();
+  }
+  expect(readdirSync(root)).toEqual([]);
+  // Failed downloads leave no partial file in the downloads folder.
+  const limited = new Copies(root, 4);
+  await expect(limited.download(files, pdf_path, downloads)).rejects.toThrow("TooLarge");
+  expect(readdirSync(downloads).filter(name => name.startsWith("."))).toEqual([]);
+  expect(defaultDownloadsDir({}, "darwin", "/Users/me")).toBe("/Users/me/Downloads");
+  expect(defaultDownloadsDir({ XDG_DOWNLOAD_DIR: "/srv/dl" }, "linux", "/home/me")).toBe("/srv/dl");
+  expect(defaultDownloadsDir({ XDG_DOWNLOAD_DIR: "relative" }, "linux", "/home/me")).toBe("/home/me/Downloads");
 });

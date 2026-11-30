@@ -24,6 +24,10 @@ export interface Info {
   /** The same while the path names the same file: its device and inode. */
   id: string;
 }
+/** A file as `find` resolves it, including whether its head looks binary. */
+export interface Found extends Info {
+  binary: boolean;
+}
 /** An open file. A scan calls `stop` as it goes, which throws to end it. */
 export interface Handle {
   info(): Promise<Info>;
@@ -53,7 +57,7 @@ export const remote_limits: Limits = { whole: 1 << 20, growth: 256 << 10, frames
 export interface Files {
   limits: Limits;
   /** The file `path` names from `cwd`, as a pane's text names it; throws when it names none. */
-  find(path: string, cwd?: string): Promise<Info>;
+  find(path: string, cwd?: string): Promise<Found>;
   open(path: string): Promise<Handle>;
   /** Change notices for `path` where the file system sends them, else null.
    * `lost` says a watch that worked has stopped. */
@@ -75,6 +79,10 @@ const count_limit = 64 << 20;
 export const read_limit = 64 << 10;
 /** The largest image file shrunk for a thumbnail, or copied here to open. */
 export const image_limit = 128 << 20;
+/** The largest remote binary file downloaded or copied here to open. */
+export const download_limit = 512 << 20;
+/** The most bytes sniffed from a file's start to tell binary from text. */
+const sniff_bytes = 8192;
 /** The most a daemon's thumbnail reply carries, as base64. It shares the
  * data connection with pane screens, which a reply past 4 MiB would close. */
 export const thumbnail_limit = 512 << 10;
@@ -91,6 +99,35 @@ const info = (path: string, s: BigIntStats): Info => ({
   mtime: Number(s.mtimeNs) / 1e6,
   id: `${s.dev}:${s.ino}`,
 });
+const stripInfo = ({ path, size, mtime, id }: Info): Info => ({ path, size, mtime, id });
+/** Whether a file's leading bytes look binary: a NUL byte (as `file_source.ts`
+ * checks) or a PDF header, which can lack NUL bytes in its first block. */
+export function isBinaryHead(bytes: Uint8Array): boolean {
+  if (bytes.length === 0) return false;
+  if (bytes.subarray(0, sniff_bytes).includes(0)) return true;
+  return (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  );
+}
+async function sniffBinary(path: string, size: number): Promise<boolean> {
+  if (size <= 0) return false;
+  let fh: FileHandle | null = null;
+  try {
+    fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const buf = Buffer.allocUnsafe(Math.min(sniff_bytes, size));
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+    return isBinaryHead(buf.subarray(0, bytesRead));
+  } catch {
+    return false;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
 function readNow(fd: number, at: number, length: number): Uint8Array {
   const out = new Uint8Array(Math.max(0, length));
   let got = 0;
@@ -153,7 +190,8 @@ export function local(home = homedir()): Files {
       for (const candidate of fileRef.candidates(path, cwd, home)) {
         try {
           const found = await stat(candidate, { bigint: true });
-          if (found.isFile()) return info(candidate, found);
+          if (found.isFile())
+            return { ...info(candidate, found), binary: await sniffBinary(candidate, Number(found.size)) };
           failure ??= Error("NotAFile");
         } catch (error) {
           failure ??= error;
@@ -228,22 +266,28 @@ const fromBase64 = (value: unknown) => Buffer.from(typeof value === "string" ? v
  * names the file it opened, and once the path names another, as after a
  * log's rotation, they throw `FileChanged` rather than mix the two. */
 export function remote(call: Call): Files {
-  const find = async (path: string, cwd = ""): Promise<Info> => {
+  const find = async (path: string, cwd = ""): Promise<Found> => {
     const reply = (await call("file.stat", { path, cwd })) as Record<string, unknown>;
     if (typeof reply.path !== "string" || typeof reply.id !== "string") throw Error("UnexpectedReply");
-    return { path: reply.path, size: num(reply.size), mtime: num(reply.mtime), id: reply.id };
+    return {
+      path: reply.path,
+      size: num(reply.size),
+      mtime: num(reply.mtime),
+      id: reply.id,
+      binary: reply.binary === true,
+    };
   };
   return {
     limits: remote_limits,
     find,
     async open(path) {
       // Fails as opening a file that isn't there would; its answer is the first `info`.
-      let first: Info | null = await find(path);
+      let first: Info | null = stripInfo(await find(path));
       const id = first.id;
       return {
         now: null,
         async info() {
-          const found = first ?? (await find(path));
+          const found = first ?? stripInfo(await find(path));
           first = null;
           if (found.id !== id) throw Error("FileChanged");
           return found;
