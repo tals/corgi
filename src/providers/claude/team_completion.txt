@@ -1,0 +1,75 @@
+// Corgi's Claude team completion mod.
+export function register(on) {
+  // An idle teammate can still have a notification queued for the leader.
+  const undelivered = new Map();
+  let leader, stop;
+
+  on("turn.step", async function* ($, event, next) {
+    if (!event.agentId) {
+      // Only a model request that follows delivery can answer the teammate.
+      leader = { turn: event.turnId, pending: new Set(undelivered.keys()) };
+    } else if (event.index === 0 && (await $.env.get("CORGI_PANE"))) {
+      const agent = (await $.agent.list()).find(a => a.id === event.agentId && a.teammateId);
+      if (agent?.name) {
+        const previous = undelivered.get(agent.name);
+        undelivered.set(agent.name, { id: agent.id, count: previous?.id === agent.id ? previous.count + 1 : 1 });
+      }
+    }
+    return yield* next(event);
+  });
+
+  on("session.receive", { origin: { kind: "peer", isVerified: true } }, ($, event, next) => {
+    const name = event.origin.teammate;
+    if (!event.agentId && undelivered.has(name)) {
+      let message;
+      try {
+        message = JSON.parse(event.text);
+      } catch {}
+      if (message?.type === "idle_notification" && message.from === name) {
+        if (--undelivered.get(name).count === 0) undelivered.delete(name);
+      }
+    }
+    return next(event);
+  });
+
+  on("classic.Stop", ($, event, next) => {
+    if (!event.agent_id && leader) {
+      // Shells, other subagents and one-shot wakeups retain their existing Stop handling.
+      const tasks = event.background_tasks ?? [];
+      const otherWork = tasks.some(
+        task => task.type !== "teammate" && !["completed", "failed", "killed"].includes(task.status),
+      );
+      stop =
+        tasks.some(task => task.type === "teammate") &&
+        !otherWork &&
+        !event.session_crons?.some(cron => !cron.recurring)
+          ? { leader, report: { session_id: event.session_id, turn_id: event.prompt_id, background_tasks: tasks } }
+          : undefined;
+    }
+    return next(event);
+  });
+
+  on("turn.complete", async ($, event, next) => {
+    if (event.agentId || !stop || stop.leader.turn !== event.turnId) return next(event);
+    const candidate = stop;
+    stop = undefined;
+    if (event.reason !== "answer" || !(await $.env.get("CORGI_PANE"))) return next(event);
+
+    const team = (await $.agent.list()).filter(agent => agent.teammateId);
+    const settled = agent => {
+      // A separate pane reports its last roster entry, even if the pane died.
+      if (agent.id === agent.teammateId) return false;
+      if (["completed", "failed", "killed"].includes(agent.status)) return true;
+      return agent.status === "idle" && !candidate.leader.pending.has(agent.name) && !undelivered.has(agent.name);
+    };
+    if (team.length && team.every(settled)) {
+      const bin = await $.env.get("CORGI_BIN");
+      if (bin && (await $.env.get("CORGI_SOCKET"))) {
+        await $.process.run([bin, "hook", "claude"], {
+          stdin: JSON.stringify({ ...candidate.report, hook_event_name: "Stop", corgi_team_complete: true }),
+        });
+      }
+    }
+    return next(event);
+  });
+}
