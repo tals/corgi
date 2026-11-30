@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Caps, Info, Login, ParsedModel } from "../adapter";
+import type { Caps, Info, Login, ModelPrice, ParsedModel } from "../adapter";
 import type { Keeping, Vocabulary } from "../command_line";
 import { str } from "../common";
 
@@ -18,6 +18,14 @@ function parseModel(reported: string): ParsedModel | null {
   return { name: name + words.map(w => " " + w[0].toUpperCase() + w.slice(1)).join("") };
 }
 
+const prices: readonly ModelPrice[] = [
+  { id: "gpt-6-astra", price: { label: "astra", input: 10000n, output: 50000n } },
+  { id: "gpt-6.1-sol", price: { label: "sol", input: 2000n, output: 10000n } },
+  { id: "gpt-6-sol", price: { label: "sol", input: 2000n, output: 10000n } },
+  { id: "gpt-6-luna", price: { label: "luna", input: 100n, output: 500n } },
+  { id: "gpt-5.3-codex", price: { label: "codex", input: 1750n, output: 14000n } },
+];
+
 export const info: Info = {
   id: "codex",
   label: "Codex",
@@ -28,6 +36,7 @@ export const info: Info = {
   command: "codex",
   programs: { names: ["codex"], scripts: ["/@openai/codex/bin/codex.js"] },
   parseModel,
+  prices,
 };
 export const caps: Caps = {
   prompt_turns: false,

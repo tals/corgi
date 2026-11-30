@@ -1,4 +1,4 @@
-import type { Caps, Info, Login, ParsedModel } from "../adapter";
+import type { Caps, Info, Login, ModelPrice, ParsedModel } from "../adapter";
 import type { Keeping, Vocabulary } from "../command_line";
 import { stat, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -58,6 +58,24 @@ function parseModel(reported: string): ParsedModel | null {
   };
 }
 
+const prices: readonly ModelPrice[] = [
+  { id: "claude-fable-5-1", price: { label: "fable", input: 10000n, output: 50000n } },
+  { id: "claude-fable-5", price: { label: "fable", input: 10000n, output: 50000n } },
+  { id: "claude-opus-5-5", price: { label: "opus", input: 4000n, output: 20000n } },
+  { id: "claude-opus-5", price: { label: "opus", input: 5000n, output: 25000n } },
+  { id: "claude-opus-4-1", price: { label: "opus", input: 15000n, output: 75000n } },
+  { id: "claude-opus-4-20250514", price: { label: "opus", input: 15000n, output: 75000n } },
+  { id: "claude-opus-4", price: { label: "opus", input: 5000n, output: 25000n } },
+  { id: "claude-sonnet-5", price: { label: "sonnet", input: 2000n, output: 10000n } },
+  { id: "claude-sonnet-4", price: { label: "sonnet", input: 3000n, output: 15000n } },
+  { id: "claude-haiku-5-5", price: { label: "haiku", input: 100n, output: 500n } },
+  { id: "claude-haiku-4-5", price: { label: "haiku", input: 1000n, output: 5000n } },
+  { id: "fable", price: { label: "fable", input: 10000n, output: 50000n } },
+  { id: "opus", price: { label: "opus", input: 4000n, output: 20000n } },
+  { id: "sonnet", price: { label: "sonnet", input: 2000n, output: 10000n } },
+  { id: "haiku", price: { label: "haiku", input: 100n, output: 500n } },
+];
+
 export const info: Info = {
   id: "claude",
   label: "Claude Code",
@@ -73,6 +91,7 @@ export const info: Info = {
     scripts: ["/@anthropic-ai/claude-code/cli.js"],
   },
   parseModel,
+  prices,
 };
 export const caps: Caps = {
   prompt_turns: true,
