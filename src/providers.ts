@@ -5,6 +5,7 @@ import * as opencode2 from "./providers/opencode2";
 import * as omp from "./providers/omp";
 import type { Adapter } from "./providers/adapter";
 import { owns } from "./providers/common";
+import { Model } from "./providers/model";
 export * from "./providers/common";
 /** Every provider Corgi integrates with, by id. `Provider` derives from it,
  * so a provider missing from any `ByProvider` record fails to compile. Key
@@ -47,7 +48,9 @@ export const Provider = {
     if (!id_shape.test(provider.id)) throw Error("InvalidProvider");
     adapters.set(provider.id, { adapter: provider });
     all.push(provider.id as Provider);
+    const unregisterParser = provider.parseModel ? Model.registerParser(provider.parseModel) : null;
     return () => {
+      unregisterParser?.();
       adapters.delete(provider.id);
       all.splice(all.indexOf(provider.id as Provider), 1);
     };

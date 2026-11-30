@@ -422,17 +422,18 @@ test("first load shows discovery instead of speculative launcher or Active rows"
   expect(m.count()).toBe(1);
   expect(m.first()).toBe("terminal");
   expect(m.manager.items(m.manageModel()).have).toEqual([]);
-  expect(screen(m, 120, 40, side).join("\n")).toContain("Discovering Codex, Claude Code, Pi, OpenCode, Oh My Pi…");
+  expect(m.discovering()).toBe(`Discovering ${Provider.all.map(p => adapter(p).label).join(", ")}…`);
+  expect(screen(m, 120, 40, side).join("\n")).toContain("Discovering Codex");
   m.preview = preview({
     pending: true,
-    installed: { codex: true, claude: false, pi: true, opencode2: false, omp: true },
-    options: {
-      codex: { pending: false, signed_in: true, account: "me@example.com" },
-      claude: { pending: false },
-      pi: { pending: true },
-      opencode2: { pending: false },
-      omp: { pending: true },
-    },
+    installed: byProvider(p => p === "codex" || p === "pi" || p === "omp"),
+    options: byProvider(p =>
+      p === "codex"
+        ? { pending: false, signed_in: true, account: "me@example.com" }
+        : p === "pi" || p === "omp"
+          ? { pending: true }
+          : { pending: false },
+    ),
   });
   expect(m.discovering()).toBe("Discovering Pi, Oh My Pi…");
   expect(m.rows().filter(row => m.shown(row))).toEqual(["codex", "terminal"]);
@@ -457,7 +458,7 @@ test("first load shows discovery instead of speculative launcher or Active rows"
 
 test("manual removals stay removed during discovery and after a successful refresh", () => {
   const m = new Menu();
-  m.hidden.pi = m.hidden.omp = m.hidden.opencode2 = true;
+  for (const p of Provider.all) if (p !== "codex" && p !== "claude") m.hidden[p] = true;
   expect(m.discovering()).toBe("Discovering Codex, Claude Code…");
   for (const pending of [true, false, true]) {
     m.preview = preview({ pending, options: byProvider(() => ({ pending, signed_in: true })) });

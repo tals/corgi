@@ -1,9 +1,23 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Caps, Info, Login } from "../adapter";
+import type { Caps, Info, Login, ParsedModel } from "../adapter";
 import type { Keeping, Vocabulary } from "../command_line";
 import { str } from "../common";
+
+function parseModel(reported: string): ParsedModel | null {
+  let id = reported.endsWith("[1m]") ? reported.slice(0, -4) : reported;
+  id = id.slice(id.lastIndexOf("/") + 1);
+  if (!/^[a-z0-9.-]+$/.test(id)) return null;
+  const words = id.split("-"),
+    first = words.shift();
+  let name = "";
+  if (first === "gpt" && words[0] && /^\d/.test(words[0])) name = "GPT-" + words.shift();
+  else if (first === "codex") name = "Codex";
+  if (!name || !words.every(Boolean)) return null;
+  return { name: name + words.map(w => " " + w[0].toUpperCase() + w.slice(1)).join("") };
+}
+
 export const info: Info = {
   id: "codex",
   label: "Codex",
@@ -13,6 +27,7 @@ export const info: Info = {
   launcher_key: "c",
   command: "codex",
   programs: { names: ["codex"], scripts: ["/@openai/codex/bin/codex.js"] },
+  parseModel,
 };
 export const caps: Caps = {
   prompt_turns: false,
