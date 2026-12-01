@@ -16,6 +16,7 @@ import * as formats from "./formats";
 import * as transfer from "./transfer";
 import * as state_formats from "./state_formats";
 import * as resume_commands from "./revisions/20261118_090242_b6611ab7ace3_preserve_generated_resume_commands";
+import * as shared_launcher from "./revisions/20261201_170518_e0e231d3321a_share_launcher_order_and_visibility_across_works";
 
 function fixture(cwd = "/tmp") {
   const runtime = new Runtime(),
@@ -403,4 +404,30 @@ test("the resume-command revision drops only metadata too long for older readers
   });
   expect(history.up(saved, parent)).toEqual(saved);
   expect(saved.runtime.panes[0].launch.command).toBe(long);
+});
+
+test("the shared-launcher revision copies shared lists into linked workspaces on downgrade", () => {
+  const saved = {
+      runtime: {
+        launcher_order: ["claude", "codex"],
+        launcher_hidden: ["pi"],
+        workspaces: [
+          { id: 1, launcher_custom: false, launcher_order: [], launcher_hidden: [] },
+          { id: 2, launcher_custom: true, launcher_order: ["pi", "codex"], launcher_hidden: ["claude"] },
+        ],
+      },
+    },
+    history = new formats.History(shared_launcher.revision.id, state_formats.revisions),
+    parent = shared_launcher.revision.parent!,
+    down = history.down(saved, parent);
+  expect(down).toEqual({
+    runtime: {
+      workspaces: [
+        { id: 1, launcher_order: ["claude", "codex"], launcher_hidden: ["pi"] },
+        { id: 2, launcher_order: ["pi", "codex"], launcher_hidden: ["claude"] },
+      ],
+    },
+  });
+  expect(saved.runtime.workspaces[0].launcher_order).toEqual([]);
+  expect(history.up(down, parent)).toEqual(down);
 });

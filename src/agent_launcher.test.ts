@@ -916,7 +916,7 @@ test("Manage agents takes the card with its own selection", () => {
     b = m.bounds(120, 40, side),
     lines = screen(m, 120, 40, side);
   expect(b.w).toBe(before.w);
-  expect(lines[b.y]).toMatch(/╭─ ← New tab ─ Manage agents ─+ +esc +close ─╮/);
+  expect(lines[b.y]).toMatch(/╭─ ← New tab ─ Manage agents ─ +w +Shared list ▾ ─+ +esc +close ─╮/);
   expect(lines[b.y + 7]).toMatch(/│› ≡ † Codex /);
   expect(lines[b.y + 9]).toMatch(/│  ≡ \* work +work@example.com +▾ Auto \(last chosen\) +│/);
   // The picker's rows don't answer clicks under it.

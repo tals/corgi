@@ -40,7 +40,9 @@ export class Workspace {
   /** The live slots that have held an agent, so one that drops its provider keeps its place. */
   agent_slots = new Set<string>();
   last_agent: string | null = null;
-  /** The launcher rows hidden in this workspace only. */
+  /** Whether this workspace split off its own launcher order and visibility. */
+  launcher_custom = false;
+  /** The launcher rows hidden in this workspace when split off. */
   launcher_hidden: string[] = [];
   launcher_order: string[] = [];
   /** The pane a viewer last used here, for the next viewer to open on. */

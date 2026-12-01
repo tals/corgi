@@ -186,6 +186,8 @@ const settings = new Set([
   "agent_yolo",
   "agent_hidden",
   "launcher_added",
+  "launcher_hidden",
+  "launcher_order",
   "account_yolo",
   "account_hidden",
   "last_agent",

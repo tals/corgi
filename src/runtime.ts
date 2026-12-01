@@ -561,6 +561,9 @@ export class Runtime {
   agent_hidden = byProvider(() => false);
   /** Native launcher rows the user explicitly added, independent of discovery. */
   launcher_added: string[] = [];
+  /** Shared launcher layout followed by workspaces that have not split off. */
+  launcher_hidden: string[] = [];
+  launcher_order: string[] = [];
   /** The accounts whose rows have their own YOLO on, and those the picker hides. */
   account_yolo: string[] = [];
   account_hidden: string[] = [];

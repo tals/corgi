@@ -13,6 +13,7 @@ import {
   historyText,
   idle,
   launcher,
+  launcherCommand,
   launcherText,
   layout,
   list,
@@ -727,4 +728,67 @@ test("resume jumps to a conversation already showing, or resumes it and shows th
   await expect(
     openConversation(conn, { provider: "codex", session: "missing", workspace: null, viewer: null }, 7),
   ).rejects.toThrow("NoConversation");
+});
+
+test("launcher show on an unlisted agent splits off the targeted workspace without unhiding it in shared", async () => {
+  const commands: any[] = [];
+  const conn = {
+    call: async (op: string, payload?: any) => {
+      if (op === "session.list")
+        return {
+          result: {
+            agent_hidden: { codex: false, claude: false, pi: false, opencode2: false, omp: true, antigravity: false },
+            account_hidden: [],
+            agent_commands: [],
+            launcher_order: ["claude", "codex"],
+            launcher_hidden: [],
+            workspaces: [
+              { id: 1, name: "app", launcher_custom: false, launcher_order: ["claude", "codex"], launcher_hidden: [] },
+              {
+                id: 2,
+                name: "notes",
+                launcher_custom: false,
+                launcher_order: ["claude", "codex"],
+                launcher_hidden: [],
+              },
+            ],
+          },
+        };
+      if (op === "launcher.catalog")
+        return {
+          agents: [
+            { agent: "codex", names: [], row: "codex", label: "Codex", launcher: true },
+            { agent: "claude", names: [], row: "claude", label: "Claude Code", launcher: true },
+            { agent: "omp", names: [], row: "omp", label: "Oh My Pi", launcher: false },
+          ],
+        };
+      if (op === "session.command") {
+        commands.push(payload.command);
+        return { ok: true };
+      }
+      return { ok: true };
+    },
+  } as any;
+  await launcherCommand(conn, await parse(["launcher", "show", "omp", "--workspace", "1"]), 0);
+  expect(commands).toEqual([
+    {
+      "agent.visibility": {
+        hidden: { codex: false, claude: false, pi: false, opencode2: false, omp: false, antigravity: false },
+        hidden_accounts: [],
+      },
+    },
+    { "agent.launcher.scope": { workspace: 1, mode: "split" } },
+    {
+      "agent.launcher.move": {
+        workspace: 0,
+        row: "omp",
+        before: null,
+        order: ["claude", "codex", "omp"],
+        shown: false,
+      },
+    },
+    {
+      "agent.launcher.move": { workspace: 1, row: "omp", before: null, order: ["claude", "codex", "omp"], shown: true },
+    },
+  ]);
 });

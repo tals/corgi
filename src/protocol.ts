@@ -354,6 +354,7 @@ const commands = {
     shown: "bool",
   },
   "agent.launcher.copy": { from: "u32", workspace: "u32" },
+  "agent.launcher.scope": { workspace: "u32", mode: "split|rejoin|push" },
   "agent.launcher.configure": {
     row: "string",
     clone: ["bool", false],

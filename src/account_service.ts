@@ -31,7 +31,10 @@ export async function data(r: Runtime): Promise<launcherData.Data> {
 function show(r: Runtime, provider: Provider, account: string): void {
   const row = Row.of(provider, account);
   r.account_hidden = r.account_hidden.filter(a => a !== account);
-  for (const ws of r.workspaces.items) ws.launcher_hidden = ws.launcher_hidden.filter(a => a !== row);
+  for (const target of [r, ...r.workspaces.items]) {
+    target.launcher_order = target.launcher_order.filter(a => a !== row);
+    target.launcher_hidden = target.launcher_hidden.filter(a => a !== row);
+  }
   r.changed();
 }
 export function restore(r: Runtime, provider: Provider, account: string): accounts.Known {

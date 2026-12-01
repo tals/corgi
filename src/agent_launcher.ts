@@ -204,9 +204,13 @@ export class Menu {
   /** The accounts whose rows have YOLO on, and those the picker hides. */
   account_yolo: string[] = [];
   account_hidden: string[] = [];
-  /** The rows hidden in this workspace only. */
+  /** The rows hidden in this workspace only (or shared when linked). */
   workspace_hidden: Row[] = [];
   workspace_order: Row[] = [];
+  /** Whether this workspace split off its own launcher order and visibility. */
+  workspace_custom = false;
+  /** Whether the daemon supports shared launcher layouts and workspace split-off. */
+  shared_supported = true;
   profiles: Profile[] = [];
   data = launcherData.empty();
   data_ready = true;
@@ -434,19 +438,24 @@ export class Menu {
     ].join(", ");
     return names ? i18n.t`Discovering ${names}…` : "";
   }
-  /** Every row, shown or not: each provider's and then its accounts'. */
-  rows(): Row[] {
+  /** Every row in its default order before a workspace's custom order applies. */
+  private baseRows(): Row[] {
     const agents = providers.flatMap((p): Row[] => [
       p,
       ...this.preview.accounts.filter(a => a.provider === p).map(a => Row.of(p, a.account)),
     ]);
-    return [
-      ...launcherOrder.arrange(
-        [...agents, ...this.profiles.map(p => Row.ofProfile(p.id)), ...customs],
-        this.workspace_order,
-      ),
-      "terminal",
-    ];
+    return [...agents, ...this.profiles.map(p => Row.ofProfile(p.id)), ...customs];
+  }
+  /** Every row, shown or not: each provider's and then its accounts'. */
+  rows(): Row[] {
+    return [...launcherOrder.arrange(this.baseRows(), this.workspace_order), "terminal"];
+  }
+  /** Rows currently in the launcher list (active or workspace-hidden), in default order. */
+  listedRows(): Row[] {
+    return this.baseRows().filter(row => {
+      const index = Row.custom(row);
+      return index !== null ? this.commands[index].command.length > 0 : this.listed(row);
+    });
   }
   emptyCommand(): number | null {
     const i = this.commands.findIndex(entry => entry.command.length === 0);
@@ -862,6 +871,9 @@ export class Menu {
       finding: this.finding,
       commands: this.commands,
       workspace: this.workspace_name,
+      ...(this.shared_supported && this.workspace > 0
+        ? { scope: this.workspace_custom ? ("custom" as const) : ("shared" as const) }
+        : {}),
       here: index => !this.workspace_hidden.includes(Row.ofCommand(index)),
       offers: providers.map(p => ({
         provider: p,

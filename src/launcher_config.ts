@@ -147,12 +147,14 @@ export function configure(r: Runtime, q: Edit): Row {
 export function copy(r: Runtime, from: number, to: number): void {
   const source = r.getWorkspace(from),
     destination = r.getWorkspace(to);
-  destination.launcher_order = [...source.launcher_order];
-  destination.launcher_hidden = [...source.launcher_hidden];
+  destination.launcher_custom = source.launcher_custom;
+  destination.launcher_order = source.launcher_custom ? [...source.launcher_order] : [];
+  destination.launcher_hidden = source.launcher_custom ? [...source.launcher_hidden] : [];
 }
 export function arrange(r: Runtime, workspace: number): Row[] {
+  const ws = r.getWorkspace(workspace);
   return order.arrange(
     catalog(r).map(a => a.row),
-    r.getWorkspace(workspace).launcher_order as Row[],
+    (ws.launcher_custom ? ws.launcher_order : r.launcher_order) as Row[],
   );
 }

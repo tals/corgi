@@ -22,6 +22,7 @@ import * as newWorkspace from "./new_workspace";
 import * as noWorkspace from "./no_workspace";
 import * as palette from "./palette";
 import * as agentLauncher from "./agent_launcher";
+import * as launcherOrder from "./launch/order";
 import * as launcherResume from "./launcher_resume";
 import * as clock from "./clock";
 import { Menu as LauncherMenu } from "./agent_launcher";
@@ -2412,6 +2413,8 @@ function recording(snapshot: any, fail?: (command: any) => string | undefined) {
       workspaces: s.runtime.workspaces,
       sessions: [],
       account_hidden: s.runtime.account_hidden,
+      launcher_hidden: s.runtime.launcher_hidden,
+      launcher_order: s.runtime.launcher_order,
       changed() {},
     } as unknown as Runtime;
     if (op === "account.remove")
@@ -2813,7 +2816,10 @@ test("an account's row has a YOLO and launcher membership of its own, apart from
   expect(sent.at(-2)).toEqual({
     "agent.visibility": { hidden: byProvider(() => false), hidden_accounts: [] },
   });
-  expect(sent.at(-1)).toEqual({ "agent.workspace_visibility": { workspace: s.current().id, row: work, shown: true } });
+  expect(sent.at(-1)).toMatchObject({
+    "agent.launcher.move": { workspace: s.current().id, row: work, before: null, shown: true },
+  });
+  expect(sent.at(-1)["agent.launcher.move"].order.at(-1)).toBe(work);
   expect([s.agent_launcher.hiddenOf(work), s.agent_launcher.hiddenOf("claude")]).toEqual([false, false]);
   s.agent_launcher.manager.at = agentManager.agentKey("claude", "");
   await s.manageAction({
@@ -2838,14 +2844,347 @@ test.each(["pi", "omp"] as const)(
     const action = launch.manager.key(13, launch.manageModel());
     expect(action?.kind).toBe("show");
     await s.manageAction(action);
-    expect(sent.at(-1)).toEqual({
-      "agent.workspace_visibility": { workspace: s.current().id, row: provider, shown: true },
+    expect(sent.at(-1)).toMatchObject({
+      "agent.launcher.move": { workspace: s.current().id, row: provider, before: null, shown: true },
     });
+    expect(sent.at(-1)["agent.launcher.move"].order.at(-1)).toBe(provider);
     expect(launch.added).toContain(provider);
     expect(launch.shown(provider)).toBe(true);
     expect(launch.manageModel().agents.find((a: agentManager.Agent) => a.provider === provider)?.shown).toBe(true);
   },
 );
+
+test("adding an agent via Manage agents appends it to every workspace's list", async () => {
+  const snapshot: any = folders("/src/one", "/src/two", "/src/three"),
+    sent: any[] = [];
+  // ws1: un-reordered, defaults hidden -> previously omp landed at position 1.
+  snapshot.workspaces[0].launcher_order = [];
+  snapshot.workspaces[0].launcher_hidden = ["codex", "claude", work];
+  // ws2: custom reordered without omp -> previously omp landed at the end.
+  snapshot.workspaces[1].launcher_order = ["profile:review", "claude", "codex", work];
+  // ws3: stale/polluted order with omp first -> should move to the end.
+  snapshot.workspaces[2].launcher_order = ["omp", "profile:review", "codex", "claude", work];
+  const machine = new Machine(
+    transport(async (op, fields: any) => {
+      if (op === "session.snapshot") return snapshot;
+      if (op === "launcher.catalog") return { agents: [], data: { accounts: [], removed: [] } };
+      if (op === "session.command") {
+        sent.push(fields.command);
+        const move = fields.command["agent.launcher.move"];
+        if (move) {
+          const target = snapshot.workspaces.find((w: any) => w.id === move.workspace);
+          if (target) {
+            target.launcher_order = move.order;
+            target.launcher_hidden = [
+              ...(target.launcher_hidden ?? []).filter((h: string) => h !== move.row),
+              ...(move.shown ? [] : [move.row]),
+            ];
+          }
+        }
+        return { result: {} };
+      }
+      return {};
+    }),
+    "local",
+    false,
+  );
+  const s: any = new Controller(machine);
+  s.receiveSnapshot(snapshot);
+  s.updateLaunchPreview = () => {};
+  const [ws1, ws2, ws3] = s.runtime.workspaces.items;
+  s.machine.profiles.list = [
+    {
+      id: "review",
+      name: "Reviewer",
+      provider: "claude" as const,
+      account: "",
+      options: { flags: "", env: [] as [string, string][] },
+      yolo: false,
+    },
+  ];
+  try {
+    s.openLauncher(true);
+    const launch = s.agent_launcher;
+    launch.preview = agentLauncher.preview({
+      pending: false,
+      installed: byProvider(p => p === "codex" || p === "claude" || p === "omp"),
+      configured: byProvider(p => p === "codex" || p === "claude"),
+      options: {
+        codex: { signed_in: true },
+        claude: { signed_in: true },
+        omp: { signed_in: false, pending: false },
+      },
+      accounts: [
+        { provider: "claude", account: "/accounts/work", name: "work", managed: true, option: { signed_in: true } },
+      ],
+    });
+    launch.manage();
+    launch.manager.open("found:omp:");
+    const action = launch.manager.key(13, launch.manageModel());
+    expect(action?.kind).toBe("show");
+    sent.length = 0;
+    await s.manageAction(action);
+    const moves = sent.filter((c: any) => "agent.launcher.move" in c).map((c: any) => c["agent.launcher.move"]);
+    expect(moves).toEqual([
+      {
+        workspace: ws1.id,
+        row: "omp",
+        before: null,
+        order: ["codex", "claude", work, "profile:review", "omp"],
+        shown: true,
+      },
+      {
+        workspace: ws2.id,
+        row: "omp",
+        before: null,
+        order: ["profile:review", "claude", "codex", work, "omp"],
+        shown: true,
+      },
+      {
+        workspace: ws3.id,
+        row: "omp",
+        before: null,
+        order: ["profile:review", "codex", "claude", work, "omp"],
+        shown: true,
+      },
+    ]);
+    expect(launch.rows().filter((r: agentLauncher.Row) => r !== "terminal" && launch.shown(r))).toEqual([
+      "profile:review",
+      "omp",
+    ]);
+    expect(s.runtime.workspaces.items[1].launcher_order.at(-1)).toBe("omp");
+    expect(s.runtime.workspaces.items[2].launcher_order.at(-1)).toBe("omp");
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("cloning an agent does not include unshown providers in workspace order and appends to other workspaces", async () => {
+  const snapshot: any = folders("/src/one", "/src/two");
+  snapshot.workspaces[1].launcher_order = ["claude", "codex"];
+  const sent: any[] = [];
+  const machine = new Machine(
+    transport(async (op, fields: any) => {
+      if (op === "session.snapshot") return snapshot;
+      if (op === "launcher.catalog") return { agents: [], data: { accounts: [], removed: [] } };
+      if (op === "session.command") {
+        sent.push(fields.command);
+        if ("agent.launcher.configure" in fields.command) return { result: { text: "profile:cloned" } };
+        const move = fields.command["agent.launcher.move"];
+        if (move) {
+          const target = snapshot.workspaces.find((w: any) => w.id === move.workspace);
+          if (target)
+            target.launcher_order = launcherOrder.move(
+              launcherOrder.arrange(move.order, target.launcher_order ?? []),
+              move.row,
+              move.before,
+            );
+        }
+        return { result: {} };
+      }
+      return {};
+    }),
+    "local",
+    false,
+  );
+  const s: any = new Controller(machine);
+  s.receiveSnapshot(snapshot);
+  s.updateLaunchPreview = () => {};
+  const [ws1, ws2] = s.runtime.workspaces.items;
+  try {
+    s.openLauncher(true);
+    const launch = s.agent_launcher;
+    launch.preview = agentLauncher.preview({
+      pending: false,
+      installed: byProvider(p => p === "codex" || p === "claude" || p === "omp"),
+      configured: byProvider(p => p === "codex" || p === "claude"),
+      options: {
+        codex: { signed_in: true },
+        claude: { signed_in: true },
+        omp: { signed_in: false, pending: false },
+      },
+    });
+    launch.manage();
+    const codex = launch.manageModel().agents.find((a: agentManager.Agent) => a.provider === "codex");
+    await s.manageAction({
+      kind: "clone",
+      agent: codex,
+      name: "Codex copy",
+      options: { flags: "", env: [] },
+    });
+    const moves = sent.filter(c => "agent.launcher.move" in c).map(c => c["agent.launcher.move"]);
+    expect(moves).toEqual([
+      {
+        workspace: ws1.id,
+        row: "profile:cloned",
+        before: "claude",
+        order: ["codex", "claude", "profile:cloned"],
+        shown: true,
+      },
+      {
+        workspace: ws2.id,
+        row: "profile:cloned",
+        before: null,
+        order: ["claude", "codex", "profile:cloned"],
+        shown: true,
+      },
+    ]);
+    expect(s.runtime.workspaces.items[0].launcher_order).toEqual(["codex", "profile:cloned", "claude"]);
+    expect(s.runtime.workspaces.items[1].launcher_order).toEqual(["claude", "codex", "profile:cloned"]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("Manage agents edits the shared layout by default, splits off on demand, and appends without splitting linked workspaces", async () => {
+  const snapshot: any = folders("/src/one", "/src/two", "/src/three"),
+    sent: any[] = [];
+  snapshot.launcher_order = [];
+  snapshot.launcher_hidden = [];
+  snapshot.workspaces[0].launcher_custom = false;
+  snapshot.workspaces[0].launcher_order = [];
+  snapshot.workspaces[0].launcher_hidden = [];
+  snapshot.workspaces[1].launcher_custom = false;
+  snapshot.workspaces[1].launcher_order = [];
+  snapshot.workspaces[1].launcher_hidden = [];
+  snapshot.workspaces[2].launcher_custom = true;
+  snapshot.workspaces[2].launcher_order = ["claude", "codex"];
+  snapshot.workspaces[2].launcher_hidden = ["codex"];
+  const syncLinked = () => {
+    for (const w of snapshot.workspaces) {
+      if (w.launcher_custom) continue;
+      w.launcher_order = [...snapshot.launcher_order];
+      w.launcher_hidden = [...snapshot.launcher_hidden];
+    }
+  };
+  const machine = new Machine(
+    transport(async (op, fields: any) => {
+      if (op === "session.snapshot") return snapshot;
+      if (op === "launcher.catalog") return { agents: [], data: { accounts: [], removed: [] } };
+      if (op === "session.command") {
+        sent.push(fields.command);
+        const move = fields.command["agent.launcher.move"],
+          vis = fields.command["agent.workspace_visibility"],
+          scope = fields.command["agent.launcher.scope"];
+        if (move) {
+          const target =
+            move.workspace === 0 ? snapshot : snapshot.workspaces.find((w: any) => w.id === move.workspace);
+          if (target) {
+            if (move.workspace !== 0) target.launcher_custom = true;
+            target.launcher_order = launcherOrder.move(
+              launcherOrder.arrange(move.order, target.launcher_order ?? []),
+              move.row,
+              move.before,
+            );
+            target.launcher_hidden = [
+              ...(target.launcher_hidden ?? []).filter((h: string) => h !== move.row),
+              ...(move.shown ? [] : [move.row]),
+            ];
+          }
+          syncLinked();
+        } else if (vis) {
+          const target = vis.workspace === 0 ? snapshot : snapshot.workspaces.find((w: any) => w.id === vis.workspace);
+          if (target) {
+            if (vis.workspace !== 0) target.launcher_custom = true;
+            target.launcher_hidden = [
+              ...(target.launcher_hidden ?? []).filter((h: string) => h !== vis.row),
+              ...(vis.shown ? [] : [vis.row]),
+            ];
+          }
+          syncLinked();
+        } else if (scope) {
+          const ws = snapshot.workspaces.find((w: any) => w.id === scope.workspace);
+          if (ws) {
+            if (scope.mode === "split") ws.launcher_custom = true;
+            else if (scope.mode === "rejoin") ws.launcher_custom = false;
+            else if (scope.mode === "push") {
+              snapshot.launcher_order = [...ws.launcher_order];
+              snapshot.launcher_hidden = [...ws.launcher_hidden];
+              ws.launcher_custom = false;
+            }
+          }
+          syncLinked();
+        }
+        return { result: {} };
+      }
+      return {};
+    }),
+    "local",
+    false,
+  );
+  const s: any = new Controller(machine);
+  s.receiveSnapshot(snapshot);
+  s.updateLaunchPreview = () => {};
+  try {
+    s.openLauncher(true);
+    const launch = s.agent_launcher;
+    launch.preview = agentLauncher.preview({
+      pending: false,
+      installed: byProvider(p => p === "codex" || p === "claude" || p === "omp"),
+      configured: byProvider(p => p === "codex" || p === "claude"),
+      options: {
+        codex: { signed_in: true },
+        claude: { signed_in: true },
+        omp: { signed_in: false, pending: false },
+      },
+    });
+    launch.manage();
+    expect(launch.manageModel().scope).toBe("shared");
+    // Reordering while linked targets workspace 0 (shared) and updates ws1 and ws2 together.
+    await s.manageAction({ kind: "move", row: "claude", before: "codex", order: ["codex", "claude"], shown: true });
+    expect(sent.at(-1)).toEqual({
+      "agent.launcher.move": {
+        workspace: 0,
+        row: "claude",
+        before: "codex",
+        order: ["codex", "claude"],
+        shown: true,
+      },
+    });
+    expect(s.runtime.workspaces.items[1].launcher_order).toEqual(["claude", "codex"]);
+    expect(s.runtime.workspaces.items[1].launcher_custom).toBe(false);
+    // Adding OMP appends to shared (workspace 0) and split-off ws3 only — ws2 stays linked.
+    sent.length = 0;
+    launch.manager.open("found:omp:");
+    await s.manageAction(launch.manager.key(13, launch.manageModel()));
+    const moves = sent.filter(c => "agent.launcher.move" in c).map(c => c["agent.launcher.move"]);
+    expect(moves).toEqual([
+      {
+        workspace: 0,
+        row: "omp",
+        before: null,
+        order: ["claude", "codex", "omp"],
+        shown: true,
+      },
+      {
+        workspace: 3,
+        row: "omp",
+        before: null,
+        order: ["claude", "codex", "omp"],
+        shown: true,
+      },
+    ]);
+    expect(s.runtime.workspaces.items[0].launcher_custom).toBe(false);
+    expect(s.runtime.workspaces.items[1].launcher_custom).toBe(false);
+    expect(s.runtime.workspaces.items[2].launcher_custom).toBe(true);
+    // Split off ws1 -> subsequent hide targets ws1 only, leaving shared and ws2 untouched.
+    await s.manageAction({ kind: "scope", mode: "split" });
+    expect(launch.manageModel().scope).toBe("custom");
+    const codex = launch.manageModel().agents.find((a: agentManager.Agent) => a.provider === "codex");
+    await s.manageAction({ kind: "here", agent: codex, shown: false });
+    expect(sent.at(-1)).toEqual({
+      "agent.workspace_visibility": { workspace: 1, row: "codex", shown: false },
+    });
+    expect(s.runtime.workspaces.items[0].launcher_hidden).toEqual(["codex"]);
+    expect(s.runtime.workspaces.items[1].launcher_hidden).toEqual([]);
+    // Push to shared updates ws2 too and rejoins ws1.
+    await s.manageAction({ kind: "scope", mode: "push" });
+    expect(launch.manageModel().scope).toBe("shared");
+    expect(s.runtime.workspaces.items[1].launcher_hidden).toEqual(["codex"]);
+  } finally {
+    viewer.close(s);
+  }
+});
 
 test("dragging a signed-out default from Add agent remembers the explicit choice", async () => {
   const { s, sent } = withWork(),
@@ -3238,11 +3577,14 @@ test("settings routes manager paste, command saving, visibility and Back through
   });
   f.resolution.command.set(f.editor.name());
   await s.key(13);
-  expect(sent.at(-1)["agent.command"]).toMatchObject({
+  expect(sent.find((command: any) => "agent.command" in command)?.["agent.command"]).toMatchObject({
     index: 0,
     command: "claude --model opus",
     name: "Opus",
     resolve: false,
+  });
+  expect(sent.at(-1)).toMatchObject({
+    "agent.launcher.move": { workspace: s.current().id, row: "custom0", before: null, shown: true },
   });
   expect(launch.manager.page).toBe("list");
   await s.key(27);
@@ -8750,6 +9092,57 @@ test("model catalogs belong to the selected machine even when account paths matc
     const there = s.model_cache.get("claude", "/same/account", "/same");
     await Bun.sleep(0);
     expect(there.values[0].id).toBe("remote");
+  } finally {
+    viewer.close(s);
+    home.runtime.destroy();
+  }
+});
+
+test("Manage agents with zero workspaces shows and syncs shared layout without offering split-off", async () => {
+  const home = new Machine(transport(async () => ({ ok: true }))),
+    s: any = new Controller(home);
+  try {
+    s.receiveSnapshot({
+      revision: 2,
+      next_workspace: 2,
+      next_pane: 2,
+      last_agent: "codex",
+      agent_yolo: {},
+      agent_hidden: {},
+      launcher_added: [],
+      launcher_order: ["claude", "codex"],
+      launcher_hidden: ["pi"],
+      account_yolo: [],
+      account_hidden: [],
+      agent_commands: [],
+      workspaces: [],
+      panes: [],
+    });
+    const launch = s.makeLauncher(true);
+    s.agent_launcher = launch;
+    expect(launch.workspace).toBe(0);
+    expect(launch.workspace_order).toEqual(["claude", "codex"]);
+    expect(launch.workspace_hidden).toEqual(["pi"]);
+    expect(launch.manageModel().scope).toBeUndefined();
+    s.receiveSnapshot({
+      revision: 3,
+      next_workspace: 2,
+      next_pane: 2,
+      last_agent: "codex",
+      agent_yolo: {},
+      agent_hidden: {},
+      launcher_added: [],
+      launcher_order: ["codex", "claude"],
+      launcher_hidden: [],
+      account_yolo: [],
+      account_hidden: [],
+      agent_commands: [],
+      workspaces: [],
+      panes: [],
+    });
+    await s.pollLauncher(false);
+    expect(launch.workspace_order).toEqual(["codex", "claude"]);
+    expect(launch.workspace_hidden).toEqual([]);
   } finally {
     viewer.close(s);
     home.runtime.destroy();

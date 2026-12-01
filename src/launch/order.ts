@@ -14,3 +14,15 @@ export function move(order: readonly Row[], row: Row, before: Row | null): Row[]
   out.splice(index < 0 ? out.length : index, 0, row);
   return out;
 }
+/** Appends `row` after a workspace's existing order and any remaining `rows`. */
+export function append(order: readonly Row[], rows: readonly Row[], row: Row): Row[] {
+  const out: Row[] = [],
+    seen = new Set<Row>([row]);
+  for (const item of [...order, ...rows]) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  out.push(row);
+  return out;
+}

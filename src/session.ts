@@ -91,6 +91,21 @@ function spawnOptions(r: Runtime, ctx: Context, workspace: number, from: number 
   }
   return { workspace, cwd: dir || ws.cwd, cols: 80, rows: 24, ...ctx };
 }
+function splitLauncher(
+  r: Runtime,
+  ws: { launcher_custom: boolean; launcher_order: string[]; launcher_hidden: string[] },
+) {
+  if (ws.launcher_custom) return;
+  ws.launcher_custom = true;
+  ws.launcher_order = [...r.launcher_order];
+  ws.launcher_hidden = [...r.launcher_hidden];
+}
+function launcherTarget(r: Runtime, workspace: number) {
+  if (workspace === 0) return r;
+  const ws = r.getWorkspace(workspace);
+  splitLauncher(r, ws);
+  return ws;
+}
 async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Promise<Result> {
   const request = protocol.command(cmd);
   switch (request.op) {
@@ -138,7 +153,10 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
         r.agent_commands[Number(request.payload.index)] = new Entry();
         // A command saved in its slot later starts shown everywhere.
         const row = Row.ofCommand(Number(request.payload.index));
-        for (const w of r.workspaces.items) w.launcher_hidden = w.launcher_hidden.filter(h => h !== row);
+        for (const target of [r, ...r.workspaces.items]) {
+          target.launcher_order = target.launcher_order.filter(h => h !== row);
+          target.launcher_hidden = target.launcher_hidden.filter(h => h !== row);
+        }
       } else if (request.payload.semantics) e.semantics = Object.assign(new Semantics(), request.payload.semantics);
       // A viewer that can't read the provider sends none, so the stored ones stand.
       else if (!unchanged) e.semantics = await analyze(source, request.payload.cwd ?? ".");
@@ -166,45 +184,77 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
       r.agent_hidden = { ...r.agent_hidden, ...request.payload.hidden };
       // An older viewer sends no accounts, which keeps the hidden ones.
       if (hidden) r.account_hidden = [...new Set(hidden)];
-      r.launcher_added = r.launcher_added.filter(row => {
+      const hiddenRow = (row: string) => {
         const parsed = Row.parse(row),
           launch = parsed && Row.launch(parsed);
         return (
-          launch && !(launch.account ? r.account_hidden.includes(launch.account) : r.agent_hidden[launch.provider])
+          !!launch && (launch.account ? r.account_hidden.includes(launch.account) : r.agent_hidden[launch.provider])
         );
+      };
+      r.launcher_added = r.launcher_added.filter(row => {
+        const parsed = Row.parse(row);
+        return parsed !== null && Row.launch(parsed) !== null && !hiddenRow(row);
       });
+      for (const target of [r, ...r.workspaces.items]) {
+        target.launcher_order = target.launcher_order.filter(row => !hiddenRow(row));
+        target.launcher_hidden = target.launcher_hidden.filter(row => !hiddenRow(row));
+      }
       r.changed();
       return {};
     }
     case "agent.workspace_visibility": {
       const { row, shown } = request.payload,
-        ws = r.getWorkspace(request.payload.workspace),
         parsed = Row.parse(row);
       if (parsed === null) throw Error("InvalidRow");
-      ws.launcher_hidden = [...ws.launcher_hidden.filter(h => h !== row), ...(shown ? [] : [row])];
+      const target = launcherTarget(r, request.payload.workspace);
+      target.launcher_hidden = [...target.launcher_hidden.filter(h => h !== row), ...(shown ? [] : [row])];
       if (shown && Row.launch(parsed) && !r.launcher_added.includes(row)) r.launcher_added.push(row);
       r.changed();
       return {};
     }
     case "agent.launcher.move": {
       const q = request.payload,
-        ws = r.getWorkspace(q.workspace),
         row = Row.parse(q.row),
         before = q.before === null ? null : Row.parse(q.before);
       if (!row || (q.before !== null && !before) || q.order.length > 4096 || q.order.some(r => Row.parse(r) === null))
         throw Error("InvalidRow");
-      ws.launcher_order = launcherOrder.move(
-        launcherOrder.arrange(q.order as Row[], ws.launcher_order as Row[]),
+      const target = launcherTarget(r, q.workspace);
+      target.launcher_order = launcherOrder.move(
+        launcherOrder.arrange(q.order as Row[], target.launcher_order as Row[]),
         row,
         before,
       );
-      ws.launcher_hidden = [...ws.launcher_hidden.filter(h => h !== row), ...(q.shown ? [] : [row])];
+      target.launcher_hidden = [...target.launcher_hidden.filter(h => h !== row), ...(q.shown ? [] : [row])];
       if (q.shown && Row.launch(row) && !r.launcher_added.includes(row)) r.launcher_added.push(row);
       r.changed();
       return {};
     }
     case "agent.launcher.copy": {
       launcherConfig.copy(r, request.payload.from, request.payload.workspace);
+      r.changed();
+      return {};
+    }
+    case "agent.launcher.scope": {
+      const ws = r.getWorkspace(request.payload.workspace);
+      switch (request.payload.mode) {
+        case "split":
+          splitLauncher(r, ws);
+          break;
+        case "rejoin":
+          ws.launcher_custom = false;
+          ws.launcher_order = [];
+          ws.launcher_hidden = [];
+          break;
+        case "push":
+          if (ws.launcher_custom) {
+            r.launcher_order = [...ws.launcher_order];
+            r.launcher_hidden = [...ws.launcher_hidden];
+            ws.launcher_custom = false;
+            ws.launcher_order = [];
+            ws.launcher_hidden = [];
+          }
+          break;
+      }
       r.changed();
       return {};
     }
@@ -221,9 +271,9 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
       if (id) profiles.remove(id);
       else if (index !== null) r.agent_commands[index] = new Entry();
       else throw Error("UseLauncherHide");
-      for (const ws of r.workspaces.items) {
-        ws.launcher_order = ws.launcher_order.filter(row => row !== agent.row);
-        ws.launcher_hidden = ws.launcher_hidden.filter(row => row !== agent.row);
+      for (const target of [r, ...r.workspaces.items]) {
+        target.launcher_order = target.launcher_order.filter(row => row !== agent.row);
+        target.launcher_hidden = target.launcher_hidden.filter(row => row !== agent.row);
       }
       r.changed();
       return {};
@@ -690,6 +740,8 @@ function build(r: Runtime, viewer: boolean) {
     agent_yolo: r.agent_yolo,
     agent_hidden: r.agent_hidden,
     launcher_added: r.launcher_added,
+    launcher_hidden: r.launcher_hidden,
+    launcher_order: r.launcher_order,
     account_yolo: r.account_yolo,
     account_hidden: r.account_hidden,
     agent_commands: r.agent_commands,
@@ -701,8 +753,9 @@ function build(r: Runtime, viewer: boolean) {
       activity_order: w.activity_order.slice(),
       starting_agents: r.startingAgents(w),
       last_agent: w.last_agent,
-      launcher_hidden: w.launcher_hidden,
-      launcher_order: w.launcher_order,
+      launcher_custom: w.launcher_custom,
+      launcher_hidden: w.launcher_custom ? w.launcher_hidden : r.launcher_hidden,
+      launcher_order: w.launcher_custom ? w.launcher_order : r.launcher_order,
       closed_agents: r.closedCount(w.id),
       archived: w.archived,
       archive_summary: w.archive_summary,

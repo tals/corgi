@@ -781,7 +781,7 @@ export function launcherText(workspaces: LauncherWorkspace[]): string {
 }
 /** Runs `launcher list`, or `hide` or `show`, which change one workspace and
  * then read back what it shows of the agents they name. */
-async function launcherCommand(conn: Call, inv: any, caller: number): Promise<LauncherWorkspace[]> {
+export async function launcherCommand(conn: Call, inv: any, caller: number): Promise<LauncherWorkspace[]> {
   const q = inv.launcher,
     before = (await conn.call("session.list")).result;
   const read = async (workspace: number) =>
@@ -822,22 +822,54 @@ async function launcherCommand(conn: Call, inv: any, caller: number): Promise<La
   }
   launcher(before, workspace);
   const send = (command: CommandInput) => conn.call("session.command", { command });
+  const appendRow = async (row: Row, show: "current" | "all") => {
+    const listed = agents.filter(a => a.launcher).map(a => a.row),
+      shared = Array.isArray(before.launcher_order),
+      currentWs = before.workspaces.find(w => w.id === workspace);
+    if (show === "current" && shared && currentWs && !currentWs.launcher_custom) {
+      await send({ "agent.launcher.scope": { workspace, mode: "split" } });
+      currentWs.launcher_custom = true;
+      currentWs.launcher_order = [...(strings(before.launcher_order) as Row[])];
+      currentWs.launcher_hidden = [...(strings(before.launcher_hidden) as Row[])];
+    }
+    const targets = shared
+      ? [0, ...before.workspaces.filter(w => w.launcher_custom).map(w => w.id)]
+      : before.workspaces.map(w => w.id);
+    for (const id of targets) {
+      const ws = id === 0 ? before : before.workspaces.find(w => w.id === id)!,
+        wsOrder = strings(ws.launcher_order) as Row[],
+        wsHidden = strings(ws.launcher_hidden) as Row[],
+        shown = show === "all" ? true : id === workspace,
+        order = launcherOrder.append(wsOrder, listed, row);
+      await send({ "agent.launcher.move": { workspace: id, row, before: null, order, shown } });
+      ws.launcher_order = order;
+      ws.launcher_hidden = shown
+        ? wsHidden.filter(r => r !== row)
+        : wsHidden.includes(row)
+          ? wsHidden
+          : [...wsHidden, row];
+    }
+  };
   switch (inv.action) {
     case "launcher.copy":
       await send({ "agent.launcher.copy": { from: q.from, workspace } });
       break;
     case "launcher.move": {
-      const ordered = launcherOrder.arrange(
-          agents.map(a => a.row),
+      const row = chosen[0].row,
+        beforeRow = q.before ? launcherAgent(agents, q.before).row : null,
+        afterRow = q.after ? launcherAgent(agents, q.after).row : null,
+        listed = agents
+          .filter(a => a.launcher || a.row === row || a.row === beforeRow || a.row === afterRow)
+          .map(a => a.row),
+        ordered = launcherOrder.arrange(
+          listed,
           before.workspaces.find(w => w.id === workspace)!.launcher_order as Row[],
         ),
-        row = chosen[0].row,
         others = ordered.filter(r => r !== row);
-      let target = q.before ? launcherAgent(agents, q.before).row : null;
-      if (q.after) {
-        const after = launcherAgent(agents, q.after).row;
-        if (after === row) throw Error("Usage");
-        target = others[others.indexOf(after) + 1] ?? null;
+      let target = beforeRow;
+      if (afterRow) {
+        if (afterRow === row) throw Error("Usage");
+        target = others[others.indexOf(afterRow) + 1] ?? null;
       }
       if (q.first) target = others[0] ?? null;
       await send({
@@ -870,10 +902,13 @@ async function launcherCommand(conn: Call, inv: any, caller: number): Promise<La
             await send({
               "agent.command": { index, command: before.agent_commands[index].command, hidden: false, resolve: false },
             });
+          await appendRow(agent.row, "current");
+          agent.launcher = true;
+        } else {
+          await send({
+            "agent.workspace_visibility": { workspace, row: agent.row, shown: inv.action === "launcher.show" },
+          });
         }
-        await send({
-          "agent.workspace_visibility": { workspace, row: agent.row, shown: inv.action === "launcher.show" },
-        });
       }
       break;
     case "launcher.remove":
@@ -903,11 +938,14 @@ async function launcherCommand(conn: Call, inv: any, caller: number): Promise<La
             hidden: inv.action === "launcher.edit" ? (source?.hidden ?? false) : false,
           },
         });
+        if (inv.action !== "launcher.edit") await appendRow(Row.ofCommand(slot), "all");
       } else {
         if (q.command !== undefined) throw Error("Usage");
-        await send({
+        const reply = await send({
           "agent.launcher.configure": { row: original.row, clone: inv.action === "launcher.clone", ...q.edit },
         });
+        const created = inv.action === "launcher.clone" ? Row.parse(reply.result?.text ?? "") : null;
+        if (created) await appendRow(created, "all");
       }
       break;
     }
