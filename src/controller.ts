@@ -4710,6 +4710,10 @@ export class Controller {
   private readProfiles(again: boolean): void {
     const machine = this.machine,
       profiles = machine.profiles;
+    if (!profiles.reading && this.launch_previews.completed) {
+      this.launch_previews.completed = false;
+      if (this.usesLearnedModelNames()) profiles.read = false;
+    }
     if (!profiles.due(again, milliTimestamp())) return;
     const launch = this.launcherModel(),
       generation = profiles.generation,
@@ -6000,8 +6004,7 @@ export class Controller {
     );
   }
   updateLaunchPreview(): void {
-    const cwd = this.launcherModel()?.cwd ?? this.launcherCwd(),
-      wasPending = this.launch_previews.preview.pending;
+    const cwd = this.launcherModel()?.cwd ?? this.launcherCwd();
     if (!this.launch_previews.poll(this.current().id, cwd)) return;
     this.prompt_stale = true;
     if (!this.launch_previews.history.pending) {
@@ -6012,8 +6015,6 @@ export class Controller {
     const launch = this.launcherModel();
     if (launch) {
       launch.preview = this.launch_previews.current(launch.cwd, this.runtime.accounts);
-      // A preview read can populate provider-learned model names (e.g. Antigravity).
-      if (wasPending && !launch.preview.pending && this.usesLearnedModelNames()) this.readProfiles(true);
       // An open launcher keeps its list, unless it had none yet.
       if (launch.history.entries.length === 0 && this.launch_previews.history.entries.length > 0)
         this.showHistory(launch);
