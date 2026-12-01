@@ -21,10 +21,11 @@ const root = join(import.meta.dir, "../.."),
 
 test("saved structures require an explicit state revision", () => {
   const recorded = JSON.parse(readFileSync(join(fixtures, state_formats.current + ".json"), "utf8"));
+  const expected = Object.fromEntries(state_revision.schemas.map(name => [name, recorded.structures[name]]));
   expect(
     state_revision.structures(root),
     'Saved structures changed: add a migration with bun tools/state_revision.ts "Describe the change"; keep existing revision fixtures.',
-  ).toEqual(recorded.structures);
+  ).toEqual(expected);
 });
 
 test("every revision is registered with its original parent and structure fixture", async () => {
@@ -83,6 +84,9 @@ test("the generator appends migrations and schema checks without rewriting previ
       fixture = join(directory, "src/fixtures/state_revisions", first.id + ".json"),
       recorded = readFileSync(fixture, "utf8");
     expect(first.name).toBe(`20261119_075500_${first.id}_store_last_seen_in_milliseconds`);
+    appendFileSync(join(directory, "src/fixtures/protocol.schema"), "\n$.requests.new_rpc: {}\n");
+    appendFileSync(join(directory, "src/fixtures/viewer.schema"), "\n$.view.new_field: bool\n");
+    expect(JSON.parse(recorded).structures).toEqual(state_revision.structures(directory));
     appendFileSync(join(directory, "src/fixtures/checkpoint.schema"), "\n$.new_field: string\n");
     expect(JSON.parse(recorded).structures).not.toEqual(state_revision.structures(directory));
     // Clock order must not change the parent selected from the registry.
@@ -92,6 +96,8 @@ test("the generator appends migrations and schema checks without rewriting previ
     expect(second.name).toBe(`20261118_075500_${second.id}_add_a_new_field`);
     expect(next.parent).toBe(first.id);
     expect(next.structures).toEqual(state_revision.structures(directory));
+    appendFileSync(join(directory, "src/fixtures/handoff.schema"), "\n$.new_handoff_field: string\n");
+    expect(next.structures).not.toEqual(state_revision.structures(directory));
     expect(readFileSync(fixture, "utf8")).toBe(recorded);
     const workspace = await state_revision.create(directory, "Name workspace groups", "workspaces"),
       viewer = await state_revision.create(directory, "Rename a setting", "viewer"),

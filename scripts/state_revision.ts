@@ -12,9 +12,12 @@ function binding(name: string): string {
   return `r_${match[1]}`;
 }
 
+/** Saved-state schemas guarded by state revisions; wire schemas are checked in core_schema.test.ts. */
+export const schemas = ["checkpoint", "handoff"] as const;
+
 export function structures(root: string): Record<string, string> {
   return Object.fromEntries(
-    ["checkpoint", "handoff", "protocol", "viewer"].map(name => {
+    schemas.map(name => {
       const schema = readFileSync(join(root, "src/fixtures", `${name}.schema`), "utf8")
         .split("\n")
         .map(line => line.trim())
