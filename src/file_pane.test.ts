@@ -2,10 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Canvas } from "./canvas";
 import * as fileAccess from "./file_access";
 import * as filePane from "./file_pane";
 import { Source } from "./file_source";
 import { Reader } from "./file_view";
+import * as palette from "./palette";
 import * as terminalInput from "./terminal_input";
 import { Writer } from "./text";
 
@@ -16,15 +18,30 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-test("takes a path and the line and column to open at", () => {
-  expect(filePane.parseArgs(["/a/b.ts"])).toEqual({ path: "/a/b.ts", line: null, column: null });
-  expect(filePane.parseArgs(["/a/b.ts", "--line", "12", "--column", "3"])).toEqual({
+test("takes a path and the line, end line and column to open at", () => {
+  expect(filePane.parseArgs(["/a/b.ts"])).toEqual({ path: "/a/b.ts", line: null, end_line: null, column: null });
+  expect(filePane.parseArgs(["/a/b.ts", "--line", "12", "--end-line", "18", "--column", "3"])).toEqual({
     path: "/a/b.ts",
     line: 12,
+    end_line: 18,
     column: 3,
+  });
+  // An end line not past --line, or without --line, is ignored.
+  expect(filePane.parseArgs(["/a/b.ts", "--line", "12", "--end-line", "12"])).toEqual({
+    path: "/a/b.ts",
+    line: 12,
+    end_line: null,
+    column: null,
+  });
+  expect(filePane.parseArgs(["/a/b.ts", "--end-line", "18"])).toEqual({
+    path: "/a/b.ts",
+    line: null,
+    end_line: null,
+    column: null,
   });
   expect(filePane.parseArgs([])).toBeNull();
   expect(filePane.parseArgs(["/a", "--line", "0"])).toBeNull();
+  expect(filePane.parseArgs(["/a", "--end-line", "0"])).toBeNull();
   expect(filePane.parseArgs(["/a", "/b"])).toBeNull();
 });
 
@@ -119,6 +136,19 @@ test("frames what a viewer asks a pane's process, whole or in pieces, among keys
     expect(first.other).toBe("j");
     expect(filePane.requests(first.rest + edit.slice(cut))).toEqual({ found: [{ edit: 42 }], other: "", rest: "" });
   }
+  const target = { path: "/tmp/my dir/app.ts", line: 10, end_line: 15, column: 2 };
+  const open = filePane.openRequest(target);
+  expect(filePane.requests(open)).toEqual({ found: [{ open: target }], other: "", rest: "" });
+  for (const cut of [1, 10, Math.floor(open.length / 2), open.length - 1]) {
+    const first = filePane.requests("k" + open.slice(0, cut));
+    expect(first.found).toEqual([]);
+    expect(first.other).toBe("k");
+    expect(filePane.requests(first.rest + open.slice(cut))).toEqual({
+      found: [{ open: target }],
+      other: "",
+      rest: "",
+    });
+  }
 });
 
 test("a viewer reads a pane's file itself and keeps its keys from the pane's process", async () => {
@@ -129,7 +159,7 @@ test("a viewer reads a pane's file itself and keeps its keys from the pane's pro
   let woke!: () => void;
   const ready = new Promise<void>(resolve => (woke = resolve));
   const panes = new filePane.Panes(() => woke());
-  const named = { path, line: 100, column: null };
+  const named = { path, line: 100, end_line: null, column: null };
   const told: number[] = [];
   panes.sync([{ id: 3, view: named }], fileAccess.here, id => told.push(id));
   const hosted = panes.get(3)!;
@@ -167,4 +197,96 @@ test("a viewer reads a pane's file itself and keeps its keys from the pane's pro
   // A pane that names no file lets go of it.
   panes.sync([{ id: 3, view: null }], fileAccess.here);
   expect(panes.get(3)).toBeNull();
+});
+
+test("hosted viewer highlights every line of a range and holds optimistic switches until confirmed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corgi-file-pane-range-"));
+  dirs.push(dir);
+  const path = join(dir, "app.ts"),
+    other = join(dir, "other.ts");
+  writeFileSync(path, Array.from({ length: 200 }, (_, i) => `const v${i + 1} = ${i + 1};`).join("\n"));
+  writeFileSync(other, Array.from({ length: 80 }, (_, i) => `const o${i + 1} = ${i + 1};`).join("\n"));
+  let woke = () => {};
+  const panes = new filePane.Panes(() => woke());
+  const first = { path, line: 100, end_line: 103, column: null };
+  let ready = new Promise<void>(resolve => (woke = resolve));
+  panes.sync([{ id: 3, view: first }], fileAccess.here, undefined, 1000);
+  await ready;
+  const hosted = panes.get(3)!;
+  opened.push(hosted.view!.reader.source);
+  const c = new Canvas(0, 0, 60, 20);
+  hosted.view!.paint(c, 60, 20);
+  const highlighted = [];
+  for (let y = 1; y < 19; y++) {
+    const row = c.cells[y]
+      .slice(0, -1)
+      .map(cell => cell.ch)
+      .join("");
+    if (c.cells[y][10].bg === palette.colors.selected) highlighted.push(row.trim());
+  }
+  expect(highlighted).toEqual([
+    "100 const v100 = 100;",
+    "101 const v101 = 101;",
+    "102 const v102 = 102;",
+    "103 const v103 = 103;",
+  ]);
+  // Switching optimistically holds the new file across stale snapshots until the daemon catches up.
+  const second = { path: other, line: 20, end_line: 22, column: null };
+  ready = new Promise<void>(resolve => (woke = resolve));
+  panes.open(3, second, fileAccess.here, 1000);
+  const switched = panes.get(3)!;
+  expect(switched).not.toBe(hosted);
+  panes.sync([{ id: 3, view: first }], fileAccess.here, undefined, 1500);
+  expect(panes.get(3)).toBe(switched);
+  panes.sync([{ id: 3, view: second }], fileAccess.here, undefined, 1600);
+  expect(panes.get(3)).toBe(switched);
+  await ready;
+  opened.push(switched.view!.reader.source);
+  // Once confirmed, a later daemon change updates normally.
+  panes.sync([{ id: 3, view: first }], fileAccess.here, undefined, 1700);
+  expect(panes.get(3)).not.toBe(switched);
+  panes.clear();
+});
+
+test("failed optimistic switches report the error and restore the previous file immediately", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corgi-file-pane-fail-"));
+  dirs.push(dir);
+  const path = join(dir, "app.ts"),
+    missing = join(dir, "missing.ts");
+  writeFileSync(path, "const ok = 1;\n");
+  let woke = () => {};
+  const panes = new filePane.Panes(() => woke());
+  const first = { path, line: 1, end_line: null, column: null };
+  let ready = new Promise<void>(resolve => (woke = resolve));
+  panes.sync([{ id: 3, view: first }], fileAccess.here, undefined, 1000);
+  await ready;
+  const original = panes.get(3)!;
+  opened.push(original.view!.reader.source);
+  // Standalone View displays a transient switch error and clears it on input.
+  original.view!.error = "ENOENT";
+  expect(original.view!.draw(60, 10)).toContain("Can't read it: ENOENT");
+  original.view!.key("down", 10);
+  expect(original.view!.error).toBeNull();
+  // An optimistic switch to a missing file cancels the pending hold and reports the error.
+  const failures: string[] = [];
+  ready = new Promise<void>(resolve => (woke = resolve));
+  panes.open(3, { path: missing, line: 1, end_line: null, column: null }, fileAccess.here, 1000, reason =>
+    failures.push(reason),
+  );
+  await ready;
+  expect(failures).toHaveLength(1);
+  expect(failures[0]).toContain("ENOENT");
+  panes.sync([{ id: 3, view: first }], fileAccess.here, undefined, 1100);
+  expect(panes.get(3)!.file).toEqual(first);
+  // A pending switch whose pane process never confirms also reports failure on expiry.
+  const other = join(dir, "other.ts");
+  writeFileSync(other, "const two = 2;\n");
+  const timeouts: string[] = [];
+  panes.open(3, { path: other, line: 1, end_line: null, column: null }, fileAccess.here, 2000, reason =>
+    timeouts.push(reason),
+  );
+  panes.sync([{ id: 3, view: first }], fileAccess.here, undefined, 5000);
+  expect(timeouts).toEqual(["ReadFailed"]);
+  expect(panes.get(3)!.file).toEqual(first);
+  panes.clear();
 });

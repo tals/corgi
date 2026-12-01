@@ -53,6 +53,7 @@ import {
   providerName,
   statsAny,
   type Agent,
+  type FileView,
   type Transport,
   type Pane,
   type Terminal,
@@ -239,6 +240,7 @@ function tabWheel(button: number): boolean | null {
 interface OpenFile {
   path: string;
   line: number | null;
+  end_line: number | null;
   column: number | null;
   desktop?: "image" | "file";
 }
@@ -602,6 +604,8 @@ export class Controller {
     this.dirty = true;
     this.wake();
   });
+  /** Most recently used file viewer panes on each machine. */
+  private file_viewers = new WeakMap<Machine, number[]>();
   private prompt_preview: PromptPreview | null = null;
   /** The frame being drawn's pictures, on a host that shows Kitty images. */
   private pictures: hostImages.FrameImages | null = null;
@@ -1494,6 +1498,7 @@ export class Controller {
     this.rememberAgent();
     if (owner.id !== this.current().id) this.switchWorkspace(owner.id);
     this.navigation.focus(this.runtime.workspaces, id, remember);
+    if (this.pane(id)?.view) this.rememberFilePane(id);
     this.headless_notice = null;
     this.rememberAgent();
     this.observeFocus();
@@ -4494,6 +4499,7 @@ export class Controller {
       // A paste is no keys.
       if (term.pasting()) return;
       const asked = file.hosted.key(bytes, file.rows);
+      if (asked !== filePane.quit_request) this.rememberFilePane(term.id);
       if (asked) term.send(asked);
       this.dirty = true;
       return;
@@ -4521,6 +4527,7 @@ export class Controller {
     if (held ? this.press_dropped : this.dropping_input) return;
     const file = this.filePane(term.id);
     if (file) {
+      if (!isHover(button)) this.rememberFilePane(term.id);
       const copied = file.hosted.mouse(button, x - rect.x, y - rect.y, release, rect.h);
       if (copied) this.copyText(copied);
       this.dirty = true;
@@ -4562,7 +4569,7 @@ export class Controller {
     if (file?.desktop === "image")
       this.queueEffect(machine.remote ? { open_image: file.path, machine: machine.id } : { open_image: file.path });
     else if (file?.desktop === "file") this.queueEffect({ open_file: file.path, machine: machine.id });
-    else if (file) void this.openFile(file.path, file.line, file.column);
+    else if (file) void this.openFile(file.path, file.line, file.column, file.end_line);
     else this.queueEffect(machine.remote ? { open_url: url, machine: machine.id } : { open_url: url });
   }
   /** Whether a pending open's pane still has focus, on the machine shown. */
@@ -9711,6 +9718,7 @@ export class Controller {
             file: found && {
               path: found.path,
               line: found.ref.line,
+              end_line: found.ref.end_line,
               column: found.ref.column,
               desktop: remote_binary ? (found.image ? "image" : "file") : undefined,
             },
@@ -10740,40 +10748,120 @@ export class Controller {
     if (!target?.file || !link || !this.link_tooltip.shown || !this.linkHoverIdle() || this.paste_card) return null;
     if (this.ui_mouse_down && this.file_press === null) return null;
     if (!linkTooltip.sameLink(this.linkAt(link.x, link.y), link)) return null;
-    const peek = this.file_peeks.current,
-      rect = filePeek.geometry(this.width, this.height, link);
-    return peek && rect ? { peek, rect } : null;
+    const peek = this.file_peeks.current;
+    if (!peek) return null;
+    let rect = filePeek.geometry(this.width, this.height, link, peek.expansion);
+    if (!rect) return null;
+    // Hovering over the card animates it bigger without moving visible lines; hold steady during a click.
+    if (this.file_press === null) {
+      const hovered = this.pointer !== null && rect.contains(this.pointer.x, this.pointer.y),
+        now = milliTimestamp(),
+        base = filePeek.geometry(this.width, this.height, link),
+        base_rows = base ? filePeek.bodyRows(base) : filePeek.rows;
+      if (hovered && !peek.expanded) filePeek.expand(peek, this.width, this.height, link, now);
+      else if (!hovered && peek.expanded) filePeek.collapse(peek, base_rows, now);
+      if (filePeek.step(peek, now, base_rows))
+        this.next_frame = Math.min(this.next_frame, Date.now() + filePeek.frame_ms);
+      rect = filePeek.geometry(this.width, this.height, link, peek.expansion) ?? rect;
+    }
+    return { peek, rect };
   }
   /** Whether the pointer is still on the file name whose peek waits to open. */
   private waitsOnFile(x: number, y: number): boolean {
     const target = this.link_tooltip.target;
     return target?.file === true && !this.link_tooltip.shown && linkTooltip.sameLink(this.linkAt(x, y), target.link);
   }
-  /** Opens the peek's file in a pane: at the body row clicked, else at the line its text named. */
-  private openPeek(peek: filePeek.Peek, row: number | null): void {
+  /** Opens the peek's file in a pane: at the body row clicked, else at the line or range its text named. */
+  private openPeek(peek: filePeek.Peek, row: number | null, total_rows: number): void {
     // The row that asks whether to scan for a far line starts the scan; the peek stays.
-    if (row !== null && peek.hit(row)?.kind === "find") {
+    if (row !== null && peek.hit(row, total_rows)?.kind === "find") {
       peek.find();
       this.dirty = true;
       return;
     }
-    const line = row !== null ? peek.lineAt(row) : peek.ref.line;
+    const clicked = row !== null ? peek.lineAt(row, total_rows) : peek.ref.line,
+      in_range =
+        clicked === null ||
+        (peek.ref.line !== null &&
+          (clicked === peek.ref.line ||
+            (peek.ref.end_line !== null && clicked >= peek.ref.line && clicked <= peek.ref.end_line))),
+      line = in_range ? peek.ref.line : clicked,
+      end_line = in_range ? peek.ref.end_line : null,
+      column = in_range ? peek.ref.column : null;
     this.link_tooltip.cancel();
     this.file_peeks.clear();
-    void this.openFile(peek.path, line ?? peek.ref.line, line === peek.ref.line ? peek.ref.column : null);
+    void this.openFile(peek.path, line, column, end_line);
+  }
+  /** Records `id` as the most recently used file viewer pane on the current machine. */
+  private rememberFilePane(id: number): void {
+    const list = this.file_viewers.get(this.machine) ?? [];
+    const next = [id, ...list.filter(existing => existing !== id)];
+    if (next.length > 32) next.length = 32;
+    this.file_viewers.set(this.machine, next);
+  }
+  /** All pane IDs in the current tab, whether zoomed or not. */
+  private currentTabPanes(): number[] {
+    const model = this.model();
+    if (model.count === 0) return [];
+    const out: number[] = [];
+    const walk = (i: number) => {
+      const node = model.nodes[i];
+      if (!node) return;
+      if ("pane" in node) out.push(node.pane);
+      else {
+        walk(node.split.first);
+        walk(node.split.second);
+      }
+    };
+    walk(model.tabs[this.nav().active].root);
+    return out;
+  }
+  /** The most recently used switchable file viewer pane in the current tab, if one is active. */
+  private reusableFilePane(): Pane | null {
+    const viewers = new Map<number, Pane>();
+    for (const id of this.currentTabPanes()) {
+      const pane = this.pane(id);
+      if (pane?.view?.switchable) viewers.set(id, pane);
+    }
+    if (viewers.size === 0) return null;
+    for (const id of this.file_viewers.get(this.machine) ?? []) {
+      const pane = viewers.get(id);
+      if (pane) return pane;
+    }
+    return [...viewers.values()].at(-1) ?? null;
   }
   /** How a pane on `machine` runs Corgi: as this viewer runs, or on another
    * computer as its daemon does, which also puts itself first on a pane's PATH. */
   private corgiOn(machine: Machine): string[] {
     return machine.remote ? [machine.executable || "corgi"] : corgiCommand();
   }
-  /** Opens `path` in `corgi __view`, split beside the focused pane. */
-  private async openFile(path: string, line: number | null, column: number | null): Promise<void> {
+  /** Opens `path` in the last-used viewer pane of this tab, or splits a new `corgi __view` pane beside focus. */
+  private async openFile(
+    path: string,
+    line: number | null,
+    column: number | null,
+    end_line: number | null = null,
+  ): Promise<void> {
+    const end = line !== null && end_line !== null && end_line > line ? end_line : null;
+    const reuse = this.reusableFilePane();
+    if (reuse) {
+      const file: FileView = { path, line, end_line: end, column },
+        name = basename(path);
+      this.rememberFilePane(reuse.id);
+      this.file_panes.open(reuse.id, file, this.filesOn(this.machine).files, Date.now(), reason =>
+        this.notice(i18n.t` Couldn't open ${name}: ${reason}`),
+      );
+      reuse.terminal.send(filePane.openRequest(file));
+      this.showCreated(reuse.id);
+      return;
+    }
     const argv = [...this.corgiOn(this.machine), "__view", path];
     if (line !== null) argv.push("--line", String(line));
+    if (end !== null) argv.push("--end-line", String(end));
     if (column !== null) argv.push("--column", String(column));
     try {
-      await this.create("horizontal", dirname(path), "exec " + shellWords(argv), basename(path));
+      const id = await this.create("horizontal", dirname(path), "exec " + shellWords(argv), basename(path));
+      this.rememberFilePane(id);
     } catch (error) {
       const name = basename(path),
         reason = errors.name(error) ?? i18n.t`unknown error`;
@@ -10940,19 +11028,14 @@ export class Controller {
         const press = this.file_press;
         this.file_press = null;
         if (button === 0 && file?.rect.contains(x, y) && filePeek.bodyRow(file.rect, x, y) === press.row)
-          this.openPeek(file.peek, press.row);
+          this.openPeek(file.peek, press.row, filePeek.bodyRows(file.rect));
       }
       return true;
     }
-    // The wheel scrolls it from its name too, where the pointer rests as it
-    // opens. A sideways scroll does nothing rather than close it.
-    if (
-      file &&
-      !release &&
-      (button & 0xe0) === 64 &&
-      (file.rect.contains(x, y) || linkTooltip.sameLink(this.linkAt(x, y), this.link_tooltip.target?.link))
-    ) {
-      if ((button & 2) === 0) filePeek.wheel(file.peek, (button & 1) === 0);
+    // The wheel scrolls the peek only while the pointer is over the card;
+    // a sideways scroll does nothing rather than close it.
+    if (file && !release && (button & 0xe0) === 64 && file.rect.contains(x, y)) {
+      if ((button & 2) === 0) filePeek.wheel(file.peek, (button & 1) === 0, filePeek.bodyRows(file.rect));
       this.pointer = { x, y };
       this.dirty = true;
       return true;

@@ -1,8 +1,8 @@
-//! `corgi __view PATH [--line N] [--column N]`: a file in a pane of its own,
-//! which clicking a file's name in a pane opens. It reads as the peek does,
-//! at full height: code with its folds, or a log from its end, following as
-//! it grows. `e` hands the file to $VISUAL or $EDITOR at the line shown and
-//! comes back after; `q` closes the pane.
+//! `corgi __view PATH [--line N] [--end-line N] [--column N]`: a file in a pane
+//! of its own, which clicking a file's name in a pane opens. It reads as the
+//! peek does, at full height: code with its folds, or a log from its end,
+//! following as it grows. `e` hands the file to $VISUAL or $EDITOR at the line
+//! shown and comes back after; `q` closes the pane.
 //!
 //! In a Corgi pane the process also names the file to the daemon
 //! (`pane.view`), and each viewer reads the file itself (`Panes`) and draws
@@ -29,23 +29,28 @@ import { directoryLabel, displayWidth, shortPath, Writer } from "./text";
 export interface Args {
   path: string;
   line: number | null;
+  end_line: number | null;
   column: number | null;
 }
+const validEndLine = (line: number | null, end: number | null): number | null =>
+  line !== null && end !== null && end > line ? end : null;
 export function parseArgs(argv: string[]): Args | null {
   let path: string | null = null,
     line: number | null = null,
+    end_line: number | null = null,
     column: number | null = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--line" || arg === "--column") {
+    if (arg === "--line" || arg === "--end-line" || arg === "--column") {
       const n = Number(argv[++i]);
       if (!Number.isInteger(n) || n < 1) return null;
       if (arg === "--line") line = n;
+      else if (arg === "--end-line") end_line = n;
       else column = n;
     } else if (path === null && !arg.startsWith("--")) path = arg;
     else return null;
   }
-  return path === null ? null : { path: resolve(path), line, column };
+  return path === null ? null : { path: resolve(path), line, end_line: validEndLine(line, end_line), column };
 }
 /** How an editor opens `path` at `line`. The shell runs the setting, as git
  * runs $EDITOR, so its quotes mean what they do there. Most editors take
@@ -149,6 +154,8 @@ export class View {
   /** The body row under the pointer, from 0. */
   hover: number | null = null;
   shift = 0;
+  /** Transient error from a failed file switch, cleared on the next input. */
+  error: string | null = null;
   constructor(
     readonly reader: Reader,
     readonly line: number | null,
@@ -159,6 +166,7 @@ export class View {
   }
   /** Applies `key` in a `rows` tall pane; "quit" and "edit" are the caller's. */
   key(key: Key, rows: number): void {
+    this.error = null;
     const r = this.reader,
       h = View.body(rows);
     switch (key) {
@@ -207,6 +215,7 @@ export class View {
       r = this.reader;
     this.hover = y >= 1 && y <= h ? y - 1 : null;
     if (release) return;
+    if (button !== 35) this.error = null;
     if (button === 64 || button === 65) return r.scroll(button === 64 ? -3 : 3, h);
     // Pinned lines have no fold marker.
     const hit = button === 0 && x <= 1 && this.hover !== null ? r.at(this.hover, h, this.code) : null;
@@ -277,7 +286,7 @@ export class View {
       r = this.reader,
       s = r.source,
       bytes = size(s.size),
-      failure = s.error;
+      failure = this.error ?? s.error;
     if (failure !== null) return [[i18n.t`Can't read it: ${failure}`, colors.hot, false]];
     if (s.mode === "code") {
       const count = s.lines.length;
@@ -301,20 +310,49 @@ const enter = "\x1b[?1049h\x1b[?25l\x1b[?1003h\x1b[?1006h",
 const frame_ms = 33;
 
 /** What a viewer that draws the file sends the pane's process: stop
- * drawing, open the editor at `line`, or end. */
+ * drawing, open the editor at `line`, switch to another file, or end. */
 export const quiet_request = "\x1b_corgi-view;quiet;\x1b\\";
 export const editRequest = (line: number | null) => `\x1b_corgi-view;edit;${line ?? ""}\x1b\\`;
+export const openRequest = (file: FileView) =>
+  `\x1b_corgi-view;open;${Buffer.from(
+    JSON.stringify({ path: file.path, line: file.line, end_line: file.end_line, column: file.column }),
+  ).toString("base64")}\x1b\\`;
 export const quit_request = "\x1b_corgi-view;quit;\x1b\\";
 const lead = "\x1b_corgi-view;";
-const request = /\x1b_corgi-view;(quiet|edit|quit);(\d*)\x1b\\/;
-export type Request = "quiet" | "quit" | { edit: number | null };
+const request = /\x1b_corgi-view;(quiet|edit|open|quit);([A-Za-z0-9+/=]*)\x1b\\/;
+export type Request = "quiet" | "quit" | { edit: number | null } | { open: FileView };
+function parseOpenPayload(encoded: string): FileView | null {
+  try {
+    const value = JSON.parse(Buffer.from(encoded, "base64").toString("utf8")) as Record<string, unknown>;
+    if (!value || typeof value !== "object" || typeof value.path !== "string" || !value.path) return null;
+    const whole = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : null);
+    const line = whole(value.line);
+    return {
+      path: resolve(value.path),
+      line,
+      end_line: validEndLine(line, whole(value.end_line)),
+      column: whole(value.column),
+    };
+  } catch {
+    return null;
+  }
+}
 /** The requests in what the pane's process read, the keys around them, and
  * what's left of a request still arriving. */
 export function requests(text: string): { found: Request[]; other: string; rest: string } {
   const found: Request[] = [];
   let other = "";
   for (let m = request.exec(text); m; m = request.exec(text)) {
-    found.push(m[1] === "edit" ? { edit: m[2] ? Number(m[2]) : null } : (m[1] as "quiet" | "quit"));
+    const kind = m[1],
+      arg = m[2];
+    if (kind === "edit") {
+      if (/^\d*$/.test(arg)) found.push({ edit: arg ? Number(arg) : null });
+    } else if (kind === "open") {
+      const opened = parseOpenPayload(arg);
+      if (opened) found.push({ open: opened });
+    } else if (arg === "") {
+      found.push(kind as "quiet" | "quit");
+    }
     other += text.slice(0, m.index);
     text = text.slice(m.index + m[0].length);
   }
@@ -322,9 +360,11 @@ export function requests(text: string): { found: Request[]; other: string; rest:
   let at = text.lastIndexOf(lead);
   const escape = text.lastIndexOf("\x1b");
   if (at < 0 && escape >= 0 && lead.startsWith(text.slice(escape))) at = escape;
-  if (at < 0 || text.length - at > 64) return { found, other: other + text, rest: "" };
+  if (at < 0 || text.length - at > 16384) return { found, other: other + text, rest: "" };
   return { found, other: other + text.slice(0, at), rest: text.slice(at) };
 }
+const sameView = (a: FileView, b: FileView): boolean =>
+  a.path === b.path && a.line === b.line && a.end_line === b.end_line && a.column === b.column;
 
 /** A pane's file as this viewer reads and shows it. */
 export class Hosted {
@@ -338,24 +378,26 @@ export class Hosted {
     readonly file: FileView,
     readonly files: fileAccess.Files,
     wake: () => void,
+    failed?: (reason: string) => void,
   ) {
     Source.open(file.path, { line: file.line, changed: wake, files }).then(
       source => {
         if (this.closed) return void source.close();
         // The pane was asked for a line deep in a large file, so it scans on without asking.
         if (source.far) void source.find();
-        this.view = new View(new Reader(source, file.line, file.column), file.line);
+        this.view = new View(new Reader(source, file.line, file.column, file.end_line), file.line);
         wake();
       },
       error => {
+        if (this.closed) return;
         this.error = errors.name(error) ?? "ReadFailed";
+        failed?.(this.error);
         wake();
       },
     );
   }
   shows(file: FileView, files: fileAccess.Files): boolean {
-    const mine = this.file;
-    return files === this.files && file.path === mine.path && file.line === mine.line && file.column === mine.column;
+    return files === this.files && sameView(file, this.file);
   }
   /** Applies the key a viewer encoded for the pane; a paste is no key.
    * Returns what to send the pane's process, if anything. */
@@ -442,21 +484,57 @@ export class Hosted {
     void this.view?.reader.source.close();
   }
 }
+/** How long an optimistic file switch holds while the pane's process updates `pane.view`. */
+const pending_open_ms = 2000;
 /** The files a viewer shows in place of its panes. */
 export class Panes {
   private shown = new Map<number, Hosted>();
+  private pending = new Map<
+    number,
+    { file: FileView; files: fileAccess.Files; until: number; failed?: (reason: string) => void }
+  >();
   constructor(private wake: () => void) {}
+  /** Switches `pane` to `file` immediately while the pane's process opens it. */
+  open(
+    pane: number,
+    file: FileView,
+    files: fileAccess.Files,
+    now = Date.now(),
+    failed?: (reason: string) => void,
+  ): void {
+    this.shown.get(pane)?.close();
+    const entry = { file, files, until: now + pending_open_ms, failed };
+    this.pending.set(pane, entry);
+    this.shown.set(
+      pane,
+      new Hosted(file, files, this.wake, reason => {
+        if (this.pending.get(pane) !== entry) return;
+        this.pending.delete(pane);
+        failed?.(reason);
+      }),
+    );
+  }
   /** Reads the files `panes` name, and lets go of the rest. `opened` hears
    * of each pane this viewer starts to draw. */
   sync(
     panes: { id: number; view: FileView | null }[],
     files: fileAccess.Files,
     opened: (pane: number) => void = () => {},
+    now = Date.now(),
   ): void {
     const live = new Set<number>();
     for (const pane of panes) {
       if (!pane.view) continue;
       live.add(pane.id);
+      const waiting = this.pending.get(pane.id);
+      if (waiting) {
+        if (waiting.files === files && sameView(pane.view, waiting.file)) this.pending.delete(pane.id);
+        else if (waiting.files === files && now < waiting.until) continue;
+        else {
+          this.pending.delete(pane.id);
+          if (waiting.files === files) waiting.failed?.(this.shown.get(pane.id)?.error ?? "ReadFailed");
+        }
+      }
       const had = this.shown.get(pane.id);
       if (had?.shows(pane.view, files)) continue;
       had?.close();
@@ -467,6 +545,7 @@ export class Panes {
       if (live.has(id)) continue;
       hosted.close();
       this.shown.delete(id);
+      this.pending.delete(id);
     }
   }
   get(pane: number): Hosted | null {
@@ -475,6 +554,7 @@ export class Panes {
   clear(): void {
     for (const hosted of this.shown.values()) hosted.close();
     this.shown.clear();
+    this.pending.clear();
   }
 }
 
@@ -490,7 +570,9 @@ function naming(pane: number, socket: string, file: () => FileView | null): { te
       pane,
       path: named?.path ?? null,
       line: named?.line ?? null,
+      end_line: named?.end_line ?? null,
       column: named?.column ?? null,
+      switchable: named !== null,
     });
   };
   const watch = () =>
@@ -525,7 +607,7 @@ function naming(pane: number, socket: string, file: () => FileView | null): { te
 export async function run(argv: string[]): Promise<void> {
   const args = parseArgs(argv);
   if (!args) {
-    process.stderr.write("usage: corgi __view PATH [--line N] [--column N]\n");
+    process.stderr.write("usage: corgi __view PATH [--line N] [--end-line N] [--column N]\n");
     process.exitCode = 2;
     return;
   }
@@ -536,7 +618,11 @@ export async function run(argv: string[]): Promise<void> {
     paused = false,
     // A viewer draws the file itself.
     quiet = false,
+    closed = false,
+    generation = 0,
+    path = args.path,
     line = args.line,
+    end_line = args.end_line,
     column = args.column;
   const draw = () => {
     timer = null;
@@ -549,15 +635,15 @@ export async function run(argv: string[]): Promise<void> {
   };
   let source: Source;
   try {
-    source = await Source.open(args.path, { line: args.line, changed: schedule });
+    source = await Source.open(path, { line, changed: schedule });
   } catch (error) {
-    process.stderr.write(`corgi: can't read ${args.path}: ${errors.name(error) ?? "unknown error"}\n`);
+    process.stderr.write(`corgi: can't read ${path}: ${errors.name(error) ?? "unknown error"}\n`);
     process.exitCode = 1;
     return;
   }
   // A line deep in a large file: the pane was asked for it, so it scans on without asking.
   if (source.far) void source.find();
-  view = new View(new Reader(source, args.line, args.column), args.line);
+  view = new View(new Reader(source, line, column, end_line), line);
   out.write(enter);
   process.stdin.setRawMode?.(true);
   process.stdin.resume();
@@ -566,7 +652,7 @@ export async function run(argv: string[]): Promise<void> {
     named =
       pane > 0
         ? naming(pane, process.env.CORGI_SOCKET || os.socketPath(), () =>
-            paused ? null : { path: args.path, line, column },
+            paused ? null : { path, line, end_line, column },
           )
         : null;
   void named?.tell();
@@ -574,6 +660,32 @@ export async function run(argv: string[]): Promise<void> {
   let escape: ReturnType<typeof setTimeout> | null = null;
   let finished!: () => void;
   const done = new Promise<void>(resolve => (finished = resolve));
+  /** Switches this pane to `next`, closing the previous file once it's open. */
+  const switchTo = (next: FileView) => {
+    const gen = ++generation;
+    void Source.open(next.path, { line: next.line, changed: schedule }).then(
+      opened => {
+        if (closed || gen !== generation) return void opened.close();
+        const previous = source;
+        source = opened;
+        void previous.close();
+        if (source.far) void source.find();
+        path = next.path;
+        line = next.line;
+        end_line = next.end_line;
+        column = next.column;
+        view = new View(new Reader(source, line, column, end_line), line);
+        void named?.tell();
+        draw();
+      },
+      error => {
+        if (closed || gen !== generation) return;
+        if (view) view.error = errors.name(error) ?? "ReadFailed";
+        void named?.tell();
+        draw();
+      },
+    );
+  };
   /** Runs the editor at `at`, the line a viewer shows, or at the one drawn here. */
   const edit = async (at: number | null = view!.lineShown(out.rows || 24)) => {
     const editor = process.env.VISUAL || process.env.EDITOR || "vi";
@@ -583,7 +695,7 @@ export async function run(argv: string[]): Promise<void> {
     process.stdin.setRawMode?.(false);
     process.stdin.pause();
     try {
-      const child = Bun.spawn(editorCommand(editor, args.path, at), { stdio: ["inherit", "inherit", "inherit"] });
+      const child = Bun.spawn(editorCommand(editor, path, at), { stdio: ["inherit", "inherit", "inherit"] });
       await child.exited;
     } catch {
       // A missing editor leaves the view as it was.
@@ -593,7 +705,10 @@ export async function run(argv: string[]): Promise<void> {
     out.write(enter);
     paused = false;
     // A viewer comes back where the editor opened.
-    if (at !== line) column = null;
+    if (at !== line) {
+      end_line = null;
+      column = null;
+    }
     line = at;
     await named?.tell();
     draw();
@@ -628,14 +743,18 @@ export async function run(argv: string[]): Promise<void> {
     pending = asked.rest;
     // What began like a request and went no further was keys, such as Escape.
     if (pending)
-      held = setTimeout(() => {
-        const keys = pending;
-        pending = "";
-        take(parser.feed(Buffer.from(keys, "latin1")));
-      }, 50);
+      held = setTimeout(
+        () => {
+          const keys = pending;
+          pending = "";
+          take(parser.feed(Buffer.from(keys, "latin1")));
+        },
+        pending.startsWith(lead) ? 500 : 50,
+      );
     for (const found of asked.found) {
       if (found === "quit") return finished();
       if (found === "quiet") quiet = true;
+      else if ("open" in found) switchTo(found.open);
       else return void edit(found.edit);
     }
     if (asked.other) take(parser.feed(Buffer.from(asked.other, "latin1")));
@@ -643,6 +762,7 @@ export async function run(argv: string[]): Promise<void> {
   out.on("resize", schedule);
   draw();
   await done;
+  closed = true;
   if (timer) clearTimeout(timer);
   if (escape) clearTimeout(escape);
   if (held) clearTimeout(held);
