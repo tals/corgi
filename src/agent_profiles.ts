@@ -15,6 +15,7 @@ export type Profile = {
   account: string;
   name: string;
   options: options.Options;
+  model_name?: string;
   yolo: boolean;
 };
 export const path = () => join(dirname(accounts.path()), "agents.json");
@@ -56,6 +57,7 @@ function parse(raw: unknown): Profile[] {
     )
       return [];
     seen.add(entry.id);
+    const model_name = typeof entry.model_name === "string" ? entry.model_name : "";
     return [
       {
         id: entry.id,
@@ -63,6 +65,7 @@ function parse(raw: unknown): Profile[] {
         account: entry.account,
         name: entry.name,
         options: settings,
+        ...(model_name ? { model_name } : {}),
         yolo: entry.yolo === true,
       },
     ];
@@ -76,7 +79,14 @@ export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
   if (settings.env.some(([key]) => key === adapter(profile.provider).accounts.env))
     throw Error("AccountEnvironmentOverride");
   if (profile.account && !accounts.find(profile.provider, profile.account)) throw Error("AccountNotFound");
-  const value: Profile = { ...profile, id: profile.id ?? randomUUID(), name: profile.name.trim(), options: settings };
+  const value: Profile = {
+    id: profile.id ?? randomUUID(),
+    provider: profile.provider,
+    account: profile.account,
+    name: profile.name.trim(),
+    options: settings,
+    yolo: profile.yolo,
+  };
   const all = list(),
     index = all.findIndex(p => p.id === value.id);
   if (index >= 0) all[index] = value;

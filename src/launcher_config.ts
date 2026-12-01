@@ -1,7 +1,7 @@
 //! Shared launcher configuration, addressed by stable rows rather than display labels.
 import * as accountLock from "./account_lock";
 import type { Runtime } from "./runtime";
-import { Provider, adapter } from "./providers";
+import { Provider, adapter, modelName } from "./providers";
 import { Row, hidden } from "./launch/row";
 import * as accounts from "./accounts";
 import * as visibility from "./launch/visibility";
@@ -20,6 +20,7 @@ export type Agent = {
   provider: Provider | null;
   account: string;
   options: options.Options;
+  model_name?: string;
   yolo: boolean;
 };
 export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
@@ -33,36 +34,45 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
         .filter(a => a.provider === provider)
         .map(a => ({ provider, account: a.dir, name: a.name })),
     ])
-    .map(({ provider, account, name }): Agent => ({
-      agent: account ? `${provider}/${name}` : provider,
-      names: [name, ...(!account ? [`${provider}/default`] : [])].filter(Boolean),
-      row: Row.of(provider, account),
-      label: name || adapter(provider).label,
-      launcher:
-        !hidden(r, { provider, account }) &&
-        (!preview ||
-          (visibility.available(preview, provider) &&
-            (account ? visibility.account(preview, { provider, account }, r.launcher_added) : defaults![provider]))),
-      name,
-      provider,
-      account,
-      options: accounts.launchOptions(provider, account),
-      yolo: r.yolo(provider, account),
-    }));
+    .map(({ provider, account, name }): Agent => {
+      const opts = accounts.launchOptions(provider, account),
+        model_name = modelName(provider, opts.model ?? "");
+      return {
+        agent: account ? `${provider}/${name}` : provider,
+        names: [name, ...(!account ? [`${provider}/default`] : [])].filter(Boolean),
+        row: Row.of(provider, account),
+        label: name || adapter(provider).label,
+        launcher:
+          !hidden(r, { provider, account }) &&
+          (!preview ||
+            (visibility.available(preview, provider) &&
+              (account ? visibility.account(preview, { provider, account }, r.launcher_added) : defaults![provider]))),
+        name,
+        provider,
+        account,
+        options: opts,
+        ...(model_name ? { model_name } : {}),
+        yolo: r.yolo(provider, account),
+      };
+    });
   return [
     ...native,
-    ...savedProfiles.map((p): Agent => ({
-      agent: `profile/${p.id}`,
-      names: [p.name],
-      row: Row.ofProfile(p.id),
-      label: p.name,
-      launcher: !preview || visibility.saved(preview, p),
-      name: p.name,
-      provider: p.provider,
-      account: p.account,
-      options: p.options,
-      yolo: p.yolo,
-    })),
+    ...savedProfiles.map((p): Agent => {
+      const model_name = modelName(p.provider, p.options.model ?? "");
+      return {
+        agent: `profile/${p.id}`,
+        names: [p.name],
+        row: Row.ofProfile(p.id),
+        label: p.name,
+        launcher: !preview || visibility.saved(preview, p),
+        name: p.name,
+        provider: p.provider,
+        account: p.account,
+        options: p.options,
+        ...(model_name ? { model_name } : {}),
+        yolo: p.yolo,
+      };
+    }),
     ...r.agent_commands.flatMap((e, i): Agent[] =>
       e.command
         ? [

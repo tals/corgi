@@ -5989,8 +5989,19 @@ export class Controller {
       this.openLauncher(false);
     }
   }
+  private usesLearnedModelNames(): boolean {
+    const { list, data } = this.machine.profiles;
+    return (
+      list.some(p => p.options.model && adapter(p.provider).modelName) ||
+      data.accounts.some(account => {
+        const launch = Row.launch(account.row);
+        return account.options.model && launch && adapter(launch.provider).modelName;
+      })
+    );
+  }
   updateLaunchPreview(): void {
-    const cwd = this.launcherModel()?.cwd ?? this.launcherCwd();
+    const cwd = this.launcherModel()?.cwd ?? this.launcherCwd(),
+      wasPending = this.launch_previews.preview.pending;
     if (!this.launch_previews.poll(this.current().id, cwd)) return;
     this.prompt_stale = true;
     if (!this.launch_previews.history.pending) {
@@ -6001,6 +6012,8 @@ export class Controller {
     const launch = this.launcherModel();
     if (launch) {
       launch.preview = this.launch_previews.current(launch.cwd, this.runtime.accounts);
+      // A preview read can populate provider-learned model names (e.g. Antigravity).
+      if (wasPending && !launch.preview.pending && this.usesLearnedModelNames()) this.readProfiles(true);
       // An open launcher keeps its list, unless it had none yet.
       if (launch.history.entries.length === 0 && this.launch_previews.history.entries.length > 0)
         this.showHistory(launch);

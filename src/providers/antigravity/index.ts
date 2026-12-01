@@ -13,6 +13,7 @@ import { transcript } from "./transcript";
 import * as conversation from "./conversation";
 import { Worker } from "./observer";
 import { Antigravity } from "./headless";
+import * as modelNames from "./model_names";
 
 const bypass = "--dangerously-skip-permissions";
 const bypassMode = '{"agentMode":""}';
@@ -103,6 +104,7 @@ export const adapter: Adapter = {
   watch: () => new Watcher(),
   hook: hooks.decode,
   context: status.context,
+  modelName: modelNames.lookup,
   observer: account => new Worker(account),
   launch: {
     options: (args, model, level) => effort.apply("--effort", model ? commandLine.withoutModel(args) : args, level),

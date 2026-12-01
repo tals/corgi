@@ -14,6 +14,8 @@ Corgi adds a **Reporting to Corgi** group to `~/.gemini/config/hooks.json`. Anti
 
 The sidebar reads token counts from the transcript and polls Antigravity’s session index for the selected conversation’s direct children. A child appears once its row reaches the index. Nested agents and child approval prompts are gaps in this view. Activity summaries use tool and transcript updates, so progress shown only in the terminal spinner can be missing or arrive later in the transcript.
 
+The launcher and **Manage agents** use Antigravity’s model names for saved model selections once the CLI supplies them.
+
 Hover over an agent to see Corgi’s context meter. Corgi reads the CLI’s reported window size and usage through a silent `statusLine` command, alongside the built-in status line. An existing custom or disabled status line takes precedence. The sidebar shows **Compacting…** while Antigravity displays compaction progress.
 
 Right-click a conversation and choose **Fork** to open a native Antigravity branch in the next tab. Corgi resumes the parent in that tab with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, waits for the CLI to report the parent ID and an idle state, and submits `/fork` once the composer shows the command. The new conversation ID confirms the fork. Saved launcher commands and wrappers run again for the fork and resume. A saved shell command that removes or overrides the update setting must allow it before forking. If a dialog intercepts the command or confirmation times out, check the new tab. **Rename** changes the conversation's name.

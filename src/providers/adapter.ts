@@ -503,6 +503,8 @@ export interface Adapter extends Info {
   /** Clears what tells a process it runs inside this provider, so an agent a
    * pane starts isn't taken for one nested in the agent Corgi started from. */
   unnest?(env: Record<string, string | undefined>): void;
+  /** Display name supplied by the provider for a model ID. */
+  modelName?(id: string): string;
   /** The session a terminal title names, for a provider that titles it so;
    * the pane then shows the conversation its title names. */
   titleSession?(title: string): Text | null;

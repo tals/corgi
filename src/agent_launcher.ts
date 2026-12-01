@@ -310,14 +310,16 @@ export class Menu {
     return name ? ellipsis(name, room) : this.label(row, room);
   }
   modelCell(row: Row): { name: string; effort?: effort.Effort } {
-    const target = this.launchOf(row),
-      settings =
-        this.profileOf(row)?.options ??
-        (target ? this.data.accounts.find(a => a.row === Row.of(target.provider, target.account))?.options : null),
+    const profile = this.profileOf(row),
+      target = this.launchOf(row),
+      account =
+        !profile && target ? this.data.accounts.find(a => a.row === Row.of(target.provider, target.account)) : null,
+      settings = profile?.options ?? account?.options,
+      model_name = profile?.model_name ?? account?.model_name,
       o = this.optionOf(row) ?? option();
     return {
       name: settings?.model
-        ? Model.resolve(settings.model).label()
+        ? model_name || (o.model === settings.model ? o.model_name : "") || Model.resolve(settings.model).label()
         : o.model.length
           ? modelLabel(o)
           : (o.pending ?? this.preview.pending)
@@ -878,6 +880,19 @@ export class Menu {
         (a.profile ? this.profiles.find(p => p.id === a.profile)?.options : null) ??
         this.data.accounts.find(v => v.row === Row.of(a.provider, a.account))?.options ??
         agentOptions.empty(),
+      modelName: (a, id) => {
+        const profile = a.profile ? this.profiles.find(p => p.id === a.profile) : null,
+          account = !profile ? this.data.accounts.find(v => v.row === Row.of(a.provider, a.account)) : null,
+          saved = profile ?? account,
+          o = a.account
+            ? this.preview.accounts.find(v => v.provider === a.provider && v.account === a.account)?.option
+            : this.preview.options[a.provider];
+        return (
+          (saved?.options.model === id ? saved.model_name : "") ||
+          (o?.model === id ? o.model_name : "") ||
+          Model.resolve(id).label()
+        );
+      },
       order: this.rows(),
     };
   }
