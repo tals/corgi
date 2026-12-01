@@ -150,6 +150,16 @@ export class Since {
     }
     return { above: above?.key ?? null, below: below?.key ?? null };
   }
+  /** Workspaces that currently hold a read agent in ready. */
+  heldWorkspaces(): Set<unknown> {
+    const out = new Set<unknown>();
+    for (const anchor of this.anchors.values()) out.add(anchor.at.workspace);
+    for (const drops of this.drops.values()) {
+      const last = drops.at(-1);
+      if (last) out.add(last.at.workspace);
+    }
+    return out;
+  }
   /** Forgets agents that are gone. */
   keep(keys: ReadonlySet<string>): void {
     for (const map of [this.seen, this.ranks, this.anchors, this.drops])

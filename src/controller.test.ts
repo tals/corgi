@@ -1907,6 +1907,72 @@ test("starring and unstarring a focused held ready agent moves it into idle at t
   }
 });
 
+test("switching workspaces in workspace-only scope releases a held ready agent immediately", async () => {
+  const snapshot: any = pair();
+  snapshot.workspaces[0].model.nodes.push({ pane: 4 });
+  snapshot.workspaces[0].model.tabs.push({ id: 4, root: 3, title: "third" });
+  snapshot.panes.push({
+    ...snapshot.panes[0],
+    id: 4,
+    tab: 4,
+    agent: { ...snapshot.panes[0].agent, state: "working", observation: { ...snapshot.panes[0].agent.observation } },
+  });
+  snapshot.workspaces[0].activity_order = [{ pane: 1 }, { pane: 2 }, { pane: 4 }];
+  snapshot.panes[0].agent.state = "working";
+  snapshot.panes[1].agent.attention = "finished";
+  snapshot.panes[1].agent.observation.completed = 1;
+  const { s, sent } = recording(snapshot),
+    inSection = (kind: string) =>
+      (s.agentEntries() as sidebar.Entry[]).filter(e => e.section === kind).map(e => e.target);
+  s.prefs.agents = "workspace";
+  s.prefs.agent_sort = "activity";
+  try {
+    expect(inSection("ready")).toEqual([viewerRef.pane(s.machine.id, 2)]);
+    // Focus pane 2: read on daemon, held in ready by viewer.
+    s.focusPane(2);
+    snapshot.panes[1].agent.attention = "none";
+    snapshot.panes[1].agent.observation.read = 1;
+    snapshot.workspaces[0].activity_order = [{ pane: 2 }, { pane: 1 }, { pane: 4 }];
+    s.receiveSnapshot(snapshot);
+    expect(inSection("ready")).toEqual([viewerRef.pane(s.machine.id, 2)]);
+    // Pane 1 enters idle while pane 2 is held in ready.
+    snapshot.panes[0].agent.state = "idle";
+    snapshot.workspaces[0].activity_order = [{ pane: 1 }, { pane: 2 }, { pane: 4 }];
+    s.receiveSnapshot(snapshot);
+    expect(inSection("ready")).toEqual([viewerRef.pane(s.machine.id, 2)]);
+    expect(inSection("idle")).toEqual([viewerRef.pane(s.machine.id, 1)]);
+    // Switching to workspace 2 releases pane 2 into idle ahead of pane 1 right away.
+    s.switchWorkspace(2);
+    await s.settle();
+    expect(sent).toContainEqual({ "agent.place": { workspace: 1, target: { pane: 2 }, before: { pane: 1 } } });
+    // While away, pane 4 enters idle above pane 2.
+    snapshot.panes[3].agent.state = "idle";
+    snapshot.workspaces[0].activity_order = [{ pane: 4 }, { pane: 2 }, { pane: 1 }];
+    s.receiveSnapshot(snapshot);
+    // Returning to workspace 1 restores focus to pane 2, already in idle below pane 4 (not stuck in ready).
+    s.switchWorkspace(1);
+    expect(s.focused().id).toBe(2);
+    expect(inSection("ready")).toEqual([]);
+    expect(inSection("idle")).toEqual([
+      viewerRef.pane(s.machine.id, 4),
+      viewerRef.pane(s.machine.id, 2),
+      viewerRef.pane(s.machine.id, 1),
+    ]);
+    // Focusing pane 1 does not jump pane 2 above pane 4.
+    const placesBefore = sent.filter((c: any) => "agent.place" in c).length;
+    s.focusPane(1);
+    expect(inSection("idle")).toEqual([
+      viewerRef.pane(s.machine.id, 4),
+      viewerRef.pane(s.machine.id, 2),
+      viewerRef.pane(s.machine.id, 1),
+    ]);
+    await s.settle();
+    expect(sent.filter((c: any) => "agent.place" in c)).toHaveLength(placesBefore);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("agent entries keep tab order and pane order within splits after a new snapshot", () => {
   const s = controller(),
     snapshot = pair();

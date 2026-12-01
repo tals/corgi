@@ -460,4 +460,5 @@ test("a held ready agent released into idle moves ahead of agents that entered i
       [],
     ),
   ).toEqual({ idle: [2, 4, 3], released: [] });
+  expect(since.heldWorkspaces().size).toBe(0);
 });

@@ -809,6 +809,7 @@ export class Controller {
     this.cancelInput();
     // Its link under the pointer isn't anymore.
     this.machine.forwards?.hover(null);
+    this.settleHeld(true);
     this.machine = machine;
     this.model_cache.close();
     this.model_cache = this.modelCache();
@@ -1184,6 +1185,7 @@ export class Controller {
     this.cancelDividers();
     this.message = "";
     this.headless_notice = null;
+    this.settleHeld();
     this.rememberAgent();
     this.dirty = true;
     this.observeFocus();
@@ -2133,6 +2135,7 @@ export class Controller {
   agentEntries(unfolded = false): Entry[] {
     const sectioned = this.prefs.agentSort() === "activity",
       grouped = !sectioned && this.prefs.agents === "all";
+    if (sectioned) this.settleHeld();
     const machines =
       this.prefs.agents !== "all" ? [this.machine] : this.machine_filter ? [this.machine_filter] : this.machines;
     const entries: Entry[] = [],
@@ -2213,20 +2216,7 @@ export class Controller {
       }
     }
     if (!sectioned) return entries;
-    const released = this.agent_since.place(items, held);
-    if (this.machine.connection)
-      for (const { item, before } of released) {
-        const target = this.resolveAgent(item.key as viewerRef.Agent),
-          dest = this.resolveAgent(before.key as viewerRef.Agent);
-        if (target && dest && target.machine === this.machine && dest.machine === this.machine)
-          this.optimistic({
-            "agent.place": {
-              workspace: viewerRef.parts(item.workspace).id,
-              target: target.target,
-              before: dest.target,
-            },
-          });
-      }
+    this.persistReleased(this.agent_since.place(items, held));
     const all = this.prefs.agents === "all";
     return agentSections.arrange(items, {
       all,
@@ -2240,6 +2230,58 @@ export class Controller {
         return all && this.machineLabels() ? `${owner.machine.name} · ${name}` : name;
       },
     });
+  }
+  /** Releases held ready agents in workspaces focus has left, including
+   * workspaces hidden by workspace-only scope. */
+  private settleHeld(leaving_machine = false): void {
+    const workspaces = this.agent_since.heldWorkspaces();
+    if (!workspaces.size) return;
+    const items: agentSections.Item[] = [],
+      held = new Set<string>(),
+      now_ms = milliTimestamp();
+    for (const ws of this.runtime.workspaces.items) {
+      const workspace = this.workspaceRef(ws.id, this.machine);
+      if (!workspaces.has(workspace)) continue;
+      if (!leaving_machine && ws.id === this.current().id) continue;
+      for (const { entry, start } of this.machineAgents(ws.id, this.machine)) {
+        const qualified = agentRows.qualify(entry, this.machine.id),
+          key = qualified.target as viewerRef.Agent,
+          pin = ws.pinned_agents.findIndex(t => agentOrder.equal(t, entry.target)),
+          rank = ws.activity_order.findIndex(t => agentOrder.equal(t, entry.target)),
+          kind = agentSections.section(entry),
+          starred = pin >= 0,
+          shown = starred ? kind : this.agent_since.shown(key, kind, false),
+          container: Section = starred ? "starred" : shown;
+        items.push({
+          key,
+          entry: qualified,
+          workspace,
+          checkout: worktreeAgents.listedWorktree(ws.worktrees, entry.target, entry.cwd),
+          section: shown,
+          since: this.agent_since.observe(key, container, start, now_ms),
+          pin: starred ? pin : null,
+          rank: rank < 0 ? ws.activity_order.length : rank,
+        });
+        if (shown !== kind) held.add(key);
+      }
+    }
+    if (!items.length) return;
+    this.persistReleased(this.agent_since.place(items, held));
+  }
+  private persistReleased(released: { item: agentSections.Item; before: agentSections.Item }[]): void {
+    if (!this.machine.connection) return;
+    for (const { item, before } of released) {
+      const target = this.resolveAgent(item.key as viewerRef.Agent),
+        dest = this.resolveAgent(before.key as viewerRef.Agent);
+      if (target && dest && target.machine === this.machine && dest.machine === this.machine)
+        this.optimistic({
+          "agent.place": {
+            workspace: viewerRef.parts(item.workspace).id,
+            target: target.target,
+            before: dest.target,
+          },
+        });
+    }
   }
   /** A subhead's text for checkout `checkout` of workspace `id`: a worktree's
    * branch, or the workspace's own checkout's branch; in `all`, by workspace. */
