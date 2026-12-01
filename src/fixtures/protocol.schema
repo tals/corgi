@@ -47,6 +47,8 @@ $.requests|session.command.command|agent.place.before?|headless: u32
 $.requests|session.command.command|agent.message.target: one of
 $.requests|session.command.command|agent.message.target|pane: u32
 $.requests|session.command.command|agent.message.target|headless: u32
+$.requests|session.command.command|agent.message.target|conversation.provider: provider
+$.requests|session.command.command|agent.message.target|conversation.session: string
 $.requests|session.command.command|agent.message.text: string
 $.requests|session.command.command|agent.command.index: usize
 $.requests|session.command.command|agent.command.command: string
@@ -1020,6 +1022,8 @@ $.replies.session.command.result.workspace: u32
 $.replies.session.command.result.text: optional
 $.replies.session.command.result.text?: string
 $.replies.session.command.result.closed_panes[]: u32
+$.replies.session.command.result.headless: optional
+$.replies.session.command.result.headless?: u32
 $.replies.session.command.result.delivery: optional
 $.replies.session.command.result.delivery?: enum message typed
 $.replies.session.command.result.queued: optional

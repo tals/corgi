@@ -81,6 +81,7 @@ a selected tab requires the viewer to choose a surviving location.
 corgi pane read 31 --lines 100
 corgi message 31 'prompt for the agent in pane 31'
 corgi message headless:4 --stdin < /path/to/prompt.txt
+corgi message claude:215fd3a8-b4a9-4752-af10-6a3a743691d9 --stdin < /path/to/prompt.txt
 corgi pane send 31 'literal text'
 corgi pane send 31 'shell command' --enter
 corgi pane keys 31 ctrl+c
@@ -97,15 +98,17 @@ reaches the agent: Claude Code's session inbox queues it after a running turn,
 Codex's app server and Corgi's Pi and OMP extension steer a running turn with
 it, and OpenCode and headless sessions take it as a prompt. Otherwise it types
 the text and presses Enter, but not into an agent waiting on a prompt
-(`AgentBlocked`), a composer Corgi sees holding a draft (`AgentBusy`; it reads
-Codex's), or a program that can't take a multi-line paste
-(`PasteUnsupported`). A hibernated pane fails with `PaneAsleep`, a pane without
-an agent with `NoAgent` (use `pane send` for a shell), and a headless agent
-still starting with `NoConversation`. It prints `messaged …` or `typed into …`,
-adding `queued while it works` when the agent was mid-turn. `DeliveryUnknown`
-means the agent may have it: read its pane before sending again. Its target is
-a pane ID, `current`, or `headless:ID` for an agent without a pane, as
-`corgi list` prints them.
+(`AgentBlocked`), a composer Corgi sees holding a draft or a headless agent
+still starting (`AgentBusy`; Corgi reads Codex's composer), or a program that
+can't take a multi-line paste (`PasteUnsupported`). A missing pane/headless ID
+or a shell pane fails with `NoAgent` (use `pane send` for a shell), a
+hibernated, exited or non-running session fails with `AgentNotRunning`, and a
+conversation running in more than one live session fails with `AmbiguousAgent`.
+It prints `messaged …` or `typed into …`, adding `queued while it works` when
+the agent was mid-turn. `DeliveryUnknown` means the agent may have it: read its
+pane before sending again. Its target is a pane ID, `current`, `headless:ID`
+for an agent without a pane, or `provider:session` for a live conversation (as
+`corgi grep` and transcripts identify it).
 Send honors bracketed paste and optionally appends encoded Enter. Keys honor the
 terminal's keyboard protocol; all keys are validated before any bytes are sent.
 Use `--` before text beginning with `--`. Input delivery is not proof an agent

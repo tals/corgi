@@ -164,7 +164,18 @@ class AgentCli extends Runtime {
     this.assertIn(`    pane ${one.pane}`, await this.run_cli("list"));
     // A shell would run a message as a command.
     await this.cli(["message", `pane:${one.pane}`, "printf 'message_marker_456\\n'"], { error: "NoAgent" });
-    await this.cli(["message", "headless:999", "hello"], { error: "NoHeadlessSession" });
+    await this.cli(["message", "headless:999", "hello"], { error: "NoAgent" });
+    await this.cli(["message", "claude:not-running", "hello"], { error: "AgentNotRunning" });
+    const ident = (
+      await this.rpc({ op: "headless.start", prompt: "test/init", provider: "codex", cwd: this.temp.name })
+    ).session;
+    const headless = (await this.snapshot()).headless_sessions.find((s: any) => s.session === ident);
+    this.assertIn(`messaged headless:${headless.id}`, await this.run_cli("message", `codex:${ident}`, "follow up"));
+    await this.rpc({ op: "headless.stop", provider: "codex", session: ident });
+    await this.until(
+      async () => !(await this.snapshot()).headless_sessions.some((s: any) => s.session === ident && !s.exited),
+    );
+    await this.cli(["message", `codex:${ident}`, "after stop"], { error: "AgentNotRunning" });
     await this.cli(["pane", "keys", one.pane, "ctrl+c"]);
     await this.cli(["focus", one.pane, "--viewer", 999], { error: "NoViewer" });
   }

@@ -141,6 +141,8 @@ test("command lines are rejected before connecting", async () => {
     [["message", "3", "hi", "--enter"]],
     [["message", "agent:3", "hi"], "InvalidCharacter"],
     [["message", "headless:0", "hi"], "InvalidCharacter"],
+    [["message", "claude:", "hi"], "Usage"],
+    [["message", "claude:bad id", "hi"], "Usage"],
     [["message", "current", "hi"], "NoCallerPane"],
     [["pane", "keys", "3"]],
     [["pane", "keys", "3", "enter", "invalid-key"], "InvalidKey"],
@@ -257,6 +259,30 @@ test("command lines parse to the request the daemon receives", async () => {
     [
       ["message", "headless:4", "hi"],
       { action: "message", command: { "agent.message": { target: { headless: 4 }, text: "hi" } } },
+    ],
+    [
+      ["message", "claude:215fd3a8-b4a9-4752-af10-6a3a743691d9", "hi"],
+      {
+        action: "message",
+        command: {
+          "agent.message": {
+            target: { conversation: { provider: "claude", session: "215fd3a8-b4a9-4752-af10-6a3a743691d9" } },
+            text: "hi",
+          },
+        },
+      },
+    ],
+    [
+      ["message", "pi:2026-11-01T12:34:56Z_abc", "hi"],
+      {
+        action: "message",
+        command: {
+          "agent.message": {
+            target: { conversation: { provider: "pi", session: "2026-11-01T12:34:56Z_abc" } },
+            text: "hi",
+          },
+        },
+      },
     ],
     [
       ["pane", "keys", "3", "ctrl+c", "enter"],
@@ -593,6 +619,18 @@ test("message says where it went, whether it was typed and whether it is queued"
     messaged(
       { ok: true, result: { pane: 0, tab: 0, workspace: 0, delivery: "message", queued: true } },
       { headless: 4 },
+    ),
+  ).toBe("messaged headless:4, queued while it works\n");
+  expect(
+    messaged(
+      { ok: true, result: { ...result, delivery: "message", queued: false } },
+      { conversation: { provider: "claude", session: "s-1" } },
+    ),
+  ).toBe("messaged pane 31 (tab 12, workspace 2)\n");
+  expect(
+    messaged(
+      { ok: true, result: { pane: 0, tab: 0, workspace: 1, headless: 4, delivery: "message", queued: true } },
+      { conversation: { provider: "codex", session: "t-1" } },
     ),
   ).toBe("messaged headless:4, queued while it works\n");
 });
