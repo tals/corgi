@@ -122,7 +122,7 @@ export function commands(): string {
     "  corgi pane read ID|current [--lines N] [--json]",
     "  corgi pane send ID|current TEXT|--stdin [--enter]",
     i18n.t`  corgi pane keys ID|current KEY...    enter, esc, ctrl+c, arrows, etc.`,
-    "  corgi message ID|current|pane:ID|headless:ID TEXT|--stdin",
+    "  corgi message ID|current|pane:ID|headless:ID|PROVIDER:SESSION TEXT|--stdin",
     i18n.t`    prompt through the agent's own channel, or type it and press Enter`,
     i18n.t`  corgi pane idle [--workspace ID] [--cwd DIR] [--first]  shells at their prompt`,
     "  corgi claim PROVIDER [--pane ID|current] [--owner PID]",

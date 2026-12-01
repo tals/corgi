@@ -328,6 +328,13 @@ test("command defaults normalize nested semantics and tagged destinations", () =
   expect(protocol.decodeCommand({ "agent.move": { workspace: 1n, target: { headless: 2n } } })).toEqual({
     "agent.move": { workspace: 1, target: { headless: 2 }, before: null },
   });
+  expect(
+    protocol.decodeCommand({
+      "agent.message": { target: { conversation: { provider: "claude", session: "s-1" } }, text: "hi" },
+    }),
+  ).toEqual({
+    "agent.message": { target: { conversation: { provider: "claude", session: "s-1" } }, text: "hi" },
+  });
   const move = { "pane.move": { target: 1n, destination: { beside: { other: 2n } } } };
   expect(protocol.decodeCommand(move)).toEqual({
     "pane.move": { target: 1, destination: { beside: { other: 2, direction: "right" } } },
@@ -339,6 +346,8 @@ test("command schemas reject unknown nested fields while requests stay lenient",
   for (const value of [
     { "agent.command": { index: 1, command: "x", semantics: { newer: 1 } } },
     { "agent.move": { workspace: 1, target: { newer: 2 } } },
+    { "agent.move": { workspace: 1, target: { conversation: { provider: "claude", session: "s-1" } } } },
+    { "agent.message": { target: { conversation: { provider: "claude", session: "s-1", newer: 1 } }, text: "hi" } },
     { "pane.move": { target: 1, destination: { beside: { other: 2, newer: 3 } } } },
     { "pane.move": { target: 1, destination: { workspace: 2 } } },
     { "tab.move": { target: 1, destination: { new_tab: "x" } } },

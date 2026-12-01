@@ -3,7 +3,7 @@ import * as rpc_http from "./rpc_http";
 import { stringify } from "./json";
 import { logicalKey } from "./keys";
 import { Provider, adapter } from "./providers";
-import type { CommandInput } from "./protocol";
+import type { CommandInput, MessageTarget } from "./protocol";
 import type { Agent as ConfiguredAgent } from "./launcher_config";
 import * as launcherOrder from "./launch/order";
 import * as effort from "./providers/effort";
@@ -158,14 +158,25 @@ export function helpFor(text: string, args: string[], agent = false): string {
   const label = agent ? "Usage:" : i18n.t`Usage:`;
   return lines.length ? `${label}\n${lines.join("\n")}\n` : text;
 }
-/** The agent a command line names: a pane by ID or `current`, or `pane:ID`
- * or `headless:ID` as Tricks name agents. */
-export function agentTarget(value: string, caller: number): agentOrder.Target {
+/** The agent a command line names: a pane by ID or `current`, `pane:ID` or
+ * `headless:ID`, or a live conversation as `provider:session`. */
+export function agentTarget(value: string, caller: number): MessageTarget {
   if (value === "current") {
     if (!caller) throw Error("NoCallerPane");
     return { pane: caller };
   }
-  return agentOrder.parse(value) ?? { pane: id(value) };
+  const known = agentOrder.parse(value);
+  if (known) return known;
+  const colon = value.indexOf(":");
+  if (colon > 0) {
+    const provider = Provider.parse(value.slice(0, colon)),
+      session = value.slice(colon + 1);
+    if (provider) {
+      if (!session || /[\x00-\x20\x7f]/.test(session)) throw Error("Usage");
+      return { conversation: { provider, session } };
+    }
+  }
+  return { pane: id(value) };
 }
 /** The text argument, or standard input with `--stdin`. */
 async function typed(args: Args, input?: () => Promise<string>): Promise<string> {
@@ -262,7 +273,7 @@ export async function parse(words: string[], caller = 0, input?: () => Promise<s
   if (!actions.has(action)) throw Error("Usage");
   let current = false,
     target = 0,
-    agent: agentOrder.Target | null = null;
+    agent: MessageTarget | null = null;
   if (action === "message") {
     if (start === words.length) throw Error("Usage");
     agent = agentTarget(words[start++], caller);
@@ -927,9 +938,15 @@ export function words(reply: any): string {
 }
 /** Where `message` went, whether it was typed for want of a channel, and
  * whether it waits on the agent's turn. */
-export function messaged(reply: any, target: agentOrder.Target): string {
+export function messaged(reply: any, target: MessageTarget): string {
   const r = reply.result ?? {},
-    to = r.pane ? `pane ${r.pane} (tab ${r.tab}, workspace ${r.workspace})` : agentOrder.key(target);
+    to = r.pane
+      ? `pane ${r.pane} (tab ${r.tab}, workspace ${r.workspace})`
+      : r.headless
+        ? `headless:${r.headless}`
+        : "conversation" in target
+          ? `${target.conversation.provider}:${target.conversation.session}`
+          : agentOrder.key(target);
   return `${r.delivery === "typed" ? "typed into" : "messaged"} ${to}${r.queued ? ", queued while it works" : ""}\n`;
 }
 /** `pane read` text for a reader that asked for `lines` lines, given up to one

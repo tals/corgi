@@ -43,6 +43,7 @@ export type Result = {
   workspace?: number;
   closed_panes?: number[];
   text?: string | null;
+  headless?: number;
   delivery?: protocol.Delivery;
   queued?: boolean;
 };
@@ -114,10 +115,11 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
       break;
     }
     case "agent.message": {
-      const target = request.payload.target,
-        sent = await agentMessage.send(r, target, request.payload.text);
+      const { target, delivery, queued } = await agentMessage.send(r, request.payload.target, request.payload.text);
       // Delivered is delivered, even if the pane closed while the channel answered.
-      return { ...("pane" in target && r.pane(target.pane) ? location(r, target.pane) : {}), ...sent };
+      if ("pane" in target) return { ...(r.pane(target.pane) ? location(r, target.pane) : {}), delivery, queued };
+      const headless = r.sessions.find(s => s.id === target.headless);
+      return { headless: target.headless, workspace: headless?.workspace_id ?? 0, delivery, queued };
     }
     case "agent.command": {
       if (request.payload.name !== null && request.payload.name !== undefined)

@@ -94,12 +94,17 @@ export function command(value: Command): DecodedCommand {
 /** How `agent.message` reached its agent: its provider's channel, or the
  * pane's keyboard. */
 export type Delivery = "message" | "typed";
+/** What `agent.message` addresses: a pane, a headless session, or a live
+ * conversation by provider and session ID. */
+export type MessageTarget = Target | { conversation: { provider: Provider; session: string } };
 export type Result = {
   pane: number;
   tab: number;
   workspace: number;
   text: string | null;
   closed_panes: number[];
+  /** Headless session that received `agent.message`, when it wasn't a pane. */
+  headless?: number;
   /** How `agent.message` reached its agent. */
   delivery?: Delivery;
   queued?: boolean;
@@ -332,7 +337,7 @@ const commands = {
   "agent.move": { workspace: "u32", target: "target", before: ["?target", null] },
   "agent.pin": { workspace: "u32", target: "target", before: ["?target", null], pinned: ["bool", true] },
   "agent.place": { workspace: "u32", target: "target", before: ["?target", null] },
-  "agent.message": { target: "target", text: "string" },
+  "agent.message": { target: "messageTarget", text: "string" },
   "agent.command": {
     index: "u64",
     command: "string",
@@ -445,6 +450,7 @@ type CustomValues = {
   dockSource: DockSource;
   dockDrop: DockDrop;
   target: Target;
+  messageTarget: MessageTarget;
   paneDestination: PaneDestination;
   tabDestination: TabDestination;
   visibility: Partial<ByProvider<boolean>>;
@@ -523,6 +529,22 @@ function target(value: unknown) {
   if (!["pane", "headless"].includes(keys[0])) throw Error("UnknownField");
   return { [keys[0]]: validate(t[keys[0]], "u32") };
 }
+function messageTarget(value: unknown): MessageTarget {
+  const t = json.object(value),
+    keys = Object.keys(t);
+  if (keys.length !== 1) throw Error("UnexpectedToken");
+  switch (keys[0]) {
+    case "pane":
+    case "headless":
+      return { [keys[0]]: validate(t[keys[0]], "u32") } as Target;
+    case "conversation":
+      return {
+        conversation: struct(t.conversation, structures.conversation, true) as { provider: Provider; session: string },
+      };
+    default:
+      throw Error("UnknownField");
+  }
+}
 function destination(value: unknown, pane: boolean) {
   const source = json.object(value),
     tags = Object.keys(source);
@@ -573,6 +595,7 @@ function validate(value: any, type: string, strict = false): any {
     }
   }
   if (type === "target") return target(value);
+  if (type === "messageTarget") return messageTarget(value);
   if (type === "paneDestination" || type === "tabDestination") return destination(value, type === "paneDestination");
   if (type === "visibility") {
     // Only the providers named: a client may know more or fewer than this daemon.
@@ -651,6 +674,7 @@ const structures = {
     default_account: ["bool", false],
   },
   beside: { other: "u32", direction: ["left|right|up|down", "right"] },
+  conversation: { provider: "provider", session: "string" },
   rgb: { r: "u8", g: "u8", b: "u8" },
   stamp: { identity: "u64", revision: "u64", offset: "?u64" },
   cell: { width: "u16", height: "u16" },
