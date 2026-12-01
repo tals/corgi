@@ -34,6 +34,8 @@ export class Child {
 export class Snapshot {
   /** False when the source identifies a session but does not own its live state. */
   lifecycle = true;
+  /** The session index confirms that this conversation was killed. */
+  killed = false;
   model = "";
   model_info: Model | null = null;
   tool_active: boolean | null = null;

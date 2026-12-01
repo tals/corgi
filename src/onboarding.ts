@@ -360,6 +360,7 @@ export class State {
       this.sources().forEach((source, i) => {
         put(w, b, 3 + i * 14, 6, `[ ${i + 1} ${source} ]`, source === picker.source ? bright : dim);
       });
+      if (picker.empty(picker.source)) return;
     } else put(w, b, 3, 6, `${picker.progress.phase}  ${picker.progress.completed}/${picker.progress.total}`, text);
     picker.draw(w, pickerArea(b), true);
   }

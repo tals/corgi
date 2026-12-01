@@ -106,6 +106,9 @@ test("import is skipped when no source has anything to copy", async () => {
     expect(await scanning.poll(conn)).toBe(false);
     expect(scanning.done).toBe(false);
     for (const worker of workers) worker.done = true;
+    const empty = scanning.picker.worker()!;
+    empty.catalog.message = "Empty source between polls";
+    expect(scanning.frame(100, 34)).not.toContain(empty.catalog.message);
     expect(await scanning.poll(conn)).toBe(true);
     expect(scanning.done).toBe(true);
     // A failed finish doesn't retry on every poll.
