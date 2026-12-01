@@ -182,6 +182,14 @@ test("Antigravity reads working, compaction, and stable progress descriptions ab
   expect(watcher.reading("", "Requesting permission for: run_command\nYes, and always allow\nesc to cancel")).toBe(
     "blocked",
   );
+  const trust = [
+    "Do you trust the contents of this project?",
+    "> Yes, I trust this folder",
+    "  No, exit",
+    "  ↑/↓ Navigate · enter Confirm",
+  ].join("\n");
+  expect(watcher.reading("", trust)).toBe("blocked");
+  expect(watcher.reading("", trust + "\n" + composer + "\n? for shortcuts")).toBe("idle");
 
   // Live spinner progress requires two matching reads, ignores generic states, and strips timers.
   const memory = { candidate: null, confirmations: 0, ready: true, idle_since: 0, interrupt_key_at: 0 },

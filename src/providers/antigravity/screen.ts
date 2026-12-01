@@ -52,6 +52,13 @@ function reading(_title: string, text: string): Reading | null {
   // Only the live spinner immediately above the composer reports compaction.
   if (box && status && compacting.test(status) && !box.footer.includes("? for shortcuts")) return "compacting";
   if (
+    !box &&
+    tail.includes("do you trust the contents of this project?") &&
+    tail.includes("yes, i trust this folder") &&
+    tail.includes("enter confirm")
+  )
+    return "blocked";
+  if (
     (!box || box.footer.includes("esc to cancel")) &&
     tail.includes("esc to cancel") &&
     /requesting permission for:|no, (?:cancel|deny)|yes, and always allow/.test(tail)
