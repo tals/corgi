@@ -123,6 +123,7 @@ export class Actor {
       if (snapshot.cwd.len && !a.cwd.len) a.cwd = snapshot.cwd;
       if (snapshot.name.len && !a.name.len) a.name = snapshot.name;
       if (snapshot.children_complete) a.subagents = snapshot.subagents;
+      if (snapshot.killed && snapshot.observed_at > a.last_seq) a.paused = false;
       return false;
     }
     if (snapshot.observed_at <= a.last_seq) return false;

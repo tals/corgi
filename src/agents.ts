@@ -291,6 +291,7 @@ export class Agent {
       this.last_seq = seq;
       return false;
     }
+    if (hook.continuation && ["working", "blocked"].includes(this.state)) return null;
     if (
       ["stop", "interrupt"].includes(event) &&
       ((!binds_completion &&
