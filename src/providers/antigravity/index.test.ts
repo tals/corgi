@@ -445,7 +445,7 @@ test("Antigravity metadata ignores parent not_fully_idle, clears pause on killed
 });
 
 test("Antigravity's model list preserves separate effort variants", () => {
-  expect(catalog("gemini-low\tGemini (Low)\ngemini-high\tGemini (High)\ninvalid line").map(m => m.id)).toEqual([
+  expect(catalog("gemini-low\tGemini (Low)\ngemini-high\tGemini (High)\ninvalid line", true).map(m => m.id)).toEqual([
     "gemini-low",
     "gemini-high",
   ]);

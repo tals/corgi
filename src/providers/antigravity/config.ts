@@ -22,7 +22,10 @@ export async function identity(account: string) {
     email = str(login, "id_token_email");
   return email ? { id: email, email } : null;
 }
+export function apiKeyMode(settings: unknown) {
+  return str(settings, "modelProvider") === "gemini";
+}
 export async function configured(account: string, env = process.env) {
   const settings = await read(join(directory(account), "settings.json"));
-  return str(settings, "modelProvider") === "gemini" && !!env.GEMINI_API_KEY;
+  return apiKeyMode(settings) && !!env.GEMINI_API_KEY;
 }

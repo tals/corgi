@@ -13,7 +13,7 @@ import { Info, Text, Window, used, windows, type Limits } from "../../usage/acco
 import { Locked, cooldown, restoreState } from "../../usage/account_cache";
 import { field, str, timestampMs } from "../common";
 import { Stdio } from "../stdio";
-import { directory, identity, read, validSession } from "./config";
+import { apiKeyMode, directory, identity, read, validSession } from "./config";
 import * as modelNames from "./model_names";
 
 const log = getLogger("antigravity.account");
@@ -417,10 +417,9 @@ export class Client {
   async preview(quit: Quit, max_age = 0, cwd = "/tmp"): Promise<Info> {
     const root = directory(this.account),
       [settings, login] = await Promise.all([read(join(root, "settings.json")), identity(this.account)]),
-      provider = str(settings, "modelProvider"),
       model = str(settings, "model"),
       info = new Info();
-    if (provider === "gemini") {
+    if (apiKeyMode(settings)) {
       this.default_model = null;
       if (process.env.GEMINI_API_KEY) {
         info.signed_in = true;

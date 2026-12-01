@@ -1,14 +1,14 @@
 import { join } from "node:path";
 import type { InferenceModel, Launcher } from "../adapter";
 import { str } from "../common";
-import { directory, read } from "./config";
+import { apiKeyMode, directory, read } from "./config";
 import { Client } from "./account";
 import * as modelNames from "./model_names";
 import * as discovery from "../../discovery";
 import { run, type Quit } from "../../subprocess";
 import * as prices from "../../usage/prices";
 
-export function catalog(output: string): InferenceModel[] {
+export function catalog(output: string, subscription: boolean): InferenceModel[] {
   return output.split(/\r?\n/).flatMap(line => {
     const [id, name] = line.split("\t");
     if (!/^[\w.-]+$/.test(id) || !name?.trim() || /[\x00-\x1f\x7f]/.test(name)) return [];
@@ -17,7 +17,7 @@ export function catalog(output: string): InferenceModel[] {
       {
         id,
         name: name.trim(),
-        subscription: false,
+        subscription,
         input_cost: price ? Number(price.input) / 1000 : null,
         output_cost: price ? Number(price.output) / 1000 : null,
       },
@@ -34,7 +34,8 @@ export async function models(account: string, quit: Quit, cwd = "/tmp") {
       max_output: 128 * 1024,
     });
   if (!reply.ok()) throw Error("ModelsUnavailable");
-  return catalog(reply.stdout.toString());
+  const settings = await read(join(directory(account), "settings.json"));
+  return catalog(reply.stdout.toString(), !apiKeyMode(settings));
 }
 export function open(account: string): Launcher {
   const file = join(directory(account), "settings.json"),

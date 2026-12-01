@@ -10,7 +10,7 @@ import { timestampMs } from "../common";
 import { Model } from "../model";
 import { applyUsage, formatPlan, logEmail } from "./account";
 import { configured, directory } from "./config";
-import { open } from "./launcher";
+import { models, open } from "./launcher";
 import * as modelNames from "./model_names";
 import { context } from "./status";
 
@@ -539,6 +539,15 @@ test("Gemini API key configuration reports metered without invoking agy", async 
   } finally {
     launcher.close();
   }
+});
+
+test("Antigravity model billing follows the selected account's provider", async () => {
+  using _key = scopedEnv({ GEMINI_API_KEY: "test-key" });
+  const listed = () => models(account, new Quit());
+  setState({ modelsOut: "gemini-4-neon\tGemini 4 Neon\n" });
+  expect(await listed()).toMatchObject([{ id: "gemini-4-neon", subscription: true }]);
+  setSettings({ modelProvider: "gemini" });
+  expect(await listed()).toMatchObject([{ id: "gemini-4-neon", subscription: false }]);
 });
 
 test("Antigravity detects keyring sign-in, signed-out state, and revoked tokens without hanging on OAuth", async () => {
