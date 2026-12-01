@@ -492,12 +492,12 @@ supported(
       expect(workflowChild.state.state).toBe("working");
       expect(parent.state.subagents.running).toBe(1);
 
-      // A grandchild can ask for approval before either its index row or a later hook arrives.
+      // A grandchild can ask a question before either its index row or a later hook arrives.
       hook(800, { conversationId: first, hookEventName: "PreInvocation", initialNumSteps: 12 });
       hook(750, {
         conversationId: fourth,
         hookEventName: "PreToolUse",
-        toolCall: { id: "permission", name: "ask_permission", args: {} },
+        toolCall: { id: "question", name: "ask_question", args: {} },
       });
       expect(registry.find("antigravity", fourth)).toBeNull();
       db.query(

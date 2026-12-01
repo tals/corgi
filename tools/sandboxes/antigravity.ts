@@ -46,13 +46,13 @@ export const world: World = {
         hook(scout, "PreInvocation", { initialNumSteps: 0 }),
         hook(reviewer, "PreInvocation", { initialNumSteps: 0 }),
         "echo 'Scout is inspecting the changes. Reviewer is verifying the patch.'",
-        "echo 'Press Enter to request approval.'",
+        "echo 'Press Enter to ask a question.'",
         "read -r _",
-        hook(reviewer, "PreToolUse", { toolCall: { id: "ask", name: "ask_permission", args: {} } }),
-        "echo 'Reviewer needs approval to apply the patch.'",
-        "echo 'Press Enter to approve.'",
+        hook(reviewer, "PreToolUse", { toolCall: { id: "ask", name: "ask_question", args: {} } }),
+        "echo 'Reviewer has a question about the patch.'",
+        "echo 'Press Enter to answer.'",
         "read -r _",
-        hook(reviewer, "PostToolUse", { toolCall: { id: "ask", name: "ask_permission", args: {} } }),
+        hook(reviewer, "PostToolUse", { toolCall: { id: "ask", name: "ask_question", args: {} } }),
         ...[reviewer, scout, lead].map(id => hook(id, "Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: true })),
         "echo 'Review complete.'",
         "read -r _",
@@ -78,6 +78,6 @@ export const world: World = {
     s.corgi(["focus", String(tab.pane)], false);
   },
   intro: () => [
-    "Press Enter in the Review pane to advance. Hover the subagent count to see the reviewer request approval.",
+    "Press Enter in the Review pane to advance. Hover the subagent count to see the reviewer ask a question.",
   ],
 };
