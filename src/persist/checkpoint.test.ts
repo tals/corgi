@@ -15,6 +15,7 @@ import { Workspace } from "../workspace";
 import { Text } from "../agents";
 import { Attachment, type Actor } from "../conversations";
 import { parseLabel } from "../activity/summary";
+import { Ended } from "../activity/background_tasks";
 import * as links from "../trackers/link_labels";
 import * as worktrees from "../worktrees";
 import { parseInventory } from "../trackers/worktrees";
@@ -754,6 +755,39 @@ test("live compaction restores its clearing source including older checkpoints",
       next.destroy();
       r.destroy();
     }
+  }
+});
+test("a live reload preserves which shells and timers can wake a paused agent", async () => {
+  for (const wakeup of [false, true]) {
+    using original = fresh();
+    using next = new Runtime();
+    const actor = original.conversations.get("claude", "11111111-1111-4111-8111-111111111111");
+    actor.state.state = "idle";
+    actor.state.last_seq = 9000n;
+    actor.pid = 4242;
+    actor.shells.items = [new common.Text("first"), new common.Text("last")];
+    actor.pause(7000n, wakeup);
+    show(original, actor);
+    const saved = cp.capture(original, true);
+    await restore(next, saved, true);
+    const restored = next.conversations.byId(actor.id)!;
+    expect(restored.pid).toBe(4242);
+    expect(restored.paused_at).toBe(7000n);
+    expect(restored.observeTranscriptTurn(6)).toBe(false);
+    const ended = new Ended();
+    ended.add("first");
+    expect(restored.observeTaskEnds(ended)).toBe(false);
+    expect(restored.state.paused).toBe(true);
+    ended.add("last");
+    expect(restored.observeTaskEnds(ended)).toBe(!wakeup);
+    expect(restored.state.paused).toBe(wakeup);
+    if (wakeup) expect(restored.observeTranscriptTurn(8)).toBe(true);
+    expect(cp.capture(original, false).conversations[0]).toMatchObject({ pause: null, agent: { paused: false } });
+
+    using older = new Runtime();
+    Reflect.deleteProperty(saved.conversations[0], "pause");
+    await restore(older, saved, true);
+    expect(older.conversations.byId(actor.id)!.state.paused).toBe(false);
   }
 });
 test("compact checkpoint preserves screens input modes cursor and title without replaying replies", () => {

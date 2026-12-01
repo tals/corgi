@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { lookup, equivalent, parse } from "./prices";
+import { lookup, equivalent, parse, register } from "./prices";
 test("model ids match their base model and family aliases", () => {
   for (const [model, cost] of [
     ["claude-opus-5-5[1m]", 4000n],
@@ -46,4 +46,13 @@ test("equivalent tokens rescale input and output separately", () => {
     haiku = lookup("claude-haiku-4-5")!;
   expect(equivalent(haiku, opus, 5000n, 1000n)).toBe(1200n);
   expect(equivalent(opus, opus, 5000n, 1000n)).toBe(6000n);
+});
+test("dynamically registered provider prices apply until unregistered", () => {
+  const unregister = register([{ id: "custom-model-2", price: { label: "custom", input: 1500n, output: 7500n } }]);
+  try {
+    expect(lookup("custom-model-2-high")).toEqual({ label: "custom", input: 1500n, output: 7500n });
+  } finally {
+    unregister();
+  }
+  expect(lookup("custom-model-2-high")).toBeNull();
 });

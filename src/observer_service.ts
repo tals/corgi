@@ -173,6 +173,7 @@ export function snapshotActor(server: Server, provider: Provider, snapshot: Snap
     return null;
   }
   const actor = runtime.conversations.get(provider, snapshot.session);
+  if (snapshot.request.pid > 0) actor.pid = snapshot.request.pid;
   // The snapshot, applied next, speaks for the hooks sent before it was read.
   show(server, pane, actor, snapshot.lifecycle ? BigInt(snapshot.observed_at) : 0n);
   pane.resume_hint.observe(actor.state);
@@ -299,6 +300,7 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
   const now = clock.microTimestamp(),
     actor = pane.attachment.actor,
     watched = paneWatched(server, pane.id);
+  if (actor && job && actor.provider() === job.provider && !actor.pid) actor.pid = job.pid;
   const authoritative = actor?.authoritative(now) ?? false;
   pane.attachment.provisional.last_seq = authoritative ? 1n : 0n;
   let speaks: boolean;
@@ -515,7 +517,7 @@ export async function tick(server: Server) {
       }
       pane.detected = { output: pane.terminal.surface_revision, at: now };
     }
-    for (const actor of runtime.conversations.items) actor.checkPause();
+    for (const actor of runtime.conversations.items) if (actor.checkPause()) changed(server);
     observeAccounts(workers, runtime);
     for (const { provider, account, observer } of workers.observers.values()) {
       observer.reconcile(runtime);
@@ -601,7 +603,9 @@ export async function tick(server: Server) {
       if (result.outcome === "failed" && agentRetry.hold(runtime, actor, result.seq, Date.now())) continue;
       attention(
         server,
-        actor.confirmStop(result.seq, result.outcome, clock.microTimestamp()) && !actorWatched(server, actor.id),
+        actor.confirmStop(result.seq, result.outcome, clock.microTimestamp()) &&
+          !actor.state.paused &&
+          !actorWatched(server, actor.id),
         actor.state.state,
       );
       changed(server);

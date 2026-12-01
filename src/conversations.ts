@@ -221,6 +221,11 @@ export class Actor {
     this.hooked_at = now;
     return ding;
   }
+  pause(seq: bigint, for_wakeup: boolean) {
+    this.state.paused = true;
+    this.paused_at = seq;
+    this.paused_for_wakeup = for_wakeup;
+  }
   checkPause() {
     if (!this.state.paused || (adapter(this.provider()).conversation?.holds?.(this.pid) ?? false)) return false;
     this.state.paused = false;
@@ -429,7 +434,7 @@ export class Registry {
     const ding = actor.observeHook(event, seq, watched, now, presence);
     if (actor.state.last_seq !== accepted)
       adapter(actor.provider()).conversation?.applied?.(this, actor, event, seq, now);
-    return ding;
+    return ding && !actor.state.paused;
   }
   observeChildren(parent: Actor, snapshot: Snapshot, now: number) {
     if (snapshot.observed_at <= parent.children_observed_at) return;

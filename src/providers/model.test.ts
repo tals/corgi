@@ -1,5 +1,7 @@
 import { test, expect } from "bun:test";
 import { Model } from "./model";
+import { Provider } from "../providers";
+import * as sim from "./sim";
 const cases: Array<[string, string, string, bigint]> = [
   ["claude-opus-5-5", "claude-opus-5-5", "Opus 5.5", 1000000n],
   ["claude-opus-5", "claude-opus-5", "Opus 5", 1000000n],
@@ -45,6 +47,7 @@ const cases: Array<[string, string, string, bigint]> = [
   ["gpt-5.5", "gpt-5.5", "GPT-5.5", 0n],
   ["gpt-5.3-codex-spark", "gpt-5.3-codex-spark", "GPT-5.3 Codex Spark", 0n],
   ["codex-auto-review", "codex-auto-review", "Codex Auto Review", 0n],
+  ["claude-opus-5-5-high", "claude-opus-5-5-high", "Opus 5.5 (High)", 1000000n],
   ["opus", "opus", "Opus", 0n],
   ["sonnet[1m]", "sonnet[1m]", "Sonnet (1M)", 0n],
   ["opusplan", "opusplan", "Opus Plan Mode", 0n],
@@ -63,4 +66,23 @@ test("ids resolve to the names Claude Code and Codex show, across provider spell
     expect(model.name.text()).toBe(name);
     expect(model.window).toBe(window);
   }
+});
+test("registered providers contribute their own model parsers", () => {
+  const unregister = Provider.register({
+    ...sim.adapter,
+    parseModel: id => (id === "sim-pro" ? { name: "Sim Pro", window: 500000n } : null),
+  });
+  try {
+    const base = Model.resolve("sim-pro");
+    expect(base.id.text()).toBe("sim-pro");
+    expect(base.name.text()).toBe("Sim Pro");
+    expect(base.window).toBe(500000n);
+    const high = Model.resolve("sim-pro-xhigh");
+    expect(high.id.text()).toBe("sim-pro-xhigh");
+    expect(high.name.text()).toBe("Sim Pro (XHigh)");
+    expect(high.window).toBe(500000n);
+  } finally {
+    unregister();
+  }
+  expect(Model.resolve("sim-pro").name.text()).toBe("");
 });

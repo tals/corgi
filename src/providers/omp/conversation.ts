@@ -14,9 +14,7 @@ export function hooked(actor: Actor, event: Hook, now: number) {
 /** Only a completed turn waiting for async work holds an idle pause. */
 export function applied(_registry: Registry, actor: Actor, event: Hook, seq: bigint) {
   if (event?.kind !== "stop" || !event.awaiting_async_work || event.outcome !== "completed") return;
-  actor.state.paused = true;
-  actor.paused_at = seq;
-  actor.paused_for_wakeup = true;
+  actor.pause(seq, true);
 }
 
 /** Native process inspection avoids spawning a command on pause checks. */

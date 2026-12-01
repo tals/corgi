@@ -11,6 +11,7 @@ import type { Actor, Registry } from "../conversations";
 import type { Agent, State } from "../agents";
 import type { Outcome } from "../observation";
 import type { Counts } from "../usage/tokens";
+import type { Price } from "../usage/prices";
 import type { Tokens } from "../usage/live";
 import type { Request as UsageRequest, Result as UsageResult, Tail as UsageTail } from "../usage/worker";
 import type { Lost, Snapshot } from "./snapshot";
@@ -369,6 +370,10 @@ export type Accounts = {
   /** Null when the provider only supports its existing default account. */
   signin: Signin | null;
 };
+/** What a provider's local model-ID parser extracts: canonical id, display name and context window. */
+export type ParsedModel = { id?: string; name: string; window?: bigint };
+/** A model-ID prefix and its catalog rate for equivalent-token scaling. */
+export type ModelPrice = { id: string; price: Price };
 /** What a provider is called. */
 export type Info = {
   /** How data names it: the wire, checkpoints and the CLI. */
@@ -386,6 +391,10 @@ export type Info = {
   bypass?: boolean;
   /** How its processes show; the native layer gets these too. */
   programs: Programs;
+  /** Pure parser for this provider's model IDs (no I/O). */
+  parseModel?(reported: string): ParsedModel | null;
+  /** Catalog rates for this provider's models, matched by longest ID prefix. */
+  prices?: readonly ModelPrice[];
 };
 /** An agent CLI's executable names, paths only its installs contain, and the
  * scripts an interpreter runs for it. */
