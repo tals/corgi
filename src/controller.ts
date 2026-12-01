@@ -167,10 +167,14 @@ import { Machine, type Focus, type Stopped } from "./machine";
 import type * as machineAdd from "./machine_add";
 
 /** `machine` names the SSH machine whose pane had the link, which may point
- * at that machine's own loopback, or whose image it is; a link from this
- * computer has none. */
+ * at that machine's own loopback, or whose image or binary file it is; a link
+ * from this computer has none. */
 export type Effect =
-  { write_terminal: string } | { open_url: string; machine?: number } | { open_image: string; machine?: number };
+  | { write_terminal: string }
+  | { open_url: string; machine?: number }
+  | { open_image: string; machine?: number }
+  | { open_file: string; machine: number }
+  | { download_file: string; machine: number };
 type HoverMenu = "launcher" | "scope";
 /** A paste goes to the text field that owned the keyboard when it began, or
  * to the focused pane when none did. */
@@ -231,11 +235,12 @@ function tabWheel(button: number): boolean | null {
       return null;
   }
 }
-/** A file a link names, which a click opens in `corgi __view`. */
+/** A file a link opens in a pane or in this computer's desktop viewer. */
 interface OpenFile {
   path: string;
   line: number | null;
   column: number | null;
+  desktop?: "image" | "file";
 }
 /** The file a link in a pane names on its machine, where it was found. */
 interface LinkedFile {
@@ -243,6 +248,8 @@ interface LinkedFile {
   ref: fileRef.Ref;
   /** It's an image, which the link's card shows. */
   image: boolean;
+  /** It's a binary file, which a remote pane downloads and opens rather than peeks. */
+  binary: boolean;
 }
 /** A pressed link or port row, tracked until release confirms it wasn't a drag. */
 interface PortClick {
@@ -554,7 +561,12 @@ export class Controller {
     this.host.iterm2_pointer = value;
   }
   link_tooltip = new linkTooltip.State();
-  link_press: { link: linkTooltip.Link; button: linkTooltip.Button | null; image?: string } | null = null;
+  link_press: {
+    link: linkTooltip.Link;
+    button: linkTooltip.Button | null;
+    open?: linkTooltip.OpenTarget;
+    download?: string;
+  } | null = null;
   /** Each machine's files, read here or through its daemon, and whether the
    * paths its panes show name them. */
   private file_places = new WeakMap<Machine, { files: fileAccess.Files; refs: fileRef.Resolver }>();
@@ -4156,6 +4168,20 @@ export class Controller {
           this.queueEffect(this.machine.remote ? { open_image: path, machine: this.machine.id } : { open_image: path });
         break;
       }
+      case "open-file": {
+        const open = this.pointedOpen();
+        if (open?.kind === "image")
+          this.queueEffect(
+            this.machine.remote ? { open_image: open.path, machine: this.machine.id } : { open_image: open.path },
+          );
+        else if (open?.kind === "file") this.queueEffect({ open_file: open.path, machine: this.machine.id });
+        break;
+      }
+      case "download-file": {
+        const path = this.pointedDownload();
+        if (path) this.queueEffect({ download_file: path, machine: this.machine.id });
+        break;
+      }
       case "link-next":
       case "link-prev": {
         // The first arrow comes in from the card's edge, down at the top and up
@@ -4174,8 +4200,12 @@ export class Controller {
         break;
       }
       case "link-go": {
-        const selected = this.linkCard()?.selected;
-        if (selected) await this.perform({ name: selected === "copy" ? "copy-link" : "open-image" });
+        const card = this.linkCard(),
+          selected = card?.selected;
+        if (selected === "copy") await this.perform({ name: "copy-link" });
+        else if (selected === "open")
+          await this.perform({ name: card?.open?.kind === "file" ? "open-file" : "open-image" });
+        else if (selected === "download") await this.perform({ name: "download-file" });
         break;
       }
       case "link-close":
@@ -4527,10 +4557,12 @@ export class Controller {
     if (!webLinks.openable(url)) throw Error("InvalidURL");
     this.openLink(url, machine);
   }
-  /** A clicked link: a file's name opens in a pane, anything else in the
-   * browser, through `machine` when it's another computer's. */
+  /** Opens a pane file, a remote desktop file, or a URL on its machine. */
   private openLink(url: string, machine = this.machine, file: OpenFile | null = null): void {
-    if (file) void this.openFile(file.path, file.line, file.column);
+    if (file?.desktop === "image")
+      this.queueEffect(machine.remote ? { open_image: file.path, machine: machine.id } : { open_image: file.path });
+    else if (file?.desktop === "file") this.queueEffect({ open_file: file.path, machine: machine.id });
+    else if (file) void this.openFile(file.path, file.line, file.column);
     else this.queueEffect(machine.remote ? { open_url: url, machine: machine.id } : { open_url: url });
   }
   /** Whether a pending open's pane still has focus, on the machine shown. */
@@ -9665,16 +9697,23 @@ export class Controller {
       if (!release && (button === 16 || plain_link) && !this.copy_mode) {
         for (const link of term.hyperlinks()) {
           if (link.row !== y - p.rect.y || x - p.rect.x < link.start || x - p.rect.x >= link.end) continue;
-          // A file's name opens it in a pane of its own; an image shows in its card.
+          // A file's name opens it in a pane of its own; a remote binary file
+          // downloads and opens on this desktop; a local image shows in its card.
           const web = webLinks.openable(link.uri),
             named = web ? null : this.linkFile(link.uri, link.path === true, this.pane(p.id)),
-            found = named?.image ? null : named;
+            remote_binary = named !== null && this.machine.remote && (named.image || named.binary),
+            found = remote_binary ? (this.host.opens_desktop ? named : null) : named?.image ? null : named;
           if (!web && !found) continue;
           cl.port_click = portClick({
             x,
             y,
             url: link.uri,
-            file: found && { path: found.path, line: found.ref.line, column: found.ref.column },
+            file: found && {
+              path: found.path,
+              line: found.ref.line,
+              column: found.ref.column,
+              desktop: remote_binary ? (found.image ? "image" : "file") : undefined,
+            },
             pane: p.id,
             px: x - p.rect.x,
             py: y - p.rect.y,
@@ -10676,13 +10715,16 @@ export class Controller {
   }
   /** The file a link in `pane` names on its machine, once checked: a path
    * from the folder its agent or shell works in, or a file:// link. An
-   * image shows its picture in the link's card rather than a peek. */
+   * image, or a binary file on another computer, shows in the link's card
+   * rather than a peek. */
   private linkFile(uri: string, path: boolean, pane: Pane | null): LinkedFile | null {
     if (pane === null) return null;
     const ref = fileRef.parse(uri, path, this.machine.remote ? null : undefined);
     if (!ref) return null;
     const status = this.file_refs.get(ref, pane.agent.cwd || pane.cwd);
-    return status.kind === "file" ? { path: status.path, ref, image: linkThumbnail.isImage(status.path) } : null;
+    return status.kind === "file"
+      ? { path: status.path, ref, image: linkThumbnail.isImage(status.path), binary: status.binary }
+      : null;
   }
   private hoveredFile(link: linkTooltip.Link): LinkedFile | null {
     return this.linkFile(
@@ -10746,31 +10788,55 @@ export class Controller {
     const source = this.linkAt(link.x, link.y);
     if (!linkTooltip.sameLink(source, link)) return null;
     const file = this.hoveredFile(link);
-    const image = this.desktopImage(file),
+    const open = this.desktopOpen(file),
+      download = this.remoteDownload(file),
       loaded = this.linkThumbnail(file),
-      fit = (open: boolean) => loaded && linkTooltip.fit(this.width, this.height, link, loaded, open);
-    // The picture comes first: where the open row leaves it no room, the shortcut still opens the image.
-    const thumbnail = (image && fit(true)) || fit(false) || null;
-    const open_row = !!image && !!linkTooltip.geometry(this.width, this.height, link, thumbnail, true);
+      fit = (o: linkTooltip.OpenTarget | undefined, d: boolean) =>
+        loaded && linkTooltip.fit(this.width, this.height, link, loaded, { open: o ? o.kind : false, download: d });
+    // The picture comes first: where action rows leave it no room, their shortcuts still act.
+    const thumbnail =
+      (open && download && fit(open, true)) ||
+      (open && fit(open, false)) ||
+      (download && fit(undefined, true)) ||
+      fit(undefined, false) ||
+      null;
+    let open_row = false,
+      download_row = false;
+    if (
+      open &&
+      download &&
+      linkTooltip.geometry(this.width, this.height, link, thumbnail, { open: open.kind, download: true })
+    ) {
+      open_row = true;
+      download_row = true;
+    } else if (open && linkTooltip.geometry(this.width, this.height, link, thumbnail, { open: open.kind })) {
+      open_row = true;
+    } else if (download && linkTooltip.geometry(this.width, this.height, link, thumbnail, { download: true })) {
+      download_row = true;
+    }
     return {
       link,
       copied: this.link_tooltip.copied_until > milliTimestamp(),
       thumbnail,
-      open_image: image,
+      open,
       open_row,
+      download,
+      download_row,
       keyless: !!this.signin || !!this.corgi_setup || this.reviewKeys(),
-      selected: this.chosenLinkRow(open_row),
+      selected: this.chosenLinkRow(open_row, download_row),
     };
   }
   /** The row the arrow keys chose, while the pointer stays where it was then. */
-  private chosenLinkRow(open_row: boolean): linkTooltip.Button | undefined {
+  private chosenLinkRow(open_row: boolean, download_row: boolean): linkTooltip.Button | undefined {
     const chosen = this.link_tooltip.chosen,
       pointer = this.pointer;
     if (!chosen || pointer?.x !== chosen.x || pointer.y !== chosen.y) return undefined;
-    return chosen.button === "copy" || open_row ? chosen.button : undefined;
+    if (chosen.button === "copy") return "copy";
+    if (chosen.button === "open") return open_row ? "open" : undefined;
+    return download_row ? "download" : undefined;
   }
   private linkCardRect(card: linkTooltip.Card): Rect | null {
-    return linkTooltip.geometry(this.width, this.height, card.link, card.thumbnail, !!card.open_row);
+    return linkTooltip.cardGeometry(this.width, this.height, card);
   }
   /** The action of a key a shown card takes: its rows' own keys, which act
    * as clicking the row does, the arrows between rows, and Enter and Escape
@@ -10792,12 +10858,21 @@ export class Controller {
         return card.selected ? { name: "link-close" } : null;
     }
     const button = linkTooltip.keyButton(key.codepoint);
-    if (!button || (button === "open" && !card.open_image)) return null;
-    return { name: button === "copy" ? "copy-link" : "open-image" };
+    if (!button) return null;
+    if (button === "copy") return { name: "copy-link" };
+    if (button === "open") return card.open ? { name: card.open.kind === "file" ? "open-file" : "open-image" } : null;
+    return card.download ? { name: "download-file" } : null;
   }
-  /** The image a card opens in this computer's desktop viewer; another computer's opens from a copy here. */
-  private desktopImage(file: LinkedFile | null): string | undefined {
-    return file?.image && this.host.opens_desktop ? file.path : undefined;
+  /** The image or remote binary file a card opens in this computer's desktop viewer. */
+  private desktopOpen(file: LinkedFile | null): linkTooltip.OpenTarget | undefined {
+    if (!file || !this.host.opens_desktop) return undefined;
+    if (file.image) return { path: file.path, kind: "image" };
+    if (this.machine.remote && file.binary) return { path: file.path, kind: "file" };
+    return undefined;
+  }
+  /** The remote binary file a card downloads to this computer. */
+  private remoteDownload(file: LinkedFile | null): string | undefined {
+    return this.machine.remote && file && (file.image || file.binary) ? file.path : undefined;
   }
   private pointedLinkCard(): linkTooltip.Link | null {
     const pointer = this.pointer,
@@ -10825,9 +10900,17 @@ export class Controller {
     const link = pointed && this.linkAt(pointed.x, pointed.y);
     return link && linkTooltip.sameLink(link, pointed) ? link : null;
   }
-  private pointedImage(): string | undefined {
+  private pointedOpen(): linkTooltip.OpenTarget | undefined {
     const link = this.pointedLink();
-    return link ? this.desktopImage(this.hoveredFile(link)) : undefined;
+    return link ? this.desktopOpen(this.hoveredFile(link)) : undefined;
+  }
+  private pointedImage(): string | undefined {
+    const open = this.pointedOpen();
+    return open?.kind === "image" ? open.path : undefined;
+  }
+  private pointedDownload(): string | undefined {
+    const link = this.pointedLink();
+    return link ? this.remoteDownload(this.hoveredFile(link)) : undefined;
   }
   /** Loads the thumbnail on the pane's machine when the host shows Kitty
    * images and reports its cell size. */
@@ -10892,15 +10975,22 @@ export class Controller {
         this.link_press = null;
         if (button === 0 && card?.link === pressed.link && hit === pressed.button) {
           if (hit === "copy") await this.perform({ name: "copy-link" });
-          if (hit === "open" && card.open_image && card.open_image === pressed.image)
-            await this.perform({ name: "open-image" });
+          if (
+            hit === "open" &&
+            card.open &&
+            card.open.path === pressed.open?.path &&
+            card.open.kind === pressed.open?.kind
+          )
+            await this.perform({ name: card.open.kind === "file" ? "open-file" : "open-image" });
+          if (hit === "download" && card.download && card.download === pressed.download)
+            await this.perform({ name: "download-file" });
         }
       }
       return true;
     }
     if (rect?.contains(x, y) && !release && (button === 35 || button === 0)) {
       this.pointer = { x, y };
-      if (button === 0) this.link_press = { link: card!.link, button: hit, image: card!.open_image };
+      if (button === 0) this.link_press = { link: card!.link, button: hit, open: card!.open, download: card!.download };
       this.dirty = true;
       return true;
     }
@@ -11016,11 +11106,12 @@ export class Controller {
       }
       const link = !this.paste_card ? this.linkAt(pointer.x, pointer.y) : null;
       const file = link ? this.hoveredFile(link) : null;
-      if (link && file && !file.image && filePeek.geometry(this.width, this.height, link)) {
+      const card_file = file !== null && (file.image || (this.machine.remote && file.binary));
+      if (link && file && !card_file && filePeek.geometry(this.width, this.height, link)) {
         target = { link, file: true };
         // Read while the peek waits to open.
         this.file_peeks.get(file.path, file.ref, this.filesOn(this.machine).files);
-      } else if (link && (!link.path || file?.image) && linkTooltip.geometry(this.width, this.height, link)) {
+      } else if (link && (!link.path || card_file) && linkTooltip.geometry(this.width, this.height, link)) {
         target = { link };
         // Loads while the card waits to open.
         this.linkThumbnail(file);

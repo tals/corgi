@@ -173,7 +173,7 @@ test("checks names in the background and only files count", async () => {
   expect(ask("src").kind).toBe("pending");
   expect(ask("nope.ts").kind).toBe("pending");
   await Promise.all(resolver.checks);
-  expect(ask("src/a.ts")).toEqual({ kind: "file", path: join(dir, "src", "a.ts"), size: 1 });
+  expect(ask("src/a.ts")).toEqual({ kind: "file", path: join(dir, "src", "a.ts"), size: 1, binary: false });
   expect(ask("src").kind).toBe("missing");
   expect(ask("nope.ts").kind).toBe("missing");
   expect(woke).toBe(3);

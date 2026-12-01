@@ -1081,7 +1081,7 @@ export interface ReplyPayloads {
   "review.diffs": Ok & import("./review/service").Diffs;
   "review.summary": Ok & import("./review/service").Summary;
   "review.recognize": Ok & { found: [string, string][] };
-  "file.stat": Ok & import("./file_access").Info;
+  "file.stat": Ok & import("./file_access").Found;
   "file.read": Ok & { data: string };
   "file.count": Ok & { lines: number };
   "file.scan": Ok & { job: number } & import("./jobs").Poll;
