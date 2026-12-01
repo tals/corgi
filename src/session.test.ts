@@ -45,6 +45,61 @@ test("moving launcher rows atomically persists order and visibility only in the 
     r.destroy();
   }
 });
+test("shared launcher order and visibility apply to linked workspaces and support split, rejoin and push", async () => {
+  const { r, home, away } = setup();
+  try {
+    const run = (cmd: protocol.CommandInput) => execute(r, ctx, protocol.decodeCommand(cmd));
+    // Workspace 0 edits the shared list, which snapshots onto both linked workspaces.
+    await run({
+      "agent.launcher.move": {
+        workspace: 0,
+        row: "claude",
+        before: "codex",
+        order: ["codex", "claude", "omp"],
+        shown: true,
+      },
+    });
+    await run({ "agent.workspace_visibility": { workspace: 0, row: "omp", shown: false } });
+    expect([r.launcher_order, r.launcher_hidden]).toEqual([["claude", "codex", "omp"], ["omp"]]);
+    expect([home.launcher_custom, away.launcher_custom]).toEqual([false, false]);
+    expect(snapshot(r).workspaces.map(w => [w.launcher_custom, w.launcher_order, w.launcher_hidden])).toEqual([
+      [false, ["claude", "codex", "omp"], ["omp"]],
+      [false, ["claude", "codex", "omp"], ["omp"]],
+    ]);
+    // Splitting off home snapshots the shared layout into home; edits there leave shared and away intact.
+    await run({ "agent.launcher.scope": { workspace: home.id, mode: "split" } });
+    expect([home.launcher_custom, home.launcher_order, home.launcher_hidden]).toEqual([
+      true,
+      ["claude", "codex", "omp"],
+      ["omp"],
+    ]);
+    await run({
+      "agent.launcher.move": {
+        workspace: home.id,
+        row: "omp",
+        before: "claude",
+        order: ["claude", "codex", "omp"],
+        shown: true,
+      },
+    });
+    expect([home.launcher_order, home.launcher_hidden]).toEqual([["omp", "claude", "codex"], []]);
+    expect([r.launcher_order, r.launcher_hidden]).toEqual([["claude", "codex", "omp"], ["omp"]]);
+    // Push replaces the shared layout with home's custom layout and rejoins home to shared.
+    await run({ "agent.launcher.scope": { workspace: home.id, mode: "push" } });
+    expect([home.launcher_custom, home.launcher_order, home.launcher_hidden]).toEqual([false, [], []]);
+    expect([r.launcher_order, r.launcher_hidden]).toEqual([["omp", "claude", "codex"], []]);
+    expect(snapshot(r).workspaces[1].launcher_order).toEqual(["omp", "claude", "codex"]);
+    // Split again, change home, then rejoin discards home's override.
+    await run({ "agent.launcher.scope": { workspace: home.id, mode: "split" } });
+    await run({ "agent.workspace_visibility": { workspace: home.id, row: "codex", shown: false } });
+    expect(home.launcher_hidden).toEqual(["codex"]);
+    await run({ "agent.launcher.scope": { workspace: home.id, mode: "rejoin" } });
+    expect([home.launcher_custom, home.launcher_order, home.launcher_hidden]).toEqual([false, [], []]);
+    expect(snapshot(r).workspaces[0].launcher_hidden).toEqual([]);
+  } finally {
+    r.destroy();
+  }
+});
 test("pane keys and send follow the destination's current keyboard modes", async () => {
   const { r, home } = setup();
   const id = addPane(r, home).id,
@@ -357,16 +412,19 @@ test("a workspace hides launcher rows for itself, and a deleted command's slot c
         "InvalidRow",
       );
     expect(snapshot(r).workspaces[0].launcher_hidden).toEqual(["claude:/accounts/work", "custom0"]);
+    home.launcher_order = ["custom0", "claude", "claude:/accounts/work"];
+    away.launcher_order = ["custom0", "codex"];
     await run({ "agent.command": { index: 0, command: "claude --model opus", resolve: false } });
     await run({ "agent.command": { index: 0, command: "", resolve: false } });
     expect([home.launcher_hidden, away.launcher_hidden]).toEqual([["claude:/accounts/work"], []]);
+    expect([home.launcher_order, away.launcher_order]).toEqual([["claude", "claude:/accounts/work"], ["codex"]]);
   } finally {
     r.destroy();
   }
 });
 
 test("explicit additions are independent of automatic visibility and removal clears them", async () => {
-  const { r, home } = setup();
+  const { r, home, away } = setup();
   try {
     const run = (cmd: protocol.CommandInput) => execute(r, ctx, protocol.decodeCommand(cmd));
     expect(r.launcher_added).toEqual([]);
@@ -375,8 +433,13 @@ test("explicit additions are independent of automatic visibility and removal cle
     expect(snapshot(r).launcher_added).toEqual(["pi", "omp", "claude:/accounts/work"]);
     await run({ "agent.workspace_visibility": { workspace: home.id, row: "pi", shown: false } });
     expect(r.launcher_added).toContain("pi");
+    home.launcher_order = ["pi", "claude:/accounts/work", "omp"];
+    away.launcher_order = ["omp", "pi", "claude:/accounts/work"];
+    away.launcher_hidden = ["pi", "claude:/accounts/work"];
     await run({ "agent.visibility": { hidden: { pi: true }, hidden_accounts: ["/accounts/work"] } });
     expect(r.launcher_added).toEqual(["omp"]);
+    expect([home.launcher_order, away.launcher_order]).toEqual([["omp"], ["omp"]]);
+    expect([home.launcher_hidden, away.launcher_hidden]).toEqual([[], []]);
   } finally {
     r.destroy();
   }

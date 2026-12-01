@@ -5,10 +5,17 @@ import * as profiles from "./agent_profiles";
 import * as signin from "./signin";
 import * as lock from "./account_lock";
 import { Runtime } from "./runtime";
+import { Workspace } from "./workspace";
 
 const known = { provider: "claude" as const, dir: "/isolated/work", name: "work", managed: true };
 test("daemon account removal excludes concurrent mutations, preserves failed logouts, and releases its lock", async () => {
   using runtime = new Runtime();
+  const ws = new Workspace(1, "/tmp");
+  runtime.launcher_order = [`claude:${known.dir}`, "codex"];
+  runtime.launcher_hidden = [`claude:${known.dir}`];
+  ws.launcher_order = [`claude:${known.dir}`, "codex"];
+  ws.launcher_hidden = [`claude:${known.dir}`];
+  runtime.workspaces.items = [ws];
   const gate = Promise.withResolvers<void>();
   const find = spyOn(accounts, "find").mockReturnValue(known),
     owns = spyOn(accounts, "owns").mockReturnValue(true),
@@ -26,6 +33,10 @@ test("daemon account removal excludes concurrent mutations, preserves failed log
     logout.mockResolvedValue();
     expect(await service.remove(runtime, "claude", known.dir)).toBe(true);
     expect(remove).toHaveBeenCalledTimes(1);
+    expect(runtime.launcher_order).toEqual(["codex"]);
+    expect(runtime.launcher_hidden).toEqual([]);
+    expect(ws.launcher_order).toEqual(["codex"]);
+    expect(ws.launcher_hidden).toEqual([]);
   } finally {
     for (const mock of [find, owns, unused, logout, remove]) mock.mockRestore();
   }

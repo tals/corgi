@@ -587,7 +587,9 @@ export interface Workspace {
   /** Agents the daemon holds in working until their first turn. */
   starting_agents: ({ pane: number } | { headless: number })[];
   last_agent: Provider | null;
-  /** The launcher rows hidden in this workspace only. */
+  /** Whether this workspace split off its own launcher layout. */
+  launcher_custom: boolean;
+  /** Effective launcher rows hidden in this workspace. */
   launcher_hidden: Row[];
   launcher_order: Row[];
   closed_agents: number;
@@ -624,6 +626,7 @@ function workspace(value: any): Workspace {
     activity_order: value.activity_order ?? [],
     starting_agents: value.starting_agents ?? [],
     last_agent: Provider.parse(value.last_agent),
+    launcher_custom: value.launcher_custom === true,
     launcher_hidden: strings(value.launcher_hidden).flatMap(text => Row.parse(text) ?? []),
     launcher_order: strings(value.launcher_order).flatMap(text => Row.parse(text) ?? []),
     closed_agents: Number(value.closed_agents ?? 0),
@@ -765,6 +768,10 @@ export class Runtime {
   agent_yolo = byProvider(() => false);
   agent_hidden = byProvider(() => false);
   launcher_added: string[] = [];
+  launcher_hidden: Row[] = [];
+  launcher_order: Row[] = [];
+  /** Whether the daemon supports shared launcher layouts and workspace split-off. */
+  shared_launcher = false;
   /** The accounts whose rows have their own YOLO on, and those the picker hides. */
   account_yolo: string[] = [];
   account_hidden: string[] = [];
@@ -869,6 +876,9 @@ export class Runtime {
     this.agent_yolo = byProvider(p => snapshot.agent_yolo?.[p] === true);
     this.agent_hidden = byProvider(p => snapshot.agent_hidden?.[p] === true);
     this.launcher_added = strings(snapshot.launcher_added);
+    this.shared_launcher = Array.isArray(snapshot.launcher_order);
+    this.launcher_hidden = strings(snapshot.launcher_hidden).flatMap(text => Row.parse(text) ?? []);
+    this.launcher_order = strings(snapshot.launcher_order).flatMap(text => Row.parse(text) ?? []);
     this.account_yolo = strings(snapshot.account_yolo);
     this.account_hidden = strings(snapshot.account_hidden);
     this.agent_commands = Array.from({ length: 6 }, (_, i) => commandEntry(snapshot.agent_commands?.[i]));

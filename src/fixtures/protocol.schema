@@ -85,6 +85,8 @@ $.requests|session.command.command|agent.launcher.move.order[]: string
 $.requests|session.command.command|agent.launcher.move.shown: bool
 $.requests|session.command.command|agent.launcher.copy.from: u32
 $.requests|session.command.command|agent.launcher.copy.workspace: u32
+$.requests|session.command.command|agent.launcher.scope.workspace: u32
+$.requests|session.command.command|agent.launcher.scope.mode: enum split rejoin push
 $.requests|session.command.command|agent.launcher.configure.row: string
 $.requests|session.command.command|agent.launcher.configure.clone: bool
 $.requests|session.command.command|agent.launcher.configure.name: optional
@@ -558,6 +560,8 @@ $.snapshot.last_agent: provider
 $.snapshot.agent_yolo{provider}: bool
 $.snapshot.agent_hidden{provider}: bool
 $.snapshot.launcher_added[]: string
+$.snapshot.launcher_hidden[]: string
+$.snapshot.launcher_order[]: string
 $.snapshot.account_yolo[]: string
 $.snapshot.account_hidden[]: string
 $.snapshot.agent_commands[6].command: custom bounded_text.BoundedText(2048)
@@ -818,6 +822,7 @@ $.snapshot.workspaces[].starting_agents[]|pane: u32
 $.snapshot.workspaces[].starting_agents[]|headless: u32
 $.snapshot.workspaces[].last_agent: optional
 $.snapshot.workspaces[].last_agent?: provider
+$.snapshot.workspaces[].launcher_custom: bool
 $.snapshot.workspaces[].launcher_hidden[]: string
 $.snapshot.workspaces[].launcher_order[]: string
 $.snapshot.workspaces[].closed_agents: usize

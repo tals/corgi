@@ -936,3 +936,69 @@ test.each([64, 160])("Find agents stays at the action row's right edge at width 
   // A daemon that can't look leaves no button.
   expect(screen(v, { ...m, finding: null }, 0, width).lines[y]).not.toContain("Find agents");
 });
+test("the top-border scope badge opens a dropdown to split off, rejoin, or push to shared", () => {
+  const shared: agentManager.Model = { ...model(), scope: "shared" },
+    custom: agentManager.Model = { ...model(), scope: "custom" },
+    v = new agentManager.View();
+  v.open(agentManager.agentKey("claude", ""));
+  const closed = screen(v, shared, 0, 96);
+  expect(closed.lines[0]).toMatch(/╭─ ← New tab ─ Manage agents ─ +w +Shared list ▾ ─+ +esc +close ─╮/);
+  expect(closed.lines[6]).toContain("Active · 5 · Shared");
+  const badgeX = closed.lines[0].indexOf("Shared list");
+  expect(v.pointerShape(closed.b, shared, badgeX, 0)).toBe("pointer");
+  // Pressing `w` opens the dropdown; Down + Enter selects "Split off for corgi".
+  expect(v.key(119, shared)).toBeNull();
+  expect(v.scope_menu).not.toBeNull();
+  const openShared = screen(v, shared, 0, 96).lines.join("\n");
+  expect(openShared).toContain("corgi's list");
+  expect(openShared).toContain("Shared across workspaces");
+  expect(openShared).toContain("Split off for corgi");
+  expect(v.sequence("\x1b[B", shared)).toBeNull();
+  expect(v.key(13, shared)).toEqual({ kind: "scope", mode: "split" });
+  expect(v.scope_menu).toBeNull();
+  // Once split off, the badge switches to "Custom · corgi" and clicking opens Rejoin / Push.
+  const customView = screen(v, custom, 0, 96);
+  expect(customView.lines[0]).toMatch(/╭─ ← New tab ─ Manage agents ─ +w +Custom · corgi ▾ ─+ +esc +close ─╮/);
+  expect(customView.lines[6]).toContain("Active · 5 · corgi");
+  expect(v.click(customView.b, customView.lines[0].indexOf("Custom"), 0, custom)).toBeNull();
+  expect(v.scope_menu).not.toBeNull();
+  const openCustom = screen(v, custom, 0, 96).lines.join("\n");
+  expect(openCustom).toContain("Rejoin shared");
+  expect(openCustom).toContain("discards custom");
+  expect(openCustom).toContain("Push to shared");
+  expect(openCustom).toContain("updates shared");
+  // Esc closes without emitting an action.
+  expect(v.key(27, custom)).toBeNull();
+  expect(v.scope_menu).toBeNull();
+  // Keyboard picks Rejoin (row 1) and Push (row 2).
+  v.key(119, custom);
+  v.key(106, custom);
+  expect(v.key(13, custom)).toEqual({ kind: "scope", mode: "rejoin" });
+  v.key(119, custom);
+  v.key(106, custom);
+  v.key(106, custom);
+  expect(v.key(13, custom)).toEqual({ kind: "scope", mode: "push" });
+  // Hovering a dropdown item and pressing Enter activates the hovered choice; border is not clickable.
+  v.key(119, custom);
+  const openBox = screen(v, custom, 0, 96).b,
+    menuX = customView.lines[0].indexOf("Custom") + 2;
+  expect(v.pointerShape(openBox, custom, menuX, 1)).toBe("default");
+  expect(v.pointerShape(openBox, custom, menuX, 3)).toBe("pointer");
+  v.pointer(openBox, menuX, 3, 35, false, custom);
+  expect(v.key(13, custom)).toEqual({ kind: "scope", mode: "rejoin" });
+  // Clicking the scope badge from search focus switches focus to list and blocks pastes while open.
+  v.key(47, shared);
+  expect(v.focus).toBe("search");
+  expect(v.click(closed.b, badgeX, 0, shared)).toBeNull();
+  expect(v.focus).toBe("list");
+  expect(v.typing()).toBe(false);
+  v.paste("x".charCodeAt(0), shared);
+  expect(v.query.name()).toBe("");
+  v.key(27, shared);
+  // A long workspace name never crushes the Rejoin/Push notes.
+  const longName: agentManager.Model = { ...custom, workspace: "very-long-workspace-name-that-fills-the-entire-card" };
+  v.key(119, longName);
+  const longOpen = screen(v, longName, 0, 64).lines.join("\n");
+  expect(longOpen).toContain("discards custom");
+  expect(longOpen).toContain("updates shared");
+});

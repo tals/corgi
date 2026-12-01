@@ -35,6 +35,7 @@ import * as r_531e30a41925 from "./revisions/20261124_035837_531e30a41925_keep_a
 import * as r_428273850636 from "./revisions/20261124_160133_428273850636_add_pane_view_and_a_pane_s_viewer_shown_file";
 import * as r_824b2a5fd0b2 from "./revisions/20261201_002331_824b2a5fd0b2_preserve_the_wake_conditions_of_paused_conversat";
 import * as r_72fe276c9682 from "./revisions/20261201_024517_72fe276c9682_add_end_line_and_switchable_to_pane_view_and_vie";
+import * as r_e0e231d3321a from "./revisions/20261201_170518_e0e231d3321a_share_launcher_order_and_visibility_across_works";
 
 export const revisions = [
   r_1dfaa1773956.revision,
@@ -72,9 +73,10 @@ export const revisions = [
   r_428273850636.revision,
   r_824b2a5fd0b2.revision,
   r_72fe276c9682.revision,
+  r_e0e231d3321a.revision,
 ];
 export const heads = {
-  state: r_72fe276c9682.revision.id,
+  state: r_e0e231d3321a.revision.id,
   checkpoint: r_1dfaa1773956.revision.id,
   handoff: r_3a005bd21b0d.revision.id,
   workspaces: r_f4c12b1642bd.revision.id,

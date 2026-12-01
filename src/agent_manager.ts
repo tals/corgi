@@ -11,6 +11,7 @@ import { Style, keycap } from "./palette";
 import * as corgiAnimation from "./corgi_animation";
 import { type Provider, adapter } from "./providers";
 import { Rect } from "./layout";
+import * as dropdown from "./dropdown";
 import { Dialog, View as DialogView, writeField } from "./name_dialog";
 import { matches } from "./search";
 import { Entry as CommandEntry, Semantics, Resolution } from "./launch/command";
@@ -75,6 +76,8 @@ export type Model = {
   commands: CommandEntry[];
   /** The current workspace's name, which the Show column's toggles apply to. */
   workspace: string;
+  /** Whether this workspace follows the shared list or split off its own; omitted when unsupported. */
+  scope?: "shared" | "custom";
   /** Whether saved command `index` shows in the current workspace's launcher. */
   here(index: number): boolean;
   /** The agents Add agent lists, in order. */
@@ -112,7 +115,8 @@ export type Action =
   | { kind: "add"; provider: Provider }
   | { kind: "restore"; provider: Provider; account: string }
   | { kind: "save" }
-  | { kind: "find" };
+  | { kind: "find" }
+  | { kind: "scope"; mode: "split" | "rejoin" | "push" };
 
 /** A row: the list's accounts and commands, then Add agent's strip, open on
  * the focused agent's accounts, listed or not, and what can be added. */
@@ -403,6 +407,7 @@ export class View {
   error = "";
   form = new Form();
   picker: { view: agentModels.Picker; agent: Agent; editing: boolean } | null = null;
+  scope_menu: { selected: number; hovered: number | null } | null = null;
   empty_section: "have" | "hidden" | null = null;
   drag: {
     item: Item;
@@ -429,6 +434,7 @@ export class View {
     this.hold = new KeyHold(worktreeRemoval.hold_ms, worktreeRemoval.heal_ms);
     this.error = "";
     this.picker = null;
+    this.scope_menu = null;
     this.drag = null;
     this.empty_section = null;
     this.tile = null;
@@ -543,6 +549,7 @@ export class View {
     return this.page === "agent" ? this.agent_form.input() : this.query;
   }
   typing(): boolean {
+    if (this.scope_menu) return false;
     if (this.picker) return true;
     return this.page === "agent" ? this.agent_form.typing() : this.page === "command" || this.focus === "search";
   }
@@ -875,6 +882,7 @@ export class View {
       this.page !== "list" ||
       this.drag ||
       this.picker ||
+      this.scope_menu ||
       this.query.name() !== glide.query ||
       !item ||
       (glide.started === null && now - glide.requested > 5000)
@@ -915,6 +923,26 @@ export class View {
   key(byte: number, model: Model, now = milliTimestamp()): Action | null {
     this.tick(model, now);
     if (this.picker) return this.modelResult(this.picker.view.key(byte));
+    if (this.scope_menu) {
+      const count = this.scopeChoices(model).length,
+        active = this.scopeIndex(count);
+      if (byte === 27 || byte === 119) {
+        this.scope_menu = null;
+        return null;
+      }
+      if (byte === 14 || byte === 106) {
+        this.scope_menu.selected = (active + 1) % count;
+        this.scope_menu.hovered = null;
+        return null;
+      }
+      if (byte === 16 || byte === 107) {
+        this.scope_menu.selected = (active + count - 1) % count;
+        this.scope_menu.hovered = null;
+        return null;
+      }
+      if (byte === 13 || byte === 32) return this.chooseScope(active, model);
+      return null;
+    }
     if (this.drag && byte === 27) {
       this.drag = null;
       return null;
@@ -928,6 +956,10 @@ export class View {
       return null;
     }
     if (byte !== 8 && byte !== 127) this.cancelRemoval(now);
+    if (this.focus === "list" && byte === 119 && model.scope && !this.removal) {
+      this.scope_menu = { selected: 0, hovered: null };
+      return null;
+    }
     if (this.focus === "list" && byte === 101 && item && itemRow(item)) return this.act(item, model, now);
     if (this.focus === "list" && byte === 104) return this.toggleHere(item, model, true, now);
     if (this.focus === "list" && byte === 99) {
@@ -1017,6 +1049,18 @@ export class View {
       this.picker.view.sequence(seq);
       return null;
     }
+    if (this.scope_menu) {
+      const count = this.scopeChoices(model).length,
+        active = this.scopeIndex(count);
+      if (key === "down") {
+        this.scope_menu.selected = (active + 1) % count;
+        this.scope_menu.hovered = null;
+      } else if (key === "up") {
+        this.scope_menu.selected = (active + count - 1) % count;
+        this.scope_menu.hovered = null;
+      }
+      return null;
+    }
     if (this.page === "list" && this.focus === "list" && (key === "shift_up" || key === "shift_down"))
       return this.reorder(model, key === "shift_up" ? -1 : 1);
     if (this.page === "agent") {
@@ -1050,8 +1094,23 @@ export class View {
   /** A click at (`x`, `y`) in the box `b`. */
   click(b: Rect, x: number, y: number, model: Model): Action | null {
     if (this.picker) return this.modelResult(this.picker.view.click(this.pickerBounds(b, model), x, y));
+    if (this.scope_menu) {
+      const box = this.scopeBounds(b, model),
+        hit = box ? dropdown.hit(box, this.scopeChoices(model).length, x, y) : null;
+      if (hit !== null) return this.chooseScope(hit, model);
+      this.scope_menu = null;
+      return null;
+    }
     if (y === b.y && this.page === "list" && x >= b.x + 2 && x < b.x + 2 + displayWidth(this.backLabel(b)))
       return { kind: "back" };
+    const scope = this.scopeSpan(b, model);
+    if (y === b.y && scope && x >= scope.x && x < scope.x + scope.w) {
+      this.cancelRemoval();
+      if (this.removal) return null;
+      this.focus = "list";
+      this.scope_menu = { selected: 0, hovered: null };
+      return null;
+    }
     if (y === b.y && x >= View.closeX(b) && x < b.x + b.w - 2)
       return this.page === "command"
         ? this.cancelCommand()
@@ -1291,6 +1350,86 @@ export class View {
       this.page === "agent" ? this.agent_form.modelAnchor(b) : { x: View.columns(b).model, y: row?.y ?? b.y + 4 },
     );
   }
+  private scopeChoices(
+    model: Model,
+  ): { text: string; note: string; current: boolean; mode: "split" | "rejoin" | "push" | null }[] {
+    const workspace = View.workspace(model);
+    if (model.scope === "custom")
+      return [
+        { text: i18n.t`Custom for ${workspace}`, note: "", current: true, mode: null },
+        { text: i18n.t`Rejoin shared`, note: i18n.t`discards custom`, current: false, mode: "rejoin" },
+        { text: i18n.t`Push to shared`, note: i18n.t`updates shared`, current: false, mode: "push" },
+      ];
+    return [
+      { text: i18n.t`Shared across workspaces`, note: "", current: true, mode: null },
+      { text: i18n.t`Split off for ${workspace}`, note: "", current: false, mode: "split" },
+    ];
+  }
+  private chooseScope(index: number, model: Model): Action | null {
+    const choice = this.scopeChoices(model)[index];
+    this.scope_menu = null;
+    return choice?.mode ? { kind: "scope", mode: choice.mode } : null;
+  }
+  /** The top-border scope badge (` w  Shared list ▾ ` or ` w  Custom · name ▾ `), in 0-based cells. */
+  private scopeSpan(b: Rect, model: Model): { x: number; w: number; label: string } | null {
+    if (this.page !== "list" || !model.scope) return null;
+    const titleX = b.x + 3 + displayWidth(this.backLabel(b)),
+      title = ` ${i18n.t`Manage agents`} `,
+      start = titleX + displayWidth(title) + 1,
+      limit = View.closeX(b) - 1,
+      room = limit - start;
+    if (room < 10) return null;
+    const workspace = View.workspace(model),
+      raw = model.scope === "custom" ? i18n.t`Custom · ${workspace}` : i18n.t`Shared list`,
+      text = ellipsis(raw, Math.max(0, room - 8));
+    if (!text) return null;
+    const label = ` ${text} ▾ `;
+    return { x: start, w: 4 + displayWidth(label), label };
+  }
+  private scopeIndex(count: number): number {
+    return clamp(this.scope_menu!.hovered ?? this.scope_menu!.selected, 0, Math.max(0, count - 1));
+  }
+  private scopeNoteColumn(items: { text: string; note: string }[]): { column: number; maxNote: number } {
+    const noted = items.filter(c => c.note);
+    return {
+      column: Math.max(...(noted.length ? noted : items).map(c => displayWidth(c.text))),
+      maxNote: Math.max(0, ...noted.map(c => displayWidth(c.note))),
+    };
+  }
+  private scopeBounds(b: Rect, model: Model): Rect | null {
+    if (!this.scope_menu || !model.scope) return null;
+    const span = this.scopeSpan(b, model),
+      items = this.scopeChoices(model),
+      maxText = Math.max(...items.map(c => displayWidth(c.text))),
+      { column, maxNote } = this.scopeNoteColumn(items),
+      workspace = View.workspace(model),
+      heading = ` ${i18n.t`${workspace}'s list`} `,
+      contentW = Math.max(4 + maxText + 3, maxNote ? 4 + column + 2 + maxNote + 3 : 0),
+      w = Math.min(sat(b.w, 2), Math.max(contentW, displayWidth(heading) + 4)),
+      h = items.length + 2,
+      x = clamp(span?.x ?? b.x + 2, b.x + 1, Math.max(b.x + 1, b.x + b.w - 1 - w));
+    return new Rect(x, b.y + 1, w, h);
+  }
+  private drawScopeMenu(w: Writer, b: Rect, model: Model): void {
+    const box = this.scopeBounds(b, model);
+    if (!box || !this.scope_menu) return;
+    const items = this.scopeChoices(model),
+      { column } = this.scopeNoteColumn(items),
+      selected = this.scopeIndex(items.length),
+      choices: dropdown.Choice[] = items.map((c, i) => ({
+        text: c.text,
+        note: c.note,
+        current: c.current,
+        hovered: i === selected,
+      }));
+    dropdown.draw(w, box, choices, undefined, column);
+    const workspace = View.workspace(model),
+      heading = ` ${i18n.t`${workspace}'s list`} `,
+      panel = new Style({ fg: "faint", bg: "surface" }).sgr();
+    w.write(`\x1b[${box.y + 1};${box.x + 3}H${panel}`);
+    writeEllipsis(w, heading, sat(box.w, 4));
+    w.write("\x1b[0m");
+  }
   pointerShape(b: Rect, model: Model, x: number, y: number): "default" | "pointer" | "grab" | "grabbing" | "text" {
     if (this.drag?.active) return "grabbing";
     if (!b.contains(x, y)) return "default";
@@ -1298,7 +1437,13 @@ export class View {
       const p = this.pickerBounds(b, model);
       return p.contains(x, y) ? (y === p.y + 1 && !this.picker.view.editing ? "text" : "pointer") : "default";
     }
+    if (this.scope_menu) {
+      const box = this.scopeBounds(b, model);
+      return box && dropdown.hit(box, this.scopeChoices(model).length, x, y) !== null ? "pointer" : "default";
+    }
     if (this.page !== "list") return "default";
+    const scope = this.scopeSpan(b, model);
+    if (y === b.y && scope && x >= scope.x && x < scope.x + scope.w) return "pointer";
     if (y === b.y + 2) return "text";
     if (this.tileAt(b, model, x, y) !== null) return "pointer";
     const row = this.rows(b, model).find(row => row.y === y);
@@ -1315,6 +1460,17 @@ export class View {
     if (this.picker) {
       if (!release && (button === 64 || button === 65)) this.picker.view.sequence(button === 65 ? "\x1b[B" : "\x1b[A");
       if (!release && (button === 32 || button === 35)) this.picker.view.hover(this.pickerBounds(b, model), x, y);
+      return !release && button === 0 ? this.click(b, x, y, model) : null;
+    }
+    if (this.scope_menu) {
+      const box = this.scopeBounds(b, model),
+        count = this.scopeChoices(model).length;
+      if (!release && (button === 64 || button === 65)) {
+        this.scope_menu.selected = (this.scopeIndex(count) + (button === 65 ? 1 : count - 1)) % count;
+        this.scope_menu.hovered = null;
+      }
+      if (!release && (button === 32 || button === 35))
+        this.scope_menu.hovered = box ? dropdown.hit(box, count, x, y) : null;
       return !release && button === 0 ? this.click(b, x, y, model) : null;
     }
     if (this.drag) {
@@ -1413,6 +1569,7 @@ export class View {
     this.drawContent(body, b, model, now, presentation);
     this.transition.draw(w, body.s, b, b.w, 0, presentation.framed !== false);
     if (this.picker) this.picker.view.draw(w, this.pickerBounds(b, model), now);
+    if (this.scope_menu) this.drawScopeMenu(w, b, model);
   }
   private drawContent(
     w: Writer,
@@ -1447,6 +1604,18 @@ export class View {
     const titleX = b.x + (this.page === "list" ? 3 + displayWidth(this.backLabel(b)) : 2);
     w.write(at(titleX, b.y) + new Style({ fg: "strong", bg: "surface", bold: true }).sgr());
     writeEllipsis(w, ` ${title} `, Math.max(0, View.closeX(b) - titleX));
+    const scope = this.scopeSpan(b, model);
+    if (scope) {
+      const hovered =
+          this.scope_menu !== null ||
+          (this.pointer_at?.y === b.y && this.pointer_at.x >= scope.x && this.pointer_at.x < scope.x + scope.w),
+        labelStyle = new Style({
+          fg: model.scope === "custom" ? "accent" : hovered ? "strong" : "faint",
+          bg: "surface",
+          bold: model.scope === "custom" || hovered,
+        }).sgr();
+      w.write(at(scope.x, b.y) + faint + " " + keycap + " w " + labelStyle + scope.label);
+    }
     w.write(
       at(View.closeX(b), b.y) +
         faint +
@@ -1519,11 +1688,12 @@ export class View {
           }).sgr(),
       );
       const title =
-        line.section === "have" ? i18n.t`Active` : line.section === "hidden" ? i18n.t`Hidden` : i18n.t`Add agent`;
+          line.section === "have" ? i18n.t`Active` : line.section === "hidden" ? i18n.t`Hidden` : i18n.t`Add agent`,
+        scopeLabel = model.scope === "shared" ? i18n.t`Shared` : View.workspace(model);
       writeEllipsis(
         w,
         line.heading
-          ? title + (line.section === "add" ? "" : " · " + groups[line.section].length + " · " + View.workspace(model))
+          ? title + (line.section === "add" ? "" : " · " + groups[line.section].length + " · " + scopeLabel)
           : line.empty
             ? this.query.len
               ? i18n.t`No matching agents`
@@ -1561,8 +1731,14 @@ export class View {
       }
       const provider = markOf(item, model);
       if (provider) {
-        // Images can't follow the sliding card, nor show through the picker.
-        writeMark(w, provider, columns.mark, y, this.transition.active || this.picker ? null : this.marks);
+        // Images can't follow the sliding card, nor show through a dropdown.
+        writeMark(
+          w,
+          provider,
+          columns.mark,
+          y,
+          this.transition.active || this.picker || this.scope_menu ? null : this.marks,
+        );
         w.write(style);
       }
       w.write(at(itemRow(item) ? columns.name : columns.mark, y));
@@ -1717,8 +1893,8 @@ export class View {
       chosen = this.selected(model),
       selected = focused && this.focus === "list" && chosen?.kind === "tile",
       open = adding(this.at),
-      // Images can't follow the card as it slides, nor show through the picker.
-      marks = this.transition.active || this.picker ? null : this.marks;
+      // Images can't follow the card as it slides, nor show through a dropdown.
+      marks = this.transition.active || this.picker || this.scope_menu ? null : this.marks;
     w.write(`\x1b[${y + 1};${b.x + 2}H` + new Style({ fg: "strong", bg: "surface" }).sgr() + (selected ? "›" : " "));
     const spans = this.spans(b, model),
       rule = new Style({ fg: "line", bg: "surface" }).sgr();

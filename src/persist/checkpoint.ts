@@ -194,6 +194,8 @@ export function capture(r: Runtime, live: boolean) {
     agent_yolo: r.agent_yolo,
     agent_hidden: r.agent_hidden,
     launcher_added: r.launcher_added,
+    launcher_hidden: r.launcher_hidden,
+    launcher_order: r.launcher_order,
     account_yolo: r.account_yolo,
     account_hidden: r.account_hidden,
     agent_commands: r.agent_commands,
@@ -215,6 +217,7 @@ export function capture(r: Runtime, live: boolean) {
         : [],
       activity_order: w.activity_order.slice(),
       last_agent: w.last_agent,
+      launcher_custom: w.launcher_custom,
       launcher_hidden: w.launcher_hidden,
       launcher_order: w.launcher_order,
       focus: w.focus,
@@ -379,6 +382,10 @@ export async function restore(
     item.last_agent = w.last_agent ?? null;
     item.launcher_hidden = w.launcher_hidden ?? [];
     item.launcher_order = w.launcher_order ?? [];
+    item.launcher_custom =
+      w.launcher_custom !== undefined
+        ? w.launcher_custom === true
+        : item.launcher_order.length > 0 || item.launcher_hidden.length > 0;
     item.focus = w.focus ?? 0;
     item.archived = w.archived === true;
     item.archive_summary = archiveSummary.restore(w.archive_summary);
@@ -399,6 +406,8 @@ export async function restore(
   r.agent_yolo = hydrate(r.agent_yolo, state.agent_yolo);
   r.agent_hidden = hydrate(r.agent_hidden, state.agent_hidden);
   r.launcher_added = hydrate(r.launcher_added, state.launcher_added);
+  r.launcher_hidden = hydrate(r.launcher_hidden, state.launcher_hidden);
+  r.launcher_order = hydrate(r.launcher_order, state.launcher_order);
   r.account_yolo = hydrate(r.account_yolo, state.account_yolo);
   r.account_hidden = hydrate(r.account_hidden, state.account_hidden);
   r.agent_commands = (state.agent_commands ?? r.agent_commands).map((entry: any) => hydrate(new Entry(), entry));

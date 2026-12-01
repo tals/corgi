@@ -4789,16 +4789,21 @@ export class Controller {
           }
           launch.back();
           return;
-        case "show":
+        case "show": {
+          const row = agentManager.agentRow(action.agent),
+            listed = launch.listedRows();
           await this.setLauncherShown(action.agent, true);
-          await this.setWorkspaceShown(agentManager.agentRow(action.agent), true);
-          this.addedAgent(action.agent.label);
+          if (await this.appendLauncherRow(row, listed, "current")) this.addedAgent(action.agent.label);
           return;
-        case "show_command":
+        }
+        case "show_command": {
+          const row = Row.ofCommand(action.index),
+            listed = launch.listedRows();
           await this.setCommandShown(action.index, true);
-          await this.setWorkspaceShown(Row.ofCommand(action.index), true);
-          this.addedAgent(launch.commands[action.index].label());
+          if (await this.appendLauncherRow(row, listed, "current"))
+            this.addedAgent(launch.commands[action.index].label());
           return;
+        }
         case "here":
           return this.setWorkspaceShown(agentManager.agentRow(action.agent), action.shown);
         case "here_command":
@@ -4853,7 +4858,9 @@ export class Controller {
         case "clone":
           try {
             const source = agentManager.agentRow(action.agent),
-              rows = launch.rows().filter(r => r !== "terminal"),
+              listed = launch.listedRows(),
+              rows = launcherOrder.arrange(listed, launch.workspace_order),
+              at = rows.findIndex(r => r === source),
               saved = await this.execute({
                 "agent.launcher.configure": {
                   row: source,
@@ -4868,9 +4875,9 @@ export class Controller {
               row = Row.parse(saved.text ?? "");
             if (!row) throw Error("InvalidAgent");
             const move = {
-              workspace: launch.workspace,
+              workspace: this.launcherTarget(launch),
               row,
-              before: rows[rows.findIndex(r => r === source) + 1] ?? null,
+              before: at >= 0 ? (rows[at + 1] ?? null) : null,
               order: [...rows, row],
               shown: action.agent.shown && action.agent.here,
             };
@@ -4880,18 +4887,53 @@ export class Controller {
               await this.execute({ "agent.launcher.remove": { row } });
               throw error;
             }
-            launch.profiles = this.launcherProfiles();
-            launch.data = this.machine.profiles.data;
-            launch.data_ready = this.machine.profiles.loaded;
-            launch.workspace_order = launcherOrder.move(
+            const nextOrder = launcherOrder.move(
               launcherOrder.arrange(move.order, launch.workspace_order),
               move.row,
               move.before,
             );
-            launch.workspace_hidden = toggled(launch.workspace_hidden, move.row, !move.shown);
+            this.applyLauncherLayout(
+              move.workspace,
+              nextOrder,
+              toggled(launch.workspace_hidden, move.row, !move.shown),
+            );
+            launch.profiles = this.launcherProfiles();
+            launch.data = this.machine.profiles.data;
+            launch.data_ready = this.machine.profiles.loaded;
             launch.manager.configured();
             launch.manager.at = row;
-            this.addedAgent(action.name);
+            if (await this.appendLauncherRow(row, listed, "keep", move.workspace)) this.addedAgent(action.name);
+          } catch (error) {
+            launch.manager.fail(signin.problem(error));
+          }
+          return;
+        case "scope":
+          try {
+            await this.execute({ "agent.launcher.scope": { workspace: launch.workspace, mode: action.mode } });
+            const ws = this.runtime.workspaces.items.find(w => w.id === launch.workspace);
+            if (action.mode === "split") {
+              launch.workspace_custom = true;
+              if (ws) ws.launcher_custom = true;
+            } else {
+              if (action.mode === "push") {
+                this.runtime.launcher_order = [...launch.workspace_order];
+                this.runtime.launcher_hidden = [...launch.workspace_hidden];
+                for (const w of this.runtime.workspaces.items)
+                  if (!w.launcher_custom) {
+                    w.launcher_order = [...this.runtime.launcher_order];
+                    w.launcher_hidden = [...this.runtime.launcher_hidden];
+                  }
+              } else {
+                launch.workspace_order = [...this.runtime.launcher_order];
+                launch.workspace_hidden = [...this.runtime.launcher_hidden];
+              }
+              launch.workspace_custom = false;
+              if (ws) {
+                ws.launcher_custom = false;
+                ws.launcher_order = [...this.runtime.launcher_order];
+                ws.launcher_hidden = [...this.runtime.launcher_hidden];
+              }
+            }
           } catch (error) {
             launch.manager.fail(signin.problem(error));
           }
@@ -4903,21 +4945,26 @@ export class Controller {
             const command = Row.custom(action.row);
             if (action.shown && command !== null && launch.commands[command].hidden)
               await this.setCommandShown(command, true);
+            const scopeTarget = this.launcherTarget(launch);
             await this.execute({
               "agent.launcher.move": {
-                workspace: launch.workspace,
+                workspace: scopeTarget,
                 row: action.row,
                 before: action.before,
                 order: action.order,
                 shown: action.shown,
               },
             });
-            launch.workspace_order = launcherOrder.move(
+            const nextOrder = launcherOrder.move(
               launcherOrder.arrange(action.order, launch.workspace_order),
               action.row,
               action.before,
             );
-            launch.workspace_hidden = toggled(launch.workspace_hidden, action.row, !action.shown);
+            this.applyLauncherLayout(
+              scopeTarget,
+              nextOrder,
+              toggled(launch.workspace_hidden, action.row, !action.shown),
+            );
             if (action.shown && Row.launch(action.row) && !launch.added.includes(action.row))
               launch.added = [...launch.added, action.row];
           } catch (error) {
@@ -4957,6 +5004,7 @@ export class Controller {
           return this.openSignin(host => this.remoteSignin(action.provider, "", true, host));
         case "restore":
           try {
+            const listed = launch.listedRows();
             const { account: a } = await call(this.connection, "account.restore", {
               provider: action.provider,
               account: action.account,
@@ -4976,9 +5024,11 @@ export class Controller {
                   },
                 ];
             // `corgi account remove` leaves it hidden wherever it was.
-            await this.showEverywhere({ provider: a.provider, account: a.dir });
-            launch.workspace_hidden = launch.workspace_hidden.filter(r => r !== Row.of(a.provider, a.dir));
-            this.addedAgent(`${adapter(a.provider).label} · ${a.name}`);
+            const row = Row.of(a.provider, a.dir);
+            if (this.runtime.account_hidden.includes(a.dir))
+              await this.setLauncherShown({ provider: a.provider, account: a.dir }, true);
+            if (await this.appendLauncherRow(row, listed, "all"))
+              this.addedAgent(`${adapter(a.provider).label} · ${a.name}`);
           } catch (error) {
             launch.manager.fail(signin.problem(error));
           }
@@ -5001,18 +5051,82 @@ export class Controller {
       }
     }
   }
-  /** Shows an account's row in the launcher and in every workspace that hid it. */
-  private async showEverywhere(a: agentLauncher.Launch): Promise<void> {
-    const row = Row.of(a.provider, a.account);
-    if (this.runtime.account_hidden.includes(a.account)) await this.setLauncherShown(a, true);
-    const workspaces = new Set([
-      this.launcherModel()?.workspace ?? this.current().id,
-      ...this.runtime.workspaces.items.filter(ws => ws.launcher_hidden.includes(row)).map(ws => ws.id),
-    ]);
-    for (const workspace of workspaces)
-      await this.execute({ "agent.workspace_visibility": { workspace, row, shown: true } });
+  /** `0` for the shared layout while this workspace follows it, else this workspace's id. */
+  private launcherTarget(launch: LauncherMenu): number {
+    return launch.shared_supported && !launch.workspace_custom ? 0 : launch.workspace;
+  }
+  private applyLauncherLayout(target: number, order: LauncherRow[] | null, hidden: LauncherRow[]): void {
     const launch = this.launcherModel();
-    if (launch && !launch.added.includes(row)) launch.added = [...launch.added, row];
+    if (target === 0) {
+      if (order !== null) this.runtime.launcher_order = order;
+      this.runtime.launcher_hidden = hidden;
+      for (const w of this.runtime.workspaces.items) {
+        if (w.launcher_custom) continue;
+        if (order !== null) w.launcher_order = order;
+        w.launcher_hidden = hidden;
+      }
+      if (launch && !launch.workspace_custom) {
+        if (order !== null) launch.workspace_order = order;
+        launch.workspace_hidden = hidden;
+      }
+      return;
+    }
+    const ws = this.runtime.workspaces.items.find(w => w.id === target);
+    if (ws) {
+      if (this.runtime.shared_launcher) ws.launcher_custom = true;
+      if (order !== null) ws.launcher_order = order;
+      ws.launcher_hidden = hidden;
+    }
+    if (launch && target === launch.workspace) {
+      if (this.runtime.shared_launcher) launch.workspace_custom = true;
+      if (order !== null) launch.workspace_order = order;
+      launch.workspace_hidden = hidden;
+    }
+  }
+  /** Appends a newly added launcher row to the shared list and every split-off workspace. */
+  private async appendLauncherRow(
+    row: LauncherRow,
+    listed: LauncherRow[],
+    show: "current" | "all" | "keep" = "current",
+    skip?: number,
+  ): Promise<boolean> {
+    const launch = this.launcherModel(),
+      current = launch?.workspace ?? this.current().id,
+      targets = this.runtime.shared_launcher
+        ? [
+            ...(skip === 0 ? [] : [0]),
+            ...this.runtime.workspaces.items.filter(ws => ws.launcher_custom && ws.id !== skip).map(ws => ws.id),
+          ]
+        : (() => {
+            const ids = this.runtime.workspaces.items.map(ws => ws.id).filter(id => id !== skip);
+            if (current && current !== skip && !ids.includes(current)) ids.unshift(current);
+            return ids;
+          })();
+    for (const id of targets) {
+      const ws = id === 0 ? null : this.runtime.workspaces.items.find(w => w.id === id),
+        wsOrder =
+          id === 0
+            ? this.runtime.launcher_order
+            : (ws?.launcher_order ?? (id === launch?.workspace ? launch.workspace_order : [])),
+        wsHidden =
+          id === 0
+            ? this.runtime.launcher_hidden
+            : (ws?.launcher_hidden ?? (id === launch?.workspace ? launch.workspace_hidden : [])),
+        isCurrent = id === 0 ? !launch?.workspace_custom : id === current,
+        shown = show === "all" || (show === "current" && isCurrent) ? true : !wsHidden.includes(row),
+        order = launcherOrder.append(wsOrder, listed, row);
+      try {
+        await this.execute({ "agent.launcher.move": { workspace: id, row, before: null, order, shown } });
+      } catch (error) {
+        launch?.manager.fail(signin.problem(error));
+        return false;
+      }
+      this.applyLauncherLayout(id, order, toggled(wsHidden, row, !shown));
+    }
+    if (launch && show !== "keep" && Row.launch(row) && !launch.added.includes(row))
+      launch.added = [...launch.added, row];
+    this.dirty = true;
+    return true;
   }
   /** The slow logout and folder deletion must not hold up input or drawing. */
   private removeAccount(a: agentManager.Agent, launch: LauncherMenu): void {
@@ -5178,6 +5292,11 @@ export class Controller {
           this.wake();
           if (message) this.notice(message);
           if (status === 0 && s.adding && s.account) {
+            if (this.machine === machine) {
+              const row = Row.of(s.provider!, s.account),
+                listed = (launch ?? this.makeLauncher(false)).listedRows();
+              void this.appendLauncherRow(row, listed, "all");
+            }
             this.addedAgent(`${adapter(s.provider!).label} · ${s.name}`);
             if (
               this.prefs.corgi_intensity > 0 &&
@@ -5435,7 +5554,8 @@ export class Controller {
       return;
     }
     f.save_error = "";
-    const hidden = f.edit_index !== null ? launch.commands[f.edit_index].hidden : false;
+    const hidden = f.edit_index !== null ? launch.commands[f.edit_index].hidden : false,
+      listed = f.edit_index === null ? launch.listedRows() : null;
     try {
       await this.execute({
         "agent.command": {
@@ -5455,7 +5575,10 @@ export class Controller {
       return;
     }
     launch.commands = this.runtime.agent_commands;
-    if (f.edit_index === null) this.addedAgent(launch.commands[index].label());
+    if (listed !== null) {
+      await this.appendLauncherRow(Row.ofCommand(index), listed, "all");
+      this.addedAgent(launch.commands[index].label());
+    }
     launch.manager.saved(index);
     this.dirty = true;
   }
@@ -5553,16 +5676,17 @@ export class Controller {
     }
     this.dirty = true;
   }
-  /** Shows or hides a row in the launcher's workspace only. */
+  /** Shows or hides a row in the launcher's current scope (shared or this workspace). */
   private async setWorkspaceShown(row: LauncherRow, shown: boolean): Promise<void> {
     const launch = this.launcherModel();
     if (!launch) return;
+    const scopeTarget = this.launcherTarget(launch);
     try {
-      await this.execute({ "agent.workspace_visibility": { workspace: launch.workspace, row, shown } });
+      await this.execute({ "agent.workspace_visibility": { workspace: scopeTarget, row, shown } });
     } catch (error) {
       return launch.manager.fail(signin.problem(error));
     }
-    launch.workspace_hidden = toggled(launch.workspace_hidden, row, !shown);
+    this.applyLauncherLayout(scopeTarget, null, toggled(launch.workspace_hidden, row, !shown));
     if (shown && Row.launch(row) && !launch.added.includes(row)) launch.added = [...launch.added, row];
     this.dirty = true;
   }
@@ -5650,8 +5774,10 @@ export class Controller {
       added: [...this.runtime.launcher_added],
       account_yolo: this.runtime.account_yolo,
       account_hidden: this.runtime.account_hidden,
-      workspace_hidden: this.current().launcher_hidden,
-      workspace_order: this.current().launcher_order,
+      workspace_hidden: this.current().id ? this.current().launcher_hidden : this.runtime.launcher_hidden,
+      workspace_order: this.current().id ? this.current().launcher_order : this.runtime.launcher_order,
+      workspace_custom: this.current().id ? this.current().launcher_custom : false,
+      shared_supported: this.runtime.shared_launcher,
       profiles: this.launcherProfiles(),
       data: this.machine.profiles.data,
       data_ready: this.machine.profiles.loaded,
@@ -5951,9 +6077,15 @@ export class Controller {
       launch.added = [...this.runtime.launcher_added];
       launch.account_hidden = this.runtime.account_hidden;
       const i = this.runtime.workspaces.index(launch.workspace);
+      launch.shared_supported = this.runtime.shared_launcher;
       if (i !== null) {
         launch.workspace_hidden = this.runtime.workspaces.items[i].launcher_hidden;
         launch.workspace_order = this.runtime.workspaces.items[i].launcher_order;
+        launch.workspace_custom = this.runtime.workspaces.items[i].launcher_custom;
+      } else if (launch.workspace === 0) {
+        launch.workspace_hidden = this.runtime.launcher_hidden;
+        launch.workspace_order = this.runtime.launcher_order;
+        launch.workspace_custom = false;
       }
       this.syncLauncherYolo(launch);
       launch.commands = this.runtime.agent_commands;
@@ -9132,11 +9264,17 @@ export class Controller {
         b = setup
           ? hit && "manager" in hit
             ? hit.manager
-            : managerLaunch.manager.drag || managerLaunch.manager.picker
+            : managerLaunch.manager.drag || managerLaunch.manager.picker || managerLaunch.manager.scope_menu
               ? managerLaunch.manager.last_box
               : null
           : managerLaunch.bounds(this.width, this.height, this.sidebarView([]));
-      if (b && (b.contains(x, y) || managerLaunch.manager.drag || managerLaunch.manager.picker)) {
+      if (
+        b &&
+        (b.contains(x, y) ||
+          managerLaunch.manager.drag ||
+          managerLaunch.manager.picker ||
+          managerLaunch.manager.scope_menu)
+      ) {
         this.ui_mouse_down = false;
         if (setup && !release && (button === 0 || button === 64 || button === 65))
           setup.openOptions(this.runtime.inference, this.prefs);

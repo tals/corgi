@@ -18,6 +18,8 @@ $.last_agent: provider
 $.agent_yolo{provider}: bool
 $.agent_hidden{provider}: bool
 $.launcher_added[]: string
+$.launcher_hidden[]: string
+$.launcher_order[]: string
 $.account_yolo[]: string
 $.account_hidden[]: string
 $.agent_commands[6].command: custom bounded_text.BoundedText(2048)
@@ -247,6 +249,7 @@ $.workspaces[].activity_order[]|pane: u32
 $.workspaces[].activity_order[]|headless: u32
 $.workspaces[].last_agent: optional
 $.workspaces[].last_agent?: provider
+$.workspaces[].launcher_custom: bool
 $.workspaces[].launcher_hidden[]: string
 $.workspaces[].launcher_order[]: string
 $.workspaces[].focus: u32

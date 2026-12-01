@@ -387,21 +387,37 @@ test("a conversation's activity timeline and usage survive handoffs, not cold re
 test("a workspace's hidden launcher rows survive checkpoints and default for old ones", async () => {
   for (const live of [true, false]) {
     using original = fresh();
+    original.launcher_order = ["codex", "claude"];
+    original.launcher_hidden = ["pi"];
+    original.workspaces.items[0].launcher_custom = true;
     original.workspaces.items[0].launcher_hidden = ["claude:/accounts/side", "custom2"];
     original.workspaces.items[0].launcher_order = ["custom2", "profile:copy", "claude:/accounts/side"];
     const state = roundtrip(cp.capture(original, live));
     validateCheckpoint(state);
     using restored = new Runtime();
     await restore(restored, state, live);
+    expect(restored.launcher_order).toEqual(["codex", "claude"]);
+    expect(restored.launcher_hidden).toEqual(["pi"]);
+    expect(restored.workspaces.items[0].launcher_custom).toBe(true);
     expect(restored.workspaces.items[0].launcher_hidden).toEqual(["claude:/accounts/side", "custom2"]);
     expect(restored.workspaces.items[0].launcher_order).toEqual(["custom2", "profile:copy", "claude:/accounts/side"]);
     expect(() =>
       validateCheckpoint({ ...state, workspaces: [{ ...state.workspaces[0], launcher_hidden: [3] }] }),
     ).toThrow();
+    // An older checkpoint without launcher_custom infers custom from non-empty lists and linked from empty ones.
+    delete state.launcher_order;
+    delete state.launcher_hidden;
+    delete state.workspaces[0].launcher_custom;
+    using legacyCustom = new Runtime();
+    await restore(legacyCustom, state, live);
+    expect(legacyCustom.workspaces.items[0].launcher_custom).toBe(true);
     delete state.workspaces[0].launcher_hidden;
     delete state.workspaces[0].launcher_order;
     using old = new Runtime();
     await restore(old, state, live);
+    expect(old.launcher_order).toEqual([]);
+    expect(old.launcher_hidden).toEqual([]);
+    expect(old.workspaces.items[0].launcher_custom).toBe(false);
     expect(old.workspaces.items[0].launcher_hidden).toEqual([]);
     expect(old.workspaces.items[0].launcher_order).toEqual([]);
   }
