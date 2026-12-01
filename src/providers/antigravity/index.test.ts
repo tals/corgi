@@ -159,7 +159,7 @@ test("Antigravity recognizes compaction only at the live composer", () => {
   expect(watcher.reading("", "Conversation compacted\n" + composer + "\n? for shortcuts")).toBe("idle");
 });
 
-test("Antigravity reads working and compaction above the composer", () => {
+test("Antigravity reads working, compaction, and stable progress descriptions above the composer", () => {
   const watcher = new Watcher(),
     composer = "────────────\n>\n────────────",
     tip = "└ Tip: Use /help to see all commands.";
@@ -182,6 +182,29 @@ test("Antigravity reads working and compaction above the composer", () => {
   expect(watcher.reading("", "Requesting permission for: run_command\nYes, and always allow\nesc to cancel")).toBe(
     "blocked",
   );
+
+  // Live spinner progress requires two matching reads, ignores generic states, and strips timers.
+  const memory = { candidate: null, confirmations: 0, ready: true, idle_since: 0, interrupt_key_at: 0 },
+    known = {
+      state: "working" as const,
+      authoritative: true,
+      pending_stop: false,
+      permission_review: false,
+      prompt: { seen: false, covered: 0, open: 0 },
+    },
+    read = (screen: string) => watcher.read({ id: 7, title: "", text: () => screen }, memory, known, 1000);
+  const firstFrame =
+      "⠋ Event listener binding logic attaches triggers. (12s)\n" + tip + "\n" + composer + "\nesc to cancel",
+    secondFrame =
+      "⠙ Event listener binding logic attaches triggers. (13s)\n" + tip + "\n" + composer + "\nesc to cancel";
+  expect(read(firstFrame).progress).toBeNull();
+  expect(read(secondFrame).progress).toBe("Event listener binding logic attaches triggers.");
+  // Generic spinner text does not emit progress and resets confirmation.
+  const generic = "⠹ Thinking... (14s)\n" + composer + "\nesc to cancel";
+  expect(read(generic).progress).toBeNull();
+  expect(read(generic).progress).toBeNull();
+  expect(read(firstFrame).progress).toBeNull();
+  expect(read(secondFrame).progress).toBe("Event listener binding logic attaches triggers.");
 });
 
 test("Antigravity history, child metadata and transcript search use the same conversation IDs", async () => {

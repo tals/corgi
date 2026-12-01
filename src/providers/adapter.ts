@@ -265,6 +265,8 @@ export type Seen = {
   answered: State | null;
   /** Whether a permission prompt its hooks announced shows; null when none was announced. */
   prompt: boolean | null;
+  /** Live progress text shown on screen while working, when transcripts lag behind. */
+  progress?: string | null;
 };
 /** How a provider judges its own clues: which pane a hook is about, and
  * what a screen says that hooks don't. Core keeps one per provider and

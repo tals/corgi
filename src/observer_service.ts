@@ -3,6 +3,8 @@ import * as telemetry from "./telemetry";
 import { Worker as TranscriptWorker } from "./transcript";
 import { Worker as UsageWorker } from "./usage/worker";
 import { Worker as SummaryWorker } from "./activity/worker";
+import { Text as SummaryText } from "./activity/summary";
+import { clip } from "./activity/tools";
 import { Provider, adapter } from "./providers";
 import { Path } from "./agents";
 import { ResumeHint } from "./resume_hint";
@@ -26,6 +28,10 @@ import type { Title } from "./pane/terminal";
 import type { Actor } from "./conversations";
 import { HeldHooks, type Held } from "./held_hooks";
 
+type LiveCommentary = {
+  turn_epoch: number;
+  screen: SummaryText;
+};
 type Workers = {
   transcripts: TranscriptWorker;
   /** Each account's observer, by provider and account. */
@@ -34,6 +40,8 @@ type Workers = {
   watchers: Map<string, Watcher>;
   usage: UsageWorker;
   summaries: SummaryWorker;
+  /** Latest transcript vs live screen commentary per active actor. */
+  commentary: WeakMap<Actor, LiveCommentary>;
   /** Hooks about conversations no pane shows yet. */
   held: HeldHooks;
   detected: number;
@@ -58,6 +66,7 @@ export function start(server: Server) {
         setup.initial(setup.load(setup.path(server.socket))),
         setup.loadUses(setup.path(server.socket)),
       ),
+    commentary: new WeakMap<Actor, LiveCommentary>(),
     held: new HeldHooks(),
     detected: 0,
     settling: 0,
@@ -343,6 +352,21 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
       if (seen.answered) actor.state.observeAnswer(seen.answered, now);
       if (actor.state.permission_review !== null)
         ding = actor.state.observePermissionPrompt(seen.prompt === true, watched, now) || ding;
+      if (seen.progress !== undefined) {
+        if (seen.progress && actor.state.state === "working" && !actor.state.compacting && actor.state.turn.len) {
+          const screen = new SummaryText("Latest agent update: " + seen.progress),
+            previous = workers.commentary.get(actor);
+          if (previous?.turn_epoch !== actor.state.turn_epoch || previous.screen.text() !== screen.text()) {
+            workers.commentary.set(actor, { turn_epoch: actor.state.turn_epoch, screen });
+            if (!actor.state.activity_inferred) {
+              actor.state.setActivity(clip(seen.progress, 160));
+              actor.state.activity_at = now;
+            }
+            actor.state.activity_generation = Bun.hash.wyhash(actor.state.turnId(), 0n);
+            worker.submit(actor, screen, null, runtime.panes);
+          }
+        } else workers.commentary.delete(actor);
+      }
     }
   }
   if (!claim) pane.resume_hint.observe(pane.agent());
@@ -480,7 +504,11 @@ function applyUsage(server: Server, workers: Workers) {
     const now = clock.microTimestamp();
     if (result.fallback(actor.state, now)) {
       if (adapter(actor.provider()).caps.native_activity) actor.checkpointActivity(false, now);
-      else workers.summaries.submit(actor, result.progress!.commentary, result.progress, runtime.panes);
+      else {
+        const live = workers.commentary.get(actor);
+        const commentary = live?.turn_epoch === actor.state.turn_epoch ? live.screen : result.progress!.commentary;
+        workers.summaries.submit(actor, commentary, result.progress, runtime.panes);
+      }
     } else if (result.progress) workers.summaries.tools(actor.id, actor.state, result.progress);
     if (!actor.headless_usage && !workspaceWatched(server, result.workspace))
       runtime.workspaces.get(result.workspace)?.away.record(result.since, result.delta);

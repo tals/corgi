@@ -6,6 +6,10 @@ import type { PaneView, PaneMemory, Known } from "../adapter";
 const separator = /^─{8,}$/;
 const spinner = /^[\u2800-\u28ff]\s+/;
 const compacting = /^[\u2800-\u28ff]\s+Compacting conversation(?:…|\.\.\.)\s*\([^)]*esc to cancel\)$/;
+const statusSuffix = /\s*\((?:\d+[hms]\s*)+(?:·[^)]*)?\)\s*$|\s*\([^)]*\besc to (?:cancel|interrupt)\b[^)]*\)\s*$/i;
+const genericStatus =
+  /^(?:thinking|working|generating|planning|loading|initializing|connecting|retrying|canceling|cancelling|waiting|running(?:\s+(?:command|tool|tools))?|executing)(?:\s*(?:\.\.\.|…))?$/i;
+
 function composerBox(rows: string[]) {
   const bottom = rows.findLastIndex(row => separator.test(row.trimEnd()));
   if (bottom < 2) return null;
@@ -28,6 +32,16 @@ function statusLine(rows: string[], top: number) {
     return spinner.test(line) ? line : null;
   }
   return null;
+}
+
+function progressText(rows: string[], box: { top: number; footer: string } | null) {
+  if (!box || box.footer.includes("? for shortcuts")) return null;
+  if (!/esc to cancel|esc to interrupt|ctrl\+c to interrupt/.test(box.footer)) return null;
+  const status = statusLine(rows, box.top);
+  if (!status || compacting.test(status)) return null;
+  const cleaned = status.replace(spinner, "").replace(statusSuffix, "").trim();
+  if (cleaned.length < 4 || genericStatus.test(cleaned)) return null;
+  return cleaned;
 }
 
 function reading(_title: string, text: string): Reading | null {
@@ -70,6 +84,7 @@ function interrupted(state: Reading | null, memory: PaneMemory, now: number) {
 }
 
 export class Watcher extends ScreenWatcher {
+  private progress = new WeakMap<PaneMemory, string>();
   constructor() {
     super(reading);
   }
@@ -78,8 +93,10 @@ export class Watcher extends ScreenWatcher {
   }
   read(pane: PaneView, memory: PaneMemory, known: Known | null, now: number) {
     const seen = super.read(pane, memory, known, now);
+    seen.progress = null;
     if (!known || known.state !== "working" || known.pending_stop) {
       memory.idle_since = 0;
+      this.progress.delete(memory);
       return seen;
     }
     const text = pane.text();
@@ -89,6 +106,7 @@ export class Watcher extends ScreenWatcher {
         seen.interrupted = true;
         memory.idle_since = 0;
         memory.interrupt_key_at = 0;
+        this.progress.delete(memory);
         return seen;
       }
     }
@@ -97,9 +115,22 @@ export class Watcher extends ScreenWatcher {
       seen.interrupted = true;
       memory.idle_since = 0;
       memory.interrupt_key_at = 0;
+      this.progress.delete(memory);
       return seen;
     }
     if (!known.authoritative) memory.idle_since = 0;
+    if (state === "working" && !seen.compacting) {
+      const rows = text.trimEnd().split("\n").slice(-18),
+        live = progressText(rows, composerBox(rows));
+      if (!live) {
+        this.progress.delete(memory);
+      } else {
+        if (this.progress.get(memory) === live) seen.progress = live;
+        this.progress.set(memory, live);
+      }
+    } else {
+      this.progress.delete(memory);
+    }
     return seen;
   }
 }
