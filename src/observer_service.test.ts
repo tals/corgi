@@ -11,6 +11,7 @@ import * as sim from "./providers/sim";
 import { Path } from "./bounded_text";
 import * as codex from "./providers/codex";
 import * as checklist from "./activity/checklist";
+import * as tools from "./activity/tools";
 import * as omp from "./providers/omp";
 import * as agents from "./agents";
 import * as launch_service from "./launch_service";
@@ -773,7 +774,7 @@ test("Antigravity live screen progress feeds summaries without ping-ponging with
   const older = new UsageResult();
   older.actor = actor.id;
   older.workspace = actor.workspace;
-  older.progress = new (await import("./activity/tools")).View();
+  older.progress = new tools.View();
   older.progress.turn = new Text(actor.state.turnId());
   older.progress.evidence = new Text("Recent completed tools (oldest to newest):\nread_file: src/index.css\n");
   older.progress.commentary = new Text("Latest agent update: Earlier transcript summary.");
@@ -789,6 +790,9 @@ test("Antigravity live screen progress feeds summaries without ping-ponging with
 
   const nextLive = "Verifying viewport-width units across mobile gutters.";
   show(`⠹ ${nextLive}\r\n${tip}\r\n${composer}\r\nesc to cancel`);
+  // A transcript poll during the first unconfirmed frame of a new live line must not revert commentary.
+  await pollTranscript();
+  expect(slot.commentary.text()).toBe("Latest agent update: " + live);
   show(`⠸ ${nextLive}\r\n${tip}\r\n${composer}\r\nesc to cancel`);
   expect(slot.commentary.text()).toBe("Latest agent update: " + nextLive);
 

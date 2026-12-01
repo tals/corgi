@@ -54,9 +54,11 @@ export function metadata(db: Database, root: string, out: Snapshot) {
        FROM tree JOIN conversation_summaries ON conversation_id = tree.id ORDER BY tree.depth, tree.modified DESC`,
     )
     .all(out.session);
+  const seen = new Set<string>([out.session]);
   out.children_complete = rows.length <= 256;
   for (const row of rows.slice(0, 256)) {
-    if (!validSession(row.conversation_id)) continue;
+    if (!validSession(row.conversation_id) || seen.has(row.conversation_id)) continue;
+    seen.add(row.conversation_id);
     const child = new Child();
     child.session = row.conversation_id;
     child.parent = row.parent_conversation_id;

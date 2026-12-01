@@ -521,13 +521,17 @@ supported(
       expect(sub.parent).toBe(workflowChild.id);
       expect(sub.state.state).toBe("idle");
 
-      // Exiting agy clears all still-running hook-tracked subagents.
+      // Exiting agy clears both the parent's idle pause and still-running subagents on the same tick.
+      hook(850, { conversationId: first, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", fullyIdle: false });
+      expect(parent.state.paused).toBe(true);
       cli.kill("SIGKILL");
       await cli.exited;
-      expect(registry.checkChildren(parent, (at + 19000) * 1000)).toBe(true);
+      await observers.tick(server);
+      expect(parent.state.paused).toBe(false);
       expect(workflowChild.state.state).toBe("idle");
       expect(registry.find("antigravity", fourth)?.state.state).toBe("idle");
       expect(parent.state.subagents.running).toBe(0);
+      expect(parent.state.subagents.blocked).toBe(0);
     } finally {
       now.mockRestore();
       db.close();

@@ -573,8 +573,10 @@ export async function tick(server: Server) {
       pane.detected = { output: pane.terminal.surface_revision, at: now };
     }
     const checkedAt = clock.microTimestamp();
-    for (const actor of runtime.conversations.items)
-      if (actor.checkPause() || runtime.conversations.checkChildren(actor, checkedAt)) changed(server);
+    for (const actor of runtime.conversations.items) {
+      const unpaused = actor.checkPause();
+      if (runtime.conversations.checkChildren(actor, checkedAt) || unpaused) changed(server);
+    }
     observeAccounts(workers, runtime);
     for (const { provider, account, observer } of workers.observers.values()) {
       observer.reconcile(runtime);

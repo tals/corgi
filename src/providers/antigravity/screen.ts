@@ -132,7 +132,9 @@ export class Watcher extends ScreenWatcher {
       if (!live) {
         this.progress.delete(memory);
       } else {
-        if (this.progress.get(memory) === live) seen.progress = live;
+        const previous = this.progress.get(memory);
+        if (previous === live) seen.progress = live;
+        else if (previous !== undefined) seen.progress = undefined;
         this.progress.set(memory, live);
       }
     } else {

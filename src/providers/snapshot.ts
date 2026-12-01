@@ -24,7 +24,7 @@ export type Request = {
 /** The session whose selection this pane lost. */
 export type Lost = Request & { session: string };
 export class Child {
-  /** Empty for a direct child of the observed session. */
+  /** Parent session ID, or empty for a direct child of the observed session. */
   parent = "";
   session = "";
   name = new Name();

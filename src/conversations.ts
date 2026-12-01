@@ -450,7 +450,7 @@ export class Registry {
   }
   recountSubagents(parent: Actor, now: number) {
     let root = parent;
-    while (root.parent !== null) {
+    for (let i = 0; i < max_actors && root.parent !== null; i++) {
       const ancestor = this.byId(root.parent);
       if (!ancestor) break;
       root = ancestor;
@@ -462,10 +462,14 @@ export class Registry {
       if (siblings) siblings.push(actor);
       else children.set(actor.parent, [actor]);
     }
+    const visited = new Set<ActorId>();
     const count = (actor: Actor) => {
+      if (visited.has(actor.id)) return;
+      visited.add(actor.id);
       const totals = actor.state.subagents;
       totals.running = totals.blocked = 0;
       for (const child of children.get(actor.id) ?? []) {
+        if (visited.has(child.id)) continue;
         count(child);
         totals.running += child.state.subagents.running + Number(child.state.state === "working");
         totals.blocked += child.state.subagents.blocked + Number(child.state.state === "blocked");
