@@ -1,7 +1,7 @@
 //! Shared launcher configuration, addressed by stable rows rather than display labels.
 import * as accountLock from "./account_lock";
 import type { Runtime } from "./runtime";
-import { Provider, adapter, modelName } from "./providers";
+import { Provider, adapter } from "./providers";
 import { Row, hidden } from "./launch/row";
 import * as accounts from "./accounts";
 import * as visibility from "./launch/visibility";
@@ -23,6 +23,9 @@ export type Agent = {
   model_name?: string;
   yolo: boolean;
 };
+function learnedModelName(provider: Provider, id: string | undefined): string {
+  return id ? (adapter(provider).modelName?.(id) ?? "") : "";
+}
 export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
   const savedProfiles = profiles.list(),
     defaults = preview && visibility.defaults(preview, r.launcher_added, savedProfiles);
@@ -36,7 +39,7 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
     ])
     .map(({ provider, account, name }): Agent => {
       const opts = accounts.launchOptions(provider, account),
-        model_name = modelName(provider, opts.model ?? "");
+        model_name = learnedModelName(provider, opts.model);
       return {
         agent: account ? `${provider}/${name}` : provider,
         names: [name, ...(!account ? [`${provider}/default`] : [])].filter(Boolean),
@@ -58,7 +61,7 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
   return [
     ...native,
     ...savedProfiles.map((p): Agent => {
-      const model_name = modelName(p.provider, p.options.model ?? "");
+      const model_name = learnedModelName(p.provider, p.options.model);
       return {
         agent: `profile/${p.id}`,
         names: [p.name],

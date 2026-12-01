@@ -101,11 +101,19 @@ test("catalog and account data resolve provider-learned display names for explic
   using _state = scopedEnv({ XDG_STATE_HOME: state });
   antigravityModels.remember({ "gemini-4-neon-xhigh": "Gemini 4 Neon" });
   accounts.configure("antigravity", "", "", { flags: "", env: [], model: "gemini-4-neon-xhigh" });
+  accounts.configure("codex", "", "", { flags: "", env: [], model: "gpt-5.4" });
   const saved = profiles.save({
     provider: "antigravity",
     account: "",
     name: "Neon",
     options: { flags: "", env: [], model: "gemini-4-neon-xhigh" },
+    yolo: false,
+  });
+  const unlearned = profiles.save({
+    provider: "antigravity",
+    account: "",
+    name: "Unlearned",
+    options: { flags: "", env: [], model: "gemini-4-carbon-high" },
     yolo: false,
   });
   using runtime = new Runtime();
@@ -115,6 +123,10 @@ test("catalog and account data resolve provider-learned display names for explic
   expect(agents.find(a => a.row === "antigravity")?.model_name).toBe("Gemini 4 Neon");
   expect(data.accounts.find(a => a.row === "antigravity")?.model_name).toBe("Gemini 4 Neon");
   expect(parsed.find(p => p.id === saved.id)?.model_name).toBe("Gemini 4 Neon");
+  // Models without a provider-learned name omit model_name so live preview labels are not shadowed.
+  expect(agents.find(a => a.row === "codex")?.model_name).toBeUndefined();
+  expect(data.accounts.find(a => a.row === "codex")?.model_name).toBeUndefined();
+  expect(parsed.find(p => p.id === unlearned.id)?.model_name).toBeUndefined();
   // Derived display names are not persisted into agents.json.
   expect(profiles.find(saved.id)?.model_name).toBeUndefined();
 });
