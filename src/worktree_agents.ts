@@ -91,7 +91,7 @@ export function counts(snapshot: worktrees.Snapshot, agents: agentRows.Entry[]):
   const out = new Map<string, sidebar.Tally>();
   for (const checkout of worktrees.linked(snapshot)) {
     const t = { agents: 0, working: 0, attention: 0 };
-    for (const e of agents) if (belongs(snapshot, checkout.path, e)) sidebar.tally(t, e.state, e.attention);
+    for (const e of agents) if (belongs(snapshot, checkout.path, e)) sidebar.tally(t, e.state, e.attention, e.paused);
     out.set(checkout.path, t);
   }
   return out;
@@ -130,7 +130,7 @@ export function group(
   const info = { ...selection, ghost },
     folded = !ghost && state.folded.has(key(selection)),
     t = { agents: 0, working: 0, attention: 0 };
-  for (const e of live) sidebar.tally(t, e.state, e.attention);
+  for (const e of live) sidebar.tally(t, e.state, e.attention, e.paused);
   // With no live agents, its asleep conversations count as idle.
   if (!live.length) t.agents = asleep.length;
   const header = sidebar.entry<sidebar.Heading<number> | sidebar.Asleep, number>({

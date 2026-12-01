@@ -2093,13 +2093,14 @@ export class Controller {
         entry.link_forwards = machine.remote ? machine.forwards : null;
         for (const p of runtime.panes) {
           if (p.agent.provider === null || ws.model.tabForPane(p.id) === null) continue;
-          sidebar.tally(entry, p.agent.state, p.agent.attention);
-          if (unread(p.agent.observation)) entry.unread += 1;
+          sidebar.tally(entry, p.agent.state, p.agent.attention, p.agent.paused);
+          if (unread(p.agent.observation) && !p.agent.paused) entry.unread += 1;
         }
         for (const session of agentRows.sessions(runtime)) {
           if (session.workspace !== ws.id) continue;
-          sidebar.tally(entry, session.state, session.attention);
-          if (unread(session.observation)) entry.unread += 1;
+          const paused = session.agent?.paused ?? false;
+          sidebar.tally(entry, session.state, session.attention, paused);
+          if (unread(session.observation) && !paused) entry.unread += 1;
         }
         return entry;
       });
@@ -2288,10 +2289,16 @@ export class Controller {
     if (!ws) return null;
     for (let tab_index = 0; tab_index < ws.model.count; tab_index++)
       for (const p of runtime.panes)
-        if (p.agent.provider !== null && ws.model.tabForPane(p.id) === tab_index && unread(p.agent.observation))
+        if (
+          p.agent.provider !== null &&
+          ws.model.tabForPane(p.id) === tab_index &&
+          unread(p.agent.observation) &&
+          !p.agent.paused
+        )
           return viewerRef.pane(machine.id, p.id);
     for (const session of agentRows.sessions(runtime))
-      if (session.workspace === ws.id && unread(session.observation)) return viewerRef.headless(machine.id, session.id);
+      if (session.workspace === ws.id && unread(session.observation) && !session.agent?.paused)
+        return viewerRef.headless(machine.id, session.id);
     return null;
   }
   /** The headless sessions the sidebar lists: the agents', and the prompt's

@@ -17,6 +17,7 @@ import { decodeChecklist } from "../protocol";
 import { Entry } from "../launch/command";
 import { Meter, Tokens, View } from "../usage/live";
 import * as common from "../providers/common";
+import * as background from "../activity/background_tasks";
 import * as binary from "../base64";
 import * as json from "../json";
 import * as worktrees from "../worktrees";
@@ -267,6 +268,10 @@ export function capture(r: Runtime, live: boolean) {
       worktree_placement: worktrees.placement(actor.state),
       status_inference: live ? actor.status_inference : new Conversation(),
       screen_compacting: live && actor.screen_compacting,
+      pause:
+        live && actor.state.paused
+          ? { at: actor.paused_at, for_wakeup: actor.paused_for_wakeup, pid: actor.pid, shells: actor.shells.items }
+          : null,
       parent: actor.parent,
       workspace: actor.workspace,
       observed_at: live ? actor.observed_at : 0,
@@ -447,6 +452,19 @@ export async function restore(
     if (live && saved.activity_timeline) actor.activity_timeline = timeline(saved.activity_timeline);
     if (live && saved.live_usage) actor.live_usage = hydrate(new View(), saved.live_usage);
     if (live) actor.restoreCompaction(saved.screen_compacting ?? null, Date.now() * 1000);
+    if (actor.state.paused) {
+      const pause = saved.pause;
+      if (live && pause) {
+        if (!Array.isArray(pause.shells) || pause.shells.length > background.capacity)
+          invalid(`conversation ${actor.id}'s paused shell list is invalid`);
+        actor.shells.items = pause.shells.map((id: unknown) => common.Text.fromJSON(id));
+        actor.pid = pause.pid;
+        actor.pause(BigInt(pause.at), pause.for_wakeup);
+      } else {
+        // Older handoffs recorded only the glyph, so its wake condition is unknown.
+        actor.state.paused = false;
+      }
+    }
   }
   r.conversations.next_id = state.next_conversation ?? 1;
   for (const actor of r.conversations.items) {

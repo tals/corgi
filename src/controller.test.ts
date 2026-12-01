@@ -3702,6 +3702,32 @@ test("the prompt's conversation is a Corgi agent while a Corgi pane holds it, an
   }
 });
 
+test("a paused agent counts as working in workspace tallies and stays out of unread counts until unpaused", () => {
+  const s = controller();
+  try {
+    const base = folders("/a");
+    const pane = (paused: boolean) => ({
+      ...base.panes[0],
+      agent: {
+        provider: "claude",
+        session: "11111111-1111-4111-8111-111111111111",
+        state: "idle",
+        attention: "finished",
+        paused,
+        observation: { completed: 1, read: 0 },
+      },
+    });
+    s.receiveSnapshot({ ...base, panes: [pane(true)] });
+    expect(s.workspaceEntries()[0]).toMatchObject({ agents: 1, working: 1, unread: 0 });
+    expect(s.firstUnreadAgent(1)).toBeNull();
+    s.receiveSnapshot({ ...base, panes: [pane(false)] });
+    expect(s.workspaceEntries()[0]).toMatchObject({ agents: 1, working: 0, unread: 1 });
+    expect(s.firstUnreadAgent(1)).toEqual(viewerRef.pane(s.machine.id, 1));
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("put away, the prompt says in the status line when it needs you or has answered", () => {
   const s = controller();
   s.receiveSnapshot(folders("/a"));
