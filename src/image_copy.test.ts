@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -10,6 +10,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { png_base64 } from "./assets/corgi_badge";
@@ -273,4 +274,52 @@ test("another computer's binary file copies to temp to open and downloads withou
   expect(defaultDownloadsDir({}, "darwin", "/Users/me")).toBe("/Users/me/Downloads");
   expect(defaultDownloadsDir({ XDG_DOWNLOAD_DIR: "/srv/dl" }, "linux", "/home/me")).toBe("/srv/dl");
   expect(defaultDownloadsDir({ XDG_DOWNLOAD_DIR: "relative" }, "linux", "/home/me")).toBe("/home/me/Downloads");
+});
+
+test("Linux downloads follow the configured desktop folder", () => {
+  const home = folder(),
+    config = join(home, ".config");
+  mkdirSync(config);
+  writeFileSync(join(config, "user-dirs.dirs"), 'XDG_DOWNLOAD_DIR="$HOME/Téléchargements"\n');
+  expect(defaultDownloadsDir({}, "linux", home)).toBe(join(home, "Téléchargements"));
+
+  const custom = folder(),
+    env = { XDG_CONFIG_HOME: custom };
+  writeFileSync(join(custom, "user-dirs.dirs"), 'XDG_DOWNLOAD_DIR="/media/My Drive/Downloads"\n');
+  expect(defaultDownloadsDir(env, "linux", home)).toBe("/media/My Drive/Downloads");
+  expect(defaultDownloadsDir({ ...env, XDG_DOWNLOAD_DIR: "/override" }, "linux", home)).toBe("/override");
+  writeFileSync(join(custom, "user-dirs.dirs"), 'XDG_DOWNLOAD_DIR="$HOME/"\n');
+  expect(defaultDownloadsDir(env, "linux", home)).toBe(home);
+});
+
+test("a full-length filename leaves room for collision numbers and its compound extension", async () => {
+  const dir = folder(),
+    copies = new Copies(folder()),
+    { files } = lying(png);
+  const stem = "界".repeat(82) + "ab",
+    name = stem + ".tar.gz";
+  expect(Buffer.byteLength(name)).toBe(255);
+  const paths = await Promise.all([copies.download(files, name, dir), copies.download(files, name, dir)]);
+  expect(paths.map(path => basename(path)).sort()).toEqual([name, "界".repeat(81) + " (1).tar.gz"].sort());
+  for (const path of paths) expect(readFileSync(path)).toEqual(png);
+  expect(readdirSync(dir)).toHaveLength(2);
+});
+
+test("a drive without hard links keeps existing files and accepts concurrent downloads", async () => {
+  const dir = folder(),
+    copies = new Copies(folder()),
+    { files } = lying(png);
+  const original = join(dir, "report.pdf");
+  writeFileSync(original, "original");
+  const unsupported = spyOn(fs, "link").mockRejectedValue(Object.assign(Error("unsupported"), { code: "ENOTSUP" }));
+  try {
+    const paths = await Promise.all([copies.download(files, original, dir), copies.download(files, original, dir)]);
+    expect(paths.map(path => basename(path)).sort()).toEqual(["report (1).pdf", "report (2).pdf"]);
+    expect(unsupported).toHaveBeenCalled();
+    for (const path of paths) expect(readFileSync(path)).toEqual(png);
+    expect(readFileSync(original, "utf8")).toBe("original");
+    expect(readdirSync(dir)).toHaveLength(3);
+  } finally {
+    unsupported.mockRestore();
+  }
 });

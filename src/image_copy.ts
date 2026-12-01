@@ -5,13 +5,13 @@
 //! until the file changes. A viewer's copies stay until it exits, since the
 //! desktop's viewer may read them late; one an earlier viewer left, as when it
 //! crashed, goes at the next copy once it's a day old.
-import { randomBytes } from "node:crypto";
-import { rmSync } from "node:fs";
-import { link, lstat, mkdir, mkdtemp, open, readdir, rm, stat, unlink } from "node:fs/promises";
+import { constants, readFileSync, rmSync } from "node:fs";
+import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { isAbsolute, join, posix } from "node:path";
 import * as fileAccess from "./file_access";
 import * as linkThumbnail from "./link_thumbnail";
+import * as text from "./text";
 
 const prefix = "corgi-image-copy-";
 /** How old an earlier viewer's copy is before the next copy removes it. */
@@ -30,8 +30,25 @@ export function defaultDownloadsDir(
   platform: string = process.platform,
   home = homedir(),
 ): string {
-  const xdg = platform === "linux" ? env.XDG_DOWNLOAD_DIR?.trim() : "";
-  return xdg && isAbsolute(xdg) ? xdg : join(home, "Downloads");
+  const fallback = join(home, "Downloads");
+  if (platform !== "linux") return fallback;
+  const override = env.XDG_DOWNLOAD_DIR?.trim();
+  if (override && isAbsolute(override)) return override;
+  const config = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(home, ".config");
+  try {
+    const lines = readFileSync(join(config, "user-dirs.dirs"), "utf8").split("\n");
+    for (const line of lines.reverse()) {
+      const value = /^[ \t]*XDG_DOWNLOAD_DIR[ \t]*=[ \t]*"((?:\\.|[^"\\])*)"[ \t]*(?:#.*)?$/.exec(line.trimEnd())?.[1];
+      if (!value) continue;
+      if (value === "$HOME") return home;
+      const path = value.replace(/\\(["\\$`])/g, "$1");
+      if (value.startsWith("$HOME/")) return join(home, path.slice(6));
+      if (isAbsolute(path)) return path;
+    }
+  } catch {
+    // A desktop may have no user-dirs configuration.
+  }
+  return fallback;
 }
 function splitName(name: string): [string, string] {
   const lower = name.toLowerCase();
@@ -97,15 +114,15 @@ export class Copies {
       const info = await from.info();
       if (info.size > this.download_limit) throw Error("TooLarge");
       await mkdir(dir, { recursive: true });
-      const part = join(dir, `.${name}.corgi-${randomBytes(6).toString("hex")}.part`);
+      const staging = await mkdtemp(join(dir, ".corgi-download-"));
+      const part = join(staging, "part");
       try {
         await write(from, info.size, part, files.limits.whole);
         if (!same(await from.info(), info)) throw Error("FileChanged");
         if (this.closed) throw Error("Closed");
         return await placeUnique(part, dir, name);
-      } catch (error) {
-        await rm(part, { force: true }).catch(() => {});
-        throw error;
+      } finally {
+        await rm(staging, { recursive: true, force: true }).catch(() => {});
       }
     } finally {
       await from.close().catch(() => {});
@@ -162,14 +179,31 @@ export class Copies {
     }
   }
 }
-/** Moves `part` into `dir` under `name`, or `stem (N)ext` if taken, without overwriting. */
-async function placeUnique(part: string, dir: string, name: string): Promise<string> {
+/** Keeps the suffix and a whole extension when the name needs shortening. */
+function downloadName(name: string, n: number): string {
+  const suffix = n === 0 ? "" : ` (${n})`;
   const [stem, ext] = splitName(name);
+  const room = 255 - suffix.length;
+  const shortened = text.byteSlice(stem, room - text.byteLength(ext));
+  return shortened ? shortened + suffix + ext : text.byteSlice(name, room) + suffix;
+}
+/** Publishes a completed download under the first available name. */
+async function placeUnique(part: string, dir: string, name: string): Promise<string> {
+  let hardLinks = true;
   for (let n = 0; n <= max_download_collisions; n++) {
-    const target = join(dir, n === 0 ? name : `${stem} (${n})${ext}`);
+    const target = join(dir, downloadName(name, n));
     try {
-      await link(part, target);
-      await unlink(part).catch(() => {});
+      if (hardLinks) {
+        try {
+          await link(part, target);
+          return target;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (!["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV"].includes(code ?? "")) throw error;
+          hardLinks = false;
+        }
+      }
+      await copyFile(part, target, constants.COPYFILE_EXCL);
       return target;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
