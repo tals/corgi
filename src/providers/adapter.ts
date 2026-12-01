@@ -15,7 +15,7 @@ import type { Price } from "../usage/prices";
 import type { Tokens } from "../usage/live";
 import type { Request as UsageRequest, Result as UsageResult, Tail as UsageTail } from "../usage/worker";
 import type { Lost, Snapshot } from "./snapshot";
-import type { Runtime } from "../runtime";
+import type { Pane, Runtime } from "../runtime";
 import type { Search } from "./search";
 /** What the launcher shows about a provider. Corgi opens one per launcher
  * worker and closes it with that worker. */
@@ -471,6 +471,8 @@ export interface Conversation {
   applied?(registry: Registry, actor: Actor, event: Hook, seq: bigint, now: number): void;
   /** Follows a child's start or stop, which leaves the actor's own state alone. */
   child?(registry: Registry, actor: Actor, event: Hook, now: number): void;
+  /** Claims a hook whose session is a child of the pane's conversation, returning the child actor if handled. */
+  childHook?(registry: Registry, pane: Pane, event: Hook, seq: bigint, now: number): Actor | null;
   /** Whether the process holding an actor's pause still runs. */
   holds?(pid: number): boolean;
 }

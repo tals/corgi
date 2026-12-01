@@ -62,6 +62,17 @@ test("Antigravity hooks distinguish turn boundaries, tool attempts and successfu
   expect(hook("PreToolUse", { toolCall })).toMatchObject({ kind: "tool_start", confirm: "screen", writes: [] });
   expect(hook("PostToolUse", { toolCall })?.writes).toEqual(["/tmp/file"]);
   expect(hook("PostToolUse", { toolCall, error: "write failed" })).toMatchObject({ kind: "tool_failure", writes: [] });
+  expect(
+    hook("PreToolUse", {
+      toolCall: { id: "call_1", name: "invoke_subagent", args: { Role: "Researcher", TypeName: "research" } },
+    }),
+  ).toMatchObject({
+    kind: "tool_start",
+    tool: "invoke_subagent",
+    tool_call_id: "call_1",
+    subagent_name: "Researcher",
+    subagent_type: "research",
+  });
   expect(decode({ conversationId: "../../file", hookEventName: "SessionStart" })).toBeNull();
 });
 
@@ -194,7 +205,9 @@ test("Antigravity history, child metadata and transcript search use the same con
     metadata(db, root, snapshot);
     expect(snapshot.killed).toBe(false);
     expect(snapshot.children_complete).toBe(true);
-    expect(snapshot.children.map(c => [c.session, c.state, c.role.text()])).toEqual([[child, "working", "reviewer"]]);
+    expect(snapshot.children.map(c => [c.session, c.state, c.role.text(), c.killed])).toEqual([
+      [child, "working", "reviewer", false],
+    ]);
     expect(snapshot.subagents.running).toBe(1);
     const file = path(root, session);
     mkdirSync(dirname(file), { recursive: true });
@@ -435,9 +448,9 @@ test("Antigravity metadata ignores parent not_fully_idle, clears pause on killed
     expect(read().killed).toBe(true);
     set.run(session, "", "CASCADE_RUN_STATUS_IDLE", 0, 0);
     set.run(child, session, "CASCADE_RUN_STATUS_IDLE", 1, 0);
-    expect(read().children.map(c => [c.session, c.state])).toEqual([[child, "working"]]);
+    expect(read().children.map(c => [c.session, c.state, c.killed])).toEqual([[child, "working", false]]);
     set.run(child, session, "CASCADE_RUN_STATUS_IDLE", 1, 1);
-    expect(read().children.map(c => [c.session, c.state])).toEqual([[child, "idle"]]);
+    expect(read().children.map(c => [c.session, c.state, c.killed])).toEqual([[child, "idle", true]]);
   } finally {
     db.close();
     rmSync(account, { recursive: true, force: true });

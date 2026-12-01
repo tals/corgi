@@ -69,7 +69,7 @@ export const adapter: Adapter = {
   ...info,
   caps: {
     prompt_turns: true,
-    children_from_hooks: false,
+    children_from_hooks: true,
     follows_cd: false,
     titles_once_loaded: false,
     transcript_tools: false,

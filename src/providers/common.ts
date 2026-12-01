@@ -167,6 +167,7 @@ export class Hooks {
           ? "default"
           : null) as Permissions | null,
       tool,
+      tool_call_id: "",
       writes:
         kind === "tool_finish" &&
         !field(response, "is_error") &&

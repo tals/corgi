@@ -402,7 +402,17 @@ export function hook(server: Server, query: Request<"hook">) {
   }
   if (pane.detection.claim) return;
   detectPane(server, pane);
-  if (!event.independent_child && held.seq <= pane.attachment.hook_seq) return;
+  if (source.conversation?.childHook?.(runtime.conversations, pane, event, seq, now)) {
+    if (query.pid > 0 && pane.attachment.actor && !pane.attachment.actor.pid) pane.attachment.actor.pid = query.pid;
+    workers.summaries.reconcile(runtime.conversations.items, runtime.panes);
+    changed(server);
+    return;
+  }
+  if (!event.independent_child && held.seq <= pane.attachment.hook_seq) {
+    if (source.conversation?.childHook && event.session && (!known || !pane.attachment.knows(known.id)))
+      workers.held.add(held);
+    return;
+  }
   const actor = routed(runtime, pane, held, route.binds);
   // A pane learns its conversation from its title, which can trail the first hooks.
   if (actor) apply(server, actor, held, now);
@@ -492,6 +502,23 @@ function show(server: Server, pane: Pane, actor: Actor, covered = 0n) {
     if (target) apply(server, target, held, now);
   }
 }
+/** Applies the index relationships before delivering hooks that arrived ahead of them. */
+export function observeChildren(server: Server, actor: Actor, snapshot: Snapshot, observedAt: number) {
+  const runtime = server.runtime;
+  runtime.conversations.observeChildren(actor, snapshot, observedAt);
+  const pane = runtime.pane(snapshot.request.pane);
+  const claim = adapter(actor.provider()).conversation?.childHook;
+  if (!pane || !claim) return;
+  const held = start(server).held;
+  for (const meta of snapshot.children) {
+    const child = runtime.conversations.find(actor.provider(), meta.session);
+    if (!child || !runtime.conversations.descendant(child, actor.id)) continue;
+    for (const hook of held.take(actor.provider(), meta.session, observedAt)) {
+      if (meta.killed && hook.seq <= snapshot.observed_at) continue;
+      claim(runtime.conversations, pane, hook.event, hook.seq, observedAt);
+    }
+  }
+}
 export async function tick(server: Server) {
   const workers = start(server),
     runtime = server.runtime,
@@ -517,7 +544,9 @@ export async function tick(server: Server) {
       }
       pane.detected = { output: pane.terminal.surface_revision, at: now };
     }
-    for (const actor of runtime.conversations.items) if (actor.checkPause()) changed(server);
+    const checkedAt = clock.microTimestamp();
+    for (const actor of runtime.conversations.items)
+      if (actor.checkPause() || runtime.conversations.checkChildren(actor, checkedAt)) changed(server);
     observeAccounts(workers, runtime);
     for (const { provider, account, observer } of workers.observers.values()) {
       observer.reconcile(runtime);
@@ -539,8 +568,9 @@ export async function tick(server: Server) {
           actor.observeSnapshot(snapshot, actorWatched(server, actor.id), clock.microTimestamp(), retry_at > 0),
           actor.state.state,
         );
-        if (snapshot.lifecycle || snapshot.children_complete)
-          runtime.conversations.observeChildren(actor, snapshot, clock.microTimestamp());
+        if (snapshot.lifecycle || snapshot.children_complete || snapshot.children.length) {
+          observeChildren(server, actor, snapshot, clock.microTimestamp());
+        }
         if (snapshot.lifecycle) {
           workers.summaries.submit(actor, snapshot.evidence, null, runtime.panes);
         }

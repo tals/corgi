@@ -222,7 +222,8 @@ supported("a stable Antigravity subagent stays visible throughout a long-running
       }
       const rows = registry.items.map(a => conversation({ ...a, agent: a.state }));
       expect(childrenAvailable(rows, pane.attachment.actor!.id, Date.now() * 1000)).toBe(true);
-      expect(pane.agent().subagents.running).toBe(1);
+      expect(pane.agent().subagents.running).toBe(2);
+      expect(registry.find("antigravity", grandchild)?.parent).toBe(registry.find("antigravity", second)?.id);
     }
     // The WAL changes between heartbeat polls.
     await poll();
@@ -233,7 +234,13 @@ supported("a stable Antigravity subagent stays visible throughout a long-running
     now.mockReturnValue(at + 31000);
     await poll();
     expect(worker.take()).toMatchObject([
-      { subagents: { running: 0 }, children: [{ session: second, state: "idle" }] },
+      {
+        subagents: { running: 1 },
+        children: [
+          { session: second, state: "idle" },
+          { session: grandchild, state: "working" },
+        ],
+      },
     ]);
   } finally {
     now.mockRestore();
@@ -323,6 +330,204 @@ supported(
       await cli.exited;
       expect(actor.checkPause()).toBe(true);
       expect(actor.state.paused).toBe(false);
+    } finally {
+      now.mockRestore();
+      db.close();
+      cli.kill("SIGKILL");
+      await cli.exited;
+    }
+  },
+);
+
+supported(
+  "Antigravity tracks subagents immediately from hooks, survives DB reconciliation clobbers, and clears on kill or exit",
+  async () => {
+    const third = "33333333-3333-4333-8333-333333333333",
+      fourth = "44444444-4444-4444-8444-444444444444",
+      topLevel = "55555555-5555-4555-8555-555555555555";
+    const { root, account, server, pane, worker, poll } = fixture(),
+      script = join(account, "agy"),
+      lockFile = join(root, "presence", first + ".lock");
+    writeFileSync(script, '#!/bin/sh\nexec 3>"$1"\necho ready\nwhile :; do sleep 0.2; done\n', { mode: 0o755 });
+    const cli = Bun.spawn([script, lockFile], { stdout: "pipe", stderr: "ignore" }),
+      db = new Database(database(root)),
+      at = Date.now(),
+      now = spyOn(Date, "now").mockReturnValue(at),
+      registry = server.runtime.conversations;
+    try {
+      await cli.stdout.getReader().read();
+      db.exec("PRAGMA journal_mode=WAL");
+      db.exec(
+        "CREATE TABLE conversation_summaries (conversation_id TEXT, parent_conversation_id TEXT, title TEXT, agent_name TEXT, workspace_uris TEXT, status TEXT, not_fully_idle INTEGER, killed INTEGER, last_modified_time TEXT)",
+      );
+      db.query(
+        "INSERT INTO conversation_summaries VALUES (?, '', 'Parent Task', '', '[]', 'CASCADE_RUN_STATUS_IDLE', 0, 0, '2025-01-01')",
+      ).run(first);
+      db.query(
+        "INSERT INTO conversation_summaries VALUES (?, '', 'Other Tab', '', '[]', 'CASCADE_RUN_STATUS_IDLE', 0, 0, '2025-01-01')",
+      ).run(topLevel);
+      const pollWithPid = async () => {
+        pane.detection.pid = cli.pid;
+        await poll();
+        for (const snap of worker.take()) {
+          const actor = observers.snapshotActor(server, "antigravity", snap)!;
+          actor.observeSnapshot(snap, false, Date.now() * 1000);
+          observers.observeChildren(server, actor, snap, Date.now() * 1000);
+        }
+        pane.detection.pid = 0;
+      };
+      await pollWithPid();
+      const parent = pane.attachment.actor!;
+      const hook = (seq: number, event: Record<string, unknown>) =>
+        observers.hook(server, {
+          pane: pane.id,
+          provider: "antigravity",
+          event,
+          pid: cli.pid,
+          seq: BigInt((at + seq) * 1000),
+          background: false,
+        });
+
+      // Parent launches a subagent; its hooks arrive immediately before conversation_summaries.db has a row.
+      hook(100, { conversationId: first, hookEventName: "PreInvocation", initialNumSteps: 0 });
+      hook(200, {
+        conversationId: first,
+        hookEventName: "PreToolUse",
+        toolCall: {
+          id: "call_sub_1",
+          name: "invoke_subagent",
+          args: { TypeName: "self", Role: "Reconciliation Investigator" },
+        },
+      });
+      hook(300, {
+        conversationId: first,
+        hookEventName: "PostToolUse",
+        toolCall: {
+          id: "call_sub_1",
+          name: "invoke_subagent",
+          args: { TypeName: "self", Role: "Reconciliation Investigator" },
+        },
+      });
+      hook(310, {
+        conversationId: second,
+        hookEventName: "SessionStart",
+        modelName: "gemini-4-neon",
+        transcriptPath: "/tmp/child.jsonl",
+      });
+      // Out-of-order parent hook with higher seq must not discard a slightly earlier child hook.
+      hook(400, { conversationId: first, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", fullyIdle: false });
+      hook(350, {
+        conversationId: second,
+        hookEventName: "PreToolUse",
+        toolCall: { id: "call_cmd", name: "run_command", args: { toolSummary: "Check sqlite WAL" } },
+      });
+
+      const sub = registry.find("antigravity", second)!;
+      expect(sub.parent).toBe(parent.id);
+      expect(sub.role.text()).toBe("self");
+      expect(sub.state.name.text()).toBe("Reconciliation Investigator");
+      expect(sub.state.state).toBe("working");
+      expect(sub.state.activity.text()).toBe("Check sqlite WAL");
+      expect(parent.state.paused).toBe(true);
+      expect(parent.state.subagents.running).toBe(1);
+
+      // A top-level conversation (/resume) on the same pane is never mistaken for a subagent.
+      hook(410, { conversationId: topLevel, hookEventName: "SessionStart" });
+      expect(registry.find("antigravity", topLevel)).toBeNull();
+
+      // Another agy process reconciles the shared DB and clobbers both parent and running subagent to IDLE/0.
+      db.query(
+        "INSERT INTO conversation_summaries VALUES (?, ?, '', 'self', '[]', 'CASCADE_RUN_STATUS_IDLE', 0, 0, '2025-01-01')",
+      ).run(second, first);
+      now.mockReturnValue(at + 6000);
+      await pollWithPid();
+      expect(parent.state.paused).toBe(true);
+      expect(sub.state.state).toBe("working");
+      expect(sub.state.name.text()).toBe("Reconciliation Investigator");
+      expect(parent.state.subagents.running).toBe(1);
+      const rows = registry.items.map(a => conversation({ ...a, agent: a.state }));
+      expect(childrenAvailable(rows, parent.id, (at + 20000) * 1000)).toBe(true);
+
+      // A subagent paused on its own background work stays working; asking blocks it; full Stop idles it.
+      hook(500, { conversationId: second, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", fullyIdle: false });
+      expect(sub.state.state).toBe("working");
+      expect(parent.state.subagents.running).toBe(1);
+      hook(520, {
+        conversationId: second,
+        hookEventName: "PreToolUse",
+        toolCall: { id: "call_ask", name: "ask_question", args: {} },
+      });
+      expect(sub.state.state).toBe("blocked");
+      expect(parent.state.subagents).toEqual({ running: 0, blocked: 1, waiting: false });
+      hook(530, {
+        conversationId: second,
+        hookEventName: "PostToolUse",
+        toolCall: { id: "call_ask", name: "ask_question", args: {} },
+      });
+      expect(sub.state.state).toBe("working");
+      expect(parent.state.subagents).toEqual({ running: 1, blocked: 0, waiting: false });
+      hook(540, { conversationId: second, hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", fullyIdle: true });
+      expect(sub.state.state).toBe("idle");
+      expect(parent.state.subagents.running).toBe(0);
+
+      // Resuming the subagent via send_message brings it back, and killed=1 in DB clears it without a Stop hook.
+      hook(600, { conversationId: second, hookEventName: "PreInvocation", initialNumSteps: 10 });
+      expect(sub.state.state).toBe("working");
+      expect(parent.state.subagents.running).toBe(1);
+      db.query("UPDATE conversation_summaries SET killed = 1 WHERE conversation_id = ?").run(second);
+      now.mockReturnValue(at + 12000);
+      await pollWithPid();
+      expect(sub.state.state).toBe("idle");
+      expect(parent.state.subagents.running).toBe(0);
+
+      // A child discovered via DB (e.g. spawned by run_workflow without invoke_subagent) is linked and tracked.
+      db.query(
+        "INSERT INTO conversation_summaries VALUES (?, ?, 'Workflow Step', 'research', '[]', 'CASCADE_RUN_STATUS_IDLE', 1, 0, '2025-01-01')",
+      ).run(third, first);
+      hook(700, { conversationId: third, hookEventName: "PreInvocation", initialNumSteps: 0 });
+      const workflowChild = registry.find("antigravity", third)!;
+      expect(workflowChild.parent).toBe(parent.id);
+      expect(workflowChild.role.text()).toBe("research");
+      expect(workflowChild.state.name.text()).toBe("Workflow Step");
+      expect(workflowChild.state.state).toBe("working");
+      expect(parent.state.subagents.running).toBe(1);
+
+      // A grandchild can ask for approval before either its index row or a later hook arrives.
+      hook(800, { conversationId: first, hookEventName: "PreInvocation", initialNumSteps: 12 });
+      hook(750, {
+        conversationId: fourth,
+        hookEventName: "PreToolUse",
+        toolCall: { id: "permission", name: "ask_permission", args: {} },
+      });
+      expect(registry.find("antigravity", fourth)).toBeNull();
+      db.query(
+        "INSERT INTO conversation_summaries VALUES (?, ?, 'Review changes', 'research', '[]', 'CASCADE_RUN_STATUS_IDLE', 0, 0, '2025-01-01')",
+      ).run(fourth, third);
+      now.mockReturnValue(at + 18000);
+      await pollWithPid();
+      const grandchild = registry.find("antigravity", fourth)!;
+      expect(grandchild.parent).toBe(workflowChild.id);
+      expect(grandchild.state.state).toBe("blocked");
+      expect(workflowChild.state.subagents.blocked).toBe(1);
+      expect(parent.state.subagents).toMatchObject({ running: 1, blocked: 1 });
+
+      // A late index row can correct a launch whose hooks provisionally placed it directly under the root.
+      db.query("UPDATE conversation_summaries SET parent_conversation_id = ? WHERE conversation_id = ?").run(
+        third,
+        second,
+      );
+      now.mockReturnValue(at + 18500);
+      await pollWithPid();
+      expect(sub.parent).toBe(workflowChild.id);
+      expect(sub.state.state).toBe("idle");
+
+      // Exiting agy clears all still-running hook-tracked subagents.
+      cli.kill("SIGKILL");
+      await cli.exited;
+      expect(registry.checkChildren(parent, (at + 19000) * 1000)).toBe(true);
+      expect(workflowChild.state.state).toBe("idle");
+      expect(registry.find("antigravity", fourth)?.state.state).toBe("idle");
+      expect(parent.state.subagents.running).toBe(0);
     } finally {
       now.mockRestore();
       db.close();

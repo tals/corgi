@@ -122,7 +122,8 @@ export class Actor {
       if (snapshot.transcript.len && !a.transcript.len) a.transcript = snapshot.transcript;
       if (snapshot.cwd.len && !a.cwd.len) a.cwd = snapshot.cwd;
       if (snapshot.name.len && !a.name.len) a.name = snapshot.name;
-      if (snapshot.children_complete) a.subagents = snapshot.subagents;
+      if (snapshot.children_complete && !adapter(this.provider()).conversation?.childHook)
+        a.subagents = snapshot.subagents;
       if (snapshot.killed && snapshot.observed_at > a.last_seq) a.paused = false;
       return false;
     }
@@ -437,13 +438,83 @@ export class Registry {
       adapter(actor.provider()).conversation?.applied?.(this, actor, event, seq, now);
     return ding && !actor.state.paused;
   }
+  descendant(child: Actor, ancestor: ActorId) {
+    let parent = child.parent;
+    for (let i = 0; i < max_actors && parent !== null; i++) {
+      if (parent === ancestor) return true;
+      const next = this.byId(parent);
+      if (!next) return false;
+      parent = next.parent;
+    }
+    return false;
+  }
+  recountSubagents(parent: Actor, now: number) {
+    let root = parent;
+    while (root.parent !== null) {
+      const ancestor = this.byId(root.parent);
+      if (!ancestor) break;
+      root = ancestor;
+    }
+    const children = new Map<ActorId, Actor[]>();
+    for (const actor of this.items) {
+      if (actor.parent === null) continue;
+      const siblings = children.get(actor.parent);
+      if (siblings) siblings.push(actor);
+      else children.set(actor.parent, [actor]);
+    }
+    const count = (actor: Actor) => {
+      const totals = actor.state.subagents;
+      totals.running = totals.blocked = 0;
+      for (const child of children.get(actor.id) ?? []) {
+        count(child);
+        totals.running += child.state.subagents.running + Number(child.state.state === "working");
+        totals.blocked += child.state.subagents.blocked + Number(child.state.state === "blocked");
+      }
+      actor.children_observed_at = Math.max(actor.children_observed_at, now);
+    };
+    count(root);
+  }
+  checkChildren(actor: Actor, now: number) {
+    if (
+      actor.parent !== null ||
+      actor.pid <= 0 ||
+      (!actor.state.subagents.running && !actor.state.subagents.blocked) ||
+      !adapter(actor.provider()).conversation?.childHook
+    )
+      return false;
+    const holds = adapter(actor.provider()).conversation?.holds;
+    if (!holds || holds(actor.pid)) return false;
+    for (const item of this.items) {
+      if (!this.descendant(item, actor.id)) continue;
+      item.state.subagents.running = 0;
+      item.state.subagents.blocked = 0;
+      if (item.state.state === "idle") continue;
+      item.state.state = "idle";
+      item.state.tool = new Text();
+      item.state.tool_active = false;
+      item.state.activity = new Text();
+      item.state.trackWorking(now);
+      item.observed_at = Math.max(item.observed_at, now);
+    }
+    actor.state.subagents.running = 0;
+    actor.state.subagents.blocked = 0;
+    return true;
+  }
   observeChildren(parent: Actor, snapshot: Snapshot, now: number) {
-    if (snapshot.observed_at <= parent.children_observed_at) return;
-    if (!snapshot.children_complete) {
-      parent.children_observed_at = 0;
+    const hookChildren = !!adapter(parent.provider()).conversation?.childHook;
+    if (!hookChildren && snapshot.observed_at <= parent.children_observed_at) return;
+    if (hookChildren && snapshot.root && parent.parent !== null) {
+      const previous = this.byId(parent.parent);
+      parent.parent = null;
+      parent.role = new Text();
+      if (snapshot.name.len) parent.state.setName(snapshot.name.text());
+      if (previous) this.recountSubagents(previous, now);
+    }
+    if (!snapshot.children_complete && !(hookChildren && snapshot.children.length)) {
+      if (!hookChildren) parent.children_observed_at = 0;
       return;
     }
-    parent.children_observed_at = snapshot.observed_at;
+    parent.children_observed_at = Math.max(parent.children_observed_at, snapshot.observed_at);
     for (const meta of snapshot.children) {
       let child: Actor;
       try {
@@ -451,20 +522,48 @@ export class Registry {
       } catch {
         continue;
       }
-      if (!this.linkChild(parent, child)) continue;
-      if (meta.role.len) child.role = meta.role;
+      const owner = meta.parent ? this.find(parent.provider(), meta.parent) : parent;
+      if (!owner) continue;
+      // The index can identify a different parent than a hook received during a pending launch.
+      const former = child.parent;
+      const correcting = !!meta.parent && former !== null && former !== owner.id;
+      if (correcting) child.parent = null;
+      if (!this.linkChild(owner, child)) {
+        child.parent = former;
+        continue;
+      }
+      if (correcting) {
+        child.role = meta.role;
+        child.state.setName(meta.name.text());
+        const previous = this.byId(former);
+        if (previous) this.recountSubagents(previous, now);
+      }
+      if (meta.role.len && (!hookChildren || !child.role.len)) child.role = meta.role;
       const state = child.state;
       if (snapshot.observed_at <= state.metadata_protocol_at) continue;
-      if (state.state !== meta.state || state.updated_at !== meta.updated_at || !state.last_seq)
+      const hookOwned = hookChildren && (state.observation.source === "hook" || state.last_seq > 0n);
+      const killed = meta.killed && snapshot.observed_at > state.last_seq;
+      const nextState = hookOwned && !killed ? state.state : meta.state;
+      if (state.state !== nextState || state.updated_at !== meta.updated_at || !state.last_seq)
         child.child_refresh = true;
-      if (meta.name.len) state.setName(meta.name.text());
-      if (meta.transcript.len) state.transcript = meta.transcript;
-      state.state = meta.state;
+      if (meta.name.len && (!hookChildren || !state.name.len)) state.setName(meta.name.text());
+      if (meta.transcript.len && (!hookChildren || !state.transcript.len)) state.transcript = meta.transcript;
+      const changed = nextState !== state.state;
+      state.state = nextState;
+      if (hookChildren && changed) {
+        if (nextState === "idle") {
+          state.tool = new Text();
+          state.tool_active = false;
+          state.activity = new Text();
+        }
+        state.trackWorking(now);
+      }
       state.updated_at = meta.updated_at;
       state.metadata_protocol_at = snapshot.observed_at;
       state.metadata_at = now;
       child.observed_at = Math.max(child.observed_at, snapshot.observed_at);
     }
+    if (hookChildren) this.recountSubagents(parent, Math.max(now, snapshot.observed_at));
   }
   /** The conversation a hook is about, in the pane `binding` its watcher
    * routed it to. A hook that doesn't `bind` goes only where its session
