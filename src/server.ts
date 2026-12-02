@@ -675,6 +675,7 @@ export class Server {
         }
         if (p.terminal.redrawing) p.terminal.refreshRedraw(now);
       }
+      p.terminal.compressIdle();
       if (p.watchGhost(now)) this.runtime.changed();
       if (p.failed()) {
         if (p.keepFailed()) this.dirty = true;

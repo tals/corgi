@@ -10,6 +10,7 @@ const term = dlopen(`${nativeRoot}/lib/libcorgi_term.${suffix}`, {
   terminal_pending: { args: ["ptr"], returns: "usize" },
   terminal_flush: { args: ["ptr"], returns: "void" },
   terminal_maintain: { args: ["ptr", "bool"], returns: "u32" },
+  terminal_compress: { args: ["ptr"], returns: "bool" },
   terminal_has_copied: { args: ["ptr"], returns: "bool" },
   terminal_surface_identity: { args: ["ptr"], returns: "u64" },
   terminal_surface_revision: { args: ["ptr"], returns: "u64" },

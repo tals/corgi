@@ -57,6 +57,9 @@ pub export fn terminal_maintain(t: *pane.Terminal, exited: bool) u32 {
     return @as(u32, @intFromBool(changed)) | (@as(u32, @intFromBool(t.expecting())) << 1) |
         (@as(u32, @intFromBool(t.copied != null)) << 2);
 }
+pub export fn terminal_compress(t: *pane.Terminal) bool {
+    return t.compressIdle();
+}
 pub export fn terminal_has_copied(t: *pane.Terminal) bool {
     return t.copied != null;
 }

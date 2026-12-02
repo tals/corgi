@@ -49,4 +49,31 @@ test("snapshot buffers survive feeds, later captures and destruction", () => {
   expect(first).toEqual(expected);
   expect(() => source.snapshot()).toThrow("TerminalClosed");
   expect(() => source.snapshotBase64()).toThrow("TerminalClosed");
+  expect(() => source.compressIdle()).toThrow("TerminalClosed");
+});
+
+test("large scrollback stays searchable while recovery and live snapshots cap at 50 KB", () => {
+  const source = new Terminal(80, 24),
+    replayed = new Terminal(80, 24),
+    liveReplayed = new Terminal(80, 24);
+  try {
+    const lines = Array.from({ length: 2000 }, (_, i) => `LINE_${String(i).padStart(4, "0")} ${"x".repeat(60)}\r\n`);
+    source.feed(lines.join(""));
+    expect(source.search("LINE_0000").offset).not.toBeNull();
+    const saved = source.snapshot(),
+      live = source.liveSnapshot();
+    expect(saved.length).toBeLessThanOrEqual(50 * 1024);
+    expect(live.length).toBeLessThanOrEqual(50 * 1024);
+    replayed.feed(saved);
+    expect(replayed.search("LINE_1999").offset).not.toBeNull();
+    expect(replayed.search("LINE_0000").offset).toBeNull();
+    liveReplayed.feed(live);
+    expect(liveReplayed.search("LINE_1999").offset).not.toBeNull();
+    expect(liveReplayed.search("LINE_0000").offset).toBeNull();
+    expect(typeof source.compressIdle()).toBe("boolean");
+  } finally {
+    source.destroy();
+    replayed.destroy();
+    liveReplayed.destroy();
+  }
 });

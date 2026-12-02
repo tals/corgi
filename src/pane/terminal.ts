@@ -266,6 +266,12 @@ export class Terminal extends EventEmitter {
   due(): boolean {
     return this.dirty || this.waiting || this.redrawing;
   }
+  /** Compress one step of cold scrollback once scrollback activity is idle. */
+  compressIdle(): boolean {
+    if (this.destroyed) throw Error("TerminalClosed");
+    if (this.paused) return false;
+    return n.terminal_compress(this.handle);
+  }
   send(bytes: Uint8Array | string): void {
     const data = typeof bytes === "string" ? Buffer.from(bytes) : bytes;
     if (data.length) {
