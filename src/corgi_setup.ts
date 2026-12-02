@@ -39,7 +39,7 @@ import type { Snapshot as TerminalSnapshot } from "./terminal_info";
 import type { Source as LinkSource } from "./link_tooltip";
 import type { Link as DrawnLink } from "./pane/hyperlinks";
 import * as os from "./os";
-import { Writer, clamp, directoryLabel, displayWidth, ellipsis, writeEllipsis, sat, wrap } from "./text";
+import { Writer, clamp, directoryLabel, displayWidth, writeEllipsis, sat, wrap } from "./text";
 import { Dialog, View as DialogView, writeField } from "./name_dialog";
 import * as keys from "./keys";
 import type { Key } from "./keyboard";
@@ -1506,38 +1506,33 @@ export class Menu implements LinkSource {
             : i18n.t`No events yet`;
       w.write(at(x, y) + (log.unavailable ? warm : hint_key));
       writeEllipsis(w, message, right - x);
-    } else
+    } else {
+      const detailed = !!this.log && b.w >= 92,
+        metadataWidth = split ? 0 : detailed ? "YYYY-MM-DD HH:MM:SS.sssZ  transcript  ".length : "HH:MM:SS ".length,
+        eventWidth = Math.min(23, Math.floor(((right - x - metadataWidth) * 2) / 3)),
+        metadataX = x + eventWidth + 1,
+        subjectX = metadataX + metadataWidth;
       for (const entry of entries) {
         const stamp = eventLog.timestamp(entry),
           subject = entry.subject;
-        let col = x;
-        w.write(at(x, y) + hint_key);
-        if (split) {
-          w.write(stamp + "  " + entry.source);
-          y++;
-        } else {
-          const prefix = this.log && b.w >= 92 ? `${stamp}  ${entry.source.padEnd(10)}  ` : stamp.slice(11, 19) + "  ";
-          w.write(prefix);
-          col += prefix.length;
-        }
+        w.write(at(x, y) + bright);
+        writeEllipsis(w, entry.message, eventWidth);
+        const metadata = split || detailed ? `${stamp}  ${entry.source}` : stamp.slice(11, 19);
+        w.write(at(split ? x : metadataX, split ? y + 1 : y) + hint_key + metadata);
+        let col = subjectX;
         if (subject?.provider) {
           writeMark(w, subject.provider, col, y, this.marks);
           col += 3;
         }
-        w.write(at(col, y));
-        if (subject?.name) {
-          const room = right - col,
-            name = ellipsis(
-              subject.name,
-              Math.max(Math.min(8, Math.floor(room / 2)), room - displayWidth(entry.message) - 2),
-            );
-          w.write(bright + name + "  ");
-          col += displayWidth(name) + 2;
+        if (subject) {
+          const name =
+            subject.name || (subject.kind === "pane" && !subject.provider ? eventLog.reference(subject) : "");
+          w.write(at(col, y) + text);
+          writeEllipsis(w, name, right - col);
         }
-        w.write(text);
-        writeEllipsis(w, entry.message, sat(right, col));
-        y++;
+        y += split ? 2 : 1;
       }
+    }
   }
   /** The worktree folder's row of its box, from `x` to `right`: the template,
    * as saved or as typed, its variables green and bad `$`s amber, scrolled to

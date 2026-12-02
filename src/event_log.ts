@@ -45,6 +45,9 @@ export class Log {
     this.entries[this.next % capacity] = { at: clock.milliTimestamp(), message, source, subject };
     this.next++;
   }
+  pane(id: number, event: "opened" | "closed") {
+    this.append(event, "daemon", { kind: "pane", id, provider: null, name: "" });
+  }
   private entry(id: number, names?: ReadonlyMap<number, string>): Entry {
     const entry = this.entries[id % capacity],
       subject = entry.subject;

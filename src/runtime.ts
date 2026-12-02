@@ -769,7 +769,7 @@ export class Runtime {
     this.panes.push(p);
     this.unarchiveWorkspace(ws.id);
     breadcrumbs.record("opened", { owner: p });
-    eventLog.recent.append(`pane ${p.id} opened`, "daemon");
+    eventLog.recent.pane(p.id, "opened");
     ws.model = next;
     this.workspaces.next_pane_id = next.next_id;
     this.changed();
@@ -810,7 +810,7 @@ export class Runtime {
       } else p.terminal.destroy();
       this.panes.splice(i, 1);
       breadcrumbs.record("closed", { owner: p });
-      eventLog.recent.append(`pane ${p.id} closed`, "daemon");
+      eventLog.recent.pane(p.id, "closed");
     }
     // A pane's Corgi chat holds its session; the pane closing, or its chat
     // exiting, stops it.
