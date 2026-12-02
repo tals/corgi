@@ -24,6 +24,7 @@ import * as effort from "./providers/effort";
 import type { Effort } from "./providers/effort";
 import * as processName from "./process_name";
 import * as archiveSummary from "./archive_summary";
+import * as workspaceActivity from "./workspace_activity";
 import type { GitCommit, GitDiff } from "./sidebar";
 import {
   snapshot as worktreeSnapshot,
@@ -577,6 +578,10 @@ export interface Workspace {
   id: number;
   archived: boolean;
   archive_summary: archiveSummary.Summary | null;
+  /** The auto-order fade step: 0 for normal text, 1 to 5 ever darker while stale. */
+  stale_step: number;
+  /** Archived by auto-order, until unarchived. */
+  auto_archived: boolean;
   name: string;
   cwd: string;
   model: Model;
@@ -615,6 +620,8 @@ function workspace(value: any): Workspace {
     id: value.id,
     archived: value.archived === true,
     archive_summary: archiveSummary.restore(value.archive_summary),
+    stale_step: workspaceActivity.stepFromWire(value.stale_step),
+    auto_archived: value.auto_archived === true,
     name: value.name ?? "",
     cwd: value.cwd ?? "",
     model: Model.fromData(value.model),
@@ -757,6 +764,8 @@ export class Runtime {
   system_working = false;
   smart_links = true;
   auto_retry = true;
+  /** The daemon's workspace auto-order; null from a daemon without it. */
+  workspace_auto_order: workspaceActivity.Settings | null = null;
   system_usage = new UsageView();
   ports: any = { workspaces: [] };
   resources = new resources.Snapshot();
@@ -864,6 +873,7 @@ export class Runtime {
     this.startup_waits = startup.decode(snapshot.startup_waits);
     this.smart_links = snapshot.smart_links !== false;
     this.auto_retry = snapshot.auto_retry !== false;
+    this.workspace_auto_order = workspaceActivity.fromWire(snapshot.workspace_auto_order);
     this.ports = snapshot.ports ?? { workspaces: [] };
     this.last_agent = Provider.parse(snapshot.last_agent) ?? Provider.first;
     this.agent_yolo = byProvider(p => snapshot.agent_yolo?.[p] === true);
