@@ -21,7 +21,7 @@ export function pick(last: Effect | null, random = Math.random): Effect {
 export const hold_ms = 1500;
 export const heal_ms = 400;
 export const message_ms = 4000;
-export const finale_ms: Record<Effect, number> = { dust: 600, burn: 500, bury: 1800 };
+export const finale_ms: Record<Effect, number> = { dust: 600, burn: 500, bury: 600 };
 
 /** The worktree being removed, and what the footer says about it. */
 export interface Target {
@@ -505,17 +505,15 @@ function burn(grid: Grid, area: Area, along: (x: number) => number, v: number, t
   }
 }
 
-/** Bury's ending, in shares of its time: the last kicks, the mound sinking,
- * the corgi sitting up, sitting content, then trotting off. */
-const ending = { kicked: 0.07, sinks: 0.1, sunk: 0.43, settled: 0.2, content: 0.55, leaves: 0.78 };
 /** The corgi walks in from the right and kicks dirt back over the row, with
- * Unearth's dirt. At the end it sits a while as the mound sinks, then trots off. */
+ * Unearth's dirt. At the end it trots off as the mound sinks. */
 function bury(grid: Grid, area: Area, progress: number, finale: number, tick: number): void {
   if (progress <= 0 && finale === 0) return;
   const c = palette.colors,
     a = corgiAnimation,
     { left, right } = area,
     enter = 0.07,
+    kicked = 0.14,
     span = right - 6 - left;
   // The corgi's leftmost cell; it is seven cells wide.
   const at =
@@ -524,8 +522,8 @@ function bury(grid: Grid, area: Area, progress: number, finale: number, tick: nu
       : progress < enter
         ? Math.round(right + 1 - (progress / enter) * 7)
         : Math.round(right - 6 - ((progress - enter) / (1 - enter)) * span);
-  const kick = clamp(finale / ending.kicked) * 8,
-    sink = clamp((finale - ending.sinks) / (ending.sunk - ending.sinks));
+  const kick = clamp(finale / kicked) * 8,
+    sink = clamp((finale - kicked) / (1 - kicked));
   for (const y of lines(area))
     for (let x = left; x <= right; x++) {
       const cell = grid.at(x, y);
@@ -543,16 +541,12 @@ function bury(grid: Grid, area: Area, progress: number, finale: number, tick: nu
       else if (height > 0) grid.put(x, y, a.pile[height], a.dirt);
       else if (cell.ch !== " ") cell.fg = c.faint;
     }
-  let dog = a.walk_left[Math.floor(tick / 2) % 4],
-    x0 = at;
+  const dog = a.walk_left[Math.floor(tick / 2) % 4],
+    x0 = finale > 0 ? left - Math.floor(finale * 7) : at;
   if (finale === 0 && progress >= enter) {
     const clod = at + 7 + (tick % 3);
     if (clod <= right) grid.put(clod, area.y, a.clods[tick % 3], a.dirt);
-  } else if (finale >= ending.leaves) x0 = left - Math.floor(((finale - ending.leaves) / (1 - ending.leaves)) * 9);
-  else if (finale >= ending.kicked)
-    dog =
-      a.wagTail(Math.floor(tick / 3)) +
-      (finale < ending.settled ? "ᐱ•ᴥ•ᐱ" : finale >= ending.content ? "ᐯ◡ᴥ◡ᐯ" : "ᐯ•ᴥ•ᐯ");
+  }
   [...dog].forEach((ch, i) => {
     if (x0 + i >= left && x0 + i <= right) grid.put(x0 + i, area.y, ch, c.text);
   });
