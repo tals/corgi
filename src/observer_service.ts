@@ -498,7 +498,7 @@ function applyUsage(server: Server, workers: Workers) {
           followed = true;
         }
       if (followed) {
-        if (actor.state.state !== "done") eventLog.record(actor, actor.state, "detected as done", "transcript");
+        if (actor.state.state !== "done") eventLog.record(actor, actor.state, eventLog.state("done"), "transcript");
         actor.state.state = "done";
         actor.state.tool_active = false;
         actor.state.paused = false;

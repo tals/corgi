@@ -71,6 +71,8 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `  corgi licenses                查看 Corgi 及其所含软件的许可证`,
     '["  corgi list [--json]                 layout, panes, agents, viewers"]': () =>
       `  corgi list [--json]                 布局、窗格、智能体和客户端`,
+    '["  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces"]': () =>
+      `  corgi log [--limit N] [--json] [QUERY...]   所有工作区的近期事件`,
     '["  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file\'s lines"]': () =>
       `  corgi memory get [FILE[:FROM[-TO]]]  列出记忆文件或读取文件中的行`,
     '["  corgi memory search WORDS... [--limit N]  the Corgi prompt\'s memory lines"]': () =>
@@ -1560,6 +1562,8 @@ ${v1} 使用该账号。
       `  corgi licenses                Corgiと同梱ソフトウェアのライセンス`,
     '["  corgi list [--json]                 layout, panes, agents, viewers"]': () =>
       `  corgi list [--json]                 レイアウト、ペイン、エージェント、ビューアーを表示`,
+    '["  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces"]': () =>
+      `  corgi log [--limit N] [--json] [QUERY...]   すべてのワークスペースの最近のイベント`,
     '["  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file\'s lines"]': () =>
       `  corgi memory get [FILE[:FROM[-TO]]]  記憶ファイルの一覧または指定行を表示`,
     '["  corgi memory search WORDS... [--limit N]  the Corgi prompt\'s memory lines"]': () =>
@@ -3090,6 +3094,8 @@ Corgiに登録された全アカウントが対象になります。--accountで
       `  corgi licenses                Corgi와 포함된 소프트웨어의 라이선스`,
     '["  corgi list [--json]                 layout, panes, agents, viewers"]': () =>
       `  corgi list [--json]                 레이아웃, 패널, 에이전트, 클라이언트`,
+    '["  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces"]': () =>
+      `  corgi log [--limit N] [--json] [QUERY...]   모든 워크스페이스의 최근 이벤트`,
     '["  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file\'s lines"]': () =>
       `  corgi memory get [FILE[:FROM[-TO]]]  기억 파일 목록 또는 파일의 행 표시`,
     '["  corgi memory search WORDS... [--limit N]  the Corgi prompt\'s memory lines"]': () =>
@@ -4618,6 +4624,8 @@ ${v1} 환경 변수를 설정하여 해당 계정을 사용할 수 있습니다.
       `  corgi licenses                лицензия Corgi и входящего в него ПО`,
     '["  corgi list [--json]                 layout, panes, agents, viewers"]': () =>
       `  corgi list [--json]                 расположение, панели, агенты, клиенты`,
+    '["  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces"]': () =>
+      `  corgi log [--limit N] [--json] [QUERY...]   недавние события во всех рабочих пространствах`,
     '["  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file\'s lines"]': () =>
       `  corgi memory get [FILE[:FROM[-TO]]]  список файлов памяти или строки файла`,
     '["  corgi memory search WORDS... [--limit N]  the Corgi prompt\'s memory lines"]': () =>

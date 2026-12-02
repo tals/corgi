@@ -33,6 +33,7 @@
   "  corgi launcher show AGENT... [--workspace ID]  in one workspace only": "  corgi launcher show AGENT... [--workspace ID]  指定ワークスペースのみに適用",
   "  corgi licenses                Corgi's license and the software it includes": "  corgi licenses                Corgiと同梱ソフトウェアのライセンス",
   "  corgi list [--json]                 layout, panes, agents, viewers": "  corgi list [--json]                 レイアウト、ペイン、エージェント、ビューアーを表示",
+  "  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces": "  corgi log [--limit N] [--json] [QUERY...]   すべてのワークスペースの最近のイベント",
   "  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file's lines": "  corgi memory get [FILE[:FROM[-TO]]]  記憶ファイルの一覧または指定行を表示",
   "  corgi memory search WORDS... [--limit N]  the Corgi prompt's memory lines": "  corgi memory search WORDS... [--limit N]  Corgi プロンプトの記憶を検索",
   "  corgi onboard                 open onboarding, even after setup": "  corgi onboard                 設定済みでも初期設定を開く",

@@ -1,4 +1,4 @@
-//! Recent daemon decisions, kept in memory for Report a bug.
+//! The daemon's rolling event log, shared by every workspace.
 import type { Agent, State } from "./agents";
 import type { Source } from "./observation";
 import type { Owner } from "./breadcrumbs";
@@ -14,9 +14,13 @@ export interface Subject {
   provider: Provider | null;
   name: string;
 }
-export interface Entry {
-  at: number;
+export interface Event {
+  kind: "pane.opened" | "pane.closed" | "message.received" | "message.sent" | "agent.state" | "turn.finished";
   message: string;
+  fields?: Record<string, string | number | boolean>;
+}
+export interface Entry extends Event {
+  at: number;
   subject: Subject | null;
   source: Source | "daemon";
 }
@@ -37,16 +41,24 @@ export function reference(subject: Subject): string {
   return [subject.provider, subject.kind, subject.id].filter(v => v !== null).join(" ");
 }
 
+export function state(value: State): Event {
+  return {
+    kind: "agent.state",
+    message: value === "blocked" ? "needs input" : `detected as ${value}`,
+    fields: { state: value },
+  };
+}
+
 export class Log {
   private entries: Entry[] = [];
   private next = 0;
 
-  append(message: string, source: Entry["source"], subject: Subject | null = null) {
-    this.entries[this.next % capacity] = { at: clock.milliTimestamp(), message, source, subject };
+  append(event: Event, source: Entry["source"], subject: Subject | null = null) {
+    this.entries[this.next % capacity] = { ...event, at: clock.milliTimestamp(), source, subject };
     this.next++;
   }
   pane(id: number, event: "opened" | "closed") {
-    this.append(event, "daemon", { kind: "pane", id, provider: null, name: "" });
+    this.append({ kind: `pane.${event}`, message: event }, "daemon", { kind: "pane", id, provider: null, name: "" });
   }
   private entry(id: number, names?: ReadonlyMap<number, string>): Entry {
     const entry = this.entries[id % capacity],
@@ -68,8 +80,13 @@ export class Log {
       let preceding = 0;
       for (let id = oldest; id < next; ++id) {
         const e = this.entry(id, names),
-          who = e.subject ? `${reference(e.subject)} ${e.subject.name}` : "";
-        if (!search.matches(query, `${timestamp(e)} ${e.source} ${who} ${e.message}`)) continue;
+          who = e.subject ? `${reference(e.subject)} ${e.subject.name}` : "",
+          detail = e.fields
+            ? Object.entries(e.fields)
+                .map(([key, value]) => `${key}=${value}`)
+                .join(" ")
+            : "";
+        if (!search.matches(query, `${timestamp(e)} ${e.source} ${e.kind} ${detail} ${who} ${e.message}`)) continue;
         ids.push(id);
         if (id < anchor) preceding++;
       }
@@ -97,8 +114,8 @@ export class Log {
 
 export const recent = new Log();
 type EventOwner = Owner | { id: number };
-export function record(owner: EventOwner, a: Agent, message: string, source: Entry["source"]) {
-  recent.append(message, source, {
+export function record(owner: EventOwner, a: Agent, event: Event, source: Entry["source"]) {
+  recent.append(event, source, {
     kind: "holder" in owner ? owner.holder : "conversation",
     id: owner.id,
     provider: a.provider,
@@ -107,13 +124,20 @@ export function record(owner: EventOwner, a: Agent, message: string, source: Ent
 }
 
 /** Only accepted changes go in the log. A completed turn also goes idle, which needs one entry. */
-export function observed(owner: EventOwner, a: Agent, state: State, completed: bigint, source: Source) {
+export function observed(owner: EventOwner, a: Agent, previous: State, completed: bigint, source: Source) {
   if (a.observation.completed > completed) {
     const outcome = a.observation.outcome;
-    record(owner, a, outcome === "completed" ? "finished a turn" : `turn ${outcome}`, source);
+    record(
+      owner,
+      a,
+      {
+        kind: "turn.finished",
+        message: outcome === "completed" ? "finished a turn" : `turn ${outcome}`,
+        fields: { outcome },
+      },
+      source,
+    );
     if (a.state === "idle") return;
   }
-  if (a.state !== state) {
-    record(owner, a, a.state === "blocked" ? "needs input" : `detected as ${a.state}`, source);
-  }
+  if (a.state !== previous) record(owner, a, state(a.state), source);
 }

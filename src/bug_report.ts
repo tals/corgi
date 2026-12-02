@@ -994,7 +994,7 @@ export async function extras(r: Report, socket: string): Promise<Extras> {
     scrub = (text: string) => (home ? text.split(home).join("~") : text);
   const events = r.daemon
     ? new rpc_http.Client(socket)
-        .post(protocol.envelope("bugreport.log", { limit: eventLog.capacity }), timeout_ms, 0)
+        .post(protocol.envelope("log.list", { limit: eventLog.capacity }), timeout_ms, 0)
         .then(reply =>
           reply && typeof reply === "object" && "entries" in reply && Array.isArray(reply.entries)
             ? (reply.entries as eventLog.Entry[])

@@ -33,6 +33,7 @@
   "  corgi launcher show AGENT... [--workspace ID]  in one workspace only": "  corgi launcher show AGENT... [--workspace ID]  только в одном пространстве",
   "  corgi licenses                Corgi's license and the software it includes": "  corgi licenses                лицензия Corgi и входящего в него ПО",
   "  corgi list [--json]                 layout, panes, agents, viewers": "  corgi list [--json]                 расположение, панели, агенты, клиенты",
+  "  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces": "  corgi log [--limit N] [--json] [QUERY...]   недавние события во всех рабочих пространствах",
   "  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file's lines": "  corgi memory get [FILE[:FROM[-TO]]]  список файлов памяти или строки файла",
   "  corgi memory search WORDS... [--limit N]  the Corgi prompt's memory lines": "  corgi memory search WORDS... [--limit N]  поиск записей памяти диалога Corgi",
   "  corgi onboard                 open onboarding, even after setup": "  corgi onboard                 открыть первоначальную настройку повторно",

@@ -371,7 +371,7 @@
     }
   },
   "bugreport": {},
-  "bugreport.log": { "limit": 25, "query": "finished", "offset": -1 },
+  "log.list": { "limit": 25, "query": "finished", "offset": -1 },
   "startup": {
     "id": "test",
     "pane": 1,

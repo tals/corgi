@@ -33,6 +33,7 @@
   "  corgi launcher show AGENT... [--workspace ID]  in one workspace only": "  corgi launcher show AGENT... [--workspace ID]  지정한 작업 공간에만 적용",
   "  corgi licenses                Corgi's license and the software it includes": "  corgi licenses                Corgi와 포함된 소프트웨어의 라이선스",
   "  corgi list [--json]                 layout, panes, agents, viewers": "  corgi list [--json]                 레이아웃, 패널, 에이전트, 클라이언트",
+  "  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces": "  corgi log [--limit N] [--json] [QUERY...]   모든 워크스페이스의 최근 이벤트",
   "  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file's lines": "  corgi memory get [FILE[:FROM[-TO]]]  기억 파일 목록 또는 파일의 행 표시",
   "  corgi memory search WORDS... [--limit N]  the Corgi prompt's memory lines": "  corgi memory search WORDS... [--limit N]  Corgi 프롬프트의 기억 검색",
   "  corgi onboard                 open onboarding, even after setup": "  corgi onboard                 설정을 마친 뒤에도 시작 안내 열기",

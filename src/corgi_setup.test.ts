@@ -1778,7 +1778,7 @@ test("the report log follows events, holds its place in history and returns to t
   menu.enter(s, prefs);
   const conn = {
     call: async (op: string, q: { before: number | null; limit: number; query: string; offset: number }) => {
-      expect(op).toBe("bugreport.log");
+      expect(op).toBe("log.list");
       return { ok: true, ...log.page(q.before, q.limit, q.query, q.offset) };
     },
   } as Pick<Connection, "call">;
@@ -1788,12 +1788,16 @@ test("the report log follows events, holds its place in history and returns to t
   expect(render(1)).toContain("No events yet");
   for (let i = 0; i < 20; i++)
     if (i % 10 === 0)
-      log.append("finished a turn", "transcript", {
-        kind: "conversation",
-        id: i + 7,
-        provider: "claude",
-        name: `Review ${i}`,
-      });
+      log.append(
+        { kind: "turn.finished", message: "finished a turn", fields: { outcome: "completed" } },
+        "transcript",
+        {
+          kind: "conversation",
+          id: i + 7,
+          provider: "claude",
+          name: `Review ${i}`,
+        },
+      );
     else log.pane(i, "opened");
   await menu.poll(conn, 60, 24, 1100);
   const preview = render(1100).split("\n"),
@@ -1881,7 +1885,7 @@ test("the report log follows events, holds its place in history and returns to t
   expect(render(2411)).toContain("2 of 21");
   menu.escape(s, prefs);
   menu.escape(s, prefs);
-  log.append("received a user message", "hook", {
+  log.append({ kind: "message.received", message: "received a user message" }, "hook", {
     kind: "conversation",
     id: 22,
     provider: "claude",

@@ -1128,7 +1128,7 @@ export class Server {
         }
         reply.send({ ok: true });
         return;
-      case "bugreport.log": {
+      case "log.list": {
         const { before, limit, query, offset } = request.payload,
           names = new Map(this.runtime.conversations.items.map(a => [a.id, a.state.displayName()]));
         reply.send({

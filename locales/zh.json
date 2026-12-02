@@ -33,6 +33,7 @@
   "  corgi launcher show AGENT... [--workspace ID]  in one workspace only": "  corgi launcher show AGENT... [--workspace ID]  仅影响指定工作区",
   "  corgi licenses                Corgi's license and the software it includes": "  corgi licenses                查看 Corgi 及其所含软件的许可证",
   "  corgi list [--json]                 layout, panes, agents, viewers": "  corgi list [--json]                 布局、窗格、智能体和客户端",
+  "  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces": "  corgi log [--limit N] [--json] [QUERY...]   所有工作区的近期事件",
   "  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file's lines": "  corgi memory get [FILE[:FROM[-TO]]]  列出记忆文件或读取文件中的行",
   "  corgi memory search WORDS... [--limit N]  the Corgi prompt's memory lines": "  corgi memory search WORDS... [--limit N]  搜索 Corgi 对话的记忆条目",
   "  corgi onboard                 open onboarding, even after setup": "  corgi onboard                 打开入门设置，也可在设置完成后使用",

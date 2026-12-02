@@ -1,5 +1,6 @@
 import { realpathSync, statSync } from "node:fs";
 import * as rpc_http from "./rpc_http";
+import * as eventLog from "./event_log";
 import { stringify } from "./json";
 import { logicalKey } from "./keys";
 import { Provider, adapter } from "./providers";
@@ -32,6 +33,7 @@ const groups = new Set([
   "focus",
   "message",
   "grep",
+  "log",
   "history",
   "resume",
   "memory",
@@ -989,6 +991,30 @@ export async function run(daemon: rpc_http.Daemon, args: string[], agent = false
   if (group === "--skill") {
     if (args.length !== 1) throw Error("Usage");
     process.stdout.write(skill);
+    return;
+  }
+  if (group === "log") {
+    const options = new Args(args.slice(1)),
+      json = options.flag("json"),
+      limit = options.option("limit"),
+      query = options.positional.splice(0).join(" ");
+    options.end();
+    const page = await daemon.call("log.list", { query, ...(limit === null ? {} : { limit: id(limit) }) });
+    if (json) process.stdout.write(stringify(page) + "\n");
+    else
+      for (const entry of page.entries) {
+        const subject = entry.subject;
+        process.stdout.write(
+          [
+            eventLog.timestamp(entry),
+            entry.message,
+            entry.source,
+            subject && (subject.name || eventLog.reference(subject)),
+          ]
+            .filter(Boolean)
+            .join("  ") + "\n",
+        );
+      }
     return;
   }
   // Memory is files on this machine: no runtime needed. Run for a prompt

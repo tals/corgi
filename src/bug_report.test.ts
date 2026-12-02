@@ -366,6 +366,7 @@ const extras: bugReport.Extras = {
     {
       at: 123,
       source: "hook",
+      kind: "message.received",
       message: "received a user message",
       subject: { kind: "conversation", provider: "claude", id: 1, name: "private title" },
     },

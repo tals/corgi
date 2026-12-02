@@ -363,7 +363,7 @@ export class Session {
   markExited(now = Date.now()) {
     this.releaseRequests();
     if (!this.exited) {
-      eventLog.record(this, this.agent(), "detected as done", "protocol");
+      eventLog.record(this, this.agent(), eventLog.state("done"), "protocol");
       this.journal({ kind: "ended" });
       this.ended_seq = this.next_seq - 1n;
       this.exited_at = now;
@@ -419,7 +419,7 @@ export class Session {
       eventLog.record(
         actor ?? this,
         actor?.state ?? this.attachment.provisional,
-        "was sent a user message",
+        { kind: "message.sent", message: "was sent a user message" },
         "protocol",
       );
     }

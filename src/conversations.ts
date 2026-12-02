@@ -228,7 +228,7 @@ export class Actor {
     this.observed_at = Math.max(this.observed_at, now);
     this.hooked_at = now;
     if (event.kind === "prompt" && !event.continuation)
-      eventLog.record(this, this.state, "received a user message", "hook");
+      eventLog.record(this, this.state, { kind: "message.received", message: "received a user message" }, "hook");
     eventLog.observed(this, this.state, previous, completed, "hook");
     return ding;
   }
