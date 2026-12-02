@@ -690,12 +690,15 @@ Viewer revision `7f791e9ff70d` stores the prefix as a key chord. Its up step rew
    `corgi/resume-commands/`. Older readers can execute these references; new readers
    recover the original command. Keep these files while saved sessions may refer
    to them, including across downgrades and cold recovery.
-5. `state_formats.test.ts` compares the current structures with the fixture
-   recorded for that revision in `fixtures/state_revisions/`. Schema changes
-   require a new revision; never refresh an existing revision's fixture to
-   silence this check. These fingerprints are test-only. Existing schema
-   coverage still has opaque payloads and custom types: changes to those,
-   defaults or meanings need explicit revisions even when the test passes.
+5. `state_formats.test.ts` compares the current saved-state structures
+   (`checkpoint` and `handoff`) with the fixture recorded for that revision in
+   `fixtures/state_revisions/`. Saved-state schema changes require a new
+   revision; never refresh an existing revision's fixture to silence this
+   check. Wire-only changes in `protocol.schema` and `viewer.schema` are
+   checked separately by `core_schema.test.ts` and do not need a state
+   revision. These fingerprints are test-only. Existing schema coverage still
+   has opaque payloads and custom types: changes to those, defaults or meanings
+   need explicit revisions even when the test passes.
 6. Keep schema snapshots and migration fixtures, and test divergent siblings,
    downgrade/upgrade cycles, unknown cold formats, descriptor ownership,
    pending input and pre-commit failure. `branch_handoff` exercises real shell
