@@ -1480,9 +1480,12 @@ export class Menu implements LinkSource {
       x = b.x + 2,
       right = b.x + b.w - 2,
       { limit, split } = logRows(b, this.log),
-      entries = page?.entries.slice(-limit) ?? [];
+      entries = page?.entries.slice(-limit) ?? [],
+      count = (page?.found ?? 0) - entries.length;
     frame(w, b, [], focused ? graph : border);
     w.write(at(x, b.y) + (focused ? graph : bright) + " " + (this.log ? "▾ " : "▸ ") + i18n.t`Event log` + " ");
+    if (!this.log && !log.unavailable && count > 0)
+      w.write((focused ? graph : hint_key) + i18n.t`…${count} more` + " ");
     let y = b.y + 1;
     if (log.search) {
       const found = page?.found ?? 0,
@@ -1535,9 +1538,6 @@ export class Menu implements LinkSource {
         writeEllipsis(w, entry.message, sat(right, col));
         y++;
       }
-    const count = (page?.found ?? 0) - entries.length;
-    if (!this.log && !log.unavailable && count > 0)
-      w.write(at(x, b.y + b.h - 1) + (focused ? graph : hint_key) + " " + i18n.t`…${count} more` + " ");
   }
   /** The worktree folder's row of its box, from `x` to `right`: the template,
    * as saved or as typed, its variables green and bad `$`s amber, scrolled to

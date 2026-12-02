@@ -1799,14 +1799,15 @@ test("the report log follows events, holds its place in history and returns to t
   const preview = render(1100).split("\n"),
     heading = preview.findIndex(row => row.includes("▸ Event log")),
     dog = preview.findLastIndex(row => row.includes("ᴥ")),
-    more = dog - 1,
-    visible = more - heading - 1,
+    last = dog - 2,
+    visible = last - heading,
     count = `…${20 - visible} more`;
   expect(heading).toBeGreaterThan(preview.findIndex(row => row.includes("Gathering bug report info")));
   expect(visible).toBeGreaterThan(4);
-  expect(preview[more]).toContain(count);
+  expect(preview[heading]).toContain(count);
   expect(preview[heading + 1]).toContain(`pane ${20 - visible} opened`);
-  expect(preview[more - 1]).toContain("pane 19 opened");
+  expect(preview[last]).toContain("pane 19 opened");
+  expect(preview[dog - 1]).not.toContain(count);
   expect(dog).toBe(24 - 4);
   draw(menu, 60, 40, 1100, s, prefs);
   await menu.poll(conn, 60, 40, 1100);
@@ -1817,12 +1818,15 @@ test("the report log follows events, holds its place in history and returns to t
   render(1100);
   await menu.poll(conn, 60, 24, 1100);
   expect(render(1100)).toBe(preview.join("\n"));
-  const hit = menu.hit(60, 24, preview[more].indexOf(count), more, s, prefs);
+  const hit = menu.hit(60, 24, preview[heading].indexOf(count), heading, s, prefs);
   expect(hit).toEqual({ option: 2 });
   menu.click(hit!, s, prefs);
   expect(render(1100)).toContain("▾ Event log");
   await menu.poll(conn, 60, 24, 1101);
-  expect(render(1101)).toMatch(/\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}Z/);
+  const expanded = render(1101);
+  expect(expanded).toMatch(/\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}Z/);
+  expect(expanded).toMatch(/pane 18 opened[\s\S]*pane 19 opened/);
+  expect(expanded).not.toContain(count);
   menu.sequence("\x1b[5~");
   await menu.poll(conn, 60, 24, 1200);
   const older = render(1200);
@@ -1890,7 +1894,7 @@ test("the report log follows events, holds its place in history and returns to t
   const tiny = draw(menu, 44, 12, 3500, s, prefs),
     top = tiny.findIndex(row => row.includes("▸ Event log"));
   expect(tiny[top + 1]).toContain("Invest");
-  expect(tiny[top + 2]).toContain("…21 more");
+  expect(tiny[top]).toContain("…21 more");
   expect(tiny[top + 3]).toContain("ᴥ");
   menu.enter(s, prefs);
   expect(draw(menu, 44, 12, 3501, s, prefs).join("\n")).toContain("▾ Event log");
