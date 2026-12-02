@@ -1241,7 +1241,7 @@ test("UI Style sets the workspace tint on a second slider, keyed and dragged on 
   expect(menu.cursor).toBe(3);
   expect(menu.finishSlider()).toEqual({ kind: "corgi_intensity", value: 20 });
   // A short frame gives up the preview before either slider.
-  const middle =draw(menu, 60, 22, 0, s, prefs).join("\n");
+  const middle = draw(menu, 60, 22, 0, s, prefs).join("\n");
   expect(middle).toContain("Left");
   expect(middle).toContain("100 Bright");
   expect(middle).toMatch(/Workspace tint +80%/);
