@@ -1,8 +1,8 @@
 import type { Revision } from "../formats";
 
 export const revision: Revision = {
-  id: "377f9d871341",
-  parent: "428273850636",
+  id: "d4aaf18a9b3d",
+  parent: "6c574b63e0a3",
   description: "Keep workspace activity order",
   // Workspace activity fields and auto_order are optional: restore defaults
   // them when missing and older daemons ignore them, so metadata passes as is.
