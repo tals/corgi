@@ -567,7 +567,7 @@ export class Host {
           const target = agentOrder.parse(c.agent)!;
           if (c.op === "agent.message") {
             const sent = await this.execute({ "agent.message": { target, text: c.text } });
-            result = { delivery: sent.delivery!, queued: sent.queued! } satisfies Sent;
+            result = { delivery: sent.delivery!, queued: sent.queued! } satisfies Omit<Sent, "target">;
           } else if ("pane" in target)
             await this.execute({ "pane.send": { target: target.pane, text: c.text, enter: c.enter } });
           else throw Error("NoPane");
