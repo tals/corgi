@@ -8876,6 +8876,55 @@ test("coalesced wheel bursts scroll panes and the sidebar by the full delta and 
   }
 });
 
+test("coalesced round-trip hover in one batch still re-arms suppressed hover", async () => {
+  const s = controller();
+  s.width = 120;
+  s.height = 30;
+  s.input_state.attached = true;
+  s.receiveSnapshot({
+    workspaces: [
+      {
+        id: 1,
+        name: "work",
+        cwd: "/work",
+        model: { nodes: [{ pane: 1 }], tabs: [{ id: 1, root: 0, title: "a1" }], revision: 0 },
+      },
+    ],
+    panes: [
+      {
+        id: 1,
+        workspace: 1,
+        tab: 1,
+        cols: 92,
+        rows: 29,
+        label: "a1",
+        cwd: "/work",
+        agent: { provider: "claude", state: "idle", observation: { completed: 0, read: 0 } },
+      },
+    ],
+    conversations: [],
+    headless_sessions: [],
+  });
+  try {
+    // Establish pointer at (4, 9) and suppress hover (as a click or key does).
+    await s.input(bytes("\x1b[<35;5;10M"));
+    expect(s.pointer).toEqual({ x: 4, y: 9 });
+    s.link_tooltip.cancel();
+    expect(s.link_tooltip.suppressed).toBe(true);
+
+    // Duplicate same-cell hover reports do not count as movement.
+    await s.input(bytes("\x1b[<35;5;10M\x1b[<35;5;10M"));
+    expect(s.link_tooltip.suppressed).toBe(true);
+
+    // Moving away to (1, 1) and back to (4, 9) in one input batch still counts as movement.
+    await s.input(bytes("\x1b[<35;2;2M\x1b[<35;5;10M"));
+    expect(s.pointer).toEqual({ x: 4, y: 9 });
+    expect(s.link_tooltip.suppressed).toBe(false);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 function mouseInput(view: any, sequence: string): Promise<void> {
   const event = new terminalInput.Parser().feed(Buffer.from(sequence))[0];
   if (event.kind !== "mouse") throw Error("InvalidMouseFixture");

@@ -8042,9 +8042,12 @@ export class Controller {
       this.worktreeDetail() === null &&
       this.resourceDetail() === null &&
       this.gitWorkspace() === null &&
+      this.git_hover === null &&
       this.menu_hover === null &&
+      !this.link_tooltip.target?.file &&
       !this.linkCard() &&
-      !this.fileCard()
+      !this.fileCard() &&
+      this.runtime.startup_waits.length === 0
     );
   }
   private async route(data: readonly Input[], current: () => boolean): Promise<void> {
@@ -8060,12 +8063,18 @@ export class Controller {
       if (input.kind === "mouse" && !input.mouse.release && i + 1 < data.length && this.canCoalesceMouse()) {
         const { button, x, y } = input.mouse;
         if (button === 35 && !this.clicks.pending(milliTimestamp())) {
+          let moved_away = false;
           while (i + 1 < data.length) {
             const next = data[i + 1];
             if (next.kind !== "mouse" || next.mouse.release || next.mouse.button !== 35) break;
+            if (input.mouse.x !== next.mouse.x || input.mouse.y !== next.mouse.y) moved_away = true;
             input = next;
             i += 1;
           }
+          // Leaving and returning to the same cell in one batch still moved
+          // the pointer, so re-arm hover instead of treating it as stationary.
+          if (moved_away && this.pointer && this.pointer.x === input.mouse.x && this.pointer.y === input.mouse.y)
+            this.pointer = null;
         } else if (button === 64 || button === 65) {
           while (i + 1 < data.length) {
             const next = data[i + 1];
