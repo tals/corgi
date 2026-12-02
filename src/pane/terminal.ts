@@ -15,6 +15,10 @@ export type Title = { text: string; pid: number; revision: bigint };
 let readiness: ReadyLoop | null = null;
 const loop = () => (readiness ??= new ReadyLoop());
 const bytes_length = new BigUint64Array(1);
+/** Configure the scrollback byte limit for newly created terminals (`null` for unlimited). */
+export function configureScrollback(bytes: number | null): void {
+  n.terminal_scrollback_configure(bytes === null ? 0n : BigInt(bytes), bytes === null);
+}
 const title_info = new BigUint64Array(3);
 export function closeReadiness(): void {
   readiness?.close();
@@ -271,6 +275,11 @@ export class Terminal extends EventEmitter {
     if (this.destroyed) throw Error("TerminalClosed");
     if (this.paused && !this.exited) return false;
     return n.terminal_compress(this.handle);
+  }
+  /** Update this terminal's primary scrollback byte limit (`null` for unlimited). */
+  setScrollback(bytes: number | null): void {
+    if (this.destroyed) throw Error("TerminalClosed");
+    n.terminal_set_scrollback(this.handle, bytes === null ? 0n : BigInt(bytes), bytes === null);
   }
   send(bytes: Uint8Array | string): void {
     const data = typeof bytes === "string" ? Buffer.from(bytes) : bytes;

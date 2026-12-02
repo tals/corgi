@@ -11,6 +11,8 @@ const term = dlopen(`${nativeRoot}/lib/libcorgi_term.${suffix}`, {
   terminal_flush: { args: ["ptr"], returns: "void" },
   terminal_maintain: { args: ["ptr", "bool"], returns: "u32" },
   terminal_compress: { args: ["ptr"], returns: "bool" },
+  terminal_scrollback_configure: { args: ["u64", "bool"], returns: "void" },
+  terminal_set_scrollback: { args: ["ptr", "u64", "bool"], returns: "void" },
   terminal_has_copied: { args: ["ptr"], returns: "bool" },
   terminal_surface_identity: { args: ["ptr"], returns: "u64" },
   terminal_surface_revision: { args: ["ptr"], returns: "u64" },

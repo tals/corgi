@@ -60,6 +60,12 @@ pub export fn terminal_maintain(t: *pane.Terminal, exited: bool) u32 {
 pub export fn terminal_compress(t: *pane.Terminal) bool {
     return t.compressIdle();
 }
+pub export fn terminal_scrollback_configure(bytes: u64, unlimited: bool) void {
+    pane.Terminal.setDefaultScrollback(if (unlimited) null else std.math.cast(usize, bytes) orelse std.math.maxInt(usize));
+}
+pub export fn terminal_set_scrollback(t: *pane.Terminal, bytes: u64, unlimited: bool) void {
+    t.setScrollback(if (unlimited) null else std.math.cast(usize, bytes) orelse std.math.maxInt(usize));
+}
 pub export fn terminal_has_copied(t: *pane.Terminal) bool {
     return t.copied != null;
 }

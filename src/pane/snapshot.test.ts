@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Terminal } from "./terminal";
+import { configureScrollback, Terminal } from "./terminal";
+import { default_scrollback_bytes } from "../settings";
 import { Screen } from "../persist/checkpoint";
 
 const fixtures = [
@@ -96,4 +97,25 @@ test("idle compression skips paused live terminals but still runs on stopped one
   } finally {
     terminal.destroy();
   }
+});
+
+test("configureScrollback and setScrollback control scrollback retention", () => {
+  configureScrollback(0);
+  const disabled = new Terminal(40, 4);
+  const dynamic = new Terminal(40, 4);
+  try {
+    disabled.feed("GONE\r\n1\r\n2\r\n3\r\n4\r\n5\r\n");
+    expect(disabled.search("GONE").offset).toBeNull();
+
+    dynamic.setScrollback(null);
+    dynamic.feed("KEPT\r\n1\r\n2\r\n3\r\n4\r\n5\r\n");
+    expect(dynamic.search("KEPT").offset).not.toBeNull();
+    dynamic.setScrollback(0);
+    expect(dynamic.search("KEPT").offset).toBeNull();
+  } finally {
+    configureScrollback(default_scrollback_bytes);
+    disabled.destroy();
+    dynamic.destroy();
+  }
+  expect(() => dynamic.setScrollback(0)).toThrow("TerminalClosed");
 });

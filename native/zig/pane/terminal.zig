@@ -66,9 +66,18 @@ pub const Terminal = struct {
 
     pub const Owner = enum { runtime, candidate };
 
-    const max_scrollback_bytes = 10_000_000;
+    const default_max_scrollback_bytes: usize = 50_000_000;
     const snapshot_max_bytes = 50 * 1024;
     const compression_idle_ms = 250;
+
+    var max_scrollback_bytes: ?usize = default_max_scrollback_bytes;
+
+    pub fn setDefaultScrollback(bytes: ?usize) void {
+        max_scrollback_bytes = bytes;
+    }
+    pub fn setScrollback(t: *Terminal, bytes: ?usize) void {
+        t.vt.setScrollbackMaxBytes(bytes);
+    }
 
     pub fn applyTheme(t: *Terminal, theme: Theme) void {
         if (theme.foreground) |color| t.vt.colors.foreground.default = color;
@@ -1323,6 +1332,21 @@ test "liveSnapshot preserves active row positions when trailing rows are blank" 
     try std.testing.expectEqualStrings(before, after);
     try std.testing.expectEqual(old.vt.screens.active.cursor.x, fresh.vt.screens.active.cursor.x);
     try std.testing.expectEqual(old.vt.screens.active.cursor.y, fresh.vt.screens.active.cursor.y);
+}
+
+test "setDefaultScrollback and setScrollback update scrollback limits" {
+    defer Terminal.setDefaultScrollback(Terminal.default_max_scrollback_bytes);
+    Terminal.setDefaultScrollback(0);
+    const disabled = try Terminal.create(30, 4);
+    defer disabled.destroy();
+    disabled.feed("DROPPED\r\n1\r\n2\r\n3\r\n4\r\n5\r\n");
+    try std.testing.expect((try disabled.search("DROPPED", 0)).offset == null);
+
+    disabled.setScrollback(null);
+    disabled.feed("UNLIMITED\r\n1\r\n2\r\n3\r\n4\r\n5\r\n");
+    try std.testing.expect((try disabled.search("UNLIMITED", 0)).offset != null);
+    disabled.setScrollback(0);
+    try std.testing.expect((try disabled.search("UNLIMITED", 0)).offset == null);
 }
 
 test "a faded snapshot keeps each style and draws all of it faint" {
