@@ -3,6 +3,8 @@ import * as telemetry from "./telemetry";
 import { Worker as TranscriptWorker } from "./transcript";
 import { Worker as UsageWorker } from "./usage/worker";
 import { Worker as SummaryWorker } from "./activity/worker";
+import { Text as SummaryText } from "./activity/summary";
+import { clip } from "./activity/tools";
 import { Provider, adapter } from "./providers";
 import { Path } from "./agents";
 import { ResumeHint } from "./resume_hint";
@@ -26,6 +28,10 @@ import type { Title } from "./pane/terminal";
 import type { Actor } from "./conversations";
 import { HeldHooks, type Held } from "./held_hooks";
 
+type LiveCommentary = {
+  turn_epoch: number;
+  screen: SummaryText;
+};
 type Workers = {
   transcripts: TranscriptWorker;
   /** Each account's observer, by provider and account. */
@@ -34,6 +40,8 @@ type Workers = {
   watchers: Map<string, Watcher>;
   usage: UsageWorker;
   summaries: SummaryWorker;
+  /** Latest transcript vs live screen commentary per active actor. */
+  commentary: WeakMap<Actor, LiveCommentary>;
   /** Hooks about conversations no pane shows yet. */
   held: HeldHooks;
   detected: number;
@@ -58,6 +66,7 @@ export function start(server: Server) {
         setup.initial(setup.load(setup.path(server.socket))),
         setup.loadUses(setup.path(server.socket)),
       ),
+    commentary: new WeakMap<Actor, LiveCommentary>(),
     held: new HeldHooks(),
     detected: 0,
     settling: 0,
@@ -343,6 +352,21 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
       if (seen.answered) actor.state.observeAnswer(seen.answered, now);
       if (actor.state.permission_review !== null)
         ding = actor.state.observePermissionPrompt(seen.prompt === true, watched, now) || ding;
+      if (seen.progress !== undefined) {
+        if (seen.progress && actor.state.state === "working" && !actor.state.compacting && actor.state.turn.len) {
+          const screen = new SummaryText("Latest agent update: " + seen.progress),
+            previous = workers.commentary.get(actor);
+          if (previous?.turn_epoch !== actor.state.turn_epoch || previous.screen.text() !== screen.text()) {
+            workers.commentary.set(actor, { turn_epoch: actor.state.turn_epoch, screen });
+            if (!actor.state.activity_inferred) {
+              actor.state.setActivity(clip(seen.progress, 160));
+              actor.state.activity_at = now;
+            }
+            actor.state.activity_generation = Bun.hash.wyhash(actor.state.turnId(), 0n);
+            worker.submit(actor, screen, null, runtime.panes);
+          }
+        } else workers.commentary.delete(actor);
+      }
     }
   }
   if (!claim) pane.resume_hint.observe(pane.agent());
@@ -402,7 +426,17 @@ export function hook(server: Server, query: Request<"hook">) {
   }
   if (pane.detection.claim) return;
   detectPane(server, pane);
-  if (!event.independent_child && held.seq <= pane.attachment.hook_seq) return;
+  if (source.conversation?.childHook?.(runtime.conversations, pane, event, seq, now)) {
+    if (query.pid > 0 && pane.attachment.actor && !pane.attachment.actor.pid) pane.attachment.actor.pid = query.pid;
+    workers.summaries.reconcile(runtime.conversations.items, runtime.panes);
+    changed(server);
+    return;
+  }
+  if (!event.independent_child && held.seq <= pane.attachment.hook_seq) {
+    if (source.conversation?.childHook && event.session && (!known || !pane.attachment.knows(known.id)))
+      workers.held.add(held);
+    return;
+  }
   const actor = routed(runtime, pane, held, route.binds);
   // A pane learns its conversation from its title, which can trail the first hooks.
   if (actor) apply(server, actor, held, now);
@@ -470,7 +504,11 @@ function applyUsage(server: Server, workers: Workers) {
     const now = clock.microTimestamp();
     if (result.fallback(actor.state, now)) {
       if (adapter(actor.provider()).caps.native_activity) actor.checkpointActivity(false, now);
-      else workers.summaries.submit(actor, result.progress!.commentary, result.progress, runtime.panes);
+      else {
+        const live = workers.commentary.get(actor);
+        const commentary = live?.turn_epoch === actor.state.turn_epoch ? live.screen : result.progress!.commentary;
+        workers.summaries.submit(actor, commentary, result.progress, runtime.panes);
+      }
     } else if (result.progress) workers.summaries.tools(actor.id, actor.state, result.progress);
     if (!actor.headless_usage && !workspaceWatched(server, result.workspace))
       runtime.workspaces.get(result.workspace)?.away.record(result.since, result.delta);
@@ -490,6 +528,23 @@ function show(server: Server, pane: Pane, actor: Actor, covered = 0n) {
     if (!held.event.independent_child && held.seq <= pane.attachment.hook_seq) continue;
     const target = routed(server.runtime, pane, held, false);
     if (target) apply(server, target, held, now);
+  }
+}
+/** Applies the index relationships before delivering hooks that arrived ahead of them. */
+export function observeChildren(server: Server, actor: Actor, snapshot: Snapshot, observedAt: number) {
+  const runtime = server.runtime;
+  runtime.conversations.observeChildren(actor, snapshot, observedAt);
+  const pane = runtime.pane(snapshot.request.pane);
+  const claim = adapter(actor.provider()).conversation?.childHook;
+  if (!pane || !claim) return;
+  const held = start(server).held;
+  for (const meta of snapshot.children) {
+    const child = runtime.conversations.find(actor.provider(), meta.session);
+    if (!child || !runtime.conversations.descendant(child, actor.id)) continue;
+    for (const hook of held.take(actor.provider(), meta.session, observedAt)) {
+      if (meta.killed && hook.seq <= snapshot.observed_at) continue;
+      claim(runtime.conversations, pane, hook.event, hook.seq, observedAt);
+    }
   }
 }
 export async function tick(server: Server) {
@@ -517,7 +572,11 @@ export async function tick(server: Server) {
       }
       pane.detected = { output: pane.terminal.surface_revision, at: now };
     }
-    for (const actor of runtime.conversations.items) if (actor.checkPause()) changed(server);
+    const checkedAt = clock.microTimestamp();
+    for (const actor of runtime.conversations.items) {
+      const unpaused = actor.checkPause();
+      if (runtime.conversations.checkChildren(actor, checkedAt) || unpaused) changed(server);
+    }
     observeAccounts(workers, runtime);
     for (const { provider, account, observer } of workers.observers.values()) {
       observer.reconcile(runtime);
@@ -539,8 +598,9 @@ export async function tick(server: Server) {
           actor.observeSnapshot(snapshot, actorWatched(server, actor.id), clock.microTimestamp(), retry_at > 0),
           actor.state.state,
         );
-        if (snapshot.lifecycle || snapshot.children_complete)
-          runtime.conversations.observeChildren(actor, snapshot, clock.microTimestamp());
+        if (snapshot.lifecycle || snapshot.children_complete || snapshot.children.length) {
+          observeChildren(server, actor, snapshot, clock.microTimestamp());
+        }
         if (snapshot.lifecycle) {
           workers.summaries.submit(actor, snapshot.evidence, null, runtime.panes);
         }

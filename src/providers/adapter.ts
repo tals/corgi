@@ -15,7 +15,7 @@ import type { Price } from "../usage/prices";
 import type { Tokens } from "../usage/live";
 import type { Request as UsageRequest, Result as UsageResult, Tail as UsageTail } from "../usage/worker";
 import type { Lost, Snapshot } from "./snapshot";
-import type { Runtime } from "../runtime";
+import type { Pane, Runtime } from "../runtime";
 import type { Search } from "./search";
 /** What the launcher shows about a provider. Corgi opens one per launcher
  * worker and closes it with that worker. */
@@ -265,6 +265,8 @@ export type Seen = {
   answered: State | null;
   /** Whether a permission prompt its hooks announced shows; null when none was announced. */
   prompt: boolean | null;
+  /** Live progress text shown on screen while working, when transcripts lag behind. */
+  progress?: string | null;
 };
 /** How a provider judges its own clues: which pane a hook is about, and
  * what a screen says that hooks don't. Core keeps one per provider and
@@ -471,6 +473,8 @@ export interface Conversation {
   applied?(registry: Registry, actor: Actor, event: Hook, seq: bigint, now: number): void;
   /** Follows a child's start or stop, which leaves the actor's own state alone. */
   child?(registry: Registry, actor: Actor, event: Hook, now: number): void;
+  /** Claims a hook whose session is a child of the pane's conversation, returning the child actor if handled. */
+  childHook?(registry: Registry, pane: Pane, event: Hook, seq: bigint, now: number): Actor | null;
   /** Whether the process holding an actor's pause still runs. */
   holds?(pid: number): boolean;
 }
@@ -503,6 +507,8 @@ export interface Adapter extends Info {
   /** Clears what tells a process it runs inside this provider, so an agent a
    * pane starts isn't taken for one nested in the agent Corgi started from. */
   unnest?(env: Record<string, string | undefined>): void;
+  /** Display name supplied by the provider for a model ID. */
+  modelName?(id: string): string;
   /** The session a terminal title names, for a provider that titles it so;
    * the pane then shows the conversation its title names. */
   titleSession?(title: string): Text | null;

@@ -11,6 +11,7 @@ import * as sim from "./providers/sim";
 import { Path } from "./bounded_text";
 import * as codex from "./providers/codex";
 import * as checklist from "./activity/checklist";
+import * as tools from "./activity/tools";
 import * as omp from "./providers/omp";
 import * as agents from "./agents";
 import * as launch_service from "./launch_service";
@@ -735,4 +736,73 @@ test("a first Codex turn the screen saw finish before its title counts once", ()
   expect(snapshotActor(server, "codex", next)).toBe(actor);
   expect(actor.state).toMatchObject({ state: "working", observation: { completed: 1n, source: "hook" } });
   expect(actor.state.turnId()).toBe("next");
+});
+
+test("Antigravity live screen progress feeds summaries without ping-ponging with unchanged transcript polls", async () => {
+  const { server, pane, terminal } = fixture(),
+    agySession = "221da90c-20f4-462d-a39e-15edf4499261",
+    job = { provider: "antigravity" as const, pid: 42 },
+    composer = "────────────\r\n>\r\n────────────",
+    tip = "└ Tip: Use /help to see all commands.";
+  const workspace = new Workspace(1, "/tmp");
+  server.runtime.workspaces.items.push(workspace);
+  const actor = server.runtime.conversations.get("antigravity", agySession);
+  pane.attachment.select(actor);
+  actor.workspace = workspace.id;
+  hook(server, {
+    pane: pane.id,
+    provider: "antigravity",
+    event: { hookEventName: "PreInvocation", conversationId: agySession, initialNumSteps: 7, invocationNum: 0 },
+    seq: 1n,
+    pid: 42,
+    background: false,
+  });
+  const show = (screen: string) => {
+    terminal.feed("\x1b[2J\x1b[H" + screen);
+    detectPane(server, pane, job);
+  };
+  const live = "Event listener binding logic attaches triggers.";
+  show(`⠋ ${live}\r\n${tip}\r\n${composer}\r\nesc to cancel`);
+  show(`⠙ ${live}\r\n${tip}\r\n${composer}\r\nesc to cancel`);
+  const workers = start(server),
+    slot = workers.summaries.slots.find(s => s?.request.actor === actor.id)!;
+  expect(slot).toBeDefined();
+  expect(slot.commentary.text()).toBe("Latest agent update: " + live);
+  expect(actor.state.activity.text()).toBe(live);
+
+  // The transcript can deliver an older, previously unseen update while the spinner is live.
+  const older = new UsageResult();
+  older.actor = actor.id;
+  older.workspace = actor.workspace;
+  older.progress = new tools.View();
+  older.progress.turn = new Text(actor.state.turnId());
+  older.progress.evidence = new Text("Recent completed tools (oldest to newest):\nread_file: src/index.css\n");
+  older.progress.commentary = new Text("Latest agent update: Earlier transcript summary.");
+  // show() drives foreground detection explicitly for this fixture’s synthetic PTY.
+  spyOn(pane, "detectionDue").mockReturnValue(false);
+  const pollTranscript = async () => {
+    workers.detected = 0;
+    workers.usage.results.push(older);
+    await tick(server);
+  };
+  await pollTranscript();
+  expect(slot.commentary.text()).toBe("Latest agent update: " + live);
+
+  const nextLive = "Verifying viewport-width units across mobile gutters.";
+  show(`⠹ ${nextLive}\r\n${tip}\r\n${composer}\r\nesc to cancel`);
+  // A transcript poll during the first unconfirmed frame of a new live line must not revert commentary.
+  await pollTranscript();
+  expect(slot.commentary.text()).toBe("Latest agent update: " + live);
+  show(`⠸ ${nextLive}\r\n${tip}\r\n${composer}\r\nesc to cancel`);
+  expect(slot.commentary.text()).toBe("Latest agent update: " + nextLive);
+
+  // Another poll with the same older transcript commentary must not clobber the newer live screen progress.
+  await pollTranscript();
+  expect(slot.commentary.text()).toBe("Latest agent update: " + nextLive);
+  expect(slot.request.evidence.text()).toContain("read_file: src/index.css");
+  expect(slot.request.evidence.text()).toContain(nextLive);
+
+  show(`⠸ Thinking...\r\n${composer}\r\nesc to cancel`);
+  await pollTranscript();
+  expect(slot.commentary.text()).toBe("Latest agent update: Earlier transcript summary.");
 });

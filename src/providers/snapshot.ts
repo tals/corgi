@@ -24,16 +24,21 @@ export type Request = {
 /** The session whose selection this pane lost. */
 export type Lost = Request & { session: string };
 export class Child {
+  /** Parent session ID, or empty for a direct child of the observed session. */
+  parent = "";
   session = "";
   name = new Name();
   role = new Role();
   transcript = new Path();
   state: State = "unknown";
+  killed = false;
   updated_at = 0;
 }
 export class Snapshot {
   /** False when the source identifies a session but does not own its live state. */
   lifecycle = true;
+  /** The index identifies the selected conversation as a root. */
+  root = false;
   /** The session index confirms that this conversation was killed. */
   killed = false;
   model = "";

@@ -4710,6 +4710,10 @@ export class Controller {
   private readProfiles(again: boolean): void {
     const machine = this.machine,
       profiles = machine.profiles;
+    if (!profiles.reading && this.launch_previews.completed) {
+      this.launch_previews.completed = false;
+      if (this.usesLearnedModelNames()) profiles.read = false;
+    }
     if (!profiles.due(again, milliTimestamp())) return;
     const launch = this.launcherModel(),
       generation = profiles.generation,
@@ -5988,6 +5992,16 @@ export class Controller {
     } else if (hover) {
       this.openLauncher(false);
     }
+  }
+  private usesLearnedModelNames(): boolean {
+    const { list, data } = this.machine.profiles;
+    return (
+      list.some(p => p.options.model && adapter(p.provider).modelName) ||
+      data.accounts.some(account => {
+        const launch = Row.launch(account.row);
+        return account.options.model && launch && adapter(launch.provider).modelName;
+      })
+    );
   }
   updateLaunchPreview(): void {
     const cwd = this.launcherModel()?.cwd ?? this.launcherCwd();

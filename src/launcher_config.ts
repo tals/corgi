@@ -20,8 +20,12 @@ export type Agent = {
   provider: Provider | null;
   account: string;
   options: options.Options;
+  model_name?: string;
   yolo: boolean;
 };
+function learnedModelName(provider: Provider, id: string | undefined): string {
+  return id ? (adapter(provider).modelName?.(id) ?? "") : "";
+}
 export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
   const savedProfiles = profiles.list(),
     defaults = preview && visibility.defaults(preview, r.launcher_added, savedProfiles);
@@ -33,36 +37,45 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
         .filter(a => a.provider === provider)
         .map(a => ({ provider, account: a.dir, name: a.name })),
     ])
-    .map(({ provider, account, name }): Agent => ({
-      agent: account ? `${provider}/${name}` : provider,
-      names: [name, ...(!account ? [`${provider}/default`] : [])].filter(Boolean),
-      row: Row.of(provider, account),
-      label: name || adapter(provider).label,
-      launcher:
-        !hidden(r, { provider, account }) &&
-        (!preview ||
-          (visibility.available(preview, provider) &&
-            (account ? visibility.account(preview, { provider, account }, r.launcher_added) : defaults![provider]))),
-      name,
-      provider,
-      account,
-      options: accounts.launchOptions(provider, account),
-      yolo: r.yolo(provider, account),
-    }));
+    .map(({ provider, account, name }): Agent => {
+      const opts = accounts.launchOptions(provider, account),
+        model_name = learnedModelName(provider, opts.model);
+      return {
+        agent: account ? `${provider}/${name}` : provider,
+        names: [name, ...(!account ? [`${provider}/default`] : [])].filter(Boolean),
+        row: Row.of(provider, account),
+        label: name || adapter(provider).label,
+        launcher:
+          !hidden(r, { provider, account }) &&
+          (!preview ||
+            (visibility.available(preview, provider) &&
+              (account ? visibility.account(preview, { provider, account }, r.launcher_added) : defaults![provider]))),
+        name,
+        provider,
+        account,
+        options: opts,
+        ...(model_name ? { model_name } : {}),
+        yolo: r.yolo(provider, account),
+      };
+    });
   return [
     ...native,
-    ...savedProfiles.map((p): Agent => ({
-      agent: `profile/${p.id}`,
-      names: [p.name],
-      row: Row.ofProfile(p.id),
-      label: p.name,
-      launcher: !preview || visibility.saved(preview, p),
-      name: p.name,
-      provider: p.provider,
-      account: p.account,
-      options: p.options,
-      yolo: p.yolo,
-    })),
+    ...savedProfiles.map((p): Agent => {
+      const model_name = learnedModelName(p.provider, p.options.model);
+      return {
+        agent: `profile/${p.id}`,
+        names: [p.name],
+        row: Row.ofProfile(p.id),
+        label: p.name,
+        launcher: !preview || visibility.saved(preview, p),
+        name: p.name,
+        provider: p.provider,
+        account: p.account,
+        options: p.options,
+        ...(model_name ? { model_name } : {}),
+        yolo: p.yolo,
+      };
+    }),
     ...r.agent_commands.flatMap((e, i): Agent[] =>
       e.command
         ? [

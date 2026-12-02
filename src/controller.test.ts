@@ -8642,6 +8642,64 @@ test("remote management reads options from its daemon and refreshes a saved conf
   }
 });
 
+test.each(["before", "after"])(
+  "a preview pushed %s the catalog reply refreshes the open launcher's saved model name",
+  async order => {
+    const cwd = "/remote",
+      model = "custom-agy-model",
+      first = Promise.withResolvers<void>(),
+      message = (pending: boolean) => ({ type: "agent.preview", cwd, preview: { pending } });
+    let reads = 0,
+      model_name = "",
+      push!: (event: protocol.Event) => void;
+    const connection = transport(async op => {
+      if (op === "agent.subscribe") return message(true);
+      if (op !== "launcher.catalog") return {};
+      const account = {
+        row: "antigravity",
+        folder: cwd,
+        suggest: "Antigravity",
+        options: { model, flags: "", env: [] },
+        model_name,
+      };
+      if (++reads === 1) await first.promise;
+      return { agents: [], data: { accounts: [account], removed: [] } };
+    });
+    connection.onEvent = listener => {
+      push = listener;
+      return () => {};
+    };
+    const s: any = new Controller(connection);
+    const finishFirstRead = async () => {
+      first.resolve();
+      await s.machine.tasks.idle();
+      await s.pollLauncher(false);
+    };
+    try {
+      s.receiveSnapshot(folders(cwd));
+      s.launch_previews.connect(connection);
+      s.openLauncher(true);
+      await s.pollLauncher(false);
+      if (order === "after") {
+        await finishFirstRead();
+        expect(s.agent_launcher.modelCell("antigravity").name).toBe(model);
+      }
+      model_name = "Custom Antigravity Model";
+      push(protocol.event(message(false))!);
+      await s.pollLauncher(false);
+      if (order === "before") await finishFirstRead();
+      await s.machine.tasks.idle();
+      await s.pollLauncher(false);
+      expect(s.agent_launcher.modelCell("antigravity").name).toBe(model_name);
+      expect(reads).toBe(2);
+    } finally {
+      first.resolve();
+      await s.machine.tasks.idle();
+      viewer.close(s);
+    }
+  },
+);
+
 test.each(["model", "configure"])(
   "reopening settings after %s waits for a fresh catalog, including an older reply in flight",
   async kind => {

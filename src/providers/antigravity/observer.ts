@@ -12,6 +12,7 @@ const metadata_ms = 5000;
 
 type Row = {
   conversation_id: string;
+  parent_conversation_id: string;
   title: string;
   agent_name: string;
   workspace_uris: string;
@@ -29,29 +30,42 @@ export function metadata(db: Database, root: string, out: Snapshot) {
     .some(col => col.name === "not_fully_idle");
   const parent = db
     .query<Row, [string]>(
-      "SELECT " + columns + (hasIdle ? ",not_fully_idle" : "") + " FROM conversation_summaries WHERE conversation_id=?",
+      "SELECT parent_conversation_id," +
+        columns +
+        (hasIdle ? ",not_fully_idle" : "") +
+        " FROM conversation_summaries WHERE conversation_id=?",
     )
     .get(out.session);
   if (!parent) return;
   out.name = new Name(parent.title || "");
   out.cwd = new Path(workspace(parent.workspace_uris));
   out.killed = Boolean(parent.killed);
+  out.root = !parent.parent_conversation_id;
   const rows = db
     .query<Row, [string]>(
-      "SELECT " +
-        columns +
-        (hasIdle ? ",not_fully_idle" : "") +
-        " FROM conversation_summaries WHERE parent_conversation_id=? ORDER BY last_modified_time DESC LIMIT 257",
+      `WITH RECURSIVE tree(id, depth, modified) AS (
+         SELECT conversation_id, 1, last_modified_time FROM conversation_summaries WHERE parent_conversation_id = ?
+         UNION ALL
+         SELECT c.conversation_id, tree.depth + 1, c.last_modified_time
+         FROM conversation_summaries c JOIN tree ON c.parent_conversation_id = tree.id
+         WHERE tree.depth < 16 ORDER BY 2, 3 DESC LIMIT 257
+       )
+       SELECT ${columns}, parent_conversation_id ${hasIdle ? ",not_fully_idle" : ""}
+       FROM tree JOIN conversation_summaries ON conversation_id = tree.id ORDER BY tree.depth, tree.modified DESC`,
     )
     .all(out.session);
+  const seen = new Set<string>([out.session]);
   out.children_complete = rows.length <= 256;
   for (const row of rows.slice(0, 256)) {
-    if (!validSession(row.conversation_id)) continue;
+    if (!validSession(row.conversation_id) || seen.has(row.conversation_id)) continue;
+    seen.add(row.conversation_id);
     const child = new Child();
     child.session = row.conversation_id;
+    child.parent = row.parent_conversation_id;
     child.name = new Name(row.title || "");
     child.role = new Role(row.agent_name || "");
     child.transcript = new Path(path(root, child.session));
+    child.killed = Boolean(row.killed);
     child.updated_at = row.updated || 0;
     child.state = row.killed
       ? "idle"

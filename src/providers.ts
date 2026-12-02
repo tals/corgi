@@ -74,3 +74,8 @@ export function adapter(p: Provider): Adapter {
 export function byProvider<T>(value: (p: Provider) => T): ByProvider<T> {
   return Object.fromEntries(all.map(p => [p, value(p)])) as ByProvider<T>;
 }
+/** Display name for `id`: prefers the provider’s learned name. */
+export function modelName(provider: Provider | null | undefined, id: string): string {
+  if (!id) return "";
+  return (provider && adapter(provider).modelName?.(id)) || Model.resolve(id).name.text();
+}

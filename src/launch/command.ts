@@ -1,7 +1,6 @@
 import { basename } from "node:path";
 import { readFileSync, realpathSync } from "node:fs";
-import { Provider, adapter } from "../providers";
-import { Model } from "../providers/model";
+import { Provider, adapter, modelName } from "../providers";
 import type { CommandLine, Inspection } from "../providers/adapter";
 import * as os from "../os";
 import * as settings from "../settings";
@@ -63,7 +62,7 @@ export class Semantics {
     return this.model_name || this.model;
   }
   nameModel() {
-    this.model_name = Model.resolve(this.model).name.text();
+    this.model_name = modelName(this.provider, this.model);
   }
 }
 export class Entry {

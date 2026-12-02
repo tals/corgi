@@ -62,6 +62,17 @@ test("Antigravity hooks distinguish turn boundaries, tool attempts and successfu
   expect(hook("PreToolUse", { toolCall })).toMatchObject({ kind: "tool_start", confirm: "screen", writes: [] });
   expect(hook("PostToolUse", { toolCall })?.writes).toEqual(["/tmp/file"]);
   expect(hook("PostToolUse", { toolCall, error: "write failed" })).toMatchObject({ kind: "tool_failure", writes: [] });
+  expect(
+    hook("PreToolUse", {
+      toolCall: { id: "call_1", name: "invoke_subagent", args: { Role: "Researcher", TypeName: "research" } },
+    }),
+  ).toMatchObject({
+    kind: "tool_start",
+    tool: "invoke_subagent",
+    tool_call_id: "call_1",
+    subagent_name: "Researcher",
+    subagent_type: "research",
+  });
   expect(decode({ conversationId: "../../file", hookEventName: "SessionStart" })).toBeNull();
 });
 
@@ -148,7 +159,7 @@ test("Antigravity recognizes compaction only at the live composer", () => {
   expect(watcher.reading("", "Conversation compacted\n" + composer + "\n? for shortcuts")).toBe("idle");
 });
 
-test("Antigravity reads working and compaction above the composer", () => {
+test("Antigravity reads working, compaction, and stable progress descriptions above the composer", () => {
   const watcher = new Watcher(),
     composer = "────────────\n>\n────────────",
     tip = "└ Tip: Use /help to see all commands.";
@@ -171,6 +182,37 @@ test("Antigravity reads working and compaction above the composer", () => {
   expect(watcher.reading("", "Requesting permission for: run_command\nYes, and always allow\nesc to cancel")).toBe(
     "blocked",
   );
+  const trust = [
+    "Do you trust the contents of this project?",
+    "> Yes, I trust this folder",
+    "  No, exit",
+    "  ↑/↓ Navigate · enter Confirm",
+  ].join("\n");
+  expect(watcher.reading("", trust)).toBe("blocked");
+  expect(watcher.reading("", trust + "\n" + composer + "\n? for shortcuts")).toBe("idle");
+
+  // Live spinner progress requires two matching reads, ignores generic states, and strips timers.
+  const memory = { candidate: null, confirmations: 0, ready: true, idle_since: 0, interrupt_key_at: 0 },
+    known = {
+      state: "working" as const,
+      authoritative: true,
+      pending_stop: false,
+      permission_review: false,
+      prompt: { seen: false, covered: 0, open: 0 },
+    },
+    read = (screen: string) => watcher.read({ id: 7, title: "", text: () => screen }, memory, known, 1000);
+  const firstFrame =
+      "⠋ Event listener binding logic attaches triggers. (12s)\n" + tip + "\n" + composer + "\nesc to cancel",
+    secondFrame =
+      "⠙ Event listener binding logic attaches triggers. (13s)\n" + tip + "\n" + composer + "\nesc to cancel";
+  expect(read(firstFrame).progress).toBeNull();
+  expect(read(secondFrame).progress).toBe("Event listener binding logic attaches triggers.");
+  // Generic spinner text does not emit progress and resets confirmation.
+  const generic = "⠹ Thinking... (14s)\n" + composer + "\nesc to cancel";
+  expect(read(generic).progress).toBeNull();
+  expect(read(generic).progress).toBeNull();
+  expect(read(firstFrame).progress).toBeNull();
+  expect(read(secondFrame).progress).toBe("Event listener binding logic attaches triggers.");
 });
 
 test("Antigravity history, child metadata and transcript search use the same conversation IDs", async () => {
@@ -194,7 +236,9 @@ test("Antigravity history, child metadata and transcript search use the same con
     metadata(db, root, snapshot);
     expect(snapshot.killed).toBe(false);
     expect(snapshot.children_complete).toBe(true);
-    expect(snapshot.children.map(c => [c.session, c.state, c.role.text()])).toEqual([[child, "working", "reviewer"]]);
+    expect(snapshot.children.map(c => [c.session, c.state, c.role.text(), c.killed])).toEqual([
+      [child, "working", "reviewer", false],
+    ]);
     expect(snapshot.subagents.running).toBe(1);
     const file = path(root, session);
     mkdirSync(dirname(file), { recursive: true });
@@ -435,9 +479,9 @@ test("Antigravity metadata ignores parent not_fully_idle, clears pause on killed
     expect(read().killed).toBe(true);
     set.run(session, "", "CASCADE_RUN_STATUS_IDLE", 0, 0);
     set.run(child, session, "CASCADE_RUN_STATUS_IDLE", 1, 0);
-    expect(read().children.map(c => [c.session, c.state])).toEqual([[child, "working"]]);
+    expect(read().children.map(c => [c.session, c.state, c.killed])).toEqual([[child, "working", false]]);
     set.run(child, session, "CASCADE_RUN_STATUS_IDLE", 1, 1);
-    expect(read().children.map(c => [c.session, c.state])).toEqual([[child, "idle"]]);
+    expect(read().children.map(c => [c.session, c.state, c.killed])).toEqual([[child, "idle", true]]);
   } finally {
     db.close();
     rmSync(account, { recursive: true, force: true });

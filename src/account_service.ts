@@ -20,6 +20,7 @@ export async function data(r: Runtime): Promise<launcherData.Data> {
                 folder: accounts.folder(provider, a.account),
                 suggest: accounts.suggest(provider, await accounts.identity(provider, a.account), a.account),
                 options: a.options,
+                ...(a.model_name ? { model_name: a.model_name } : {}),
               }))(a.provider),
             ]
           : [],

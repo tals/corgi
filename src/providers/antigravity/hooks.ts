@@ -46,8 +46,16 @@ export function decode(v: unknown): Hook {
   });
   if (!hook) return null;
   hook.continuation = continuation;
+  hook.tool_call_id = str(tool, "id");
   if (hook.kind === "prompt" && !continuation && field(v, "initialNumSteps") === 0)
     hook.initial_request = str(v, "lastUserInput");
+  if (
+    toolName === "invoke_subagent" &&
+    (hook.kind === "tool_start" || hook.kind === "tool_finish" || hook.kind === "tool_failure")
+  ) {
+    hook.subagent_name = str(args, "Role");
+    hook.subagent_type = str(args, "TypeName");
+  }
   if (hook.kind === "tool_finish" && writes.has(toolName) && isAbsolute(filename)) hook.writes = [filename];
   if (hook.kind === "tool_finish" && toolName === "update_steps") hook.checklist = steps.parse(args);
   if (hook.kind === "tool_start")

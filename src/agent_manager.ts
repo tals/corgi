@@ -88,12 +88,16 @@ export type Model = {
   /** A name for an account, from who signed in to it. */
   suggest(agent: Agent): string;
   options(agent: Agent): Options;
+  modelName?(agent: Agent, model: string): string;
   ready?(): boolean;
   order?: Row[];
   /** Whether Find agents is looking; null when the daemon can't look, so
    * there's no button. */
   finding?: boolean | null;
 };
+function modelLabel(model: Model, agent: Agent, id: string): string {
+  return model.modelName?.(agent, id) || AgentModel.resolve(id).label();
+}
 /** What a key or click asks the host to do. */
 export type Action =
   | { kind: "close" }
@@ -679,7 +683,13 @@ export class View {
       case "agent": {
         if (!this.ready(model)) return null;
         this.transition.start(1, now);
-        this.agent_form.open(item.agent, model.options(item.agent), model.suggest(item.agent));
+        const options = model.options(item.agent);
+        this.agent_form.open(
+          item.agent,
+          options,
+          model.suggest(item.agent),
+          options.model ? modelLabel(model, item.agent, options.model) : "",
+        );
         this.page = "agent";
         return null;
       }
@@ -747,7 +757,8 @@ export class View {
     let name = copyName(base),
       n = 2;
     while (names.has(name)) name = copyName(base, n++);
-    this.agent_form.open(item.agent, model.options(item.agent), name);
+    const options = model.options(item.agent);
+    this.agent_form.open(item.agent, options, name, options.model ? modelLabel(model, item.agent, options.model) : "");
     this.agent_form.name = Dialog.init({ agent_name: null }, name);
     this.agent_form.cloning = true;
     this.transition.start(1, milliTimestamp());
@@ -760,8 +771,13 @@ export class View {
   }
   private models(agent: Agent, model: Model, editing = false): Action | null {
     if (!editing && !this.ready(model)) return null;
-    const options = editing ? this.agent_form.options() : model.options(agent);
-    const view = new agentModels.Picker(options.model || "", options.effort);
+    const options = editing ? this.agent_form.options() : model.options(agent),
+      current_name = editing
+        ? this.agent_form.model_name
+        : options.model
+          ? modelLabel(model, agent, options.model)
+          : "";
+    const view = new agentModels.Picker(options.model || "", options.effort, current_name);
     this.picker = { agent, view, editing };
     return { kind: "models", agent, picker: view };
   }
@@ -772,6 +788,7 @@ export class View {
     if (result === "close") return null;
     if (picker.editing) {
       this.agent_form.model = result.model;
+      this.agent_form.model_name = result.model ? picker.view.label(result.model) : "";
       this.agent_form.effort = result.effort;
       return null;
     }
@@ -1622,7 +1639,7 @@ export class View {
           w.write(at(columns.model, y) + style + "▾ ");
           agentModels.writeModel(
             w,
-            value ? AgentModel.resolve(value).label() : i18n.t`Auto (last chosen)`,
+            value ? modelLabel(model, a, value) : i18n.t`Auto (last chosen)`,
             model.options(a).effort,
             b.x + b.w - columns.model - 5,
             style,

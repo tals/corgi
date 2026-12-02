@@ -15,6 +15,11 @@ test("model ids match their base model and family aliases", () => {
     ["gpt-6.1-sol-20260601", 2000n],
     ["openai/gpt-6.1-sol#high", 2000n],
     ["gpt-6.1-terra", 1000n],
+    ["gemini-4-neon-high", 3000n],
+    ["gemini-4-carbon-medium", 4000n],
+    ["gemini-4-argon-low", 4000n],
+    ["gemini-4-hydrogen-xhigh", 1500n],
+    ["gemini-3.8-flash-high", 750n],
   ] as const)
     expect(lookup(model)?.input).toBe(cost);
   expect(lookup("gpt-6-luna")?.label).toBe("luna");

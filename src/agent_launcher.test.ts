@@ -76,10 +76,39 @@ test("an explicit clone model uses its display name in the launcher", () => {
         options: { flags: "", env: [], model: "gpt-6-astra" },
         yolo: false,
       },
+      {
+        id: "neon",
+        provider: "antigravity",
+        account: "",
+        name: "Neon",
+        options: { flags: "", env: [], model: "gemini-4-neon-xhigh" },
+        model_name: "Gemini 4 Neon",
+        yolo: false,
+      },
     ],
+    data: {
+      accounts: [
+        {
+          row: "antigravity",
+          folder: "~/.gemini/antigravity-cli",
+          suggest: "Antigravity",
+          options: { flags: "", env: [], model: "gemini-4-neon-xhigh" },
+          model_name: "Gemini 4 Neon",
+        },
+      ],
+      removed: [],
+    },
   });
+  m.preview.installed.antigravity = true;
   expect(m.cells(Row.ofProfile("astra"))).toContain("GPT-6 Astra");
   expect(m.cells(Row.ofProfile("astra"))).not.toContain("gpt-6-astra");
+  expect(m.cells(Row.ofProfile("neon"))).toContain("Gemini 4 Neon");
+  expect(m.cells(Row.ofProfile("neon"))).not.toContain("gemini-4-neon-xhigh");
+  expect(m.cells("antigravity")).toContain("Gemini 4 Neon");
+  expect(m.cells("antigravity")).not.toContain("gemini-4-neon-xhigh");
+  const managed = m.manageModel(),
+    agy = managed.agents.find(a => a.provider === "antigravity" && !a.profile)!;
+  expect(managed.modelName?.(agy, "gemini-4-neon-xhigh")).toBe("Gemini 4 Neon");
 });
 test("each agent has a launcher key of its own, apart from the launcher's", () => {
   // The controller's own launcher keys: all, move, manage, terminal, usage, worktrees, YOLO, search, help.

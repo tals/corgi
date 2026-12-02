@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { findExecutable, loginShell } from "../os";
 import * as settings from "../settings";
 import { scopedEnv } from "../fixtures/env";
+import * as antigravityModels from "../providers/antigravity/model_names";
 
 test("stopping command previews cancels and reaps an active shell lookup", async () => {
   const root = mkdtempSync(join(tmpdir(), "corgi-command-stop-")),
@@ -200,6 +201,19 @@ test("installed shells skip multiplexers, missing files and second names for one
     );
     expect(installedShells(join(root, "shells"))).toEqual(["/bin/bash", "/bin/sh"]);
     expect(installedShells(join(root, "absent"))).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+test("command analysis resolves provider-learned model display names", async () => {
+  const root = mkdtempSync(join(tmpdir(), "corgi-command-models-"));
+  using _state = scopedEnv({ XDG_STATE_HOME: root });
+  try {
+    antigravityModels.remember({ "gemini-4-neon-xhigh": "Gemini 4 Neon" });
+    const s = await analyze("agy --model gemini-4-neon-xhigh", "/tmp");
+    expect(s.provider).toBe("antigravity");
+    expect(s.model).toBe("gemini-4-neon-xhigh");
+    expect(s.modelLabel()).toBe("Gemini 4 Neon");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
