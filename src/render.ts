@@ -1285,9 +1285,11 @@ export function frame(
   }
   if (u.worktree_card) {
     const id = u.worktree_card.workspace,
-      ws = id === null ? undefined : u.workspaces.find(ws => ws.id === id);
+      index = id === null ? -1 : workspaces.findIndex(ws => ws.id === id),
+      ws = index >= 0 ? workspaces[index] : undefined;
     if (ws) {
-      const badge = sidebar.worktreeBadge(side, u.workspaces, ws.id),
+      const badge = sidebar.worktreeBadge(side, workspaces, ws.id),
+        tinted = ws.active || side.dragged_workspace === index,
         now = milliTimestamp(),
         shown = worktreeTooltip.listing(ws.worktrees, u.worktree_card, now);
       const rect = worktreeTooltip.geometry(
@@ -1300,7 +1302,7 @@ export function frame(
         u.worktree_card.lines(),
       );
       if (rect) {
-        worktreeTooltip.draw(w, rect, ws.name, ws.cwd, ws.worktrees, u.worktree_card, badge, now);
+        worktreeTooltip.draw(w, rect, ws.name, ws.cwd, ws.worktrees, u.worktree_card, badge, now, tinted);
         cover(rect);
         if (u.pointer && worktreeTooltip.sortAt(rect, u.pointer.x, u.pointer.y) !== null) link_pointer = true;
       } else cover(writeChip(w, i18n.t`Worktrees: enlarge terminal · Esc to close`, width, height, u.pointer));
