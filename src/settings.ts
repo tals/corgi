@@ -38,8 +38,8 @@ export function shell(file = path()): string | null {
   const value = read(file).shell;
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
-/** Ghostty 1.4's default scrollback budget (50 MB per pane). */
-export const default_scrollback_bytes = 50_000_000;
+/** Default per-pane scrollback budget (10 MB). */
+export const default_scrollback_bytes = 10_000_000;
 const scrollback_units: Record<string, number> = {
   "": 1,
   b: 1,
@@ -71,7 +71,7 @@ export function parseScrollbackLimit(value: unknown): number | null | undefined 
   const bytes = Math.floor(Number(amount) * scrollback_units[unit]);
   return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : undefined;
 }
-/** Per-pane scrollback limit in bytes (`null` for unlimited), defaulting to 50 MB. */
+/** Per-pane scrollback limit in bytes (`null` for unlimited), defaulting to 10 MB. */
 export function scrollbackLimit(file = path()): number | null {
   const parsed = parseScrollbackLimit(read(file).scrollback_limit);
   return parsed === undefined ? default_scrollback_bytes : parsed;

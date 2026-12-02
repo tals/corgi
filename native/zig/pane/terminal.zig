@@ -66,7 +66,7 @@ pub const Terminal = struct {
 
     pub const Owner = enum { runtime, candidate };
 
-    const default_max_scrollback_bytes: usize = 50_000_000;
+    const default_max_scrollback_bytes: usize = 10_000_000;
     const snapshot_max_bytes = 50 * 1024;
     const compression_idle_ms = 250;
 

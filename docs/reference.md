@@ -533,7 +533,7 @@ to `~/.local/state/corgi`:
 | --- | --- |
 | `viewer.json` | What viewers remember: setup completion, sidebar and review panel sizes, agent list scroll and order, the prompt's last model |
 | `workspaces.json` | Saved workspace configuration |
-| `settings.json` | Runtime settings, including `shell`, `scrollback_limit` (default `50mb`, or `"unlimited"`), and inference choices |
+| `settings.json` | Runtime settings, including `shell`, `scrollback_limit` (default `10mb`, or `"unlimited"`), and inference choices |
 | `recovery/` | Saved layout, terminal output and agent recovery context |
 | `account-previews/`, `limit-history/` | Each account's latest usage reading, and its limit and spend history |
 | `accounts.json`, `accounts/` | Provider accounts besides the default, and the folders Corgi made for them; shared by every environment. A new one waits in a private `corgi-account-*` folder in the temporary directory until it's signed in |
