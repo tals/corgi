@@ -383,9 +383,14 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
     case "pane.read": {
       const p = r.pane(request.payload.target);
       if (!p) throw Error("NoPane");
-      let text = request.payload.view === "screen" ? p.terminal.text() : p.terminal.history();
-      if (request.payload.view !== "screen") {
+      let text: string;
+      if (request.payload.view === "screen") {
+        text = p.terminal.text();
+      } else {
         if (!request.payload.lines || request.payload.lines > 10000) throw Error("InvalidLines");
+        // Bound the native format past the 512 KB cap so huge scrollbacks
+        // aren't formatted whole while oversized reads still fail cleanly.
+        text = p.terminal.history(1024 * 1024);
         text = text.trimEnd().split("\n").slice(-Number(request.payload.lines)).join("\n");
         if (Buffer.byteLength(text) > 512 * 1024) throw Error("OutputTooLarge");
       }

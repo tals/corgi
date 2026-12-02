@@ -21,7 +21,7 @@ import * as agentEffort from "./agent_effort";
 import { Store, Workspace } from "./workspace";
 import { Client, Reply, type Transport } from "./peer";
 import { ReadyLoop } from "./native_bridge";
-import { closeReadiness } from "./pane/terminal";
+import { closeReadiness, configureScrollback } from "./pane/terminal";
 import { Theme } from "./theme";
 import * as protocol from "./protocol";
 import * as session from "./session";
@@ -319,8 +319,12 @@ export class Server {
     return at;
   }
   async run(): Promise<void> {
-    this.runtime.ports.configure(settings.smartLinks(settings.path(this.socket)));
-    this.runtime.auto_retry = settings.autoRetry(settings.path(this.socket));
+    const file = settings.path(this.socket);
+    this.runtime.ports.configure(settings.smartLinks(file));
+    this.runtime.auto_retry = settings.autoRetry(file);
+    const scrollback = settings.scrollbackLimit(file);
+    configureScrollback(scrollback);
+    for (const p of [...this.runtime.panes, ...this.runtime.closed]) p.terminal.setScrollback(scrollback);
     try {
       let selected: number | null = null;
       const handoff = this.imported;
@@ -675,11 +679,13 @@ export class Server {
         }
         if (p.terminal.redrawing) p.terminal.refreshRedraw(now);
       }
+      p.terminal.compressIdle();
       if (p.watchGhost(now)) this.runtime.changed();
       if (p.failed()) {
         if (p.keepFailed()) this.dirty = true;
       } else if (p.terminal.exited && !p.dormant) this.runtime.close(p.id);
     }
+    for (const closed of this.runtime.closed) closed.terminal.compressIdle();
     this.collectStartups();
     this.runtime.reapStopped();
     if (this.runtime.raiseEntered()) this.runtime.changed();

@@ -119,7 +119,7 @@ export async function preview(runtime: Runtime, workspace: number, remote: boole
   tracker.current = runtime.ports.current;
   tracker.roots = roots.map(r => ({ pid: r.pid, pane: r.pane ?? 0, workspace, agent_pid: r.agent_pid }));
   try {
-    await tracker.scan(pane => runtime.pane(pane)?.terminal.history() ?? "");
+    await tracker.scan(pane => runtime.pane(pane)?.terminal.history(64 * 1024) ?? "");
     result.links_available = tracker.enabled && tracker.pending.ports_available;
     result.links = [
       ...new Set(
