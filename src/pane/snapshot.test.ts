@@ -77,3 +77,23 @@ test("large scrollback stays searchable while recovery and live snapshots cap at
     liveReplayed.destroy();
   }
 });
+
+test("idle compression skips paused live terminals but still runs on stopped ones", async () => {
+  const terminal = new Terminal(80, 24);
+  try {
+    const lines = Array.from({ length: 2500 }, (_, i) => `STOP_${String(i).padStart(4, "0")} ${"y".repeat(60)}\r\n`);
+    terminal.feed(lines.join(""));
+    // First call observes the activity and arms the 250 ms idle delay.
+    expect(terminal.compressIdle()).toBe(false);
+    await Bun.sleep(260);
+    terminal.pause();
+    expect(terminal.compressIdle()).toBe(false);
+    terminal.stop();
+    expect(terminal.compressIdle()).toBe(true);
+    let steps = 0;
+    while (terminal.compressIdle()) expect(++steps).toBeLessThan(256);
+    expect(terminal.search("STOP_0000").offset).not.toBeNull();
+  } finally {
+    terminal.destroy();
+  }
+});
