@@ -1806,7 +1806,7 @@ test("the report log follows events, holds its place in history and returns to t
   expect(visible).toBeGreaterThan(4);
   expect(preview[heading]).toContain(count);
   expect(preview[heading + 1]).toContain(`pane ${20 - visible}`);
-  expect(preview[last]).toMatch(/│ +opened +\d\d:\d\d:\d\d +pane 19/);
+  expect(preview[last]).toMatch(/│ +\d\d:\d\d:\d\d +opened +pane 19/);
   expect(preview[dog - 1]).not.toContain(count);
   expect(dog).toBe(24 - 4);
   draw(menu, 60, 40, 1100, s, prefs);
@@ -1824,7 +1824,7 @@ test("the report log follows events, holds its place in history and returns to t
   expect(render(1100)).toContain("▾ Event log");
   await menu.poll(conn, 60, 24, 1101);
   const expanded = render(1101);
-  expect(expanded).toMatch(/\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}Z/);
+  expect(expanded).toMatch(/│ +\d\d:\d\d:\d\d\.\d{3}Z +opened +pane 19[^\n]*\n[^\n]*│ +\d{4}-\d\d-\d\d +daemon/);
   expect(expanded).toMatch(/opened +pane 18[\s\S]*opened +pane 19/);
   expect(expanded).not.toContain(count);
   menu.sequence("\x1b[5~");
@@ -1855,7 +1855,7 @@ test("the report log follows events, holds its place in history and returns to t
     return true;
   };
   const wide = draw(menu, 130, 30, 2401, s, prefs).join("\n");
-  expect(wide).toMatch(/finished a turn +\d{4}-[^\n]+Z +transcript +Review 10/);
+  expect(wide).toMatch(/│ +\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}Z +finished a turn +transcript +Review 10/);
   expect(wide).not.toContain("claude conversation");
   expect(marks).toEqual(["claude", "claude"]);
   menu.marks = null;
@@ -1892,12 +1892,12 @@ test("the report log follows events, holds its place in history and returns to t
   const latest = render(3500).split("\n"),
     received = latest.find(row => row.includes("received a user message"))!,
     opened = latest.find(row => row.includes("pane 19"))!;
-  expect(received).toMatch(/│ +received a user message +\d\d:\d\d:\d\d +\* +Invest[^\n]*…/);
+  expect(received).toMatch(/│ +\d\d:\d\d:\d\d +received a user message +\* +Invest[^\n]*…/);
   expect(received.indexOf("*")).toBe(opened.indexOf("pane 19"));
   menu.full_path = "/some/very/long/path/for/a/full/diagnostic/report.txt";
   const tiny = draw(menu, 44, 12, 3500, s, prefs),
     top = tiny.findIndex(row => row.includes("▸ Event log"));
-  expect(tiny[top + 1]).toMatch(/received[^…]*… +\d\d:\d\d:\d\d +\* +Inv[^…]*…/);
+  expect(tiny[top + 1]).toMatch(/│ +\d\d:\d\d:\d\d +received[^…]*… +\* +Inv[^…]*…/);
   expect(tiny[top]).toContain("…21 more");
   expect(tiny[top + 3]).toContain("ᴥ");
   menu.enter(s, prefs);

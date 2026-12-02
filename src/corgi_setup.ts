@@ -1508,21 +1508,30 @@ export class Menu implements LinkSource {
       writeEllipsis(w, message, right - x);
     } else {
       const detailed = !!this.log && b.w >= 92,
-        metadataWidth = split ? 0 : detailed ? "YYYY-MM-DD HH:MM:SS.sssZ  transcript  ".length : "HH:MM:SS ".length,
-        eventWidth = Math.min(23, Math.floor(((right - x - metadataWidth) * 2) / 3)),
-        metadataX = x + eventWidth + 1,
-        subjectX = metadataX + metadataWidth;
+        timeWidth = detailed
+          ? "YYYY-MM-DD HH:MM:SS.sssZ  ".length
+          : split
+            ? "HH:MM:SS.sssZ ".length
+            : "HH:MM:SS ".length,
+        eventX = x + timeWidth,
+        sourceWidth = detailed ? "transcript  ".length : 0,
+        markWidth = 3,
+        room = right - eventX - sourceWidth - markWidth - 1,
+        eventWidth = Math.min(23, Math.floor((room * 2) / 3)),
+        sourceX = eventX + eventWidth + 1,
+        subjectX = sourceX + sourceWidth;
       for (const entry of entries) {
         const stamp = eventLog.timestamp(entry),
           subject = entry.subject;
-        w.write(at(x, y) + bright);
+        w.write(at(x, y) + hint_key + (detailed ? stamp : split ? stamp.slice(11) : stamp.slice(11, 19)));
+        w.write(at(eventX, y) + bright);
         writeEllipsis(w, entry.message, eventWidth);
-        const metadata = split || detailed ? `${stamp}  ${entry.source}` : stamp.slice(11, 19);
-        w.write(at(split ? x : metadataX, split ? y + 1 : y) + hint_key + metadata);
+        if (split) w.write(at(x, y + 1) + hint_key + stamp.slice(0, 10) + at(eventX, y + 1) + entry.source);
+        else if (detailed) w.write(at(sourceX, y) + hint_key + entry.source);
         let col = subjectX;
         if (subject?.provider) {
           writeMark(w, subject.provider, col, y, this.marks);
-          col += 3;
+          col += markWidth;
         }
         if (subject) {
           const name =
@@ -2374,7 +2383,7 @@ export class Menu implements LinkSource {
     return [["↑↓", i18n.t`move`], ...enter, ["←", i18n.t`back`], ["esc", i18n.t`close`]];
   }
 }
-/** Short cards use one timestamped row per event; taller narrow cards give the full timestamp and source their own row. */
+/** Narrow expanded cards put the UTC date and source on a second row. */
 function logRows(b: Rect, expanded: eventLogView.View | null) {
   const rows = b.h - 2 - (expanded?.search ? 1 : 0),
     split = !!expanded && b.w < 92 && rows >= 2;

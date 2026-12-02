@@ -570,7 +570,7 @@ leaves the runtime on that host. Image paste and sound behavior depend on the
 outer terminal; plain SSH uses the terminal bell for notifications.
 
 **Setup → Report a bug** fills the space below the report controls with recent events. Click the card or select it and press Enter to browse the daemon’s last 10,000 events with UTC timestamps. Esc collapses the card.
-Rows run from oldest to newest. Each row starts with the event and shows its subject on the right. For agent events, the subject is the provider icon and conversation title. Press `/` to filter by title, provider, timestamp, source, or event text. Each word matches anywhere, in any order. Enter browses the matches and Esc clears the search.
+Rows run from oldest to newest, with the UTC timestamp on the left, the event next, and its subject on the right. For agent events, the subject is the provider icon and conversation title. Press `/` to filter by title, provider, timestamp, source, or event text. Each word matches anywhere, in any order. Enter browses the matches and Esc clears the search.
 Use the arrows or mouse wheel to scroll, Page Up and Page Down to move a page, and End to follow new events.
 The log starts fresh when the daemon restarts. `corgi bugreport --full` includes the events with conversation IDs and omits display names.
 
