@@ -405,3 +405,60 @@ test("a held ready agent alone in its section lets one that enters go on top", (
   expect(place([ready(1, 0), ready(2, 1)], [2])).toEqual([1, 2]);
   expect(place([ready(1, 0), ready(2, 1)], [2])).toEqual([1, 2]);
 });
+test("a held ready agent released into idle moves ahead of agents that entered idle meanwhile", () => {
+  const since = new agentSections.Since(),
+    idleOrder = (items: agentSections.Item[], held: number[]) => {
+      const released = since.place(items, new Set(held.map(pane => `pane:${pane}`)));
+      const idle = agentSections
+        .arrange(items, options())
+        .filter(e => e.section === "idle")
+        .flatMap(e => (viewerRef.isPane(e.target) ? [viewerRef.parts(e.target).id] : []));
+      return { idle, released: released.map(r => [r.item.key, r.before.key]) };
+    };
+  // Ready: A (1), B (2); Idle: C (3).
+  since.place(
+    [
+      item(1, "idle", { attention: "finished", rank: 0 }),
+      item(2, "idle", { attention: "finished", rank: 1 }),
+      item(3, "idle", { rank: 2 }),
+    ],
+    new Set(),
+  );
+  // B is focused and held in ready; meanwhile D (4) enters idle above B.
+  expect(
+    idleOrder(
+      [
+        item(4, "idle", { rank: 0 }),
+        item(2, "idle", { section: "ready", rank: 1 }),
+        item(1, "idle", { attention: "finished", rank: 2 }),
+        item(3, "idle", { rank: 3 }),
+      ],
+      [2],
+    ),
+  ).toEqual({ idle: [4, 3], released: [] });
+  // Focus leaves B: B enters idle at the top, ahead of D, and reports the release.
+  expect(
+    idleOrder(
+      [
+        item(4, "idle", { rank: 0 }),
+        item(2, "idle", { rank: 1 }),
+        item(1, "idle", { attention: "finished", rank: 2 }),
+        item(3, "idle", { rank: 3 }),
+      ],
+      [],
+    ),
+  ).toEqual({ idle: [2, 4, 3], released: [["pane:2", "pane:4"]] });
+  // A subsequent frame does not re-report the release.
+  expect(
+    idleOrder(
+      [
+        item(2, "idle", { rank: 0 }),
+        item(4, "idle", { rank: 1 }),
+        item(1, "idle", { attention: "finished", rank: 2 }),
+        item(3, "idle", { rank: 3 }),
+      ],
+      [],
+    ),
+  ).toEqual({ idle: [2, 4, 3], released: [] });
+  expect(since.heldWorkspaces().size).toBe(0);
+});

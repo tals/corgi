@@ -27,22 +27,36 @@ export function edit(command: protocol.CommandInput): Edit | null {
     }
     case "agent.pin": {
       const { workspace, target, before, pinned } = request.payload;
+      let was_pinned: boolean | null = null;
       return runtime => {
         const ws = find(runtime, workspace),
           targets = agents(runtime, ws),
           pins = Pins.restore(ws.pinned_agents),
           starred = pinned !== false;
-        if (starred) pins.pin(targets, target, before ?? null);
-        else pins.unpin(targets, target);
+        was_pinned ??= pins.has(target);
+        const order = starred ? null : Order.restore(ws.activity_order);
+        if (starred) {
+          if (before !== null) pins.pin(targets, target, before);
+          else if (was_pinned) pins.pin(targets, target, null);
+          else pins.raise(targets, target);
+        } else pins.unpin(targets, target);
         // The star is the conversation's, wherever else it's open.
         const mine = conversation(runtime, target);
+        let after = target;
         if (mine)
           for (const other of targets) {
             if (conversation(runtime, other) !== mine) continue;
-            if (starred && !pins.has(other)) pins.pin(targets, other, null);
-            else if (!starred) pins.unpin(targets, other);
+            if (starred && !pins.has(other)) {
+              pins.pinAfter(targets, other, after);
+              after = other;
+            } else if (!starred && pins.has(other)) {
+              pins.unpin(targets, other);
+              order!.raise(targets, other);
+            }
           }
+        if (!starred && was_pinned) order!.raise(targets, target);
         ws.pinned_agents = pins.items;
+        if (order) ws.activity_order = order.items;
       };
     }
     case "workspace.move": {

@@ -33,20 +33,25 @@ test("pins mix pane and headless identities and drop agents that are gone", () =
     d = { pane: 3 },
     p = new Pins();
   p.pin([a, b, c], c, null);
-  p.pin([a, b, c], a, c);
+  p.pin([a, b, c], a, null);
   expect(p.slice()).toEqual([a, c]);
   expect(p.has(b)).toBe(false);
+  // Existing pin with before=null moves last; explicit before places above it.
   p.pin([a, b, c], a, null);
   expect(p.slice()).toEqual([c, a]);
   p.pin([c, b, d], d, c);
   expect(p.slice()).toEqual([d, c]);
+  p.raise([c, b, d], c);
+  expect(p.slice()).toEqual([c, d]);
+  p.pin([c, b, d], c, null);
+  expect(p.slice()).toEqual([d, c]);
   expect(() => p.pin([b, c, d], b, a)).toThrow("InvalidDestination");
   expect(() => p.pin([b, c], d, null)).toThrow("NoAgent");
-  // Above itself, a pinned agent stays put and one not pinned goes last.
+  // Above itself, a pinned agent stays put and one not pinned goes first.
   p.pin([b, c, d], d, d);
   expect(p.slice()).toEqual([d, c]);
   p.pin([b, c, d], b, b);
-  expect(p.slice()).toEqual([d, c, b]);
+  expect(p.slice()).toEqual([b, d, c]);
   p.unpin([b, c, d], b);
   p.unpin([b, c, d], d);
   expect(p.slice()).toEqual([c]);

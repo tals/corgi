@@ -95,6 +95,49 @@ test("starring an agent stars the others in its conversation, as the daemon does
     runtime.destroy();
   }
 });
+test("optimistic star enters first, dragging to the bottom stays last, and unstar raises in activity order", () => {
+  const runtime = new mirror.Runtime(),
+    withState = (pinned: number[], activity: number[]) => ({
+      ...snapshot([1, 2, 3]),
+      workspaces: [
+        {
+          ...snapshot([1, 2, 3]).workspaces[0],
+          pinned_agents: pinned.map(headless => ({ headless })),
+          activity_order: activity.map(headless => ({ headless })),
+        },
+      ],
+    });
+  try {
+    runtime.receive(null as any, withState([1], [2, 3, 1]));
+    // New star enters at the top and stays idempotent across snapshots before and after the daemon answers.
+    const forgetStar = assume(runtime, { "agent.pin": { workspace: 1, target: { headless: 2 }, before: null } });
+    expect(runtime.workspaces.items[0].pinned_agents).toEqual([{ headless: 2 }, { headless: 1 }]);
+    runtime.receive(null as any, withState([1], [2, 3, 1]));
+    expect(runtime.workspaces.items[0].pinned_agents).toEqual([{ headless: 2 }, { headless: 1 }]);
+    runtime.receive(null as any, withState([2, 1], [2, 3, 1]));
+    expect(runtime.workspaces.items[0].pinned_agents).toEqual([{ headless: 2 }, { headless: 1 }]);
+    forgetStar();
+    // Dragging an already-pinned agent with before=null moves it last and stays idempotent.
+    const forgetDrag = assume(runtime, { "agent.pin": { workspace: 1, target: { headless: 2 }, before: null } });
+    expect(runtime.workspaces.items[0].pinned_agents).toEqual([{ headless: 1 }, { headless: 2 }]);
+    runtime.receive(null as any, withState([2, 1], [2, 3, 1]));
+    expect(runtime.workspaces.items[0].pinned_agents).toEqual([{ headless: 1 }, { headless: 2 }]);
+    runtime.receive(null as any, withState([1, 2], [2, 3, 1]));
+    expect(runtime.workspaces.items[0].pinned_agents).toEqual([{ headless: 1 }, { headless: 2 }]);
+    forgetDrag();
+    // Unstarring raises the agent to the top of activity_order and stays idempotent.
+    const forgetUnstar = assume(runtime, {
+      "agent.pin": { workspace: 1, target: { headless: 1 }, before: null, pinned: false },
+    });
+    expect(runtime.workspaces.items[0].pinned_agents).toEqual([{ headless: 2 }]);
+    expect(runtime.workspaces.items[0].activity_order[0]).toEqual({ headless: 1 });
+    runtime.receive(null as any, withState([2], [1, 2, 3]));
+    expect(runtime.workspaces.items[0].activity_order[0]).toEqual({ headless: 1 });
+    forgetUnstar();
+  } finally {
+    runtime.destroy();
+  }
+});
 test("a dock that opens a shell guesses an id no other workspace's pane has", () => {
   const runtime = new mirror.Runtime(),
     workspace = (id: number, pane: number, tab: number) => ({

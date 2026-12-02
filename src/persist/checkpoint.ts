@@ -3,7 +3,7 @@ import { Runtime, Pane, ClosedAgent, Launch, closed_per_workspace } from "../run
 import * as workspace from "../workspace";
 import * as archiveSummary from "../archive_summary";
 import { Model, Tab, max_workspaces } from "../layout";
-import { Order, Pins, key as agentKey } from "../agent_order";
+import { Order, Pins, index as targetIndex, key as agentKey, type Target } from "../agent_order";
 import { Stars } from "../agent_stars";
 import { Agent, Provider, Text } from "../agents";
 import { Attachment, Registry, max_actors } from "../conversations";
@@ -555,6 +555,18 @@ export async function restore(
       const p = r.pane(id)!;
       p.resume_hint = hydrate(new ResumeHint(), n.resume_hint);
       p.attachment = restoreBinding(r.conversations, n.binding, false, { what: `pane ${id}`, repairs });
+      const ws = r.workspaces.get(n.workspace_id);
+      if (ws) {
+        const from: Target = { headless: n.id },
+          to: Target = { pane: id },
+          placeAfter = (items: Target[]) => {
+            const at = targetIndex(items, from);
+            if (at !== null && targetIndex(items, to) === null) items.splice(at + 1, 0, to);
+          };
+        placeAfter(ws.activity_order.items);
+        placeAfter(ws.pinned_agents.items);
+        if (ws.activity_order.has(to)) ws.restored.add(agentKey(to));
+      }
       for (const { event } of n.events) {
         const { kind, ...rest } = event;
         p.terminal.feed(`${kind} ${json.stringify(rest)}`.replace(/[\x00-\x1f\x7f]/g, " ") + "\r\n");
