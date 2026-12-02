@@ -1559,7 +1559,25 @@ export class Controller {
     if (!this.wantsTop() || this.sidebar_focus?.drawer) return 0;
     return sidebar.View.bandFor(this.width, this.height, this.sidebar_open, this.prefs.sidebar_height);
   }
-  sidebarView(entries: Entry[]): sidebar.View {
+  /** The sidebar's outer geometry (width, band, panel, tab bar) without building row lists. */
+  private sidebarFrame(): sidebar.View {
+    let view = sidebar.View.init(
+      this.width,
+      this.height,
+      this.sidebar_open,
+      0,
+      0,
+      this.host.prefs.sidebar_split,
+      this.sidebarBand(),
+    )
+      .withSearch(this.agentSearch())
+      .withWidth(this.host.prefs.sidebar_width);
+    view = view.withPanel(this.reviewWidth(view.beside()));
+    view.drawer = this.sidebar_focus?.drawer ?? null;
+    view.focus = this.sidebar_focus?.section() ?? null;
+    return view;
+  }
+  sidebarView(entries: Entry[], rows?: WorkspaceEntry[]): sidebar.View {
     const offset = this.agent_picker ? this.agent_picker.offset : this.agentOffset().get();
     let view = sidebar.View.init(
       this.width,
@@ -1584,13 +1602,13 @@ export class Controller {
       this.archived_offset,
       this.sidebar_focus !== null && "archived" in this.sidebar_focus.cursor,
     );
-    const rows = this.workspaceRows();
+    const list = rows ?? this.workspaceRows();
     view = view
       .withWorkspaces(
-        rows.length,
+        list.length,
         this.workspace_offset,
-        rows.map(row => row.machine),
-        rows.map(row => row.collapsed),
+        list.map(row => row.machine),
+        list.map(row => row.collapsed),
       )
       .withEntries(entries)
       .withRename(this.inline_rename);
@@ -2124,13 +2142,18 @@ export class Controller {
   }
   /** The agent list; `unfolded` keeps the agents of folded sections. */
   /** One machine's agents, with its own IDs and saved ordering. */
-  private machineAgents(workspace: number, machine = this.machine): agentRows.Row[] {
+  private machineAgents(
+    workspace: number,
+    machine = this.machine,
+    conversations?: subagentTooltip.ConversationIndex,
+  ): agentRows.Row[] {
     const runtime = machine.runtime,
       ws = runtime.workspaces.items.find(ws => ws.id === workspace);
     if (!ws) return [];
     const shown = machine === this.machine,
       focus = this.model().count > 0 ? this.nav().tab().focus : 0;
-    const rows = agentRows.rows(runtime, ws, milliTimestamp());
+    const index = conversations ?? subagentTooltip.indexConversations(runtime.conversations);
+    const rows = agentRows.rows(runtime, ws, milliTimestamp(), index);
     for (const { entry } of rows) {
       const target = entry.target,
         chat = "headless" in target ? runtime.corgi_sessions.find(s => s.id === target.headless) : null,
@@ -2140,7 +2163,7 @@ export class Controller {
         (pane != null
           ? this.headless_notice === null && focus === pane
           : "headless" in target && this.headless_notice === target.headless);
-      const conversation = runtime.conversations.find(c => c.id === entry.conversation);
+      const conversation = index.by_id.get(entry.conversation);
       if (conversation) entry.context = contextView(conversation.context);
       if (shown && "pane" in target) entry.notes = this.review.noteCount(target.pane);
     }
@@ -2160,7 +2183,8 @@ export class Controller {
     for (const machine of machines) {
       if (machine !== this.machine && !machine.presence().online) continue;
       const shown = machine === this.machine,
-        totals = grouped ? this.workspaceEntries(machine) : [];
+        totals = grouped ? this.workspaceEntries(machine) : [],
+        conversations = subagentTooltip.indexConversations(machine.runtime.conversations);
       for (const ws of machine.runtime.workspaces.items) {
         if (ws.archived && (!shown || ws.id !== this.current().id)) continue;
         if (this.prefs.agents !== "all" && !this.inScope(ws.id)) continue;
@@ -2187,7 +2211,7 @@ export class Controller {
           );
           if (folded) continue;
         }
-        const rows = this.machineAgents(ws.id, machine);
+        const rows = this.machineAgents(ws.id, machine, conversations);
         if (!sectioned) {
           const placed = rows.map(({ entry }) => {
             const checkout = worktreeAgents.listedWorktree(ws.worktrees, entry.target, entry.cwd);
@@ -7991,6 +8015,41 @@ export class Controller {
       this.dropping_input = false;
     }
   }
+  /** Whether a mouse batch can coalesce consecutive hovers or wheel ticks
+   * directly into the sidebar/pane fast path without skipping overlay logic. */
+  private canCoalesceMouse(): boolean {
+    const cl = this.input_state;
+    return (
+      !this.hasMenu() &&
+      !this.name_dialog &&
+      !this.corgi_setup &&
+      !this.signin &&
+      !this.moonlander &&
+      !this.onboarding &&
+      !this.inline_rename &&
+      !this.prompt.open &&
+      !this.review.open &&
+      !this.gesture &&
+      !this.agent_drag &&
+      !this.workspace_drag &&
+      !this.sidebar_drag &&
+      !this.review_drag &&
+      !cl.tab_drag &&
+      !cl.divider &&
+      !cl.port_click &&
+      !this.link_press &&
+      this.file_press === null &&
+      this.worktreeDetail() === null &&
+      this.resourceDetail() === null &&
+      this.gitWorkspace() === null &&
+      this.git_hover === null &&
+      this.menu_hover === null &&
+      !this.link_tooltip.target?.file &&
+      !this.linkCard() &&
+      !this.fileCard() &&
+      this.runtime.startup_waits.length === 0
+    );
+  }
   private async route(data: readonly Input[], current: () => boolean): Promise<void> {
     if (!current()) return;
     const cl = this.input_state,
@@ -7999,13 +8058,45 @@ export class Controller {
     if (data.length) cl.active = true;
     for (let i = 0; i < data.length; i++) {
       if (!active()) return;
-      const input = data[i];
+      let input = data[i],
+        steps = 1;
+      if (input.kind === "mouse" && !input.mouse.release && i + 1 < data.length && this.canCoalesceMouse()) {
+        const { button, x, y } = input.mouse;
+        if (button === 35 && !this.clicks.pending(milliTimestamp())) {
+          let moved_away = false;
+          while (i + 1 < data.length) {
+            const next = data[i + 1];
+            if (next.kind !== "mouse" || next.mouse.release || next.mouse.button !== 35) break;
+            if (input.mouse.x !== next.mouse.x || input.mouse.y !== next.mouse.y) moved_away = true;
+            input = next;
+            i += 1;
+          }
+          // Leaving and returning to the same cell in one batch still moved
+          // the pointer, so re-arm hover instead of treating it as stationary.
+          if (moved_away && this.pointer && this.pointer.x === input.mouse.x && this.pointer.y === input.mouse.y)
+            this.pointer = null;
+        } else if (button === 64 || button === 65) {
+          while (i + 1 < data.length) {
+            const next = data[i + 1];
+            if (
+              next.kind !== "mouse" ||
+              next.mouse.release ||
+              next.mouse.button !== button ||
+              next.mouse.x !== x ||
+              next.mouse.y !== y
+            )
+              break;
+            steps += 1;
+            i += 1;
+          }
+        }
+      }
       cl.key_link =
         input.kind === "key" || input.kind === "text"
           ? (this.pointedLinkCard() ?? (this.prefix ? cl.key_link : null))
           : null;
       try {
-        await this.inputEvent(input, active);
+        await this.inputEvent(input, active, steps);
       } catch (error) {
         cl.key_link = null;
         if (cl !== this.input_state) throw error;
@@ -8085,7 +8176,7 @@ export class Controller {
       used += 1;
     }
   }
-  private async inputEvent(input: Input, current: () => boolean): Promise<void> {
+  private async inputEvent(input: Input, current: () => boolean, steps = 1): Promise<void> {
     const cl = this.input_state;
     if (input.kind === "paste") {
       if (cl.paste !== null && cl.paste !== "discard") {
@@ -8290,7 +8381,7 @@ export class Controller {
       if (this.agent_drag) this.agent_drag.cancelled = true;
       this.pointer = null;
       this.dirty = true;
-    } else if (input.kind === "mouse") await this.mouse(input.mouse);
+    } else if (input.kind === "mouse") await this.mouse(input.mouse, steps);
     else if (cl.tab_drag) {
       this.cancelDock();
     } else if (this.archive_dialog) {
@@ -8419,7 +8510,7 @@ export class Controller {
   /** Columns the tab bar's tabs may take, left of its "+" button. */
   private tabSpace(): number {
     const area = this.area();
-    return Math.max(0, area.x + area.w - this.sidebarView([]).tabX() - 3);
+    return Math.max(0, area.x + area.w - this.sidebarFrame().tabX() - 3);
   }
   private scrollTabs(forward: boolean): void {
     const view = this.layoutView();
@@ -8553,7 +8644,7 @@ export class Controller {
   private cancelDividers(): void {
     if (this.input_state.divider) this.input_state.divider.cancelled = true;
   }
-  private async mouse({ button, x, y, release }: Mouse): Promise<void> {
+  private async mouse({ button, x, y, release }: Mouse, steps = 1): Promise<void> {
     const cl = this.input_state;
     if (cl.tab_drag) {
       const drag = cl.tab_drag;
@@ -8791,9 +8882,9 @@ export class Controller {
     // Moving off the card, its badge and the triangle between closes it, pinned or not.
     if (moved && (button & 32) !== 0 && this.worktreeDetail() !== null && !this.worktreeHoverContains(x, y))
       await this.perform({ name: "worktree-close" });
-    const agent_entries = this.sidebarEntries(),
-      agent_side = this.sidebarView(agent_entries);
     if (this.worktreeDetail() !== null && this.worktreeAgentContains(x, y)) {
+      const agent_entries = this.sidebarEntries(),
+        agent_side = this.sidebarView(agent_entries);
       this.pointer = { x, y };
       if (!release && button === 0) {
         this.worktree_card.pinned = true;
@@ -9134,8 +9225,9 @@ export class Controller {
       this.corgi_setup?.hover(this.width, this.height, x, y, this.runtime.inference, this.prefs);
       return;
     }
-    const tabs_x = this.sidebarView([]).tabX();
-    const tabs_y = this.sidebarView([]).tabY();
+    const frame = this.sidebarFrame();
+    const tabs_x = frame.tabX();
+    const tabs_y = frame.tabY();
     const tabs_width = this.tabSpace() + 3;
     const managerLaunch = this.launcherModel();
     if (managerLaunch?.managing && (!this.corgi_setup || this.corgi_setup.managing())) {
@@ -9404,75 +9496,76 @@ export class Controller {
       } else if (release) dialog.release();
       return;
     }
-    let entries = this.sidebarEntries();
-    const side = this.sidebarView(entries);
-    const worktree_hit = sidebar.worktreeAt(side, this.workspaceRows(), x, y);
-    if (!release && button === 0 && worktree_hit && !resource_workspace_press && !this.copy_mode) {
-      this.ui_mouse_down = true;
-      await this.perform({ name: "worktrees", value: worktree_hit.id });
-      return;
-    }
-    const grip = !release && button === 0 ? side.grip(x, y) : null;
-    if (grip) {
-      this.sidebar_drag = grip;
-      return;
-    }
-    // Do not activate Git or URL controls hidden behind the resource card.
-    const git_hit = resource_workspace_press
-      ? null
-      : sidebar.gitActionWorkspace(side, this.workspaceRows(), this.git_hover, x, y);
-    this.git_hover = git_hit ? git_hit.id : null;
-    if (!release && button === 0 && git_hit !== null && !this.copy_mode) {
-      this.ui_mouse_down = true;
-      if (git_hit.git_push.phase === "pushing" || git_hit.git_push.phase === "succeeded") return;
-      // The push runs on the row's own machine, which needn't be the one shown.
-      const row = this.rowOf(git_hit.id);
-      const ws = row?.machine.runtime.workspaces.items.find(w => w.id === row.id);
-      if (!row || !ws) return;
-      const { machine } = row,
-        ref = ws.git_ref;
-      // The row shows how the push went, wherever the user is by then.
-      machine.tasks.start(async lane => {
-        try {
-          await lane.call("git.push", { workspace: row.id, ref });
-        } catch (error) {
-          if (lost(error)) throw error;
-          this.notice(gitPushMessage((error as Error).message));
-        }
-        await this.refresh(machine);
-        this.dirty = true;
-      });
-      return;
-    }
-    if (!release && button === 0 && !resource_workspace_press) {
-      const ws = sidebar.portWorkspace(side, this.workspaceRows(), x, y);
-      if (ws) {
-        const click = portClick({ x, y, machine: this.portMachine(ws) });
-        if (sidebar.urlCount(ws) > 1) click.menu = ws.id;
-        else if (click.machine) {
-          const url = sidebar.workspaceUrl(ws, 0);
-          if (url === null) return;
-          click.url = url;
-        } else return;
-        cl.port_click = click;
+    if (frame.contains(x, y) || (y === tabs_y && x < tabs_x)) {
+      const rows = this.workspaceRows();
+      const entries = this.sidebarEntries();
+      const side = this.sidebarView(entries, rows);
+      const worktree_hit = sidebar.worktreeAt(side, rows, x, y);
+      if (!release && button === 0 && worktree_hit && !resource_workspace_press && !this.copy_mode) {
+        this.ui_mouse_down = true;
+        await this.perform({ name: "worktrees", value: worktree_hit.id });
         return;
       }
-    }
-    if (side.contains(x, y) || (y === tabs_y && x < tabs_x)) {
+      const grip = !release && button === 0 ? side.grip(x, y) : null;
+      if (grip) {
+        this.sidebar_drag = grip;
+        return;
+      }
+      // Do not activate Git or URL controls hidden behind the resource card.
+      const git_hit = resource_workspace_press ? null : sidebar.gitActionWorkspace(side, rows, this.git_hover, x, y);
+      this.git_hover = git_hit ? git_hit.id : null;
+      if (!release && button === 0 && git_hit !== null && !this.copy_mode) {
+        this.ui_mouse_down = true;
+        if (git_hit.git_push.phase === "pushing" || git_hit.git_push.phase === "succeeded") return;
+        // The push runs on the row's own machine, which needn't be the one shown.
+        const row = this.rowOf(git_hit.id);
+        const ws = row?.machine.runtime.workspaces.items.find(w => w.id === row.id);
+        if (!row || !ws) return;
+        const { machine } = row,
+          ref = ws.git_ref;
+        // The row shows how the push went, wherever the user is by then.
+        machine.tasks.start(async lane => {
+          try {
+            await lane.call("git.push", { workspace: row.id, ref });
+          } catch (error) {
+            if (lost(error)) throw error;
+            this.notice(gitPushMessage((error as Error).message));
+          }
+          await this.refresh(machine);
+          this.dirty = true;
+        });
+        return;
+      }
+      if (!release && button === 0 && !resource_workspace_press) {
+        const ws = sidebar.portWorkspace(side, rows, x, y);
+        if (ws) {
+          const click = portClick({ x, y, machine: this.portMachine(ws) });
+          if (sidebar.urlCount(ws) > 1) click.menu = ws.id;
+          else if (click.machine) {
+            const url = sidebar.workspaceUrl(ws, 0);
+            if (url === null) return;
+            click.url = url;
+          } else return;
+          cl.port_click = click;
+          return;
+        }
+      }
       if (!release && (button === 64 || button === 65)) {
         const header = side.archivedHeader();
         if (side.sectionAt(x, y) === "agents")
-          this.agentOffset().set(button === 64 ? sat(side.offset, 1) : Math.min(side.offset + 1, side.maxOffset()));
+          this.agentOffset().set(
+            button === 64 ? sat(side.offset, steps) : Math.min(side.offset + steps, side.maxOffset()),
+          );
         else if (header !== null && this.archived_expanded && y >= header && y < side.middle() - 1)
           this.archived_offset =
             button === 64
-              ? sat(side.archived_offset, 1)
-              : Math.min(side.archived_offset + 1, sat(side.archived_count, side.archivedCapacity()));
+              ? sat(side.archived_offset, steps)
+              : Math.min(side.archived_offset + steps, sat(side.archived_count, side.archivedCapacity()));
         else
           this.workspace_offset =
             button === 64
-              ? sat(side.workspace_offset, 1)
-              : Math.min(side.workspace_offset + 1, side.workspaceMaxOffset());
+              ? sat(side.workspace_offset, steps)
+              : Math.min(side.workspace_offset + steps, side.workspaceMaxOffset());
         this.dirty = true;
       } else if (!release && (button === 0 || button === 2)) {
         this.ui_mouse_down = true;
@@ -9623,9 +9716,13 @@ export class Controller {
       }
       return;
     }
+    this.git_hover = null;
     if (y === tabs_y && x >= tabs_x && !release) {
       const forward = tabWheel(button);
-      if (forward !== null) return this.scrollTabs(forward);
+      if (forward !== null) {
+        for (let k = 0; k < steps; k++) this.scrollTabs(forward);
+        return;
+      }
     }
     if (y === tabs_y && button === 0 && !release) {
       const add_x = tabs_x + render.addTabX(this.layoutView(), tabs_width);
@@ -9746,7 +9843,7 @@ export class Controller {
       }
       if (app_mouse) {
         if (!release && isButton(button)) cl.pane_press = p.id;
-        this.sendMouse(term, p.rect, button, x, y, release);
+        for (let k = 0; k < steps; k++) this.sendMouse(term, p.rect, button, x, y, release);
         return;
       }
       if (release) {
@@ -9758,10 +9855,10 @@ export class Controller {
       if ((button & 64) !== 0) {
         switch (button & 0xc3) {
           case 64:
-            this.scroll(-3);
+            this.scroll(-3 * steps);
             break;
           case 65:
-            this.scroll(3);
+            this.scroll(3 * steps);
             break;
           default:
             break; // No horizontal viewport scrolling.
@@ -10710,7 +10807,7 @@ export class Controller {
       this.input_state.tab_drag === null
     );
   }
-  private linkAt(x: number, y: number): linkTooltip.Link | null {
+  private linkAt(x: number, y: number, side?: sidebar.View): linkTooltip.Link | null {
     if (this.signin) {
       const s = this.signin;
       if (!s.typing || s.working || this.width < 30 || this.height < 10) return null;
@@ -10720,7 +10817,8 @@ export class Controller {
       return linkTooltip.at(s.child!, new Rect(r.x + body.x, r.y + body.y, body.cols, body.rows), x, y);
     }
     if (this.corgi_setup) return linkTooltip.at(this.corgi_setup, new Rect(0, 0, this.width, this.height), x, y);
-    if (this.sidebarView([]).hit(x, y).tag !== "none") return null;
+    const frame = side ?? this.sidebarFrame();
+    if (frame.contains(x, y) && (side ?? this.sidebarView([])).hit(x, y).tag !== "none") return null;
     for (const place of this.layoutView().placements(this.area())) {
       if (!place.rect.contains(x, y)) continue;
       const pane = this.pane(place.id);
@@ -11106,8 +11204,9 @@ export class Controller {
         (this.signin ||
           (!this.resourceHoverContains(x, y) && !this.worktreeHoverContains(x, y) && !this.gitHoverContains(x, y)))
       ) {
-        const resource_hit = this.signin ? null : sidebar.resourceAt(this.sidebarView([]), this.workspaceRows(), x, y);
-        if (resource_hit === null || this.resourceDetail() !== resource_hit.id) this.link_tooltip.move();
+        const detail = this.signin ? null : this.resourceDetail();
+        if (detail === null || sidebar.resourceAt(this.sidebarView([]), this.workspaceRows(), x, y)?.id !== detail)
+          this.link_tooltip.move();
         this.launcher_hover_blocked = false;
       }
     } else {
@@ -11149,7 +11248,7 @@ export class Controller {
   private portMachine(ws: WorkspaceEntry): Machine | null {
     return ws.remote_links && !ws.link_forwards ? null : (this.rowOf(ws.id)?.machine ?? null);
   }
-  private linkTooltipReady(): boolean {
+  private linkTooltipReady(entries: Entry[], rows: WorkspaceEntry[], side: sidebar.View): boolean {
     let target: linkTooltip.Target | null = null;
     const pointer = this.pointer;
     if (pointer && this.linkHoverIdle() && !this.ui_mouse_down) {
@@ -11158,50 +11257,48 @@ export class Controller {
         if (this.worktreeHoverContains(pointer.x, pointer.y)) return true;
         if (this.resourceHoverContains(pointer.x, pointer.y)) return true;
         if (this.gitHoverContains(pointer.x, pointer.y)) return true;
-        const ws = sidebar.resourceAt(this.sidebarView([]), this.workspaceRows(), pointer.x, pointer.y);
-        if (ws && resourceTooltip.geometry(this.width, this.height, this.sidebarView([]).width, pointer.y) !== null) {
-          target = { resource: ws.id };
-          this.resource_card.anchor = pointer.y;
-        }
-        if (corgiBadge.hit(this.corgi_badge, this.sidebarView([]).width, pointer.x, pointer.y))
-          target = { usage: true };
-        const git = this.shownRow(
-          sidebar.gitActionWorkspace(this.sidebarView([]), this.workspaceRows(), this.git_hover, pointer.x, pointer.y),
-        );
-        if (git) {
-          target = { git: git.id };
-          if (git.git_push.phase === "failed") return true;
-          if (!this.git_card.pinned) {
-            if (this.git_card.workspace !== git.id) this.git_card.selected = null;
-            this.git_card.workspace = git.id;
-            this.git_card.anchor = { x: pointer.x, y: pointer.y };
+        if (side.contains(pointer.x, pointer.y)) {
+          const ws = sidebar.resourceAt(side, rows, pointer.x, pointer.y);
+          if (ws && resourceTooltip.geometry(this.width, this.height, side.width, pointer.y) !== null) {
+            target = { resource: ws.id };
+            this.resource_card.anchor = pointer.y;
+          }
+          if (corgiBadge.hit(this.corgi_badge, side.width, pointer.x, pointer.y)) target = { usage: true };
+          const git = this.shownRow(sidebar.gitActionWorkspace(side, rows, this.git_hover, pointer.x, pointer.y));
+          if (git) {
+            target = { git: git.id };
+            if (git.git_push.phase === "failed") return true;
+            if (!this.git_card.pinned) {
+              if (this.git_card.workspace !== git.id) this.git_card.selected = null;
+              this.git_card.workspace = git.id;
+              this.git_card.anchor = { x: pointer.x, y: pointer.y };
+            }
+          }
+          const worktree = sidebar.worktreeAt(side, rows, pointer.x, pointer.y);
+          if (
+            worktree &&
+            worktreeTooltip.geometry(
+              this.width,
+              this.height,
+              side.width,
+              pointer.y,
+              worktrees.linked(worktree.worktrees).length,
+            )
+          ) {
+            const owner = worktree.id;
+            target = { worktree: owner };
+            this.setWorktreeOwner(owner);
+            this.worktree_card.anchor = pointer.y;
+          }
+          // The host may leave its last mouse report at the window edge.
+          if (pointer.x > 0) {
+            const entry = sidebar.agentAt(side, entries, pointer.x, pointer.y);
+            if (entry && sidebar.isAgent(entry.target) && !this.away(entry.target))
+              target = { conversation: entry.conversation, agent: entry.target };
           }
         }
-        const worktree = sidebar.worktreeAt(this.sidebarView([]), this.workspaceRows(), pointer.x, pointer.y);
-        if (
-          worktree &&
-          worktreeTooltip.geometry(
-            this.width,
-            this.height,
-            this.sidebarView([]).width,
-            pointer.y,
-            worktrees.linked(worktree.worktrees).length,
-          )
-        ) {
-          const owner = worktree.id;
-          target = { worktree: owner };
-          this.setWorktreeOwner(owner);
-          this.worktree_card.anchor = pointer.y;
-        }
-        const entries = this.sidebarEntries();
-        // The host may leave its last mouse report at the window edge.
-        if (pointer.x > 0) {
-          const entry = sidebar.agentAt(this.sidebarView(entries), entries, pointer.x, pointer.y);
-          if (entry && sidebar.isAgent(entry.target) && !this.away(entry.target))
-            target = { conversation: entry.conversation, agent: entry.target };
-        }
       }
-      const link = !this.paste_card ? this.linkAt(pointer.x, pointer.y) : null;
+      const link = !this.paste_card ? this.linkAt(pointer.x, pointer.y, side) : null;
       const file = link ? this.hoveredFile(link) : null;
       const card_file = file !== null && (file.image || (this.machine.remote && file.binary));
       if (link && file && !card_file && filePeek.geometry(this.width, this.height, link)) {
@@ -11273,17 +11370,13 @@ export class Controller {
         ? this.focusEntries()
         : this.sidebarEntries();
     if (!this.agent_picker) this.revealLaunched(entries);
-    this.readAhead(entries);
+    const rows = this.workspaceRows();
+    const side = this.sidebarView(entries, rows);
+    this.readAhead(entries, side);
     this.revealTab();
     if (this.name_dialog instanceof newWorkspace.Dialog) this.name_dialog.catchUp();
-    if (this.pointer) {
-      const hit = sidebar.gitActionWorkspace(
-        this.sidebarView(entries),
-        this.workspaceRows(),
-        this.git_hover,
-        this.pointer.x,
-        this.pointer.y,
-      );
+    if (this.pointer && side.contains(this.pointer.x, this.pointer.y)) {
+      const hit = sidebar.gitActionWorkspace(side, rows, this.git_hover, this.pointer.x, this.pointer.y);
       this.git_hover = hit ? hit.id : null;
     } else this.git_hover = null;
     this.grip_hover = this.pointer
@@ -11291,16 +11384,19 @@ export class Controller {
           .hovered(docking.grips(this.layoutView(), this.area()), this.pointer.x, this.pointer.y, this.grip_hover)
           .map(g => g.pane)
       : [];
-    if (this.agent_drag) this.agent_drag.valid(this.sidebarView(entries), this.current().id);
-    if (this.workspace_drag) this.workspace_drag.valid(this.sidebarView(entries), this.workspaceIds());
+    if (this.agent_drag) this.agent_drag.valid(side, this.current().id);
+    if (this.workspace_drag)
+      this.workspace_drag.valid(
+        side,
+        rows.map(w => w.id),
+      );
     // The field goes with its row: off screen, out of the list, or under a menu or dialog.
     if (this.inline_rename) {
       const open = this.inline_rename,
         covered = this.name_dialog !== null || (this.hasMenu() && this.sidebar_focus === null);
-      if (covered || this.sidebarView(entries).fieldRect(open.target, this.workspaceRows()) === null)
-        this.closeInlineRename();
+      if (covered || side.fieldRect(open.target, rows) === null) this.closeInlineRename();
     }
-    const tooltip_ready = this.linkTooltipReady();
+    const tooltip_ready = this.linkTooltipReady(entries, rows, side);
     const link_card = tooltip_ready ? this.linkCard() : null;
     const file_card = tooltip_ready ? this.fileCard() : null;
     // The prompt's pasted image under the pointer shares the link card's picture.
@@ -11339,7 +11435,7 @@ export class Controller {
       this.review.follow(this.reviewTarget(held ?? this.focused()));
       this.review.dest = this.reviewTarget();
     }
-    const review_width = this.sidebarView([]).panel,
+    const review_width = side.panel,
       review_focused = this.keyboard === "review" && review_width > 0,
       ghost_width = this.review.ghosted ? review_width || this.ghostWidth(git_ws) : 0,
       ghost_rect = ghost_width > 0 ? this.panelRect(ghost_width) : null;
@@ -11458,7 +11554,7 @@ export class Controller {
           panes: this.runtime.panes,
           system: this.runtime.inference.provider,
         }),
-        workspaces: this.sidebar_focus ? this.sidebar_focus.markWorkspaces(this.workspaceRows()) : this.workspaceRows(),
+        workspaces: this.sidebar_focus ? this.sidebar_focus.markWorkspaces(rows) : rows,
         workspace_offset: this.workspace_offset,
         archived_workspaces: this.sidebar_focus
           ? this.sidebar_focus.markWorkspaces(this.archivedWorkspaceEntries())
@@ -11501,7 +11597,7 @@ export class Controller {
   /** A ghost's columns while the panel is closed: what is left right of the
    * push card, at least the panel's narrowest and at most its width. */
   private ghostWidth(ws: sidebar.WorkspaceEntry | null): number {
-    const most = panel.Panel.fit(this.prefs.review_width, this.width - this.sidebarView([]).beside()),
+    const most = panel.Panel.fit(this.prefs.review_width, this.width - this.sidebarFrame().beside()),
       rect = ws ? this.gitRect(ws) : null;
     return rect ? Math.min(most, Math.max(panel.min_width, this.width - rect.x - rect.w)) : most;
   }
@@ -11510,27 +11606,27 @@ export class Controller {
     return this.review.open ? panel.Panel.fit(this.host.prefs.review_width, this.width - sidebar_width) : 0;
   }
   private reviewRect(): Rect | null {
-    const width = this.sidebarView([]).panel;
+    const width = this.sidebarFrame().panel;
     return width > 0 ? this.panelRect(width) : null;
   }
   private panelRect(width: number): Rect {
-    const top = this.sidebarView([]).tabY();
+    const top = this.sidebarFrame().tabY();
     return new Rect(this.width - width, top, width, this.height - top);
   }
   /** Whether keys go to the review panel: it has the keyboard and room to show. */
   private reviewKeys(): boolean {
-    return this.keyboard === "review" && this.sidebarView([]).panel > 0;
+    return this.keyboard === "review" && this.sidebarFrame().panel > 0;
   }
   /** Gives the keyboard to the review panel, when it is open and has room to show. */
   private enterReview(): void {
-    if (this.sidebarView([]).panel > 0) this.giveKeyboard("review");
+    if (this.sidebarFrame().panel > 0) this.giveKeyboard("review");
   }
   /** A pane, the focused one unless named, as the review panel shows it. */
   /** Reads the menus' diff line ahead of them: for the focused agent, the
    * agents beside it in the sidebar, and the agent or worktree heading under
    * the pointer for a moment.
    * A turn starting or ending marks its checkout to be read again. */
-  private readAhead(entries: sidebar.Entry[]): void {
+  private readAhead(entries: sidebar.Entry[], side?: sidebar.View): void {
     const now = Date.now();
     let turned = false;
     for (const p of this.runtime.panes) {
@@ -11553,7 +11649,10 @@ export class Controller {
         if (viewerRef.isPane(target) && !this.away(target)) panes.add(viewerRef.parts(target).id);
       }
     const pointer = this.pointer;
-    const hover = pointer && pointer.x > 0 ? this.checkoutAt(entries, pointer.x, pointer.y) : null;
+    const hover =
+      pointer && pointer.x > 0 && (!side || side.contains(pointer.x, pointer.y))
+        ? this.checkoutAt(entries, pointer.x, pointer.y, side)
+        : null;
     if (hover !== (this.summary_hover?.cwd ?? null))
       this.summary_hover = hover === null ? null : { cwd: hover, since: now };
     const cwds = [...panes].flatMap(id => {
@@ -11569,8 +11668,8 @@ export class Controller {
   }
   /** The checkout a menu opened on the sidebar row at `x`, `y` would
    * review: an agent's, or a worktree heading's. */
-  private checkoutAt(entries: sidebar.Entry[], x: number, y: number): string | null {
-    const found = this.sidebarView(entries).hit(x, y),
+  private checkoutAt(entries: sidebar.Entry[], x: number, y: number, side?: sidebar.View): string | null {
+    const found = (side ?? this.sidebarView(entries)).hit(x, y),
       e = found.tag === "entry" ? entries[found.entry] : undefined;
     if (!e || e.exit !== null) return null;
     if (sidebar.isHeading(e.target) && "worktree" in e.target)

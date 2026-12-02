@@ -266,11 +266,83 @@ export function childrenAvailable(all: readonly Conversation[], parent: number, 
   return true;
 }
 const noSubagents = (): Subagents => ({ running: 0, blocked: 0, waiting: false });
-export function presentChildren(entry: Data, all: readonly Conversation[], now: number): void {
+/** Local lookup built for one batch of `presentChildren` calls: avoids
+ * rescanning `all` for every agent. */
+export interface ConversationIndex {
+  readonly all: readonly Conversation[];
+  readonly by_id: Map<number, Conversation>;
+  readonly children: Map<number, Conversation[]>;
+}
+export function indexConversations(all: readonly Conversation[]): ConversationIndex {
+  const by_id = new Map<number, Conversation>(),
+    children = new Map<number, Conversation[]>();
+  for (const item of all) {
+    if (!by_id.has(item.id)) by_id.set(item.id, item);
+    if (item.parent !== null) {
+      let list = children.get(item.parent);
+      if (!list) children.set(item.parent, (list = []));
+      list.push(item);
+    }
+  }
+  return { all, by_id, children };
+}
+export function presentChildren(
+  entry: Data,
+  all: readonly Conversation[],
+  now: number,
+  index?: ConversationIndex,
+): void {
   entry.children = 0;
-  if (childrenAvailable(all, entry.conversation, now)) {
-    entry.children = childCount(all, entry.conversation);
-  } else entry.subagents = noSubagents();
+  if (!index) {
+    if (childrenAvailable(all, entry.conversation, now)) entry.children = childCount(all, entry.conversation);
+    else entry.subagents = noSubagents();
+    return;
+  }
+  const parent = entry.conversation,
+    root = parent === 0 ? undefined : index.by_id.get(parent);
+  if (!root) {
+    entry.subagents = noSubagents();
+    return;
+  }
+  // Hook-driven child lifecycle holds until the next event.
+  const lasting = root.agent.provider !== null ? adapter(root.agent.provider).caps.children_from_hooks : false;
+  const age = now - root.children_observed_at;
+  if (root.children_observed_at <= 0 || (!lasting && (age < 0 || age > fresh_window))) {
+    entry.subagents = noSubagents();
+    return;
+  }
+  const limit = Math.min(max, index.all.length);
+  if (limit <= 0) return;
+  const visited = new Set<number>([parent]);
+  let frontier: number[] = [parent],
+    visible = 0;
+  for (let depth = 0; depth < limit && frontier.length > 0; depth++) {
+    const next: number[] = [];
+    for (const id of frontier) {
+      const direct = index.children.get(id);
+      if (!direct) continue;
+      for (const child of direct) {
+        if (child.id === parent) continue;
+        const child_age = now - child.observed_at;
+        if (
+          child.agent.state === "unknown" ||
+          child.observed_at <= 0 ||
+          (!lasting && (child_age < 0 || child_age > fresh_window))
+        ) {
+          entry.subagents = noSubagents();
+          return;
+        }
+        if (child.agent.state !== "idle") visible += 1;
+        // `find` follows only the first conversation with `child.id`.
+        if (index.by_id.get(child.id) === child && !visited.has(child.id)) {
+          visited.add(child.id);
+          next.push(child.id);
+        }
+      }
+    }
+    frontier = next;
+  }
+  entry.children = visible;
 }
 function groupName(child: Conversation): string {
   if (child.role.length > 0) return child.role;

@@ -14,6 +14,7 @@ import {
   limitLine,
   spendSpark,
   presentChildren,
+  indexConversations,
   runningFor,
   shallow_inks,
   unread_ink,
@@ -998,6 +999,40 @@ test("Claude's child list holds until its next Stop", () => {
   presentChildren(e, all, now);
   expect(e.children).toBe(0);
   expect(e.subagents.waiting).toBe(false);
+});
+
+test("indexed presentChildren matches unindexed traversal across nested, idle, cyclic and stale children", () => {
+  const now = microTimestamp();
+  const recent = now - 1_000;
+  const stale = now - 10 * fresh_window;
+  const mk = (
+    id: number,
+    parent: number | null,
+    state = "working",
+    observed_at = recent,
+    provider: "claude" | "codex" = "codex",
+  ) => convo({ id, parent, observed_at, children_observed_at: recent, agent: agent({ provider, state }) });
+  const all = [
+    mk(1, null),
+    mk(2, 1, "working"),
+    mk(3, 2, "working"),
+    mk(4, 1, "idle"),
+    mk(10, null),
+    mk(11, 10, "unknown"),
+    mk(20, null),
+    mk(21, 20, "working", stale),
+    mk(30, 31, "working"),
+    mk(31, 30, "working"),
+  ];
+  const index = indexConversations(all);
+  for (const id of [0, 1, 10, 20, 30, 999]) {
+    const a = entry({ conversation: id, subagents: { running: 2, blocked: 0, waiting: true } });
+    const b = entry({ conversation: id, subagents: { running: 2, blocked: 0, waiting: true } });
+    presentChildren(a, all, now);
+    presentChildren(b, all, now, index);
+    expect(b.children).toBe(a.children);
+    expect(b.subagents).toEqual(a.subagents);
+  }
 });
 
 test("OMP children remain visible through quiet work and leave on settlement", () => {
