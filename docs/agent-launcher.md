@@ -245,4 +245,4 @@ Explicit accounts or profiles in saved commands get separate previews.
 A cached public identity is a hint, not proof that its credentials still work.
 Corgi's account cache stores metadata, not credentials; provider tools retain
 responsibility for login. See [settings and troubleshooting](reference.md#settings-and-troubleshooting)
-and [agent internals](agents.md) for further details.
+and [the harness guides](agents_overview.md) for further details.
