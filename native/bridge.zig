@@ -105,6 +105,16 @@ pub export fn terminal_live_text(t: *pane.Terminal, length: [*]u64) ?[*]u8 {
     length[0] = bytes.len;
     return owned.ptr;
 }
+/// Plain unwrapped screen and scrollback text without decompressing cold pages.
+/// `max_bytes == 0` returns all retained history; otherwise keeps the trailing
+/// scrollback that fits in `max_bytes`. Owned until terminal_bytes_free.
+pub export fn terminal_history(t: *pane.Terminal, max_bytes: usize, length: [*]u64) ?[*]u8 {
+    length[0] = 0;
+    const bytes = t.history(if (max_bytes == 0) null else max_bytes) catch return null;
+    const owned = if (bytes.len == 0) a.alloc(u8, 1) catch return null else bytes;
+    length[0] = bytes.len;
+    return owned.ptr;
+}
 /// Release an owned terminal byte buffer, including an empty one.
 pub export fn terminal_bytes_free(bytes: [*]u8, length: usize) void {
     a.free(bytes[0..@max(length, 1)]);

@@ -18,6 +18,7 @@ const term = dlopen(`${nativeRoot}/lib/libcorgi_term.${suffix}`, {
   terminal_snapshot: { args: ["ptr", "ptr", "usize"], returns: FFIType.i64_fast },
   terminal_recovery_snapshot: { args: ["ptr", "ptr"], returns: "ptr" },
   terminal_live_text: { args: ["ptr", "ptr"], returns: "ptr" },
+  terminal_history: { args: ["ptr", "usize", "ptr"], returns: "ptr" },
   terminal_bytes_free: { args: ["ptr", "usize"], returns: "void" },
   native_log_stderr: { args: ["bool"], returns: "void" },
   detection_configure: { args: ["ptr", "usize"], returns: "i32" },

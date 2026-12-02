@@ -60,6 +60,7 @@ export const names = [
   "native.tick",
   "native.surface",
   "native.live_text",
+  "native.history",
   "native.other",
   "wire.encode",
   "wire.decode",

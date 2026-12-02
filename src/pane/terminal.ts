@@ -301,8 +301,8 @@ export class Terminal extends EventEmitter {
   text(): string {
     return this.native({ op: "text" });
   }
-  history(): string {
-    return this.native({ op: "history" });
+  history(maxBytes?: number): string {
+    return this.readBytes("history", bytes => bytes.toString(), maxBytes ?? 0);
   }
   liveText(): string {
     const revision = this.surface_revision;
@@ -323,13 +323,15 @@ export class Terminal extends EventEmitter {
     return this.readBytes("snapshot", bytes => bytes.toString("base64"));
   }
   /** Borrow the native allocation only until this synchronous read finishes. */
-  private readBytes<T>(kind: "snapshot" | "text", read: (bytes: Buffer) => T): T {
+  private readBytes<T>(kind: "snapshot" | "text" | "history", read: (bytes: Buffer) => T, maxBytes = 0): T {
     if (this.destroyed) throw Error("TerminalClosed");
     const started = telemetry.begin();
     const address =
       kind === "snapshot"
         ? n.terminal_recovery_snapshot(this.handle, ptr(bytes_length))
-        : n.terminal_live_text(this.handle, ptr(bytes_length));
+        : kind === "history"
+          ? n.terminal_history(this.handle, maxBytes, ptr(bytes_length))
+          : n.terminal_live_text(this.handle, ptr(bytes_length));
     if (address === null) throw Error(kind === "snapshot" ? "SnapshotFailed" : "NativeOperationFailed");
     const length = Number(bytes_length[0]);
     try {
@@ -338,7 +340,11 @@ export class Terminal extends EventEmitter {
       return read(bytes);
     } finally {
       n.terminal_bytes_free(address, length);
-      telemetry.end(kind === "snapshot" ? "terminal.snapshot" : "native.live_text", started, length);
+      telemetry.end(
+        kind === "snapshot" ? "terminal.snapshot" : kind === "history" ? "native.history" : "native.live_text",
+        started,
+        length,
+      );
     }
   }
   liveSnapshot(): Buffer {

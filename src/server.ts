@@ -681,6 +681,7 @@ export class Server {
         if (p.keepFailed()) this.dirty = true;
       } else if (p.terminal.exited && !p.dormant) this.runtime.close(p.id);
     }
+    for (const closed of this.runtime.closed) closed.terminal.compressIdle();
     this.collectStartups();
     this.runtime.reapStopped();
     if (this.runtime.raiseEntered()) this.runtime.changed();
