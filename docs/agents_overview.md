@@ -6,11 +6,18 @@ Core keeps state by harness and session ID. Fresh hook and protocol reports take
 
 ## Channel index
 
-| Harness | Main channels for live terminal sessions | Does Corgi scrape the screen? |
-| --- | --- | --- |
-| [Codex](providers/codex.md) | Thread ID in the terminal title, app-server RPC, hooks and rollout JSONL | Yes. Status, approval prompts, compaction, background terminals, sign-in and composer checks. |
-| [Claude Code](providers/claude.md) | Hooks, team plugin and project transcripts | Yes. Initial status, interruptions, dismissed dialogs and sign-in. |
-| [Pi](providers/pi.md) | Extension events and session JSONL | Yes. The `esc to interrupt` footer signals work. Sign-in reads browser and code prompts. |
-| [OpenCode 2](providers/opencode.md) | Session ID from launch, service event stream and HTTP snapshots | No. The observer follows the session chosen at launch. |
-| [Oh My Pi](providers/omp.md) | Extension events, task-runner events and session JSONL | No. The extension reports live state and supported dialogs. |
-| [Google Antigravity CLI](providers/antigravity.md) | Hooks, status-line callback, process-held session lock, SQLite index and transcript | Yes. Trust and approval dialogs, compaction, interruptions, spinner activity and composer checks. |
+| Harness                  | Main channels for live terminal sessions                                            | Does Corgi scrape the screen?                                                                     |
+| ------------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| [Codex]                  | Thread ID in the terminal title, app-server RPC, hooks and rollout JSONL            | Yes. Status, approval prompts, compaction, background terminals, sign-in and composer checks.     |
+| [Claude Code]            | Hooks, team plugin and project transcripts                                          | Yes. Initial status, interruptions, dismissed dialogs and sign-in.                                |
+| [Pi]                     | Extension events and session JSONL                                                  | Yes. The `esc to interrupt` footer signals work. Sign-in reads browser and code prompts.          |
+| [OpenCode 2]             | Session ID from launch, service event stream and HTTP snapshots                     | No. The observer follows the session chosen at launch.                                            |
+| [Oh My Pi]               | Extension events, task-runner events and session JSONL                              | No. The extension reports live state and supported dialogs.                                       |
+| [Google Antigravity CLI] | Hooks, status-line callback, process-held session lock, SQLite index and transcript | Yes. Trust and approval dialogs, compaction, interruptions, spinner activity and composer checks. |
+
+[Codex]: providers/codex.md
+[Claude Code]: providers/claude.md
+[Pi]: providers/pi.md
+[OpenCode 2]: providers/opencode.md
+[Oh My Pi]: providers/omp.md
+[Google Antigravity CLI]: providers/antigravity.md

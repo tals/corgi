@@ -2,15 +2,15 @@
 
 ## Channel index
 
-| Channel | How Corgi reads it | Signals and use |
-| --- | --- | --- |
-| TUI extension | Sends JSON to `corgi hook omp`. | Session switches, turn outcomes, tool calls and edits, approvals, plan reviews, questions, automatic compaction and checklist edits. Streaming tool intents supply activity labels. [Extension](../../src/providers/omp/extension.txt) |
-| Task runner | The extension subscribes to subagent lifecycle and progress events. | Parent and child identities, role, assignment, current activity and outcome. |
-| Terminal screen | No scraping. | Corgi relies on the extension for live state. Third-party dialogs can go undetected. |
-| Session files | Reads session JSONL. | Titles, model, tokens, context usage, missed checklist edits and a turn’s `corgi-settled` receipt. History and search also read these files. [Transcript reader](../../src/providers/omp/transcript.ts) |
-| Session socket | Sends commands to the extension. | Renames the selected main session or sends it a prompt. |
-| Headless RPC | Reads JSON over `omp --mode rpc-ui` stdio. | Streams replies, tool activity, usage and dialogs. `session_settled` ends a turn after queued and background work. [Client](../../src/providers/omp/headless.ts) |
-| Launcher and account | Queries RPC for models, with `config.yml` as the default-model fallback. | `agent.db` identifies the login and `omp usage --json` supplies OAuth limits. |
+| Channel              | How Corgi reads it                                                       | Signals and use                                                                                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TUI extension        | Sends JSON to `corgi hook omp`.                                          | Session switches, turn outcomes, tool calls and edits, approvals, plan reviews, questions, automatic compaction and checklist edits. Streaming tool intents supply activity labels. [Extension] |
+| Task runner          | The extension subscribes to subagent lifecycle and progress events.      | Parent and child identities, role, assignment, current activity and outcome.                                                                                                                    |
+| Terminal screen      | No scraping.                                                             | Corgi relies on the extension for live state. Third-party dialogs can go undetected.                                                                                                            |
+| Session files        | Reads session JSONL.                                                     | Titles, model, tokens, context usage, missed checklist edits and a turn’s `corgi-settled` receipt. History and search also read these files. [Transcript reader]                                |
+| Session socket       | Sends commands to the extension.                                         | Renames the selected main session or sends it a prompt.                                                                                                                                         |
+| Headless RPC         | Reads JSON over `omp --mode rpc-ui` stdio.                               | Streams replies, tool activity, usage and dialogs. `session_settled` ends a turn after queued and background work. [Client]                                                                     |
+| Launcher and account | Queries RPC for models, with `config.yml` as the default-model fallback. | `agent.db` identifies the login and `omp usage --json` supplies OAuth limits.                                                                                                                   |
 
 ## Subagents
 
@@ -23,3 +23,7 @@ Corgi links nested workers by session ID. A worker without the extension becomes
 ## Quirks
 
 A terminal turn can yield while a worker continues. Corgi shows the parent paused when it awaits a background result. Manual compaction has no reliable end event, so only automatic compaction appears in Corgi.
+
+[Extension]: ../../src/providers/omp/extension.txt
+[Transcript reader]: ../../src/providers/omp/transcript.ts
+[Client]: ../../src/providers/omp/headless.ts
