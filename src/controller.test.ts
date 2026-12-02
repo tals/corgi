@@ -8814,6 +8814,68 @@ test("model catalogs belong to the selected machine even when account paths matc
   }
 });
 
+test("coalesced wheel bursts scroll panes and the sidebar by the full delta and forward every tick to mouse apps", async () => {
+  const s = controller();
+  s.width = 120;
+  s.height = 30;
+  s.input_state.attached = true;
+  const ids = Array.from({ length: 20 }, (_, i) => i + 1);
+  s.receiveSnapshot({
+    workspaces: [
+      {
+        id: 1,
+        name: "work",
+        cwd: "/work",
+        model: {
+          nodes: ids.map(pane => ({ pane })),
+          tabs: ids.map((id, root) => ({ id, root, title: `a${id}` })),
+          revision: 0,
+        },
+      },
+    ],
+    panes: ids.map(id => ({
+      id,
+      workspace: 1,
+      tab: id,
+      cols: 92,
+      rows: 29,
+      label: `a${id}`,
+      cwd: "/work",
+      agent: { provider: "claude", state: "idle", observation: { completed: 0, read: 0 } },
+    })),
+    conversations: [],
+    headless_sessions: [],
+  });
+  try {
+    // Sidebar agent list wheel burst: 4 identical wheel-down ticks advance offset by 4.
+    const sb_wheel = "\x1b[<65;5;20M".repeat(4);
+    await s.input(bytes(sb_wheel));
+    expect(s.sidebarView(s.sidebarEntries()).offset).toBe(4);
+
+    // Pane viewport scroll burst: 5 wheel-up ticks scroll by 15 lines in one call.
+    const pane = s.runtime.panes[0];
+    const deltas: number[] = [];
+    pane.terminal.scrollViewport = (arg: any) => {
+      if (typeof arg === "object" && "delta" in arg) deltas.push(arg.delta);
+    };
+    await s.input(bytes("\x1b[<64;60;15M".repeat(5)));
+    expect(deltas).toEqual([-15]);
+
+    // Mouse-aware pane still receives every individual wheel tick in a burst.
+    let sent = 0;
+    const orig_send = s.sendMouse.bind(s);
+    s.sendMouse = (...args: Parameters<Controller["sendMouse"]>) => {
+      sent += 1;
+      return orig_send(...args);
+    };
+    pane.terminal.mouseEvents = () => true;
+    await s.input(bytes("\x1b[<64;60;15M".repeat(5)));
+    expect(sent).toBe(5);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 function mouseInput(view: any, sequence: string): Promise<void> {
   const event = new terminalInput.Parser().feed(Buffer.from(sequence))[0];
   if (event.kind !== "mouse") throw Error("InvalidMouseFixture");

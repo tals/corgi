@@ -1,10 +1,19 @@
 import * as viewerRef from "./viewer_ref";
-import { View, isHeading, type Entry } from "./sidebar";
-import { sameTarget } from "./agent_navigation";
+import { View, isHeading, type Entry, type Target } from "./sidebar";
 import * as rowGlide from "./row_glide";
 const capacity = 2048;
+/** Canonical key for a sidebar row target, matching `sameTarget`. */
+function targetKey(t: Target): string {
+  if (typeof t === "string") return `a:${t}`;
+  if ("asleep" in t) return `z:${t.provider}\0${t.asleep}`;
+  if ("group" in t) return `g:${t.group}`;
+  if ("worktree" in t) return `w:${t.workspace}\0${t.worktree}`;
+  if ("section" in t && "workspace" in t) return `u:${t.section ?? ""}\0${t.workspace}\0${t.checkout ?? ""}\0${t.run}`;
+  if ("section" in t) return `s:${t.section}`;
+  return `h:${JSON.stringify(t)}`;
+}
 // A ghost worktree can list an agent the sections also list.
-const sameEntry = (a: Entry, b: Entry) => sameTarget(a.target, b.target) && a.worktree?.path === b.worktree?.path;
+const entryKey = (e: Entry) => `${targetKey(e.target)}\0${e.worktree?.path ?? ""}`;
 /** Positions in `seq` outside one longest increasing run of it: the rows
  * that moved when the rest kept their order. */
 export function outOfOrder(seq: number[]): number[] {
@@ -122,27 +131,52 @@ export class State {
     }
     const placed = this.placed;
     this.placed = false;
+    const live_keys = new Set<string>();
+    for (const entry of live) live_keys.add(entryKey(entry));
+    const shown = new Set(this.order);
+    const by_entry = new Map<string, number>(),
+      by_target = new Map<string, number[]>(),
+      free: number[] = [];
     for (let i = 0; i < this.slots.length; i++) {
       const slot = this.slots[i];
       slot.seen = false;
       // Gliding from where it was would draw it away from where it was put.
       if (placed) slot.moved = slot.slid = null;
-      if (!slot.occupied || this.order.includes(i)) continue;
-      if (!live.some(e => sameEntry(e, slot.entry))) slot.occupied = false;
+      if (slot.occupied && !shown.has(i) && !live_keys.has(entryKey(slot.entry))) slot.occupied = false;
+      if (!slot.occupied) {
+        free.push(i);
+        continue;
+      }
+      const ek = entryKey(slot.entry);
+      if (!by_entry.has(ek)) by_entry.set(ek, i);
+      const tk = targetKey(slot.entry.target);
+      let list = by_target.get(tk);
+      if (!list) by_target.set(tk, (list = []));
+      list.push(i);
     }
+    let free_at = 0;
     const next: number[] = [],
       headers: Stored[] = [],
       arrivals = new Set<number>();
     let moved = false;
     for (const entry of live) {
-      let index = this.slots.findIndex(s => s.occupied && sameEntry(s.entry, entry));
+      const ek = entryKey(entry),
+        tk = targetKey(entry.target);
+      let index = by_entry.get(ek) ?? -1;
       // Listed under another checkout than before, an agent keeps its row.
-      if (index < 0)
-        index = this.slots.findIndex(
-          s =>
-            s.occupied && !s.seen && sameTarget(s.entry.target, entry.target) && !live.some(e => sameEntry(e, s.entry)),
-        );
-      if (index < 0) index = this.slots.findIndex(s => !s.occupied);
+      if (index < 0) {
+        const candidates = by_target.get(tk);
+        if (candidates) {
+          for (const candidate of candidates) {
+            const s = this.slots[candidate];
+            if (s.occupied && !s.seen && !live_keys.has(entryKey(s.entry))) {
+              index = candidate;
+              break;
+            }
+          }
+        }
+      }
+      if (index < 0 && free_at < free.length) index = free[free_at++];
       if (index < 0) {
         index = this.slots.length;
         this.slots.push({
@@ -170,13 +204,19 @@ export class State {
           ["initializing", "unknown"].includes(entry.state);
       if (lost && slot.unbound_ms === null) slot.unbound_ms = now;
       const hold = lost && now - slot.unbound_ms! < 650;
-      if (!hold) this.capture(slot, entry, now);
+      if (!hold) {
+        this.capture(slot, entry, now);
+        if (!by_entry.has(ek)) by_entry.set(ek, index);
+      }
       if (arrived) {
         arrivals.add(index);
         slot.opening_ms = entry.reopened || this.reveal ? now : null;
         slot.moved = null;
         slot.slid = null;
         if (isHeading(entry.target)) headers.push(slot);
+        let list = by_target.get(tk);
+        if (!list) by_target.set(tk, (list = []));
+        list.push(index);
       }
       if (regrouped && !placed && slot.closing_ms === null && sameGroup(slot.entry, entry)) {
         slot.moved = { at_ms: now, from: slot.top };
@@ -219,7 +259,6 @@ export class State {
     for (const slot of this.slots)
       if (slot.occupied && !slot.seen && (slot.closing_ms === null || now - slot.closing_ms >= State.duration_ms))
         slot.occupied = false;
-    const shown = new Set(this.order);
     let rows = 0;
     for (const index of next) {
       const slot = this.slots[index];

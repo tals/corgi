@@ -44,7 +44,12 @@ export function sessions(runtime: mirror.Runtime): mirror.Headless[] {
 
 /** `ws`'s agents, panes by tab and then headless sessions, unsorted and
  * unfocused; the viewer marks its own focus. */
-export function rows(runtime: mirror.Runtime, ws: mirror.Workspace, now_ms: number): Row[] {
+export function rows(
+  runtime: mirror.Runtime,
+  ws: mirror.Workspace,
+  now_ms: number,
+  conversations?: subagentTooltip.ConversationIndex,
+): Row[] {
   const starred = (target: agentOrder.Target) => ws.pinned_agents.some(t => agentOrder.equal(t, target)),
     starting = (target: agentOrder.Target) => ws.starting_agents.some(t => agentOrder.equal(t, target));
   const tabs: mirror.Pane[][] = Array.from({ length: ws.model.count }, () => []);
@@ -101,7 +106,10 @@ export function rows(runtime: mirror.Runtime, ws: mirror.Workspace, now_ms: numb
     if (session.corgi) entry.name = "Corgi";
     rows.push({ entry, start: session.agent ? stateStart(session.agent) : 0 });
   }
-  for (const { entry } of rows) subagentTooltip.presentChildren(entry, runtime.conversations, now_ms * 1000);
+  if (rows.length > 0) {
+    const index = conversations ?? subagentTooltip.indexConversations(runtime.conversations);
+    for (const { entry } of rows) subagentTooltip.presentChildren(entry, runtime.conversations, now_ms * 1000, index);
+  }
   return rows;
 }
 /** When an agent's state began, in ms, as far as the daemon says: its work
