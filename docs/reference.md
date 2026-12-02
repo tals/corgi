@@ -569,6 +569,11 @@ For remote work, run `ssh -t host corgi`; detaching or losing the connection
 leaves the runtime on that host. Image paste and sound behavior depend on the
 outer terminal; plain SSH uses the terminal bell for notifications.
 
+**Setup → Report a bug** fills the space below the report controls with recent events. Click the card or select it and press Enter to browse the daemon’s last 10,000 events with UTC timestamps. Esc collapses the card.
+Agent events show the provider’s brand icon beside the conversation title and action. Press `/` to filter by title, provider, timestamp, source, or event text. Each word matches anywhere, in any order. Enter browses the matches and Esc clears the search.
+Use the arrows or mouse wheel to scroll, Page Up and Page Down to move a page, and End to follow new events.
+The log starts fresh when the daemon restarts. `corgi bugreport --full` includes the events with conversation IDs and omits display names.
+
 For a bug report, include `corgi --version`, OS, terminal, whether SSH/tmux is
 involved, and the shortest reproduction. The runtime's `server.log` sits beside
 its socket (normally `/tmp/corgi-UID/server.log`). Logs and recovery files can

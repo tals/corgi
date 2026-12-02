@@ -202,6 +202,7 @@ export const operations = [
   "theme",
   "viewer.terminal",
   "bugreport",
+  "bugreport.log",
   "hook",
   "startup",
   "startup.kill",
@@ -221,6 +222,7 @@ const local = new Set([
   "theme",
   "viewer.terminal",
   "bugreport",
+  "bugreport.log",
   "hook",
   "startup",
   "ping",
@@ -966,6 +968,7 @@ const requests = {
   },
   theme: { theme: ["theme", null] },
   "viewer.terminal": { terminal: "json" },
+  "bugreport.log": { before: ["?u64", null], limit: ["u32", 100], query: ["string", ""], offset: ["i32", 0] },
   startup: {
     id: "string",
     pane: "u32",
@@ -1140,6 +1143,7 @@ export interface ReplyPayloads {
   /** Without history when following; updates arrive as `agent.history` events. */
   "agent.history": Ok & { history?: import("./launch/history").History };
   action: Ok & { viewer: number; queued: true };
+  "bugreport.log": Ok & import("./event_log").Page;
   bugreport: Ok & {
     pid: number;
     uptime_ms: number;

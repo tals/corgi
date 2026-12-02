@@ -39,6 +39,7 @@ import * as observers from "./observer_service";
 import * as trackers from "./trackers";
 import * as updates from "./updates";
 import * as user_agent from "./user_agent";
+import * as eventLog from "./event_log";
 import * as bug_report from "./bug_report";
 import * as errors from "./errors";
 import * as machine_moved from "./machine_moved";
@@ -1127,6 +1128,15 @@ export class Server {
         }
         reply.send({ ok: true });
         return;
+      case "bugreport.log": {
+        const { before, limit, query, offset } = request.payload,
+          names = new Map(this.runtime.conversations.items.map(a => [a.id, a.state.displayName()]));
+        reply.send({
+          ok: true,
+          ...eventLog.recent.page(before === null ? null : Number(before), limit, query, offset, names),
+        });
+        return;
+      }
       case "bugreport": {
         const now = clock.microTimestamp();
         reply.send({

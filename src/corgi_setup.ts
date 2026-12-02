@@ -31,14 +31,16 @@ import type { State as ClipboardState } from "./host_clipboard";
 import * as framePacing from "./frame_pacing";
 import * as config from "./build_config";
 import * as releaseLabel from "./release_label";
+import * as eventLog from "./event_log";
+import * as eventLogView from "./event_log_view";
 import * as bugReport from "./bug_report";
 import * as rpc_http from "./rpc_http";
 import type { Snapshot as TerminalSnapshot } from "./terminal_info";
 import type { Source as LinkSource } from "./link_tooltip";
 import type { Link as DrawnLink } from "./pane/hyperlinks";
 import * as os from "./os";
-import { Writer, clamp, directoryLabel, displayWidth, writeEllipsis, sat, wrap } from "./text";
-import { Dialog } from "./name_dialog";
+import { Writer, clamp, directoryLabel, displayWidth, ellipsis, writeEllipsis, sat, wrap } from "./text";
+import { Dialog, View as DialogView, writeField } from "./name_dialog";
 import * as keys from "./keys";
 import type { Key } from "./keyboard";
 import * as worktreeFolder from "./worktree_folder";
@@ -47,7 +49,7 @@ import * as scrollThumb from "./scroll_thumb";
 import * as settingRow from "./setting_row";
 import * as menuAim from "./menu_aim";
 import * as modelPicker from "./model_picker";
-import type { Marks } from "./provider_mark";
+import { writeMark, type Marks } from "./provider_mark";
 import * as modelSuggest from "./model_suggest";
 import { routeName } from "./model_series";
 import { milliTimestamp } from "./clock";
@@ -261,6 +263,8 @@ interface Option {
   choice?: { text: string; on: boolean };
   /** A text field, in a box, that takes typing while it has the cursor. */
   edit?: boolean;
+  /** Opens or closes the event log inside Report a bug. */
+  log?: boolean;
   slider?: number;
   art?: number;
 }
@@ -548,6 +552,12 @@ export class Menu implements LinkSource {
   /** The full report, where the report wrote one. */
   full_path: string | null = null;
   private gathering = false;
+  private log: eventLogView.View | null = null;
+  private log_preview = new eventLogView.View();
+  private log_card: { bounds: Rect; index: number } | null = null;
+  inputField(): Dialog | null {
+    return (this.log?.typing ? this.log.search : null) ?? this.modelSearch() ?? this.editing;
+  }
   /** Asks for a redraw when something arrives without input, as the report does. */
   changed: () => void = () => {};
   /** What Report a bug put on the clipboard, and until when its option says so. */
@@ -564,7 +574,7 @@ export class Menu implements LinkSource {
   private list_first = 0;
   /** Whether the prefix key came last; setup runs only detach after it. */
   after_prefix = false;
-  /** Places brand marks in the model picker where the host shows images. */
+  /** Places provider marks where the host shows images. */
   marks: Marks | null = null;
   /** The model picker Clever Corgi's Model opens, the prompt's own. */
   private model_picker: modelPicker.Picker | null = null;
@@ -638,6 +648,8 @@ export class Menu implements LinkSource {
     return new Menu();
   }
   close(): void {
+    this.log = null;
+    this.log_card = null;
     this.clearAim();
     this.intensity_drag = null;
     this.import_picker.close();
@@ -723,6 +735,14 @@ export class Menu implements LinkSource {
       visible = this.item === "clever_corgi" && l !== null && !(l.single && this.focus === "list");
     if (visible && !this.models_visible) void conn.call("inference.configure", {}).catch(() => {});
     this.models_visible = visible;
+    if (this.item === "report_bug" && this.log_card && l && !(l.single && this.focus === "list")) {
+      const view = this.log ?? this.log_preview,
+        { limit } = logRows(this.log_card.bounds, this.log);
+      void view.poll(conn, limit, now).then(changed => {
+        if (changed && this.item === "report_bug" && this.log_card && (this.log ?? this.log_preview) === view)
+          this.changed();
+      });
+    }
     const picker = this.importing();
     return (picker !== null && (await picker.poll(conn))) || hovered;
   }
@@ -742,6 +762,12 @@ export class Menu implements LinkSource {
    * they have focus; false for the rest. Enter and Esc go on to save or
    * cancel the field. */
   key(byte: number): boolean {
+    if (byte === 47 && !this.log && this.item === "report_bug" && this.log_card) {
+      this.focus = "options";
+      this.cursor = this.log_card.index;
+      this.log = new eventLogView.View();
+    }
+    if (this.log?.key(byte)) return true;
     const models = this.model_picker;
     if (models) {
       // Enter, Esc and Tab, and Space outside a search, go on to pick, close or move.
@@ -770,6 +796,7 @@ export class Menu implements LinkSource {
    * focus: the picker's arrows, or the field's caret movement and Delete.
    * Arrows up and down stay with the field rather than move. */
   sequence(text: string): boolean {
+    if (this.log?.sequence(text)) return true;
     const models = this.model_picker;
     if (models) {
       // Left goes back, unless there's a search to keep.
@@ -783,6 +810,8 @@ export class Menu implements LinkSource {
     return true;
   }
   paste(byte: number): void {
+    if (this.log?.typing && this.log.search)
+      return this.log.search.pasteByte(byte === 9 || byte === 10 || byte === 13 ? 32 : byte);
     if (this.model_picker) {
       // A pasted line searches; its breaks are spaces.
       const typed = byte === 9 || byte === 10 || byte === 13 ? 32 : byte;
@@ -808,6 +837,7 @@ export class Menu implements LinkSource {
    * other when `wrap`. */
   move(next: boolean, s: Status, prefs: Preferences, wrap = true): void {
     this.clearAim();
+    if (this.log) return this.log.move(next ? 1 : -1);
     if (this.editing) return;
     const models = this.models(s);
     if (models) {
@@ -842,7 +872,7 @@ export class Menu implements LinkSource {
   /** Gives the options focus, on the one in use. False when none can be chosen. */
   openOptions(s: Status, prefs: Preferences): boolean {
     this.clearAim();
-    if (this.importing() || (this.item === "agents" && this.agents)) {
+    if (this.log || this.importing() || (this.item === "agents" && this.agents)) {
       this.focus = "options";
       return true;
     }
@@ -859,6 +889,7 @@ export class Menu implements LinkSource {
   escape(s: Status, prefs: Preferences): boolean {
     if (this.focus !== "options") return false;
     if (
+      this.log ||
       this.model_picker?.searching ||
       this.model_picker?.editing ||
       this.onSlider(s, prefs) ||
@@ -870,6 +901,11 @@ export class Menu implements LinkSource {
   /** Returns focus to the list. False when it already has it. */
   back(): boolean {
     this.clearAim();
+    if (this.log) {
+      if (this.log.leaveSearch()) return true;
+      this.log = null;
+      return true;
+    }
     if (this.intensity_drag !== null) {
       this.intensity_drag = null;
       return true;
@@ -912,6 +948,10 @@ export class Menu implements LinkSource {
     if (models) return this.picked(models.key(13), s);
     if (this.focus === "options") {
       const option = this.options(s, prefs)[this.cursor];
+      if (option?.log) {
+        this.log = this.log ? null : new eventLogView.View();
+        return null;
+      }
       if (option?.choice !== undefined) {
         this.openModels(s);
         return null;
@@ -973,6 +1013,7 @@ export class Menu implements LinkSource {
       if (this.copying()) return null;
       if (hit.item === this.item && this.focus === "list") return this.enter(s, prefs);
       this.leaveImport();
+      this.log = null;
       this.item = hit.item;
       this.focus = "list";
       return null;
@@ -981,7 +1022,8 @@ export class Menu implements LinkSource {
     if (!option || option.disabled) return null;
     this.focus = "options";
     this.cursor = hit.option;
-    if (option.choice !== undefined) return this.enter(s, prefs);
+    if (!option.log) this.log = null;
+    if (option.log || option.choice !== undefined) return this.enter(s, prefs);
     if (option.edit) {
       if (!this.editing) this.edit(prefs);
       return null;
@@ -1032,7 +1074,12 @@ export class Menu implements LinkSource {
     else if (this.model_picker) return;
     else if ("item" in hit) {
       if (this.focus === "list") this.item = hit.item;
-    } else if ("option" in hit && this.focus === "options" && !this.options(s, prefs)[hit.option]?.disabled)
+    } else if (
+      "option" in hit &&
+      !this.log &&
+      this.focus === "options" &&
+      !this.options(s, prefs)[hit.option]?.disabled
+    )
       this.cursor = hit.option;
   }
   /** Whether (x, y) is on the way from the row's exit point to the options a
@@ -1068,7 +1115,7 @@ export class Menu implements LinkSource {
   private rest(cols: number, rows: number): Layout | null {
     if ((this.expand.from > 0 || this.expand.to > 0) && this.rendered?.cols === cols && this.rendered.rows === rows)
       return this.rendered.layout;
-    return layout(cols, rows, this.growing(cols, rows) ? 1 : 0, this.managing() ? 1 : 0);
+    return layout(cols, rows, this.growing(cols, rows) ? 1 : 0, this.managing() || this.log ? 1 : 0);
   }
   contains(cols: number, rows: number, x: number, y: number): boolean {
     return this.rest(cols, rows)?.b.contains(x, y) ?? false;
@@ -1100,6 +1147,9 @@ export class Menu implements LinkSource {
     }
     if (l.single && this.focus === "list") return null;
     if (x < l.options.x || x >= l.options.x + l.options.w) return null;
+    const card = this.log_card;
+    if (this.item === "report_bug" && card?.bounds.contains(x, y))
+      return !this.log || y === card.bounds.y ? { option: card.index } : null;
     const lines = this.lines(s, prefs, l),
       at_picker = lines.findIndex(line => line.tag === "picker");
     if (at_picker >= 0 && row >= at_picker) {
@@ -1126,8 +1176,9 @@ export class Menu implements LinkSource {
   }
   drawAt(w: Writer, s: Status, prefs: Preferences, cols: number, rows: number, now_ms: number): Rect | null {
     this.drawn_links = [];
+    this.log_card = null;
     const grown = this.grow.toward(this.growing(cols, rows) ? 1 : 0, now_ms),
-      expanded = this.expand.toward(this.managing() ? 1 : 0, now_ms),
+      expanded = this.expand.toward(this.managing() || this.log ? 1 : 0, now_ms),
       l = layout(cols, rows, grown, expanded);
     if (!l) {
       this.rendered = null;
@@ -1412,11 +1463,81 @@ export class Menu implements LinkSource {
           return;
         }
         case "option":
+          if (line.option.log) {
+            const bounds = new Rect(x + 1, y, width - 2, l.body - i - 1);
+            this.log_card = { bounds, index: line.index };
+            return this.drawLogCard(w, bounds, this.focus === "options" && this.cursor === line.index);
+          }
           return this.drawOption(w, line, x, width, y, label_w, prefs, now_ms);
         case "picker":
           return this.import_picker.draw(w, pickerArea(l, i), this.focus === "options");
       }
     });
+  }
+  private drawLogCard(w: Writer, b: Rect, focused: boolean) {
+    const log = this.log ?? this.log_preview,
+      page = log.page,
+      x = b.x + 2,
+      right = b.x + b.w - 2,
+      { limit, split } = logRows(b, this.log),
+      entries = page?.entries.slice(-limit) ?? [];
+    frame(w, b, [], focused ? graph : border);
+    w.write(at(x, b.y) + (focused ? graph : bright) + " " + (this.log ? "▾ " : "▸ ") + i18n.t`Event log` + " ");
+    let y = b.y + 1;
+    if (log.search) {
+      const found = page?.found ?? 0,
+        total = page ? page.next - page.oldest : 0,
+        count = page ? i18n.t`${found} of ${total}` : "",
+        room = Math.max(1, right - x - displayWidth(count) - 3);
+      w.write(at(x, y) + graph + "/ " + text);
+      writeField(w, log.search, DialogView.scroll(log.search, room), room, text, { caret: log.typing });
+      w.write(at(right - displayWidth(count), y++) + hint_key + count);
+    }
+    if (log.unavailable || !entries.length) {
+      const message = log.unavailable
+        ? i18n.t`Event log unavailable`
+        : !page
+          ? i18n.t`Loading events…`
+          : log.search?.name()
+            ? i18n.t`No matches.`
+            : i18n.t`No events yet`;
+      w.write(at(x, y) + (log.unavailable ? warm : hint_key));
+      writeEllipsis(w, message, right - x);
+    } else
+      for (const entry of entries) {
+        const stamp = eventLog.timestamp(entry),
+          subject = entry.subject;
+        let col = x;
+        w.write(at(x, y) + hint_key);
+        if (split) {
+          w.write(stamp + "  " + entry.source);
+          y++;
+        } else {
+          const prefix = this.log && b.w >= 92 ? `${stamp}  ${entry.source.padEnd(10)}  ` : stamp.slice(11, 19) + "  ";
+          w.write(prefix);
+          col += prefix.length;
+        }
+        if (subject?.provider) {
+          writeMark(w, subject.provider, col, y, this.marks);
+          col += 3;
+        }
+        w.write(at(col, y));
+        if (subject?.name) {
+          const room = right - col,
+            name = ellipsis(
+              subject.name,
+              Math.max(Math.min(8, Math.floor(room / 2)), room - displayWidth(entry.message) - 2),
+            );
+          w.write(bright + name + "  ");
+          col += displayWidth(name) + 2;
+        }
+        w.write(text);
+        writeEllipsis(w, entry.message, sat(right, col));
+        y++;
+      }
+    const count = (page?.found ?? 0) - entries.length;
+    if (!this.log && !log.unavailable && count > 0)
+      w.write(at(x, b.y + b.h - 1) + (focused ? graph : hint_key) + " " + i18n.t`…${count} more` + " ");
   }
   /** The worktree folder's row of its box, from `x` to `right`: the template,
    * as saved or as typed, its variables green and bad `$`s amber, scrolled to
@@ -1553,7 +1674,7 @@ export class Menu implements LinkSource {
     now_ms: number,
   ) {
     const o = line.option,
-      here = this.focus === "options" && line.index === this.cursor,
+      here = this.focus === "options" && line.index === this.cursor && !this.log?.typing,
       x0 = x + 2,
       right = x + width - 1;
     if (o.art) return this.drawArt(w, o, line.index, 0, x, width, y);
@@ -1652,7 +1773,20 @@ export class Menu implements LinkSource {
         art,
       );
     }
-    if (this.item === "report_bug") return out.slice(0, l.body);
+    if (this.item === "report_bug") {
+      // Make space for the card and keep the dog on the last body row.
+      const minimum = this.log?.search ? 4 : 3;
+      if (out.length + minimum > l.body) out = out.filter(line => line.tag !== "blank");
+      let excess = out.length + minimum - l.body;
+      for (let i = out.length - 1; i >= 0 && excess > 0; --i)
+        if (out[i].tag === "note") {
+          out.splice(i, 1);
+          excess--;
+        }
+      while (out.length < l.body - 1) out.push({ tag: "blank" });
+      out.push({ tag: "fleas" });
+      return out;
+    }
     // A short frame cuts the preview from the bottom.
     if (this.item === "ui_style" && out.length > l.body)
       return out.filter(line => line.tag !== "blank").slice(0, l.body);
@@ -1723,7 +1857,8 @@ export class Menu implements LinkSource {
         for (const part of wrap(line.text, sat(room, 2))) out.push({ tag: "problem", text: part });
       else if (line.tag === "option") {
         const at = index++;
-        out.push({ ...line, index: at });
+        if (this.item === "report_bug" && line.option.disabled) out.push({ tag: "glimmer", text: line.option.label });
+        else out.push({ ...line, index: at });
         if (line.option.art)
           for (let row = 1; row < line.option.art; row++) out.push({ tag: "art", option: line.option, index: at, row });
       } else out.push(line);
@@ -2033,17 +2168,23 @@ export class Menu implements LinkSource {
               ]
             : []),
           blank,
-          report === null
-            ? { tag: "glimmer", text: i18n.t`Gathering bug report info…` }
-            : option({
-                label: i18n.t`Copy details for a bug report`,
-                detail: "",
-                mark: "none",
-                apply: { kind: "copy", text: bugReport.text(report, settings, true), copied: "details" },
-                action: i18n.t`copy details`,
-              }),
+          option({
+            label: report ? i18n.t`Copy details for a bug report` : i18n.t`Gathering bug report info…`,
+            detail: "",
+            mark: "none",
+            disabled: !report,
+            apply: report ? { kind: "copy", text: bugReport.text(report, settings, true), copied: "details" } : null,
+            action: i18n.t`copy details`,
+          }),
           blank,
-          { tag: "fleas" },
+          option({
+            label: i18n.t`Event log`,
+            detail: "",
+            mark: "none",
+            apply: null,
+            log: true,
+            action: i18n.t`expand`,
+          }),
         ];
       }
       case "detach":
@@ -2196,6 +2337,13 @@ export class Menu implements LinkSource {
               : [];
       return [["↑↓", i18n.t`move`], ...enter, ["esc", i18n.t`close`]];
     }
+    if (this.log)
+      return [
+        ["↑↓", i18n.t`scroll`],
+        ["PgUp/PgDn", i18n.t`page`],
+        this.log.typing ? ["enter", i18n.t`scroll`] : ["/", i18n.t`search`],
+        ["esc", i18n.t`back`],
+      ];
     if (this.item === "agents") return [];
     if (picker) return importHints(picker);
     if (this.onSlider(s, prefs))
@@ -2223,9 +2371,19 @@ export class Menu implements LinkSource {
           ];
     const option = this.options(s, prefs)[this.cursor];
     const enter: [string, string][] =
-      option && !option.disabled && (option.apply || option.choice !== undefined) ? [["enter", option.action]] : [];
+      option && !option.disabled && (option.apply || option.log || option.choice !== undefined)
+        ? [["enter", option.action]]
+        : [];
+    if (this.item === "report_bug")
+      return [["↑↓", i18n.t`move`], ...enter, ["/", i18n.t`search`], ["esc", i18n.t`close`]];
     return [["↑↓", i18n.t`move`], ...enter, ["←", i18n.t`back`], ["esc", i18n.t`close`]];
   }
+}
+/** Short cards use one timestamped row per event; taller narrow cards give the full timestamp and source their own row. */
+function logRows(b: Rect, expanded: eventLogView.View | null) {
+  const rows = b.h - 2 - (expanded?.search ? 1 : 0),
+    split = !!expanded && b.w < 92 && rows >= 2;
+  return { limit: Math.max(1, Math.floor(rows / (split ? 2 : 1))), split };
 }
 /** The manager fills the options pane, leaving the outer frame intact. */
 function managerArea(l: Layout): Rect {
@@ -2374,11 +2532,11 @@ function keyLine(preset: km.Preset, prefix: km.Prefix): [string, string][] {
   ];
 }
 /** The rounded border, with a divider down each listed column. */
-function frame(w: Writer, b: Rect, dividers: number[]): void {
+function frame(w: Writer, b: Rect, dividers: number[], ink = border): void {
   for (let row = 0; row < b.h; row++) {
     const top = row === 0,
       bottom = row === b.h - 1;
-    w.write(at(b.x, b.y + row) + border + (top ? "╭" : bottom ? "╰" : "│"));
+    w.write(at(b.x, b.y + row) + ink + (top ? "╭" : bottom ? "╰" : "│"));
     if (top || bottom) w.write("─".repeat(b.w - 2));
     else w.splat(" ", b.w - 2);
     w.write(top ? "╮" : bottom ? "╯" : "│");

@@ -1,6 +1,7 @@
 //! Daemon-hosted sessions: a provider client without a terminal, and the
 //! conversations, approvals, tools and journal Corgi keeps for it. The client
 //! speaks the provider's protocol; this file sees only its events.
+import * as eventLog from "./event_log";
 import * as accountLock from "./account_lock";
 import { realpathSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
@@ -362,6 +363,7 @@ export class Session {
   markExited(now = Date.now()) {
     this.releaseRequests();
     if (!this.exited) {
+      eventLog.record(this, this.agent(), "detected as done", "protocol");
       this.journal({ kind: "ended" });
       this.ended_seq = this.next_seq - 1n;
       this.exited_at = now;
@@ -412,6 +414,15 @@ export class Session {
     const input = validInput(value);
     this.client.send(input);
     this.sent_at = Date.now();
+    if (input.kind === "prompt") {
+      const actor = this.members.find(a => a.state.sessionId() === (input.session ?? this.session));
+      eventLog.record(
+        actor ?? this,
+        actor?.state ?? this.attachment.provisional,
+        "was sent a user message",
+        "protocol",
+      );
+    }
     if (input.kind !== "answer") return;
     const resolved = this.approvals.filter(request => request.id === input.request);
     this.approvals = this.approvals.filter(request => request.id !== input.request);
@@ -536,6 +547,7 @@ export class Session {
     target.provider = this.provider;
     if (target.state === "unknown" && this.ready) target.state = "idle";
     const old = target.state,
+      previous_completed = target.observation.completed,
       thread = e.session || target.sessionId(),
       reported = "turn" in e ? e.turn : "",
       phase = e.kind === "turn" ? (e.phase === "started" ? "working" : "completed") : "none";
@@ -578,6 +590,7 @@ export class Session {
       }
       this.syncTools(target);
       if (target.state !== old) target.changed_at = Date.now() * 1000;
+      eventLog.observed(actor ?? this, target, old, previous_completed, "protocol");
       this.journal(e);
       return false;
     }
@@ -617,6 +630,7 @@ export class Session {
       target.last_seq = BigInt(target.changed_at);
       target.observation.source = "protocol";
     }
+    eventLog.observed(actor ?? this, target, old, previous_completed, "protocol");
     if (target.state !== old && target.attention === "needs_input") ding = true;
     this.journal(e);
     return ding;

@@ -362,6 +362,14 @@ test("an ordinary palette goes without notes, a heavily modified one says what s
 });
 
 const extras: bugReport.Extras = {
+  events: [
+    {
+      at: 123,
+      source: "hook",
+      message: "received a user message",
+      subject: { kind: "conversation", provider: "claude", id: 1, name: "private title" },
+    },
+  ],
   discovery: [
     {
       name: "Codex",
@@ -392,6 +400,8 @@ test("the full report goes with a terminal that needs a closer look", () => {
     "Widths: text symbol is 2 wide here, Corgi expects 1;",
   );
   const full = bugReport.full(report({ terminal: terminal({ colors: modded }) }), settings, extras, new Date(0));
+  expect(full).toContain("1970-01-01T00:00:00.123Z  [hook] claude conversation 1 received a user message");
+  expect(full).not.toContain("private title");
   expect(full).toContain("# Corgi bug report, 1.2.3 (abc1234), linux-x64, 1970-01-01T00:00:00.000Z\n");
   expect(full).toContain("TERM=xterm-kitty\n");
   const remote = terminal({ env: { TERM: "xterm-ghostty", SSH_CONNECTION: "10.0.0.2 51000 10.0.0.1 22" } });

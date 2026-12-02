@@ -23,7 +23,8 @@ import * as errors from "./errors";
 import * as km from "./keymap";
 import * as palette from "./palette";
 import * as preferences from "./preferences";
-import type * as rpc_http from "./rpc_http";
+import * as eventLog from "./event_log";
+import * as rpc_http from "./rpc_http";
 import * as protocol from "./protocol";
 import * as settingsFile from "./settings";
 import * as shellPicker from "./shell_picker";
@@ -975,6 +976,7 @@ export function fullPath(): string {
 }
 /** What only the full report holds, gathered when it's written. */
 export interface Extras {
+  events: eventLog.Entry[] | null;
   /** Each agent's installs as discovery found them, and the one it took. */
   discovery: { name: string; chosen: string; candidates: ReturnType<typeof discovery.considered> }[];
   path: string;
@@ -990,6 +992,16 @@ export interface Extras {
 export async function extras(r: Report, socket: string): Promise<Extras> {
   const home = process.env.HOME ?? "",
     scrub = (text: string) => (home ? text.split(home).join("~") : text);
+  const events = r.daemon
+    ? new rpc_http.Client(socket)
+        .post(protocol.envelope("bugreport.log", { limit: eventLog.capacity }), timeout_ms, 0)
+        .then(reply =>
+          reply && typeof reply === "object" && "entries" in reply && Array.isArray(reply.entries)
+            ? (reply.entries as eventLog.Entry[])
+            : null,
+        )
+        .catch(() => null)
+    : null;
   let hooks: string[] = [],
     updates: string[] = [],
     prefs = "",
@@ -1011,6 +1023,7 @@ export async function extras(r: Report, socket: string): Promise<Extras> {
     config = readText(preferences.configPath()) ?? "";
   } catch {}
   return {
+    events: await events,
     discovery: Provider.all.map(p => {
       const chosen = r.system.agents.find(a => a.name === adapter(p).name);
       return {
@@ -1073,6 +1086,15 @@ export function full(r: Report, s: Settings, x: Extras, now = new Date()): strin
   block("settings.json", x.settings.trim() ? x.settings.trimEnd().split("\n") : [], "(none)");
   block("config.json", x.config.trim() ? x.config.trimEnd().split("\n") : [], "(none)");
   block("viewer.json", x.preferences.trim() ? x.preferences.trimEnd().split("\n") : [], "(none)");
+  if (x.events !== null)
+    block(
+      "Event log (UTC)",
+      x.events.map(
+        e =>
+          `${new Date(e.at).toISOString()}  [${e.source}] ${e.subject ? eventLog.reference(e.subject) + " " : ""}${e.message}`,
+      ),
+      "(none)",
+    );
   block("Warnings and errors", x.warnings, "(none)");
   return out.join("\n");
 }

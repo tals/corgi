@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Log } from "./event_log";
 import * as i18n from "./i18n";
 import { Menu, items, status, type Hit } from "./corgi_setup";
 import { Menu as LauncherMenu, preferred_width, preview } from "./agent_launcher";
@@ -1694,7 +1695,7 @@ test("Report a bug opens an issue at once, filled in once its details are in, an
   expect(gathering).toContain("Gathering bug report info…");
   expect(gathering).not.toContain("Copy details");
   const early = hits(menu, 100, 30, s, prefs).filter(hit => "option" in hit);
-  expect(early).toHaveLength(1);
+  expect(new Set(early.map(hit => hit.option))).toEqual(new Set([0, 2]));
   expect(menu.click(early[0], s, prefs)).toEqual({ kind: "open", url: "https://github.com/tals/corgi/issues/new" });
   menu.report = {
     corgi: "1.2.3 (abc1234), linux-x64",
@@ -1765,6 +1766,134 @@ test("Report a bug opens an issue at once, filled in once its details are in, an
   const attach = draw(menu, 100, 30, 0, s, prefs).join("\n");
   expect(attach).toContain("Please attach /tmp/full_bug_report.txt,");
   expect(attach).toContain("Corgi runs on.");
+});
+test("the report log follows events, holds its place in history and returns to the report", async () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status(),
+    log = new Log();
+  prefs.corgi_intensity = 0;
+  menu.item = "report_bug";
+  (menu as unknown as { gathering: boolean }).gathering = true;
+  menu.enter(s, prefs);
+  const conn = {
+    call: async (op: string, q: { before: number | null; limit: number; query: string; offset: number }) => {
+      expect(op).toBe("bugreport.log");
+      return { ok: true, ...log.page(q.before, q.limit, q.query, q.offset) };
+    },
+  } as Pick<Connection, "call">;
+  const render = (now: number) => draw(menu, 60, 24, now, s, prefs).join("\n");
+  expect(render(0)).toContain("Loading events…");
+  await menu.poll(conn, 60, 24, 1);
+  expect(render(1)).toContain("No events yet");
+  for (let i = 0; i < 20; i++)
+    if (i % 10 === 0)
+      log.append("finished a turn", "transcript", {
+        kind: "conversation",
+        id: i + 7,
+        provider: "claude",
+        name: `Review ${i}`,
+      });
+    else log.append(`pane ${i} opened`, "daemon");
+  await menu.poll(conn, 60, 24, 1100);
+  const preview = render(1100).split("\n"),
+    heading = preview.findIndex(row => row.includes("▸ Event log")),
+    dog = preview.findLastIndex(row => row.includes("ᴥ")),
+    more = dog - 1,
+    visible = more - heading - 1,
+    count = `…${20 - visible} more`;
+  expect(heading).toBeGreaterThan(preview.findIndex(row => row.includes("Gathering bug report info")));
+  expect(visible).toBeGreaterThan(4);
+  expect(preview[more]).toContain(count);
+  expect(preview[heading + 1]).toContain(`pane ${20 - visible} opened`);
+  expect(preview[more - 1]).toContain("pane 19 opened");
+  expect(dog).toBe(24 - 4);
+  draw(menu, 60, 40, 1100, s, prefs);
+  await menu.poll(conn, 60, 40, 1100);
+  const tall = draw(menu, 60, 40, 1100, s, prefs).join("\n");
+  expect(tall).toContain("Review 0");
+  expect(tall).toContain("pane 19 opened");
+  expect(tall).not.toMatch(/…\d+ more/);
+  render(1100);
+  await menu.poll(conn, 60, 24, 1100);
+  expect(render(1100)).toBe(preview.join("\n"));
+  const hit = menu.hit(60, 24, preview[more].indexOf(count), more, s, prefs);
+  expect(hit).toEqual({ option: 2 });
+  menu.click(hit!, s, prefs);
+  expect(render(1100)).toContain("▾ Event log");
+  await menu.poll(conn, 60, 24, 1101);
+  expect(render(1101)).toMatch(/\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}Z/);
+  menu.sequence("\x1b[5~");
+  await menu.poll(conn, 60, 24, 1200);
+  const older = render(1200);
+  expect(older).not.toContain("pane 19 opened");
+  log.append("pane 20 closed", "daemon");
+  await menu.poll(conn, 60, 24, 2300);
+  expect(render(2300)).toBe(older);
+  menu.sequence("\x1b[F");
+  await menu.poll(conn, 60, 24, 2400);
+  expect(render(2400)).toContain("pane 20 closed");
+  expect(render(2400)).toContain("/ search");
+  menu.sequence("\x1b[5~");
+  await menu.poll(conn, 60, 24, 2401);
+  const beforeSearch = render(2401);
+  menu.key(47);
+  for (const byte of Buffer.from("review CLAUDE")) menu.key(byte);
+  await menu.poll(conn, 60, 24, 2401);
+  const filtered = render(2401);
+  expect(filtered).toContain("2 of 21");
+  expect(filtered).toMatch(/\* +Review 0 +finished a turn/);
+  expect(filtered).toMatch(/\* +Review 10 +finished a turn/);
+  expect(filtered).not.toContain("conversation 7");
+  const marks: string[] = [];
+  menu.marks = provider => {
+    marks.push(provider);
+    return true;
+  };
+  const wide = draw(menu, 130, 30, 2401, s, prefs).join("\n");
+  expect(wide).toMatch(/transcript +Review 10 +finished a turn/);
+  expect(wide).not.toContain("claude conversation");
+  expect(marks).toEqual(["claude", "claude"]);
+  menu.marks = null;
+  expect(filtered).not.toContain("pane 20 closed");
+  menu.key(13);
+  expect(menu.inputField()).toBeNull();
+  menu.key(47);
+  for (const byte of Buffer.from("\nmissing")) menu.paste(byte);
+  await menu.poll(conn, 60, 24, 2402);
+  expect(render(2402)).toContain("No matches.");
+  expect(menu.inputField()?.raw()).toBe("review CLAUDE missing");
+  expect(menu.escape(s, prefs)).toBe(true);
+  await menu.poll(conn, 60, 24, 2403);
+  expect(render(2403)).toBe(beforeSearch);
+  expect(menu.escape(s, prefs)).toBe(true);
+  expect(render(2401)).toContain("Open an Issue on GitHub");
+  expect(menu.cursor).toBe(2);
+  expect(render(2410)).toContain("▸ Event log");
+  menu.key(47);
+  for (const byte of Buffer.from("Review")) menu.key(byte);
+  render(2411);
+  await menu.poll(conn, 60, 24, 2411);
+  expect(render(2411)).toContain("2 of 21");
+  menu.escape(s, prefs);
+  menu.escape(s, prefs);
+  log.append("received a user message", "hook", {
+    kind: "conversation",
+    id: 22,
+    provider: "claude",
+    name: "Investigate a very long conversation title",
+  });
+  render(3500);
+  await menu.poll(conn, 60, 24, 3500);
+  expect(render(3500)).toMatch(/Invest[^\n]*… +received a user message/);
+  menu.full_path = "/some/very/long/path/for/a/full/diagnostic/report.txt";
+  const tiny = draw(menu, 44, 12, 3500, s, prefs),
+    top = tiny.findIndex(row => row.includes("▸ Event log"));
+  expect(tiny[top + 1]).toContain("Invest");
+  expect(tiny[top + 2]).toContain("…21 more");
+  expect(tiny[top + 3]).toContain("ᴥ");
+  menu.enter(s, prefs);
+  expect(draw(menu, 44, 12, 3501, s, prefs).join("\n")).toContain("▾ Event log");
 });
 test("a setup choice or provider the viewer doesn't know reads as auto and none", () => {
   expect([status({ choice: "future", provider: "future" }).choice, status({ provider: "future" }).provider]).toEqual([

@@ -1,5 +1,6 @@
 import * as background_tasks from "./activity/background_tasks";
 import * as breadcrumbs from "./breadcrumbs";
+import * as eventLog from "./event_log";
 import * as clock from "./clock";
 import { HeldReadings } from "./held_hooks";
 import * as checklist from "./activity/checklist";
@@ -129,7 +130,9 @@ export class Actor {
     }
     if (snapshot.observed_at <= a.last_seq) return false;
     this.child_refresh = false;
-    const binding = a.last_seq === 0n;
+    const previous = a.state,
+      completed = a.observation.completed,
+      binding = a.last_seq === 0n;
     if (a.session.len && a.sessionId() !== snapshot.session) return false;
     if (binding) {
       const provider = a.provider;
@@ -196,6 +199,7 @@ export class Actor {
     }
     a.attention =
       snapshot.state === "blocked" && !watched ? "needs_input" : a.observation.unread() ? "finished" : "none";
+    eventLog.observed(this, a, previous, completed, "protocol");
     this.compactionChanged(was, snapshot.observed_at);
     return ding || (!binding && snapshot.state === "blocked" && old !== "blocked" && !watched);
   }
@@ -207,7 +211,9 @@ export class Actor {
     return this.state.provider!;
   }
   observeHook(event: any, seq: bigint, watched: boolean, now: number, presence: Presence = "detached") {
-    const was = this.state.compacting;
+    const was = this.state.compacting,
+      previous = this.state.state,
+      completed = this.state.observation.completed;
     const ding = this.state.observeHook(this.provider(), event, seq, watched, now, presence);
     if (ding === null) return false;
     if (event.checklist) this.observeChecklist(event.checklist.stamped(now));
@@ -221,6 +227,9 @@ export class Actor {
     adapter(this.provider()).conversation?.hooked?.(this, event, now);
     this.observed_at = Math.max(this.observed_at, now);
     this.hooked_at = now;
+    if (event.kind === "prompt" && !event.continuation)
+      eventLog.record(this, this.state, "received a user message", "hook");
+    eventLog.observed(this, this.state, previous, completed, "hook");
     return ding;
   }
   pause(seq: bigint, for_wakeup: boolean) {
@@ -274,7 +283,11 @@ export class Actor {
     }
   }
   confirmStop(seq: bigint, outcome: Outcome, now: number) {
-    return this.state.confirmStop(seq, outcome, now);
+    const previous = this.state.state,
+      completed = this.state.observation.completed,
+      ding = this.state.confirmStop(seq, outcome, now);
+    eventLog.observed(this, this.state, previous, completed, "transcript");
+    return ding;
   }
   acknowledge(through: bigint, attention_at: bigint | null) {
     if (attention_at !== null && attention_at === BigInt(this.state.changed_at)) this.state.attention = "none";
