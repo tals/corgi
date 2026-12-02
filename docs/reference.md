@@ -481,7 +481,7 @@ force it either way, as does `CORGI_AGENT_MODE=1` or `0`.
 agent mode prints the full list either way. Use `corgi pane read --help` or
 `corgi help pane read` for a command's syntax, or `corgi --skill` for the
 [bundled scripting guide](../assets/corgi-skill.md).
-[Agent internals](agents.md) covers hooks and headless provider sessions.
+[The harness guides](agents_overview.md) cover hooks and headless provider sessions.
 
 ### Agents behind a bridge
 

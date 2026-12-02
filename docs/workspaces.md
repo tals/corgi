@@ -37,7 +37,7 @@ input requests can still sound. **prefix m** toggles sound in the Corgi preset.
 Hover an agent to inspect its activity, children, usage and background commands.
 A `≥` marks partial usage coverage; **Last reported** means a task list may
 be stale. These are observations, not process controls or a billing statement.
-[Agent internals](agents.md) explains how Corgi obtains them.
+[The harness guides](agents_overview.md) explain how Corgi obtains them.
 
 **Corgi setup → Clever Corgi** selects the inference provider and switches
 activity summaries, worktree briefs and Smart Links. Auto chooses a provider
