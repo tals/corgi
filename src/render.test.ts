@@ -321,7 +321,7 @@ test("the workspace under the pointer takes the hover tint, and setup's tint sho
     u = ui({ message: "", copy_mode: false, workspaces, corgi_setup: setup });
   const tinted = palette.bgRgb(palette.sectionTint(100)!);
   expect(frame(view, [], 100, 30, u)).not.toContain(tinted);
-  setup.item = "flourishes";
+  setup.item = "ui_style";
   setup.click({ slider: "workspace_tint", value: 100 }, setupStatus(), u.prefs);
   expect(u.prefs.workspace_tint).toBe(0);
   expect(frame(view, [], 100, 30, u)).toContain(tinted);
