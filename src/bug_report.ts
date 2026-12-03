@@ -3,6 +3,7 @@
 //! the agents and what they're doing, and the settings that change how Corgi
 //! looks and thinks. Paths and logs print locally but stay out of the issue,
 //! and nothing leaves the machine until the user submits it.
+import { serverLogPath } from "./os";
 import * as nodeOs from "node:os";
 import {
   closeSync,
@@ -207,8 +208,8 @@ export async function collect(
     slow,
     terminal: own,
     overrides: overrides(process.env, settingsFile.read(settingsFile.path(socket))),
-    logs: { server: join(dirname(socket), "server.log"), crashes: crashes() },
-    warnings: warnings(tail(join(dirname(socket), "server.log"))),
+    logs: { server: serverLogPath(socket), crashes: crashes() },
+    warnings: warnings(tail(serverLogPath(socket))),
     hook_trouble:
       tail(join(dirname(socket), "hooks.log"), 1024)
         .trimEnd()

@@ -137,6 +137,7 @@ class AgentCli extends Runtime {
         ["pane.opened", "opened", "daemon", two.pane],
       ],
     );
+    this.assertEqual(page.path, join(this.temp.name, "server.log"));
     this.assertEqual(page.entries, (await this.rpc({ op: "log.list", query: "pane.opened", limit: 2 })).entries);
     const disk = readFileSync(join(this.temp.name, "server.log"), "utf8")
       .split("\n")

@@ -1686,7 +1686,7 @@ test("expanded settings and the popup render the same account rows and usage bar
 test("Report a bug opens an issue at once, filled in once its details are in, and copies them", () => {
   const s = status(),
     prefs = new Preferences(),
-    menu = Menu.open();
+    menu = Menu.open("/tmp/report-test/control.sock");
   menu.item = "report_bug";
   // Already under way, so drawing doesn't ask the real daemon.
   (menu as unknown as { gathering: boolean }).gathering = true;
@@ -1695,7 +1695,19 @@ test("Report a bug opens an issue at once, filled in once its details are in, an
   expect(gathering).toContain("Gathering bug report info…");
   expect(gathering).not.toContain("Copy details");
   const early = hits(menu, 100, 30, s, prefs).filter(hit => "option" in hit);
-  expect(new Set(early.map(hit => hit.option))).toEqual(new Set([0, 2]));
+  expect(new Set(early.map(hit => hit.option))).toEqual(new Set([0, 2, 3]));
+  expect(gathering).toContain("/tmp/report-test/server.log");
+  expect(
+    menu.click(
+      early.find(hit => hit.option === 2)!,
+      s,
+      prefs,
+    ),
+  ).toEqual({
+    kind: "copy",
+    text: "/tmp/report-test/server.log",
+    copied: "log_path",
+  });
   expect(menu.click(early[0], s, prefs)).toEqual({ kind: "open", url: "https://github.com/tals/corgi/issues/new" });
   menu.report = {
     corgi: "1.2.3 (abc1234), linux-x64",
@@ -1771,7 +1783,8 @@ test("the report log follows events, holds its place in history and returns to t
   const menu = Menu.open(),
     prefs = new Preferences(),
     s = status(),
-    log = new SampleLog();
+    log = new SampleLog(),
+    logPath = "/remote/runtime/" + "workspace-".repeat(8) + "/server.log";
   prefs.corgi_intensity = 0;
   menu.item = "report_bug";
   (menu as unknown as { gathering: boolean }).gathering = true;
@@ -1782,13 +1795,25 @@ test("the report log follows events, holds its place in history and returns to t
       q: { before: number | null; limit: number; query: string; offset: number; activity_and_warnings: boolean },
     ) => {
       expect(op).toBe("log.list");
-      return { ok: true, ...log.page(q.before, q.limit, q.query, q.offset, undefined, q.activity_and_warnings) };
+      return {
+        ok: true,
+        path: logPath,
+        ...log.page(q.before, q.limit, q.query, q.offset, undefined, q.activity_and_warnings),
+      };
     },
   } as Pick<Connection, "call">;
   const render = (now: number) => draw(menu, 60, 24, now, s, prefs).join("\n");
   expect(render(0)).toContain("Loading events…");
   await menu.poll(conn, 60, 24, 1);
-  expect(render(1)).toContain("No events yet");
+  const empty = render(1).split("\n"),
+    pathRow = empty.findIndex(row => row.includes("server.log")),
+    pathHit = menu.hit(60, 24, empty[pathRow].indexOf("server.log"), pathRow, s, prefs)!,
+    copyPath = { kind: "copy", text: logPath, copied: "log_path" } as const;
+  expect(empty.join("\n")).toContain("No events yet");
+  expect(empty[pathRow + 1]).toContain("▸ Event log");
+  expect(empty[pathRow]).toContain("…");
+  expect(menu.click(pathHit, s, prefs)).toEqual(copyPath);
+  expect(menu.enter(s, prefs)).toEqual(copyPath);
   for (let i = 0; i < 20; i++)
     if (i % 10 === 0)
       log.add({ kind: "turn.finished", message: "finished a turn", fields: { outcome: "completed" } }, "transcript", {
@@ -1822,7 +1847,7 @@ test("the report log follows events, holds its place in history and returns to t
   await menu.poll(conn, 60, 24, 1100);
   expect(render(1100)).toBe(preview.join("\n"));
   const hit = menu.hit(60, 24, preview[heading].indexOf(count), heading, s, prefs);
-  expect(hit).toEqual({ option: 2 });
+  expect(hit).toEqual({ option: 3 });
   menu.click(hit!, s, prefs);
   expect(render(1100)).toContain("▾ Event log");
   await menu.poll(conn, 60, 24, 1101);
@@ -1830,6 +1855,9 @@ test("the report log follows events, holds its place in history and returns to t
   expect(expanded).toMatch(/│ +\d\d:\d\d:\d\d\.\d{3}Z +opened +pane 19[^\n]*\n[^\n]*│ +\d{4}-\d\d-\d\d +daemon/);
   expect(expanded).toMatch(/opened +pane 18[\s\S]*opened +pane 19/);
   expect(expanded).not.toContain(count);
+  expect(menu.key(9)).toBe(true);
+  expect(menu.enter(s, prefs)).toEqual(copyPath);
+  expect(menu.sequence("\x1b[Z")).toBe(true);
   menu.sequence("\x1b[5~");
   await menu.poll(conn, 60, 24, 1200);
   const older = render(1200);
@@ -1849,6 +1877,19 @@ test("the report log follows events, holds its place in history and returns to t
   await menu.poll(conn, 60, 24, 2401);
   const filtered = render(2401);
   expect(filtered).toContain("2 of 21");
+  const filteredPath = filtered.split("\n").findIndex(row => row.includes("server.log"));
+  expect(
+    menu.click(
+      menu.hit(60, 24, filtered.split("\n")[filteredPath].indexOf("server.log"), filteredPath, s, prefs)!,
+      s,
+      prefs,
+    ),
+  ).toEqual(copyPath);
+  expect(render(2401)).toBe(filtered);
+  expect(menu.key(9)).toBe(true);
+  expect(menu.enter(s, prefs)).toEqual(copyPath);
+  expect(menu.key(9)).toBe(true);
+  expect(render(2401)).toContain("2 of 21");
   expect(filtered).toMatch(/finished a turn +\* +Review 0/);
   expect(filtered).toMatch(/finished a turn +\* +Review 10/);
   expect(filtered).not.toContain("conversation 7");
@@ -1875,7 +1916,7 @@ test("the report log follows events, holds its place in history and returns to t
   expect(render(2403)).toBe(beforeSearch);
   expect(menu.escape(s, prefs)).toBe(true);
   expect(render(2401)).toContain("Open an Issue on GitHub");
-  expect(menu.cursor).toBe(2);
+  expect(menu.cursor).toBe(3);
   expect(render(2410)).toContain("▸ Event log");
   menu.key(47);
   for (const byte of Buffer.from("Review")) menu.key(byte);
@@ -1919,6 +1960,9 @@ test("the report log follows events, holds its place in history and returns to t
   log.append({ ...diagnostic, level: "info", message: "requested a new conversation summary" });
   await menu.poll(conn, 130, 30, 5700);
   expect(draw(menu, 130, 30, 5700, s, prefs).join("\n")).toMatch(/requested a new conversation summary +info +summary/);
+  menu.noteCopied("log_path", 5700);
+  expect(render(5701)).toContain("✓ Copied");
+  expect(render(7200)).toContain("server.log");
 });
 test("a setup choice or provider the viewer doesn't know reads as auto and none", () => {
   expect([status({ choice: "future", provider: "future" }).choice, status({ provider: "future" }).provider]).toEqual([

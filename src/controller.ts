@@ -161,7 +161,7 @@ import * as modelPicker from "./model_picker";
 import type { Marks } from "./provider_mark";
 import * as modelSuggest from "./model_suggest";
 import * as promptModels from "./prompt_models";
-import { shellWords } from "./os";
+import { shellWords, socketPath } from "./os";
 import * as tasks from "./tasks";
 import { Opening } from "./opening";
 import { Machine, type Focus, type Stopped } from "./machine";
@@ -6736,7 +6736,7 @@ export class Controller {
   }
   private openSetup(): void {
     this.closeMenu();
-    const setup = SetupMenu.open();
+    const setup = SetupMenu.open(this.machine.remote ? undefined : socketPath());
     setup.agents = this.makeLauncher(true);
     setup.agents.managing = true;
     setup.agents.manager.back = "settings";

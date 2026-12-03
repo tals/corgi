@@ -1148,7 +1148,7 @@ export interface ReplyPayloads {
   /** Without history when following; updates arrive as `agent.history` events. */
   "agent.history": Ok & { history?: import("./launch/history").History };
   action: Ok & { viewer: number; queued: true };
-  "log.list": Ok & import("./event_log").Page;
+  "log.list": Ok & import("./event_log").Page & { path?: string };
   bugreport: Ok & {
     pid: number;
     uptime_ms: number;

@@ -27,7 +27,7 @@ import * as protocol from "./protocol";
 import * as session from "./session";
 import * as viewer from "./viewer_protocol";
 import * as clock from "./clock";
-import { SocketPath, listen as bindSocket, running } from "./os";
+import { SocketPath, listen as bindSocket, running, serverLogPath } from "./os";
 import * as json from "./json";
 import * as recovery from "./persist/recovery";
 import * as transfer from "./persist/transfer";
@@ -1134,6 +1134,7 @@ export class Server {
           names = new Map(this.runtime.conversations.items.map(a => [a.id, a.state.displayName()]));
         reply.send({
           ok: true,
+          path: serverLogPath(this.socket),
           ...recent.page(before === null ? null : Number(before), limit, query, offset, names, activity_and_warnings),
         });
         return;

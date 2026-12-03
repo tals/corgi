@@ -10,6 +10,7 @@ export class View {
   search: Dialog | null = null;
   typing = false;
   unavailable = false;
+  path = "";
   private listed: Page | null = null;
   private query = "";
   private before: number | null = null;
@@ -101,13 +102,16 @@ export class View {
       const page = await conn.call("log.list", { before, limit, query, offset, activity_and_warnings: !query.trim() });
       if (!current()) return false;
       for (const { subject } of page.entries) if (subject) subject.provider = Provider.parse(subject.provider);
-      const changed =
-        this.unavailable ||
-        !this.listed ||
-        this.listed.end !== page.end ||
-        this.listed.next !== page.next ||
-        this.listed.found !== page.found ||
-        !Bun.deepEquals(this.listed.entries, page.entries);
+      const path = typeof page.path === "string" ? page.path : this.path,
+        changed =
+          this.unavailable ||
+          !this.listed ||
+          this.path !== path ||
+          this.listed.end !== page.end ||
+          this.listed.next !== page.next ||
+          this.listed.found !== page.found ||
+          !Bun.deepEquals(this.listed.entries, page.entries);
+      this.path = path;
       this.listed = page;
       this.unavailable = false;
       this.before = page.end === page.next ? null : page.end;

@@ -39,7 +39,7 @@ import type { Snapshot as TerminalSnapshot } from "./terminal_info";
 import type { Source as LinkSource } from "./link_tooltip";
 import type { Link as DrawnLink } from "./pane/hyperlinks";
 import * as os from "./os";
-import { Writer, clamp, directoryLabel, displayWidth, writeEllipsis, sat, wrap } from "./text";
+import { Writer, clamp, directoryLabel, displayWidth, shortPath, writeEllipsis, sat, wrap } from "./text";
 import { Dialog, View as DialogView, writeField } from "./name_dialog";
 import * as keys from "./keys";
 import type { Key } from "./keyboard";
@@ -220,10 +220,10 @@ export type Apply =
   /** A link the user clicked. */
   | { kind: "open"; url: string }
   /** Text for the clipboard: a link where Corgi can't open it, as over
-   * SSH, or the report's details. */
+   * SSH, the report's details or the server log path. */
   | { kind: "copy"; text: string; copied: Copied };
 /** What Report a bug last put on the clipboard. */
-export type Copied = "link" | "details";
+export type Copied = "link" | "details" | "log_path";
 /** How long a copy option says it copied. */
 const copied_ms = 1500;
 /** A list row, an option, the open model picker (at the cell under the
@@ -554,6 +554,9 @@ export class Menu implements LinkSource {
   private gathering = false;
   private log: eventLogView.View | null = null;
   private log_preview = new eventLogView.View();
+  private get logPath(): string {
+    return this.log?.path || this.log_preview.path;
+  }
   private log_card: { bounds: Rect; index: number } | null = null;
   inputField(): Dialog | null {
     return (this.log?.typing ? this.log.search : null) ?? this.modelSearch() ?? this.editing;
@@ -644,8 +647,10 @@ export class Menu implements LinkSource {
   private expand = new Growth();
   /** Pointer targets follow the frame actually drawn during expansion. */
   private rendered: { cols: number; rows: number; layout: Layout } | null = null;
-  static open(): Menu {
-    return new Menu();
+  static open(localSocket?: string): Menu {
+    const menu = new Menu();
+    if (localSocket) menu.log_preview.path = os.serverLogPath(localSocket);
+    return menu;
   }
   close(): void {
     this.log = null;
@@ -762,12 +767,13 @@ export class Menu implements LinkSource {
    * they have focus; false for the rest. Enter and Esc go on to save or
    * cancel the field. */
   key(byte: number): boolean {
-    if (byte === 47 && !this.log && this.item === "report_bug" && this.log_card) {
+    if (byte === 9 && this.tabLog()) return true;
+    if (byte === 47 && this.item === "report_bug" && this.log_card && !this.log?.typing) {
       this.focus = "options";
       this.cursor = this.log_card.index;
-      this.log = new eventLogView.View();
+      this.log ??= new eventLogView.View();
     }
-    if (this.log?.key(byte)) return true;
+    if (this.cursor === this.log_card?.index && this.log?.key(byte)) return true;
     const models = this.model_picker;
     if (models) {
       // Enter, Esc and Tab, and Space outside a search, go on to pick, close or move.
@@ -796,7 +802,8 @@ export class Menu implements LinkSource {
    * focus: the picker's arrows, or the field's caret movement and Delete.
    * Arrows up and down stay with the field rather than move. */
   sequence(text: string): boolean {
-    if (this.log?.sequence(text)) return true;
+    if (this.log && keys.parse(text) === "shift_tab" && this.tabLog()) return true;
+    if (this.cursor === this.log_card?.index && this.log?.sequence(text)) return true;
     const models = this.model_picker;
     if (models) {
       // Left goes back, unless there's a search to keep.
@@ -833,11 +840,23 @@ export class Menu implements LinkSource {
     this.editing = Object.assign(Dialog.init({ agent_command: 0 }, done.template), { selected: false });
     this.editing.position(done.cursor);
   }
+  /** Tab between the expanded feed and the path directly above it. */
+  private tabLog(): boolean {
+    if (!this.log || !this.logPath || !this.log_card) return false;
+    this.log.typing = false;
+    const feed = this.log_card.index;
+    this.cursor = this.cursor === feed ? feed - 1 : feed;
+    return true;
+  }
   /** Moves the cursor within the focused column, past either end to the
    * other when `wrap`. */
   move(next: boolean, s: Status, prefs: Preferences, wrap = true): void {
     this.clearAim();
-    if (this.log) return this.log.move(next ? 1 : -1);
+    if (this.log && this.log_card) {
+      if (this.cursor === this.log_card.index) this.log.move(next ? 1 : -1);
+      else this.cursor = this.log_card.index;
+      return;
+    }
     if (this.editing) return;
     const models = this.models(s);
     if (models) {
@@ -1020,6 +1039,7 @@ export class Menu implements LinkSource {
     }
     const option = this.options(s, prefs)[hit.option];
     if (!option || option.disabled) return null;
+    if (this.log && option.apply?.kind === "copy" && option.apply.copied === "log_path") return option.apply;
     this.focus = "options";
     this.cursor = hit.option;
     if (!option.log) this.log = null;
@@ -1710,6 +1730,7 @@ export class Menu implements LinkSource {
     const copied = o.apply?.kind === "copy" && this.copied?.what === o.apply.copied && now_ms < this.copied.until,
       label = copied ? i18n.t`✓ Copied` : o.label;
     w.write(at(x0 + 4, y) + (o.disabled ? p.quiet : copied ? p.accent : p.label));
+    if (o.apply?.kind === "copy" && o.apply.copied === "log_path") return w.write(shortPath(label, sat(right, x0 + 4)));
     const link = o.link ?? (o.apply?.kind === "open" ? o.apply.url : null),
       label_room = Math.min(label_w, sat(right, x0 + 4));
     if (link !== null) {
@@ -1797,6 +1818,7 @@ export class Menu implements LinkSource {
           out.splice(i, 1);
           excess--;
         }
+      if (excess > 0 && out[0]?.tag === "title") out.shift();
       while (out.length < l.body - 1) out.push({ tag: "blank" });
       out.push({ tag: "fleas" });
       return out;
@@ -2192,6 +2214,14 @@ export class Menu implements LinkSource {
           }),
           blank,
           option({
+            label: this.logPath ? directoryLabel(this.logPath) : "server.log",
+            detail: "",
+            mark: "none",
+            disabled: !this.logPath,
+            apply: this.logPath ? { kind: "copy", text: this.logPath, copied: "log_path" } : null,
+            action: i18n.t`Copy path`,
+          }),
+          option({
             label: i18n.t`Event log`,
             detail: "",
             mark: "none",
@@ -2351,12 +2381,19 @@ export class Menu implements LinkSource {
               : [];
       return [["↑↓", i18n.t`move`], ...enter, ["esc", i18n.t`close`]];
     }
+    if (this.log && this.cursor !== this.log_card?.index)
+      return [
+        ["enter", i18n.t`Copy path`],
+        ["tab", i18n.t`Event log`],
+        ["esc", i18n.t`back`],
+      ];
     if (this.log)
       return [
         ["↑↓", i18n.t`scroll`],
         ["PgUp/PgDn", i18n.t`page`],
         this.log.typing ? ["enter", i18n.t`scroll`] : ["/", i18n.t`search`],
         ["esc", i18n.t`back`],
+        ...(!this.log.typing && this.logPath ? [["tab", i18n.t`Copy path`] as [string, string]] : []),
       ];
     if (this.item === "agents") return [];
     if (picker) return importHints(picker);
