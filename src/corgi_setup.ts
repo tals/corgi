@@ -192,12 +192,14 @@ function reportSettings(s: Status, prefs: Preferences): bugReport.Settings {
     clever_corgi: bugReport.cleverCorgi(s),
   };
 }
+/** A slider's setting, as the preference it saves. */
+export type SliderId = "corgi_intensity" | "workspace_tint";
 /** What Enter or a click asks the controller to do. */
 export type Apply =
   | { kind: "summaries"; choice: Summarizer; model?: string; account?: string }
   | { kind: "inference_use"; use: Use; on: boolean }
   | { kind: "readings" | "smart_links" | "auto_retry" | "ghostty"; on: boolean }
-  | { kind: "corgi_intensity"; value: number }
+  | { kind: SliderId; value: number }
   | { kind: "sidebar_position"; position: SidebarPosition }
   | { kind: "theme"; theme: palette.Theme }
   | { kind: "language"; language: i18n.Locale | undefined }
@@ -232,7 +234,7 @@ export type Hit =
   | { models: { x: number; y: number } }
   | { picker: importPicker.Hit }
   | { manager: Rect }
-  | { intensity: number }
+  | { slider: SliderId; value: number }
   | { url: string };
 
 interface Option {
@@ -262,6 +264,8 @@ interface Option {
   /** A text field, in a box, that takes typing while it has the cursor. */
   edit?: boolean;
   slider?: number;
+  /** The setting `slider` shows. */
+  slider_id?: SliderId;
   art?: number;
 }
 /** What the viewer found out about its terminal, for Terminal capabilities. */
@@ -300,7 +304,7 @@ type Line =
   | { tag: "blank" }
   /** A rule that sets a setting apart from the options above it. */
   | { tag: "rule" }
-  | { tag: "intensity" | "intensity_ends" }
+  | { tag: "intensity" | "intensity_ends"; slider: SliderId }
   | { tag: "corgi_preview"; row: number }
   | { tag: "art"; option: Option; index: number; row: number }
   /** A row of a setting's mini keymap: what a key does, and the key. */
@@ -612,7 +616,7 @@ export class Menu implements LinkSource {
     return result === "pick" ? cleverApply(s, p, this.agents?.preview) : null;
   }
   /** Pointer adjustments preview until release, then save once. */
-  private intensity_drag: number | null = null;
+  private slider_drag: { id: SliderId; value: number } | null = null;
   /** The selected row's exit point while the pointer aims for its options,
    * where and when it reached the row, and whether its last step moved right:
    * one step straight down after that may still be on the way. */
@@ -639,22 +643,32 @@ export class Menu implements LinkSource {
   }
   close(): void {
     this.clearAim();
-    this.intensity_drag = null;
+    this.slider_drag = null;
     this.import_picker.close();
   }
+  /** A slider's value as shown: the drag's while it lasts, else the saved one. */
+  previewSlider(id: SliderId, prefs: Preferences): number {
+    return this.slider_drag?.id === id ? this.slider_drag.value : prefs[id];
+  }
   previewIntensity(prefs: Preferences): number {
-    return this.intensity_drag ?? prefs.corgi_intensity;
+    return this.previewSlider("corgi_intensity", prefs);
   }
-  draggingIntensity(): boolean {
-    return this.intensity_drag !== null;
+  draggingSlider(): boolean {
+    return this.slider_drag !== null;
   }
-  /** Whether the options' cursor is on the intensity slider, which takes ← and →. */
+  /** The slider the options' cursor is on, which takes ← and →; undefined off one. */
+  private sliderHere(s: Status, prefs: Preferences): SliderId | undefined {
+    return this.focus === "options" ? this.options(s, prefs)[this.cursor]?.slider_id : undefined;
+  }
+  /** Whether the options' cursor is on a slider. */
   private onSlider(s: Status, prefs: Preferences): boolean {
-    return this.focus === "options" && this.options(s, prefs)[this.cursor]?.slider !== undefined;
+    return this.sliderHere(s, prefs) !== undefined;
   }
-  intensityKey(key: keys.Key | null, s: Status, prefs: Preferences): Apply | null {
-    if (!this.onSlider(s, prefs)) return null;
-    const current = this.previewIntensity(prefs);
+  /** Steps the slider under the cursor; null when the key or the cursor isn't for one. */
+  sliderKey(key: keys.Key | null, s: Status, prefs: Preferences): Apply | null {
+    const id = this.sliderHere(s, prefs);
+    if (id === undefined) return null;
+    const current = this.previewSlider(id, prefs);
     let value: number;
     switch (key) {
       case "left":
@@ -672,19 +686,19 @@ export class Menu implements LinkSource {
       default:
         return null;
     }
-    this.intensity_drag = null;
-    return { kind: "corgi_intensity", value };
+    this.slider_drag = null;
+    return { kind: id, value };
   }
-  dragIntensity(cols: number, rows: number, x: number): void {
+  dragSlider(cols: number, rows: number, x: number): void {
     const l = this.rest(cols, rows);
-    if (l && this.intensity_drag !== null) this.intensity_drag = this.intensityAt(l, x);
+    if (l && this.slider_drag !== null) this.slider_drag.value = this.sliderAt(l, x);
   }
-  finishIntensity(): Apply | null {
-    const value = this.intensity_drag;
-    this.intensity_drag = null;
-    return value === null ? null : { kind: "corgi_intensity", value };
+  finishSlider(): Apply | null {
+    const drag = this.slider_drag;
+    this.slider_drag = null;
+    return drag === null ? null : { kind: drag.id, value: drag.value };
   }
-  private intensityAt(l: Layout, x: number): number {
+  private sliderAt(l: Layout, x: number): number {
     const t = settingRow.track(l.options.x, l.options.w);
     return clamp(Math.round(((x - t.start) * 20) / Math.max(1, t.end - t.start)) * 5, 0, 100);
   }
@@ -870,8 +884,8 @@ export class Menu implements LinkSource {
   /** Returns focus to the list. False when it already has it. */
   back(): boolean {
     this.clearAim();
-    if (this.intensity_drag !== null) {
-      this.intensity_drag = null;
+    if (this.slider_drag !== null) {
+      this.slider_drag = null;
       return true;
     }
     if (this.editing) {
@@ -942,10 +956,10 @@ export class Menu implements LinkSource {
   click(hit: Hit, s: Status, prefs: Preferences): Apply | null {
     this.clearAim();
     if ("manager" in hit) return null;
-    if ("intensity" in hit) {
+    if ("slider" in hit) {
       this.focus = "options";
-      this.cursor = this.options(s, prefs).findIndex(o => o.slider !== undefined);
-      this.intensity_drag = hit.intensity;
+      this.cursor = this.options(s, prefs).findIndex(o => o.slider_id === hit.slider);
+      this.slider_drag = { id: hit.slider, value: hit.value };
       return null;
     }
     // A click away from the field drops what it typed.
@@ -1109,7 +1123,7 @@ export class Menu implements LinkSource {
     // A click on the field's box is a click on the field.
     const box = lines[row]?.tag === "box" ? (lines[row] as { edge: string }).edge : null,
       line = box === "top" ? lines[row + 1] : box === "bottom" ? lines[row - 1] : lines[row];
-    if (line?.tag === "intensity") return { intensity: this.intensityAt(l, x) };
+    if (line?.tag === "intensity") return { slider: line.slider, value: this.sliderAt(l, x) };
     return line && (line.tag === "option" || line.tag === "art") ? { option: line.index } : null;
   }
   /** Draws the menu; the box it drew, which images stay out of. */
@@ -1286,15 +1300,16 @@ export class Menu implements LinkSource {
         case "intensity": {
           const t = settingRow.track(x, width),
             span = sat(t.end, t.start),
-            thumb = Math.round((this.previewIntensity(prefs) * span) / 100);
+            thumb = Math.round((this.previewSlider(line.slider, prefs) * span) / 100),
+            here = this.sliderHere(s, prefs) === line.slider;
           w.write(at(t.start, y) + graph + "━".repeat(thumb));
-          w.write((this.onSlider(s, prefs) ? bright : graph) + "●" + border + "─".repeat(sat(span, thumb)));
+          w.write((here ? bright : graph) + "●" + border + "─".repeat(sat(span, thumb)));
           return;
         }
         case "intensity_ends": {
           const t = settingRow.track(x, width),
-            bright_end = i18n.t`100 Bright`;
-          w.write(at(t.start, y) + panel + i18n.t`0 Off` + at(t.end + 1 - displayWidth(bright_end), y) + bright_end);
+            full = line.slider === "workspace_tint" ? i18n.t`100 Strong` : i18n.t`100 Bright`;
+          w.write(at(t.start, y) + panel + i18n.t`0 Off` + at(t.end + 1 - displayWidth(full), y) + full);
           return;
         }
         case "corgi_preview": {
@@ -1653,9 +1668,22 @@ export class Menu implements LinkSource {
       );
     }
     if (this.item === "report_bug") return out.slice(0, l.body);
-    // A short frame cuts the preview from the bottom.
-    if (this.item === "ui_style" && out.length > l.body)
-      return out.filter(line => line.tag !== "blank").slice(0, l.body);
+    if (this.item === "ui_style" && out.length > l.body) {
+      // A short frame cuts the preview from the bottom, keeping the workspace
+      // tint's slider below it; its caption goes with its last row.
+      const all = out.filter(line => line.tag !== "blank"),
+        first = all.findIndex(line => line.tag === "corgi_preview"),
+        rows = all.filter(line => line.tag === "corgi_preview").length,
+        shown = clamp(l.body - (all.length - rows - 1), 0, rows + 1) - 1,
+        kept = all.slice(0, shown > 0 ? first + shown : first - 1).concat(all.slice(first + rows));
+      if (kept.length <= l.body) return kept;
+      // Shorter still, the options scroll to keep the cursor's slider in view.
+      const at = kept.findIndex(line => line.tag === "option" && line.index === this.cursor);
+      let end = at;
+      while (kept[end + 1]?.tag === "intensity" || kept[end + 1]?.tag === "intensity_ends") end++;
+      const start = clamp(end - l.body + 1, 0, Math.max(0, at));
+      return kept.slice(start, start + l.body);
+    }
     // A short frame draws the answer-time chart as one row.
     if (out.length > l.body && out.some(line => line.tag === "chart"))
       out = this.wrapped(s, prefs, l, { ...fit, chart: false });
@@ -1790,12 +1818,26 @@ export class Menu implements LinkSource {
             apply: null,
             action: i18n.t`adjust`,
             slider: this.previewIntensity(prefs),
+            slider_id: "corgi_intensity",
           }),
-          { tag: "intensity" },
-          { tag: "intensity_ends" },
+          { tag: "intensity", slider: "corgi_intensity" },
+          { tag: "intensity_ends", slider: "corgi_intensity" },
           blank,
           { tag: "caption", text: i18n.t`Preview` },
           ...Array.from({ length: 8 }, (_, row): Line => ({ tag: "corgi_preview", row })),
+          blank,
+          { tag: "caption", text: i18n.t`Workspace section background.` },
+          option({
+            label: i18n.t`Workspace tint`,
+            detail: "",
+            mark: "none",
+            apply: null,
+            action: i18n.t`adjust`,
+            slider: this.previewSlider("workspace_tint", prefs),
+            slider_id: "workspace_tint",
+          }),
+          { tag: "intensity", slider: "workspace_tint" },
+          { tag: "intensity_ends", slider: "workspace_tint" },
         ];
       case "readings":
         return [
@@ -2201,7 +2243,7 @@ export class Menu implements LinkSource {
     if (this.onSlider(s, prefs))
       return [
         ["home", i18n.t`off`],
-        ["end", i18n.t`bright`],
+        ["end", this.sliderHere(s, prefs) === "workspace_tint" ? i18n.t`strong` : i18n.t`bright`],
         ["↑↓", i18n.t`move`],
         ["←→", i18n.t`adjust`],
         ["esc", i18n.t`back`],
