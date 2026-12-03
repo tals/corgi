@@ -581,14 +581,25 @@ function crashes(): number {
  * repeats counted. */
 export function warnings(log: string, limit = 5): string[] {
   const counts = new Map<string, number>();
-  for (const line of log.split("\n"))
-    if (/^(warn|warning|error)(\([^)]*\))?:/.test(line)) {
-      const text = firstLine(line),
-        seen = counts.get(text) ?? 0;
-      // Moved to the end, so the newest come last.
-      counts.delete(text);
-      counts.set(text, seen + 1);
+  for (const line of log.split("\n")) {
+    const match = /^((?:warn|warning|error)(?:\([^)]*\))?:)\s*(.*)$/.exec(line);
+    if (!match) continue;
+    let message = match[2];
+    if (message.startsWith("{")) {
+      try {
+        const fields = JSON.parse(message);
+        if (typeof fields.message !== "string") continue;
+        message = fields.message;
+      } catch {
+        continue;
+      }
     }
+    const text = firstLine(match[1] + " " + message),
+      seen = counts.get(text) ?? 0;
+    // Moved to the end, so the newest come last.
+    counts.delete(text);
+    counts.set(text, seen + 1);
+  }
   return [...counts].slice(-limit).map(([text, n]) => (n > 1 ? `${text} (×${n})` : text));
 }
 
@@ -994,7 +1005,7 @@ export async function extras(r: Report, socket: string): Promise<Extras> {
     scrub = (text: string) => (home ? text.split(home).join("~") : text);
   const events = r.daemon
     ? new rpc_http.Client(socket)
-        .post(protocol.envelope("log.list", { limit: eventLog.capacity }), timeout_ms, 0)
+        .post(protocol.envelope("log.list", { limit: eventLog.capacity, activity_and_warnings: true }), timeout_ms, 0)
         .then(reply =>
           reply && typeof reply === "object" && "entries" in reply && Array.isArray(reply.entries)
             ? (reply.entries as eventLog.Entry[])
@@ -1091,7 +1102,7 @@ export function full(r: Report, s: Settings, x: Extras, now = new Date()): strin
       "Event log (UTC)",
       x.events.map(
         e =>
-          `${new Date(e.at).toISOString()}  [${e.source}] ${e.subject ? eventLog.reference(e.subject) + " " : ""}${e.message}`,
+          `${new Date(e.at).toISOString()}  [${eventLog.origin(e)}] ${e.subject ? eventLog.reference(e.subject) + " " : ""}${e.message}`,
       ),
       "(none)",
     );

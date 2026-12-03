@@ -1,4 +1,4 @@
-import * as eventLog from "./event_log";
+import * as agentEvents from "./agent_events";
 import * as startup from "./startup_service";
 import * as telemetry from "./telemetry";
 import { Worker as TranscriptWorker } from "./transcript";
@@ -372,7 +372,7 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
         } else workers.commentary.delete(actor);
       }
     }
-    eventLog.observed(actor ?? pane, shown, previous_state, completed, "screen");
+    agentEvents.observed(actor ?? pane, shown, previous_state, completed, "screen");
   }
   if (!claim) pane.resume_hint.observe(pane.agent());
   if (generation !== pane.attachment.generation || !Bun.deepEquals(before, pane.agent().comparison())) changed(server);
@@ -498,7 +498,8 @@ function applyUsage(server: Server, workers: Workers) {
           followed = true;
         }
       if (followed) {
-        if (actor.state.state !== "done") eventLog.record(actor, actor.state, eventLog.state("done"), "transcript");
+        if (actor.state.state !== "done")
+          agentEvents.record(actor, actor.state, agentEvents.state("done"), "transcript");
         actor.state.state = "done";
         actor.state.tool_active = false;
         actor.state.paused = false;

@@ -1,3 +1,4 @@
+import { getLogger } from "./log";
 import { Reporter } from "./startup_reporter";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -131,7 +132,7 @@ export function prepare(provider: Provider, account: string, handoff = false, cw
             await adapter(provider).integration.startup(account, handoff, cwd);
           }
         } catch (error) {
-          console.error("hook setup:", error);
+          getLogger("hooks").warn("hook setup failed", { provider, err: error });
         }
         if (!discovery.installed(provider, cwd)) prepared.delete(key);
       })()),

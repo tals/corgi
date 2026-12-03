@@ -1,4 +1,5 @@
-import { test, expect, spyOn } from "bun:test";
+import { captureDaemonLog } from "./fixtures/event_log";
+import { test, expect } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { WantedEffort, advance } from "./agent_effort";
@@ -84,13 +85,9 @@ test("a launch's effort reaches each conversation its agent shows, once it runs 
     // One that never reaches the shared server is given up on, in server.log.
     agent.session = new Text(three);
     await step(4 * WantedEffort.retry_ms);
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await step(4 * WantedEffort.retry_ms + WantedEffort.wait_ms + 1);
-      expect(warn.mock.calls).toEqual([[`setting an agent's effort: ${three} never ran on codex's shared server`]]);
-    } finally {
-      warn.mockRestore();
-    }
+    using capture = captureDaemonLog("warn");
+    await step(4 * WantedEffort.retry_ms + WantedEffort.wait_ms + 1);
+    expect(capture.output.mock.calls.map(([s]) => String(s))).toEqual([expect.stringContaining(three)]);
     expect(wanted.done.has(three)).toBe(true);
     expect(updates).toHaveLength(2);
     terminal.exited = true;

@@ -5,6 +5,8 @@
 //! no BigInt literals or `Intl`, and builtins Qt lacks only through
 //! the Omarchy plugin's qml_shims.js.
 import { codepointWidths } from "./viewer_native";
+import { isControl } from "./text_controls";
+export { isControl, spacedControls } from "./text_controls";
 
 /** An output buffer standing in for Zig's `*std.Io.Writer`. */
 export class Writer {
@@ -123,17 +125,6 @@ export function ellipsis(text: string, room: number): string {
   if (displayWidth(text) <= room) return text;
   if (room <= 0) return "";
   return clipped(text, room - 1) + "…";
-}
-/** Whether a terminal would act on code point `cp` rather than draw it: a
- * C0 or C1 control, DEL, or half of a surrogate pair standing alone. */
-export function isControl(cp: number): boolean {
-  return cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0xd800 && cp <= 0xdfff);
-}
-/** `text` with each control `isControl` finds as a space. */
-export function spacedControls(text: string): string {
-  let out = "";
-  for (const ch of text) out += isControl(ch.codePointAt(0)!) ? " " : ch;
-  return out;
 }
 /** `writeEllipsis` for text from outside: controls and invalid UTF-8 (lone
  * surrogates stand in for it) show as spaces, and only the first 2 KiB is kept. */

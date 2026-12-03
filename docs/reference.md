@@ -569,12 +569,12 @@ For remote work, run `ssh -t host corgi`; detaching or losing the connection
 leaves the runtime on that host. Image paste and sound behavior depend on the
 outer terminal; plain SSH uses the terminal bell for notifications.
 
-`corgi log` shows recent events across every workspace in the selected daemon. It prints the latest 100 matches in chronological order. Use `corgi log --limit 10000` for the full buffer or `corgi log turn.finished --json` to query a specific event kind. JSON entries carry a millisecond Unix timestamp (`at`), `kind`, `message`, `source`, an optional subject (type, ID, provider and title), and event-specific `fields` such as `outcome` or `state`.
+`corgi log` shows recent events across every workspace in the selected daemon. It prints the latest 100 matches in chronological order. Use `corgi log --limit 10000` for the full buffer or `corgi log turn.finished --json` to query a specific event kind. JSON entries carry a millisecond Unix timestamp (`at`), `level`, `scope`, `kind`, `message`, `source`, an optional subject (type, ID, provider and title), and event-specific `fields` such as `outcome` or `state`.
 
-**Setup → Report a bug** shows the same log below the report controls. Click the card or select it and press Enter to browse the daemon’s last 10,000 events with UTC timestamps. Esc collapses the card.
-Rows run from oldest to newest, with the UTC timestamp on the left, the event next, and its subject on the right. For agent events, the subject is the provider icon and conversation title. Press `/` to filter by title, provider, timestamp, source, or event text. Each word matches anywhere, in any order. Enter browses the matches and Esc clears the search.
+**Setup → Report a bug** shows activity, warnings and errors from the same buffer below the report controls. Click the card or select it and press Enter to browse the daemon’s last 10,000 events with UTC timestamps. Esc collapses the card.
+Rows run from oldest to newest, with the UTC timestamp on the left, the event next, and its subject on the right. For agent events, the subject is the provider icon and conversation title. Press `/` to search the whole buffer, including informational diagnostics, by title, provider, timestamp, severity, scope, source, or event text. Each word matches anywhere, in any order. Enter browses the matches and Esc clears the search.
 Use the arrows or mouse wheel to scroll, Page Up and Page Down to move a page, and End to follow new events.
-The log starts fresh when the daemon restarts. `corgi bugreport --full` includes the events with conversation IDs and omits display names.
+The log starts fresh when the daemon restarts. `corgi bugreport --full` includes activity and warnings with subject IDs. Detailed diagnostic fields such as model inputs and outputs stay in the local `server.log`.
 
 For a bug report, include `corgi --version`, OS, terminal, whether SSH/tmux is
 involved, and the shortest reproduction. The runtime's `server.log` sits beside

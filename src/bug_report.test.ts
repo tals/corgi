@@ -365,6 +365,8 @@ const extras: bugReport.Extras = {
   events: [
     {
       at: 123,
+      level: "info",
+      scope: "agent",
       source: "hook",
       kind: "message.received",
       message: "received a user message",
@@ -519,9 +521,11 @@ test("recent warnings keep the last few distinct ones, repeats counted", () => {
     "error: b",
     "warn(ports): a",
     'info(activity_summary): {"failed":0}',
+    'warn(ports): {"at":1,"err":{"stack":"private path"},"message":"a"}',
+    'error(git): {"input":"private prompt"',
     "error(git): c",
   ].join("\n");
-  expect(bugReport.warnings(log)).toEqual(["error: b", "warn(ports): a (×2)", "error(git): c"]);
+  expect(bugReport.warnings(log)).toEqual(["error: b", "warn(ports): a (×3)", "error(git): c"]);
   expect(bugReport.warnings(log, 1)).toEqual(["error(git): c"]);
 });
 

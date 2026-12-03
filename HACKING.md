@@ -744,8 +744,13 @@ daemon and handoff process log there. Use `getLogger("scope")` from `src/log.ts`
 and `log.warn("Message", { err, ...fields })` for diagnostics. The logger adds
 the time and scope; polling jobs keep their own `Failure` to suppress repeats.
 `CORGI_LOG_LEVEL` selects `debug`, `info` (the default), `warn` or `error` when
-the daemon starts. Activity-summary records include exact
-model inputs and outputs, so inspect and redact before sharing logs.
+the daemon starts. Use the same logger for activity, for example
+`log.event({ kind: "pane.opened", message: "opened", subject: { kind: "pane", id } })`.
+The daemon keeps activity and enabled diagnostic messages in the 10,000-entry
+buffer behind `corgi log`. Diagnostic fields go to `server.log` and can include
+exact model inputs and outputs. Keep diagnostic messages suitable for a bug report.
+Checkpoints take the last 128 pane, conversation attachment and recovery changes
+from this logger and save their timestamps and IDs.
 
 Remote recovery traces use the existing opt-in recorder. Start a viewer with
 `CORGI_TELEMETRY_DIR=/tmp/corgi-trace CORGI_TELEMETRY_TRACE=1

@@ -1,3 +1,4 @@
+import { getLogger } from "../../log";
 import { join, resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import type { Adapter } from "../adapter";
@@ -188,7 +189,7 @@ export const adapter: Adapter = {
     async startup(account, _handoff, cwd) {
       if (!existsSync(directory(account)) && !(await import("../../discovery")).installed("antigravity", cwd)) return;
       for (const step of hooks.integration("install", account))
-        if (step.outcome === "failed") console.error("hook setup:", step.error);
+        if (step.outcome === "failed") getLogger("antigravity.setup").warn("hook setup failed", { err: step.error });
     },
   },
 };

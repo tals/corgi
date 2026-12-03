@@ -1517,25 +1517,35 @@ export class Menu implements LinkSource {
         sourceWidth = detailed ? "transcript  ".length : 0,
         markWidth = 3,
         room = right - eventX - sourceWidth - markWidth - 1,
-        eventWidth = Math.min(23, Math.floor((room * 2) / 3)),
+        eventWidth = Math.min(
+          detailed ? Math.max(23, ...entries.map(e => displayWidth(e.message))) : 23,
+          Math.floor((room * 2) / 3),
+        ),
         sourceX = eventX + eventWidth + 1,
         subjectX = sourceX + sourceWidth;
       for (const entry of entries) {
         const stamp = eventLog.timestamp(entry),
           subject = entry.subject;
         w.write(at(x, y) + hint_key + (detailed ? stamp : split ? stamp.slice(11) : stamp.slice(11, 19)));
-        w.write(at(eventX, y) + bright);
+        w.write(at(eventX, y) + (entry.level === "warn" || entry.level === "error" ? warm : bright));
         writeEllipsis(w, entry.message, eventWidth);
-        if (split) w.write(at(x, y + 1) + hint_key + stamp.slice(0, 10) + at(eventX, y + 1) + entry.source);
-        else if (detailed) w.write(at(sourceX, y) + hint_key + entry.source);
+        if (split)
+          w.write(
+            at(x, y + 1) +
+              hint_key +
+              stamp.slice(0, 10) +
+              at(eventX, y + 1) +
+              (entry.kind === "diagnostic" ? entry.level : entry.source),
+          );
+        else if (detailed)
+          w.write(at(sourceX, y) + hint_key + (entry.kind === "diagnostic" ? entry.level : entry.source));
         let col = subjectX;
         if (subject?.provider) {
           writeMark(w, subject.provider, col, y, this.marks);
           col += markWidth;
         }
-        if (subject) {
-          const name =
-            subject.name || (subject.kind === "pane" && !subject.provider ? eventLog.reference(subject) : "");
+        if (subject || entry.kind === "diagnostic") {
+          const name = subject ? subject.name || (!subject.provider ? eventLog.reference(subject) : "") : entry.scope;
           w.write(at(col, y) + text);
           writeEllipsis(w, name, right - col);
         }

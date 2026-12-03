@@ -967,7 +967,13 @@ const requests = {
   },
   theme: { theme: ["theme", null] },
   "viewer.terminal": { terminal: "json" },
-  "log.list": { before: ["?u64", null], limit: ["u32", 100], query: ["string", ""], offset: ["i32", 0] },
+  "log.list": {
+    activity_and_warnings: ["bool", false],
+    before: ["?u64", null],
+    limit: ["u32", 100],
+    query: ["string", ""],
+    offset: ["i32", 0],
+  },
   startup: {
     id: "string",
     pane: "u32",

@@ -98,7 +98,7 @@ export class View {
       offset = this.offset,
       current = () => this.before === before && this.offset === offset && (this.search?.raw() ?? "") === query;
     try {
-      const page = await conn.call("log.list", { before, limit, query, offset });
+      const page = await conn.call("log.list", { before, limit, query, offset, activity_and_warnings: !query.trim() });
       if (!current()) return false;
       for (const { subject } of page.entries) if (subject) subject.provider = Provider.parse(subject.provider);
       const changed =

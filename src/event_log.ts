@@ -1,10 +1,9 @@
 //! The daemon's rolling event log, shared by every workspace.
-import type { Agent, State } from "./agents";
 import type { Source } from "./observation";
-import type { Owner } from "./breadcrumbs";
+import type { Owner, EventKind as RecoveryKind } from "./breadcrumbs";
+import type { Level } from "./log";
 import type { Provider } from "./providers";
-import { spacedControls } from "./text";
-import * as clock from "./clock";
+import { spacedControls } from "./text_controls";
 import * as search from "./search";
 
 export const capacity = 10_000;
@@ -15,12 +14,16 @@ export interface Subject {
   name: string;
 }
 export interface Event {
-  kind: "pane.opened" | "pane.closed" | "message.received" | "message.sent" | "agent.state" | "turn.finished";
+  kind: RecoveryKind | "message.received" | "message.sent" | "agent.state" | "turn.finished";
   message: string;
   fields?: Record<string, string | number | boolean>;
 }
-export interface Entry extends Event {
+export interface Entry extends Omit<Event, "kind"> {
+  kind: Event["kind"] | "diagnostic";
   at: number;
+  level: Level;
+  scope: string;
+  actors?: number[];
   subject: Subject | null;
   source: Source | "daemon";
 }
@@ -32,6 +35,10 @@ export interface Page {
   found: number;
 }
 
+export function origin(entry: Entry): string {
+  return entry.kind === "diagnostic" ? `${entry.level}(${entry.scope})` : entry.source;
+}
+
 export function timestamp(entry: Entry): string {
   return new Date(entry.at).toISOString().replace("T", " ");
 }
@@ -41,52 +48,46 @@ export function reference(subject: Subject): string {
   return [subject.provider, subject.kind, subject.id].filter(v => v !== null).join(" ");
 }
 
-export function state(value: State): Event {
-  return {
-    kind: "agent.state",
-    message: value === "blocked" ? "needs input" : `detected as ${value}`,
-    fields: { state: value },
-  };
-}
-
 export class Log {
   private entries: Entry[] = [];
   private next = 0;
 
-  append(event: Event, source: Entry["source"], subject: Subject | null = null) {
-    this.entries[this.next % capacity] = { ...event, at: clock.milliTimestamp(), source, subject };
+  append(entry: Entry) {
+    this.entries[this.next % capacity] = entry;
     this.next++;
-  }
-  pane(id: number, event: "opened" | "closed") {
-    this.append({ kind: `pane.${event}`, message: event }, "daemon", { kind: "pane", id, provider: null, name: "" });
   }
   private entry(id: number, names?: ReadonlyMap<number, string>): Entry {
     const entry = this.entries[id % capacity],
       subject = entry.subject;
     // The first prompt often arrives before the provider gives the conversation a title.
-    if (subject?.kind === "conversation" && !subject.name) {
-      const name = names?.get(subject.id);
-      if (name) subject.name = spacedControls(name).trim();
+    if (subject && !subject.name && names) {
+      const actor =
+        subject.kind === "conversation" ? subject.id : entry.actors?.length === 1 ? entry.actors[0] : undefined;
+      const name = actor === undefined ? undefined : names.get(actor);
+      if (name) subject.name = spacedControls(name.slice(0, 256)).trim();
     }
     return entry;
   }
   /** `before` is an absolute ring position. `offset` scrolls by matching events. */
-  page(before: number | null, limit: number, query = "", offset = 0, names?: ReadonlyMap<number, string>): Page {
+  page(
+    before: number | null,
+    limit: number,
+    query = "",
+    offset = 0,
+    names?: ReadonlyMap<number, string>,
+    activity_and_warnings = false,
+  ): Page {
     const next = this.next,
       oldest = next - this.entries.length,
-      anchor = Math.min(next, Math.max(oldest, before ?? next));
-    if (query.trim()) {
+      anchor = Math.min(next, Math.max(oldest, before ?? next)),
+      filter = query.trim();
+    if (filter || activity_and_warnings) {
       const ids: number[] = [];
       let preceding = 0;
       for (let id = oldest; id < next; ++id) {
-        const e = this.entry(id, names),
-          who = e.subject ? `${reference(e.subject)} ${e.subject.name}` : "",
-          detail = e.fields
-            ? Object.entries(e.fields)
-                .map(([key, value]) => `${key}=${value}`)
-                .join(" ")
-            : "";
-        if (!search.matches(query, `${timestamp(e)} ${e.source} ${e.kind} ${detail} ${who} ${e.message}`)) continue;
+        const e = this.entries[id % capacity];
+        if (activity_and_warnings && e.kind === "diagnostic" && e.level !== "warn" && e.level !== "error") continue;
+        if (filter && !matches(filter, this.entry(id, names))) continue;
         ids.push(id);
         if (id < anchor) preceding++;
       }
@@ -97,7 +98,7 @@ export class Log {
         next,
         found: ids.length,
         end: stop === ids.length ? next : stop > 0 ? ids[stop - 1] + 1 : oldest,
-        entries: ids.slice(stop - length, stop).map(id => this.entries[id % capacity]),
+        entries: ids.slice(stop - length, stop).map(id => this.entry(id, names)),
       };
     }
     const length = Math.min(limit, this.entries.length),
@@ -112,32 +113,13 @@ export class Log {
   }
 }
 
-export const recent = new Log();
-type EventOwner = Owner | { id: number };
-export function record(owner: EventOwner, a: Agent, event: Event, source: Entry["source"]) {
-  recent.append(event, source, {
-    kind: "holder" in owner ? owner.holder : "conversation",
-    id: owner.id,
-    provider: a.provider,
-    name: spacedControls(a.displayName()).trim(),
-  });
-}
-
-/** Only accepted changes go in the log. A completed turn also goes idle, which needs one entry. */
-export function observed(owner: EventOwner, a: Agent, previous: State, completed: bigint, source: Source) {
-  if (a.observation.completed > completed) {
-    const outcome = a.observation.outcome;
-    record(
-      owner,
-      a,
-      {
-        kind: "turn.finished",
-        message: outcome === "completed" ? "finished a turn" : `turn ${outcome}`,
-        fields: { outcome },
-      },
-      source,
-    );
-    if (a.state === "idle") return;
-  }
-  if (a.state !== previous) record(owner, a, state(a.state), source);
+function matches(query: string, e: Entry) {
+  const who = e.subject ? `${reference(e.subject)} ${e.subject.name}` : "",
+    detail = Object.entries(e.fields ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(" ");
+  return search.matches(
+    query,
+    `${timestamp(e)} ${e.level} ${e.scope} ${e.source} ${e.kind} ${who} ${e.actors?.join(" ") ?? ""} ${detail} ${e.message}`,
+  );
 }

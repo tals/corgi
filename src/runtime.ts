@@ -37,12 +37,12 @@ import { index, key as agentKey, live as liveAgents, section, type Section, type
 import type { Session } from "./headless";
 import { Briefs } from "./worktree_briefs";
 import * as worktreeAgents from "./worktree_agents";
-import * as eventLog from "./event_log";
-import * as breadcrumbs from "./breadcrumbs";
+import { getLogger } from "./log";
 import { WantedEffort } from "./agent_effort";
 import * as effort from "./providers/effort";
 import type { PreparedFork } from "./providers/adapter";
 import type { HeldStop, Retry } from "./agent_retry";
+const log = getLogger("runtime");
 export type Create = {
   workspace: number;
   split?: { pane: number; axis: Axis; before?: boolean } | null;
@@ -768,8 +768,7 @@ export class Runtime {
     if (opts.effort && !p.dormant) this.wanted_efforts.push(new WantedEffort(id, t, opts.effort));
     this.panes.push(p);
     this.unarchiveWorkspace(ws.id);
-    breadcrumbs.record("opened", { owner: p });
-    eventLog.recent.pane(p.id, "opened");
+    log.event({ kind: "pane.opened", message: "opened", subject: { kind: "pane", id: p.id } });
     ws.model = next;
     this.workspaces.next_pane_id = next.next_id;
     this.changed();
@@ -809,8 +808,7 @@ export class Runtime {
         this.closed.push(saved);
       } else p.terminal.destroy();
       this.panes.splice(i, 1);
-      breadcrumbs.record("closed", { owner: p });
-      eventLog.recent.pane(p.id, "closed");
+      log.event({ kind: "pane.closed", message: "closed", subject: { kind: "pane", id: p.id } });
     }
     // A pane's Corgi chat holds its session; the pane closing, or its chat
     // exiting, stops it.
@@ -1044,7 +1042,7 @@ export class Runtime {
       if (!actor.workspace) actor.workspace = workspace;
       p.attachment.select(actor);
     } catch (error) {
-      console.warn("attaching a resumed agent:", error);
+      log.warn("could not attach resumed agent", { err: error });
     }
   }
   /** Starts a dormant pane's agent in place, its old screen held as a ghost
@@ -1185,7 +1183,7 @@ export class Runtime {
         actor.workspace = ws.id;
         fork.attachment.select(actor);
       } catch (error) {
-        console.warn("showing a fork:", error);
+        log.warn("could not show fork", { err: error });
       }
     } else {
       fork.attachment.provisional.provider = provider;
@@ -1199,14 +1197,14 @@ export class Runtime {
       try {
         ws.pinned_agents.pinAfter(this.agentTargets(ws), { pane: created }, { pane: id });
       } catch (error) {
-        console.warn("pinning a fork:", error);
+        log.warn("could not pin fork", { err: error });
       }
     }
     if (ws.agent_order.len) {
       try {
         ws.agent_order.moveAfter(this.agentTargets(ws), { pane: created }, { pane: id });
       } catch (error) {
-        console.warn("placing a fork's row:", error);
+        log.warn("could not place fork row", { err: error });
       }
     }
     if (operation) {

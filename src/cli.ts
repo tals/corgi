@@ -1008,7 +1008,7 @@ export async function run(daemon: rpc_http.Daemon, args: string[], agent = false
           [
             eventLog.timestamp(entry),
             entry.message,
-            entry.source,
+            eventLog.origin(entry),
             subject && (subject.name || eventLog.reference(subject)),
           ]
             .filter(Boolean)

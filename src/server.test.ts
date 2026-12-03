@@ -1,3 +1,4 @@
+import { captureDaemonLog } from "./fixtures/event_log";
 import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import * as wire_websocket from "./wire_websocket";
 import { tmpdir } from "node:os";
@@ -317,8 +318,8 @@ test("a viewer's protocol version is checked before its request is decoded", asy
 });
 test("one client's or pane's error must not end the daemon loop", async () => {
   const { server, dispose } = fixture(),
-    report = spyOn(console, "error").mockImplementation(() => {}),
     ran: string[] = [];
+  using capture = captureDaemonLog("error");
   try {
     (server as any).enqueue(async () => {
       ran.push("failed");
@@ -329,9 +330,8 @@ test("one client's or pane's error must not end the daemon loop", async () => {
     });
     await (server as any).jobs;
     expect(ran).toEqual(["failed", "next client"]);
-    expect(report).toHaveBeenCalledTimes(1);
+    expect(capture.output.mock.calls.map(([s]) => String(s))).toEqual([expect.stringContaining("daemon job failed")]);
   } finally {
-    report.mockRestore();
     dispose();
   }
 });

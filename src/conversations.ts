@@ -1,6 +1,7 @@
 import * as background_tasks from "./activity/background_tasks";
-import * as breadcrumbs from "./breadcrumbs";
-import * as eventLog from "./event_log";
+import type { Owner } from "./breadcrumbs";
+import { getLogger } from "./log";
+import * as agentEvents from "./agent_events";
 import * as clock from "./clock";
 import { HeldReadings } from "./held_hooks";
 import * as checklist from "./activity/checklist";
@@ -15,6 +16,7 @@ import { PromptWatch } from "./detection";
 import type { Snapshot } from "./providers/snapshot";
 import { adapter } from "./providers";
 import * as worktrees from "./worktrees";
+const log = getLogger("conversations");
 export const max_actors = 1024;
 export type ActorId = number & { readonly __actorId: unique symbol };
 export class Actor {
@@ -199,7 +201,7 @@ export class Actor {
     }
     a.attention =
       snapshot.state === "blocked" && !watched ? "needs_input" : a.observation.unread() ? "finished" : "none";
-    eventLog.observed(this, a, previous, completed, "protocol");
+    agentEvents.observed(this, a, previous, completed, "protocol");
     this.compactionChanged(was, snapshot.observed_at);
     return ding || (!binding && snapshot.state === "blocked" && old !== "blocked" && !watched);
   }
@@ -228,8 +230,8 @@ export class Actor {
     this.observed_at = Math.max(this.observed_at, now);
     this.hooked_at = now;
     if (event.kind === "prompt" && !event.continuation)
-      eventLog.record(this, this.state, { kind: "message.received", message: "received a user message" }, "hook");
-    eventLog.observed(this, this.state, previous, completed, "hook");
+      agentEvents.record(this, this.state, { kind: "message.received", message: "received a user message" }, "hook");
+    agentEvents.observed(this, this.state, previous, completed, "hook");
     return ding;
   }
   pause(seq: bigint, for_wakeup: boolean) {
@@ -286,7 +288,7 @@ export class Actor {
     const previous = this.state.state,
       completed = this.state.observation.completed,
       ding = this.state.confirmStop(seq, outcome, now);
-    eventLog.observed(this, this.state, previous, completed, "transcript");
+    agentEvents.observed(this, this.state, previous, completed, "transcript");
     return ding;
   }
   acknowledge(through: bigint, attention_at: bigint | null) {
@@ -304,7 +306,17 @@ export class Attachment {
   hook_seq = 0n;
   known: ActorId[] = [];
   /** The pane or native session it belongs to, for breadcrumbs. */
-  owner: breadcrumbs.Owner | null = null;
+  owner: Owner | null = null;
+  private subject(actor: Actor | null) {
+    return (
+      this.owner && {
+        kind: this.owner.holder,
+        id: this.owner.id,
+        provider: actor?.state.provider,
+        name: actor?.state.displayName(),
+      }
+    );
+  }
   get known_len() {
     return this.known.length;
   }
@@ -333,7 +345,12 @@ export class Attachment {
     }
     this.side = false;
     if (this.actor === actor) return;
-    breadcrumbs.record("bound", { owner: this.owner, actors: [actor.id] });
+    log.event({
+      kind: "conversation.bound",
+      message: "attached conversation",
+      subject: this.subject(actor),
+      actors: [actor.id],
+    });
     this.actor = actor;
     this.generation = BigInt.asUintN(64, this.generation + 1n);
   }
@@ -341,7 +358,13 @@ export class Attachment {
     return this.known.includes(id as ActorId);
   }
   deselect() {
-    if (this.actor) breadcrumbs.record("unbound", { owner: this.owner, actors: [this.actor.id] });
+    if (this.actor)
+      log.event({
+        kind: "conversation.unbound",
+        message: "detached conversation",
+        subject: this.subject(this.actor),
+        actors: [this.actor.id],
+      });
     this.clear();
   }
   private clear() {
@@ -351,7 +374,13 @@ export class Attachment {
     this.generation = BigInt.asUintN(64, this.generation + 1n);
   }
   detach() {
-    if (this.actor || this.known.length) breadcrumbs.record("released", { owner: this.owner, actors: [...this.known] });
+    if (this.actor || this.known.length)
+      log.event({
+        kind: "conversation.released",
+        message: "released agent",
+        subject: this.subject(this.actor),
+        actors: [...this.known],
+      });
     this.clear();
     this.known = [];
     this.selection_hash = 0n;
@@ -410,7 +439,11 @@ export class Registry {
         }
     }
     if (kept.size === this.items.length) return false;
-    breadcrumbs.record("forgot", { actors: this.items.flatMap(actor => (kept.has(actor.id) ? [] : [actor.id])) });
+    log.event({
+      kind: "conversation.forgot",
+      message: "forgot unreferenced conversations",
+      actors: this.items.flatMap(actor => (kept.has(actor.id) ? [] : [actor.id])),
+    });
     this.items = this.items.filter(actor => kept.has(actor.id));
     return true;
   }

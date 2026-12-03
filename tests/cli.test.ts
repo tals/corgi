@@ -138,6 +138,15 @@ class AgentCli extends Runtime {
       ],
     );
     this.assertEqual(page.entries, (await this.rpc({ op: "log.list", query: "pane.opened", limit: 2 })).entries);
+    const disk = readFileSync(join(this.temp.name, "server.log"), "utf8")
+      .split("\n")
+      .filter(line => line.startsWith("info(runtime): "))
+      .map(line => JSON.parse(line.slice("info(runtime): ".length)))
+      .filter(e => e.kind === "pane.opened" && [one.pane, two.pane].includes(e.subject.id));
+    this.assertEqual(
+      disk.map(e => [e.subject.id, e.at]),
+      page.entries.map((e: any) => [e.subject.id, e.at]),
+    );
     this.assertIn(`opened  daemon  pane ${two.pane}`, await this.run_cli("log", "pane.opened", "--limit", "1"));
   }
   async test_docs_show_the_current_shortcuts() {

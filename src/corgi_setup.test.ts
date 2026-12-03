@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Log } from "./event_log";
+import { SampleLog } from "./fixtures/event_log";
 import * as i18n from "./i18n";
 import { Menu, items, status, type Hit } from "./corgi_setup";
 import { Menu as LauncherMenu, preferred_width, preview } from "./agent_launcher";
@@ -1771,15 +1771,18 @@ test("the report log follows events, holds its place in history and returns to t
   const menu = Menu.open(),
     prefs = new Preferences(),
     s = status(),
-    log = new Log();
+    log = new SampleLog();
   prefs.corgi_intensity = 0;
   menu.item = "report_bug";
   (menu as unknown as { gathering: boolean }).gathering = true;
   menu.enter(s, prefs);
   const conn = {
-    call: async (op: string, q: { before: number | null; limit: number; query: string; offset: number }) => {
+    call: async (
+      op: string,
+      q: { before: number | null; limit: number; query: string; offset: number; activity_and_warnings: boolean },
+    ) => {
       expect(op).toBe("log.list");
-      return { ok: true, ...log.page(q.before, q.limit, q.query, q.offset) };
+      return { ok: true, ...log.page(q.before, q.limit, q.query, q.offset, undefined, q.activity_and_warnings) };
     },
   } as Pick<Connection, "call">;
   const render = (now: number) => draw(menu, 60, 24, now, s, prefs).join("\n");
@@ -1788,16 +1791,12 @@ test("the report log follows events, holds its place in history and returns to t
   expect(render(1)).toContain("No events yet");
   for (let i = 0; i < 20; i++)
     if (i % 10 === 0)
-      log.append(
-        { kind: "turn.finished", message: "finished a turn", fields: { outcome: "completed" } },
-        "transcript",
-        {
-          kind: "conversation",
-          id: i + 7,
-          provider: "claude",
-          name: `Review ${i}`,
-        },
-      );
+      log.add({ kind: "turn.finished", message: "finished a turn", fields: { outcome: "completed" } }, "transcript", {
+        kind: "conversation",
+        id: i + 7,
+        provider: "claude",
+        name: `Review ${i}`,
+      });
     else log.pane(i, "opened");
   await menu.poll(conn, 60, 24, 1100);
   const preview = render(1100).split("\n"),
@@ -1885,7 +1884,7 @@ test("the report log follows events, holds its place in history and returns to t
   expect(render(2411)).toContain("2 of 21");
   menu.escape(s, prefs);
   menu.escape(s, prefs);
-  log.append({ kind: "message.received", message: "received a user message" }, "hook", {
+  log.add({ kind: "message.received", message: "received a user message" }, "hook", {
     kind: "conversation",
     id: 22,
     provider: "claude",
@@ -1906,6 +1905,20 @@ test("the report log follows events, holds its place in history and returns to t
   expect(tiny[top + 3]).toContain("ᴥ");
   menu.enter(s, prefs);
   expect(draw(menu, 44, 12, 3501, s, prefs).join("\n")).toContain("▾ Event log");
+  const diagnostic = { at: Date.now(), kind: "diagnostic", subject: null, scope: "summary", source: "daemon" } as const;
+  log.append({ ...diagnostic, level: "warn", message: "usage read failed" });
+  log.append({ ...diagnostic, level: "info", message: "summary requested" });
+  await menu.poll(conn, 60, 24, 4600);
+  expect(render(4600)).toMatch(/usage read failed +summary/);
+  expect(render(4600)).not.toContain("summary requested");
+  menu.key(47);
+  for (const byte of Buffer.from("summary info")) menu.key(byte);
+  await menu.poll(conn, 60, 24, 4601);
+  expect(render(4601)).toMatch(/summary requested +summary/);
+  expect(render(4601)).not.toContain("usage read failed");
+  log.append({ ...diagnostic, level: "info", message: "requested a new conversation summary" });
+  await menu.poll(conn, 130, 30, 5700);
+  expect(draw(menu, 130, 30, 5700, s, prefs).join("\n")).toMatch(/requested a new conversation summary +info +summary/);
 });
 test("a setup choice or provider the viewer doesn't know reads as auto and none", () => {
   expect([status({ choice: "future", provider: "future" }).choice, status({ provider: "future" }).provider]).toEqual([
