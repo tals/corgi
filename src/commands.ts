@@ -37,6 +37,8 @@ export type Item =
   | "copy-path"
   | "mark-unread"
   | "star"
+  | "unstar"
+  | "cancel"
   | "review"
   | "open-folder"
   | "change-folder"
@@ -117,6 +119,7 @@ const folder_width = 40;
 // Herdr's tab context menu: these actions apply to the clicked tab, not the
 // currently focused tab. Keep its identity even while tabs move or disappear.
 export class TabMenu {
+  selection: { confirm: boolean } | null = null;
   tab = 0;
   anchor_x = 0;
   anchor_y = 0;
@@ -127,7 +130,7 @@ export class TabMenu {
   headless = false;
   /** A machine header's menu; `tab` is the machine's id, and `folded` whether its group is. */
   machine = false;
-  /** Whether the agent is starred. */
+  /** Whether the agent, or every selected agent, is starred. */
   starred = false;
   archived = false;
   /** A worktree group's checkout path; `tab` is its workspace, `title` its
@@ -162,6 +165,15 @@ export class TabMenu {
     return shown;
   }
   private rows(): Row[] {
+    if (this.selection) {
+      if (this.selection.confirm)
+        return [row("cancel", "n", i18n.t`Cancel`), row("close", "y", i18n.t`Close`, { rule: true })];
+      return [
+        row(this.starred ? "unstar" : "star", "s", this.starred ? i18n.t`Unstar` : i18n.t`Star`),
+        row("mark-unread", "u", i18n.t`Mark as unread`),
+        row("close", "x", i18n.t`Close`, { rule: true }),
+      ];
+    }
     const title = this.title;
     if (this.machine)
       return [
