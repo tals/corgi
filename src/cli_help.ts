@@ -17,6 +17,7 @@ export function overview(
   const sgr = (code: string, text: string) => (rich && text ? `\x1b[${code}m${text}\x1b[0m` : text),
     bold = (text: string) => sgr("1", text),
     dim = (text: string) => sgr("2", text),
+    skillFile = sgr("36", "skill.md"),
     link = (url: string, text: string) => (rich ? `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\` : text);
   const groups: [string, Row[]][] = [
     [
@@ -39,6 +40,7 @@ export function overview(
     [
       i18n.t`Agents`,
       [
+        ["--skill", "corgi grep --skill", i18n.t`Print the ${skillFile} for the command`],
         ["message", '4 "keep going"', i18n.t`Prompt an agent through its own channel`],
         ["launcher", "edit claude", "list, hide, show, move, edit, clone, add"],
         ["history", "[--limit 20]", i18n.t`Past conversations, newest first`],
@@ -96,6 +98,7 @@ export function commands(): string {
   return [
     i18n.t`Agent controls (--json prints the daemon's reply as JSON):`,
     i18n.t`  corgi list [--json]                 layout, panes, agents, viewers`,
+    i18n.t`  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces`,
     "  corgi workspace list",
     "  corgi workspace new NAME [--cwd DIR]",
     "  corgi workspace edit ID [--name NAME] [--cwd DIR]",
@@ -120,7 +123,7 @@ export function commands(): string {
     "  corgi pane read ID|current [--lines N] [--json]",
     "  corgi pane send ID|current TEXT|--stdin [--enter]",
     i18n.t`  corgi pane keys ID|current KEY...    enter, esc, ctrl+c, arrows, etc.`,
-    "  corgi message ID|current|pane:ID|headless:ID TEXT|--stdin",
+    "  corgi message ID|current|pane:ID|headless:ID|PROVIDER:SESSION TEXT|--stdin",
     i18n.t`    prompt through the agent's own channel, or type it and press Enter`,
     i18n.t`  corgi pane idle [--workspace ID] [--cwd DIR] [--first]  shells at their prompt`,
     "  corgi claim PROVIDER [--pane ID|current] [--owner PID]",
@@ -150,6 +153,7 @@ export function commands(): string {
     i18n.t`    to today's log, MEMORY.md or a workspace's note; an exact repeat isn't added`,
     "  corgi memory forget FILE:LINE",
     i18n.t`  corgi --skill                      print bundled agent instructions`,
+    "    corgi grep --skill",
     "",
     i18n.t`IDs come from list; current means CORGI_PANE, never UI focus.`,
     i18n.t`New tabs and launcher mutations outside Corgi require --workspace.`,
@@ -184,10 +188,10 @@ export function main(): string {
     i18n.t`  corgi update auto on|off      control automatic updates`,
     i18n.t`  corgi start                   start detached runtime`,
     i18n.t`  corgi action NAME [VALUE] [--viewer ID]  run a viewer action, named below`,
-    i18n.t`  corgi agent claude|codex ...   optional discovered-binary launcher`,
+    i18n.t`  corgi agent PROVIDER ...      optional discovered-binary launcher`,
     i18n.t`  corgi integration COMMAND     status, install, uninstall hooks`,
     i18n.t`  corgi account COMMAND         list, add, login, remove provider accounts`,
-    i18n.t`  corgi which claude|codex      show automatically selected executable`,
+    i18n.t`  corgi which PROVIDER          show automatically selected executable`,
     i18n.t`  corgi keys [PRESET]           list shortcuts: corgi, tmux, herdr, cmux`,
     "  corgi headless start PROVIDER PROMPT [--workspace ID]",
     i18n.t`  corgi headless list              list headless sessions`,

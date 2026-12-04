@@ -109,35 +109,37 @@ export class Store {
     if (!e.HOME) throw Error("NoHome");
     return join(e.HOME, ".local", "state", "corgi", "workspaces.json");
   }
-  async save(path: string, selected: number) {
+  /** Returns the serialized state once it is on disk. */
+  async save(path: string, selected: number, previous?: string): Promise<string> {
+    const data = JSON.stringify(
+      {
+        version: migrations.workspaces_version,
+        format: state_formats.workspaces.current,
+        active: selected,
+        next_id: this.next_id,
+        workspaces: this.items.map(w => ({
+          id: w.id,
+          name: w.name(),
+          cwd: w.cwd,
+          archived: w.archived,
+          archive_summary: w.archive_summary,
+        })),
+      },
+      null,
+      2,
+    );
+    if (data === previous) return data;
     await mkdir(dirname(path), { recursive: true });
     const temp = path + ".tmp";
     const f = await open(temp, "w", 0o600);
     try {
-      await f.writeFile(
-        JSON.stringify(
-          {
-            version: migrations.workspaces_version,
-            format: state_formats.workspaces.current,
-            active: selected,
-            next_id: this.next_id,
-            workspaces: this.items.map(w => ({
-              id: w.id,
-              name: w.name(),
-              cwd: w.cwd,
-              archived: w.archived,
-              archive_summary: w.archive_summary,
-            })),
-          },
-          null,
-          2,
-        ),
-      );
+      await f.writeFile(data);
       await f.sync();
     } finally {
       await f.close();
     }
     await rename(temp, path);
+    return data;
   }
   async load(path: string) {
     let bytes: string;

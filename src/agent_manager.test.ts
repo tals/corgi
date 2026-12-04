@@ -936,3 +936,35 @@ test.each([64, 160])("Find agents stays at the action row's right edge at width 
   // A daemon that can't look leaves no button.
   expect(screen(v, { ...m, finding: null }, 0, width).lines[y]).not.toContain("Find agents");
 });
+test("Manage agents and its edit form display daemon-supplied model names", () => {
+  const agy = agent({ provider: "antigravity", label: "Google Antigravity" }),
+    m: agentManager.Model = {
+      ...model(),
+      agents: [agy],
+      options: () => ({ flags: "", env: [], model: "gemini-4-neon-xhigh" }),
+      modelName: (_a, id) => (id === "gemini-4-neon-xhigh" ? "Gemini 4 Neon" : id),
+    },
+    v = new agentManager.View();
+  v.open(agentManager.agentKey("antigravity", ""));
+  const list = screen(v, m).lines.join("\n");
+  expect(list).toContain("Gemini 4 Neon");
+  expect(list).not.toContain("gemini-4-neon-xhigh");
+  // Opening the edit form and model picker keeps the display name.
+  v.key(101, m, 0);
+  expect(v.page).toBe("agent");
+  const form = screen(v, m, 10_000).lines.join("\n");
+  expect(form).toContain("Gemini 4 Neon");
+  expect(form).not.toContain("gemini-4-neon-xhigh");
+  v.agent_form.focus = { kind: "model" };
+  const action = v.key(13, m, 10_000);
+  expect(action?.kind).toBe("models");
+  if (action?.kind === "models") {
+    expect(action.picker.choices()[1]).toEqual({ id: "gemini-4-neon-xhigh", name: "Gemini 4 Neon" });
+    action.picker.received([{ id: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)" }]);
+    action.picker.selected = 1;
+    v.key(13, m, 10_000);
+  }
+  const picked = screen(v, m, 10_000).lines.join("\n");
+  expect(picked).toContain("Gemini 4 Hydrogen (High)");
+  expect(picked).not.toContain("gemini-4-hydrogen-high");
+});

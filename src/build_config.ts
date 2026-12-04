@@ -2,6 +2,7 @@
 export const releaseVersion = "0.1.0-dev";
 export const releaseCommit = "bun-port";
 export const builtAt = "";
+export const buildId = "";
 export const updateURL = "";
 export const updatePublicKey = "";
 export const sentryDSN = "";

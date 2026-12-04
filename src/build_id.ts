@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { resolve } from "node:path";
+import * as config from "./build_config";
 
-export function of(executable: string): string {
+/** The installed artifact checksum used by the transfer protocol. */
+export function checksum(executable: string): string {
   const hash = createHash("sha256");
   const fd = fs.openSync(executable, "r");
   try {
@@ -15,14 +17,24 @@ export function of(executable: string): string {
   } finally {
     fs.closeSync(fd);
   }
-  if (!import.meta.filename.startsWith("/$bunfs/")) {
-    for (const file of fs
-      .readdirSync(import.meta.dir, { recursive: true })
-      .filter((p): p is string => typeof p === "string" && p.endsWith(".ts") && !p.endsWith(".test.ts"))
-      .sort())
-      hash.update(file).update(fs.readFileSync(resolve(import.meta.dir, file)));
-  }
   return hash.digest("hex");
+}
+
+/** A source invocation has no build stamp. Track edits and removals without reading file contents. */
+function checkoutId(): string {
+  const root = fs.statSync(import.meta.dir, { bigint: true });
+  let changed = root.ctimeNs;
+  for (const entry of fs.readdirSync(import.meta.dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isDirectory() && (!entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts"))) continue;
+    const stat = fs.statSync(resolve(entry.parentPath, entry.name), { bigint: true, throwIfNoEntry: false });
+    if (stat && stat.ctimeNs > changed) changed = stat.ctimeNs;
+  }
+  return `source-${root.ino}-${changed}`;
+}
+
+let sourceId: string | undefined;
+export function current(): string {
+  return config.buildId || (sourceId ??= checkoutId());
 }
 
 export function executablePath(modulePath: string, processPath: string, sourcePath: string, override?: string): string {

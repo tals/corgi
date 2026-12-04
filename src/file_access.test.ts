@@ -290,6 +290,22 @@ test("a thumbnail too big for a daemon's reply is sent as large as fits it, or s
   expect(fileAccess.thumbnail_limit).toBeLessThan(4 << 20);
 });
 
+test("finds binary files by their head, including PDFs, both here and through a daemon", async () => {
+  const dir = folder();
+  writeFileSync(join(dir, "notes.txt"), "hello world\n");
+  writeFileSync(join(dir, "empty.bin"), "");
+  writeFileSync(join(dir, "blob.bin"), new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]));
+  writeFileSync(join(dir, "doc.pdf"), "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n");
+  const here = fileAccess.local(dir);
+  const { files: remote } = daemon();
+  for (const files of [here, remote]) {
+    expect((await files.find("notes.txt", dir)).binary).toBe(false);
+    expect((await files.find("empty.bin", dir)).binary).toBe(false);
+    expect((await files.find("blob.bin", dir)).binary).toBe(true);
+    expect((await files.find("doc.pdf", dir)).binary).toBe(true);
+  }
+});
+
 test.if(process.platform === "linux")("reads a file in /proc, which gives no size, to its end", async () => {
   const s = await Source.open("/proc/self/status", { follow: false });
   try {

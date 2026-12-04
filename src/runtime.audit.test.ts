@@ -1,3 +1,4 @@
+import { captureDaemonLog } from "./fixtures/event_log";
 import { test, expect, spyOn } from "bun:test";
 import { Runtime, Pane, Launch, type Create } from "./runtime";
 import * as session from "./session";
@@ -5,7 +6,8 @@ import { Terminal } from "./pane/terminal";
 import { Workspace } from "./workspace";
 import { Theme } from "./theme";
 import { ResumeHint } from "./resume_hint";
-import { Text } from "./providers";
+import { Provider, Text } from "./providers";
+import * as sim from "./providers/sim";
 import { parseInventory } from "./trackers/worktrees";
 class LocalRuntime extends Runtime {
   override async create(opts: Create) {
@@ -91,17 +93,16 @@ test("a resumed pane survives conversation capacity errors", async () => {
   hint.provider = "codex";
   hint.session = new Text("12345678-1234-1234-1234-123456789abc");
   const get = spyOn(r.conversations, "get").mockImplementation(() => {
-      throw Error("TooManyConversations");
-    }),
-    warn = spyOn(console, "warn").mockImplementation(() => {});
+    throw Error("TooManyConversations");
+  });
+  using capture = captureDaemonLog("warn");
   try {
     const id = await r.resumeAgent(opts, new Launch({ provider: "codex" }), hint, null);
     expect(r.pane(id)).not.toBeNull();
     expect(r.pane(id)?.ghost).not.toBeNull();
-    expect(warn).toHaveBeenCalled();
+    expect(capture.output).toHaveBeenCalled();
   } finally {
     get.mockRestore();
-    warn.mockRestore();
     r.destroy();
   }
 });
@@ -150,17 +151,61 @@ test("a fork survives conversation capacity and sidebar placement errors", async
     }),
     move = spyOn(ws.agent_order, "moveAfter").mockImplementation(() => {
       throw Error("TooManyAgents");
-    }),
-    warn = spyOn(console, "warn").mockImplementation(() => {});
+    });
+  using capture = captureDaemonLog("warn");
   try {
     const id = await r.forkAgent(opts, source, null);
     expect(r.pane(id)).not.toBeNull();
     expect(r.pane(id)?.ghost?.fork).toContain("--fork-session");
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect(capture.output).toHaveBeenCalledTimes(2);
   } finally {
     get.mockRestore();
     move.mockRestore();
-    warn.mockRestore();
+    r.destroy();
+  }
+});
+test("a deferred fork selects and names only the confirmed child", async () => {
+  let closed = false;
+  const { r, opts } = fixture(),
+    confirmation = Promise.withResolvers<string>(),
+    unregister = Provider.register({
+      ...sim.adapter,
+      launch: {
+        ...sim.adapter.launch,
+        fork: () => ({
+          args: [],
+          session: null,
+          named: false,
+          prepare: () => ({
+            keep: [],
+            args: [],
+            env: [],
+            finish: () => confirmation.promise,
+            close: () => {
+              closed = true;
+            },
+          }),
+        }),
+      },
+    });
+  try {
+    const source = await r.create(opts),
+      parent = r.conversations.get(sim.sim, "parent");
+    r.pane(source)!.attachment.select(parent);
+    let done: Promise<string | null> | undefined;
+    const child = await r.forkAgent(opts, source, "Copy", task => {
+      done = task.done;
+    });
+    expect(r.pane(child)!.pending_fork).toBe(true);
+    expect(r.wanted_names).toHaveLength(0);
+    confirmation.resolve("child");
+    expect(await done).toBeNull();
+    expect(r.pane(child)!.agent().sessionId()).toBe("child");
+    expect(r.pane(source)!.agent().sessionId()).toBe("parent");
+    expect(r.wanted_names).toMatchObject([{ pane: child, session: "child", name: "Copy" }]);
+    expect(closed).toBe(true);
+  } finally {
+    unregister();
     r.destroy();
   }
 });

@@ -944,9 +944,7 @@ export function frame(
   const cover = (box: Rect | null) => {
     if (box) covered.push(box);
   };
-  const link_rect = u.link_card
-    ? linkTooltip.geometry(width, height, u.link_card.link, u.link_card.thumbnail, !!u.link_card.open_row)
-    : null;
+  const link_rect = u.link_card ? linkTooltip.cardGeometry(width, height, u.link_card) : null;
   const on_link_card = u.pointer !== null && link_rect !== null && link_rect.contains(u.pointer.x, u.pointer.y);
   const on_peek = u.pointer !== null && u.file_peek !== null && u.file_peek.rect.contains(u.pointer.x, u.pointer.y);
   const pinned = u.resource_card?.pinned ?? false;
@@ -1291,9 +1289,11 @@ export function frame(
   }
   if (u.worktree_card) {
     const id = u.worktree_card.workspace,
-      ws = id === null ? undefined : u.workspaces.find(ws => ws.id === id);
+      index = id === null ? -1 : workspaces.findIndex(ws => ws.id === id),
+      ws = index >= 0 ? workspaces[index] : undefined;
     if (ws) {
-      const badge = sidebar.worktreeBadge(side, u.workspaces, ws.id),
+      const badge = sidebar.worktreeBadge(side, workspaces, ws.id),
+        tinted = ws.active || side.dragged_workspace === index,
         now = milliTimestamp(),
         shown = worktreeTooltip.listing(ws.worktrees, u.worktree_card, now);
       const rect = worktreeTooltip.geometry(
@@ -1306,7 +1306,7 @@ export function frame(
         u.worktree_card.lines(),
       );
       if (rect) {
-        worktreeTooltip.draw(w, rect, ws.name, ws.cwd, ws.worktrees, u.worktree_card, badge, now);
+        worktreeTooltip.draw(w, rect, ws.name, ws.cwd, ws.worktrees, u.worktree_card, badge, now, tinted);
         cover(rect);
         if (u.pointer && worktreeTooltip.sortAt(rect, u.pointer.x, u.pointer.y) !== null) link_pointer = true;
       } else cover(writeChip(w, i18n.t`Worktrees: enlarge terminal · Esc to close`, width, height, u.pointer));

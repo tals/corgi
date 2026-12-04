@@ -17,7 +17,7 @@ import {
   writeExit,
   spotlight_dim,
 } from "./sidebar";
-import { bgRgb, colors, fg, fgRgb } from "./palette";
+import { Style, bgRgb, colors, fg, fgRgb } from "./palette";
 import * as launcherResume from "./launcher_resume";
 import { Writer, ellipsis } from "./text";
 import * as screen from "./fixtures/screen";
@@ -1019,6 +1019,55 @@ test("callout geometry keeps the agent pane and source badge uncovered", () => {
   expect(rect.x).toBeGreaterThan(side.width);
   expect(rect.contains(badge.x, badge.y)).toBe(false);
   expect(rect.h).toBe(10);
+});
+test("callout stem matches the selected card background only over a highlighted workspace", () => {
+  const view = new Controller(transport(async () => ({})));
+  view.width = 120;
+  view.height = 38;
+  view.receiveSnapshot({
+    workspaces: [
+      {
+        id: 1,
+        name: "active-repo",
+        cwd: "/a",
+        worktrees: snapshot(2),
+        model: { nodes: [{ pane: 1 }], tabs: [{ id: 1, root: 0 }], revision: 0 },
+      },
+      {
+        id: 2,
+        name: "other-repo",
+        cwd: "/b",
+        worktrees: snapshot(2),
+        model: { nodes: [{ pane: 2 }], tabs: [{ id: 2, root: 0 }], revision: 0 },
+      },
+    ],
+    panes: [
+      { id: 1, workspace: 1, tab: 1, cols: 80, rows: 24, cwd: "/a" },
+      { id: 2, workspace: 2, tab: 2, cols: 80, rows: 24, cwd: "/b" },
+    ],
+  });
+  view.input_state.attached = true;
+  const selected_stem = new Style({ fg: "muted", bg: "selected" }).sgr(),
+    plain_stem = new Style({ fg: "muted", bg: "bg" }).sgr();
+  const at = (x: number, y: number) => `\x1b[${y + 1};${x + 1}H`;
+  try {
+    const side = view.sidebarView([]),
+      rows = view.workspaceRows();
+    const active_badge = worktreeBadge(side, rows, view.workspaceRef(1))!;
+    view.worktree_card.workspace = view.workspaceRef(1);
+    view.worktree_card.pinned = true;
+    const active_frame = view.frame();
+    expect(active_frame).toContain(at(active_badge.x + active_badge.w, active_badge.y) + selected_stem + "╶");
+    expect(active_frame).toContain(at(active_badge.x + active_badge.w + 1, active_badge.y) + plain_stem + "─");
+
+    const inactive_badge = worktreeBadge(side, rows, view.workspaceRef(2))!;
+    view.worktree_card.workspace = view.workspaceRef(2);
+    const inactive_frame = view.frame();
+    expect(inactive_frame).toContain(at(inactive_badge.x + inactive_badge.w, inactive_badge.y) + plain_stem + "╶─");
+    expect(inactive_frame).not.toContain(at(inactive_badge.x + inactive_badge.w, inactive_badge.y) + selected_stem);
+  } finally {
+    view.runtime.destroy();
+  }
 });
 test("a remote machine's overview shows its own workspace, not this computer's with the same id", () => {
   const view = new Controller(transport(async () => ({})));

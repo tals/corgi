@@ -2,9 +2,13 @@ import * as codex from "./providers/codex";
 import * as claude from "./providers/claude";
 import * as pi from "./providers/pi";
 import * as opencode2 from "./providers/opencode2";
+import * as antigravity from "./providers/antigravity";
 import * as omp from "./providers/omp";
 import type { Adapter } from "./providers/adapter";
 import { owns } from "./providers/common";
+import { infos } from "./providers/infos";
+import { Model } from "./providers/model";
+import * as prices from "./usage/prices";
 export * from "./providers/common";
 /** Every provider Corgi integrates with, by id. `Provider` derives from it,
  * so a provider missing from any `ByProvider` record fails to compile. Key
@@ -17,7 +21,10 @@ const registry = {
   pi,
   opencode2,
   omp,
-} satisfies Record<string, { readonly adapter: Adapter }>;
+  antigravity,
+} satisfies Record<keyof typeof infos, { readonly adapter: Adapter }>;
+const _infos_match: Record<keyof typeof registry, unknown> = infos;
+void _infos_match;
 export type Provider = keyof typeof registry;
 export type ByProvider<T> = Record<Provider, T>;
 // What `corgi-hook` forwards; native/hook.zig checks the same shape.
@@ -47,7 +54,11 @@ export const Provider = {
     if (!id_shape.test(provider.id)) throw Error("InvalidProvider");
     adapters.set(provider.id, { adapter: provider });
     all.push(provider.id as Provider);
+    const unregisterParser = provider.parseModel ? Model.registerParser(provider.parseModel) : null;
+    const unregisterPrices = provider.prices ? prices.register(provider.prices) : null;
     return () => {
+      unregisterPrices?.();
+      unregisterParser?.();
       adapters.delete(provider.id);
       all.splice(all.indexOf(provider.id as Provider), 1);
     };
@@ -62,4 +73,9 @@ export function adapter(p: Provider): Adapter {
 /** A record with a value for every provider. */
 export function byProvider<T>(value: (p: Provider) => T): ByProvider<T> {
   return Object.fromEntries(all.map(p => [p, value(p)])) as ByProvider<T>;
+}
+/** Display name for `id`: prefers the provider’s learned name. */
+export function modelName(provider: Provider | null | undefined, id: string): string {
+  if (!id) return "";
+  return (provider && adapter(provider).modelName?.(id)) || Model.resolve(id).name.text();
 }

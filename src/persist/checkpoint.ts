@@ -17,15 +17,18 @@ import { decodeChecklist } from "../protocol";
 import { Entry } from "../launch/command";
 import { Meter, Tokens, View } from "../usage/live";
 import * as common from "../providers/common";
+import * as background from "../activity/background_tasks";
 import * as binary from "../base64";
 import * as json from "../json";
 import * as worktrees from "../worktrees";
+import { getLogger } from "../log";
 import * as breadcrumbs from "../breadcrumbs";
 import * as agentEffort from "../agent_effort";
 import * as discovery from "../discovery";
 import { adapter } from "../providers";
 import { validateCheckpoint } from "./schema";
 import { testBuild } from "../build_assets";
+const log = getLogger("checkpoint");
 
 export const version = 6;
 /** A check the checkpoint failed. It is still named InvalidCheckpoint; `why`
@@ -158,7 +161,6 @@ export function restoreBinding(registry: Registry, value: any, live: boolean, ho
     const what = how.what ?? "a binding",
       repair = `${what} pointed at conversation ${[...missing].join(", ")}, which isn't saved`;
     if (how.strict) invalid(repair);
-    console.warn(`checkpoint: ${repair}; dropped`);
     how.repairs?.push(`${repair}; dropped`);
   }
   return binding;
@@ -267,6 +269,10 @@ export function capture(r: Runtime, live: boolean) {
       worktree_placement: worktrees.placement(actor.state),
       status_inference: live ? actor.status_inference : new Conversation(),
       screen_compacting: live && actor.screen_compacting,
+      pause:
+        live && actor.state.paused
+          ? { at: actor.paused_at, for_wakeup: actor.paused_for_wakeup, pid: actor.pid, shells: actor.shells.items }
+          : null,
       parent: actor.parent,
       workspace: actor.workspace,
       observed_at: live ? actor.observed_at : 0,
@@ -447,6 +453,19 @@ export async function restore(
     if (live && saved.activity_timeline) actor.activity_timeline = timeline(saved.activity_timeline);
     if (live && saved.live_usage) actor.live_usage = hydrate(new View(), saved.live_usage);
     if (live) actor.restoreCompaction(saved.screen_compacting ?? null, Date.now() * 1000);
+    if (actor.state.paused) {
+      const pause = saved.pause;
+      if (live && pause) {
+        if (!Array.isArray(pause.shells) || pause.shells.length > background.capacity)
+          invalid(`conversation ${actor.id}'s paused shell list is invalid`);
+        actor.shells.items = pause.shells.map((id: unknown) => common.Text.fromJSON(id));
+        actor.pid = pause.pid;
+        actor.pause(BigInt(pause.at), pause.for_wakeup);
+      } else {
+        // Older handoffs recorded only the glyph, so its wake condition is unknown.
+        actor.state.paused = false;
+      }
+    }
   }
   r.conversations.next_id = state.next_conversation ?? 1;
   for (const actor of r.conversations.items) {
@@ -545,8 +564,14 @@ export async function restore(
       p.terminal.prefill(p.resume_hint.command());
     }
   }
+  if (!recover) return repairs;
+  for (const repair of repairs) log.warn(repair);
   breadcrumbs.restore(state.breadcrumbs);
-  breadcrumbs.record(live ? "restored_live" : "restored_cold");
+  log.event(
+    live
+      ? { kind: "daemon.restored_live", message: "restored live handoff" }
+      : { kind: "daemon.restored_cold", message: "restored saved checkpoint" },
+  );
   // Daemons that never pruned saved every conversation they had seen.
   r.pruneConversations();
   return repairs;

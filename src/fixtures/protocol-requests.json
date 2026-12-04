@@ -107,7 +107,9 @@
     "pane": 1,
     "path": "/tmp/app.ts",
     "line": 42,
-    "column": 7
+    "end_line": 45,
+    "column": 7,
+    "switchable": true
   },
   "conversation.list": {},
   "conversation.acknowledge": {
@@ -369,6 +371,7 @@
     }
   },
   "bugreport": {},
+  "log.list": { "limit": 25, "query": "finished", "offset": -1 },
   "startup": {
     "id": "test",
     "pane": 1,

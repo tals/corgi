@@ -376,16 +376,16 @@ test("a removal Git finishes after the ending still closes its row a line at a t
   expect(h.shown([next], late).closed).toBe(1);
   expect(h.shown([next], late + removal.close_step_ms).entries).toEqual([next]);
 });
-test("bury's corgi sits a while after the row is buried, then trots off", () => {
+test("bury's corgi trots right off as the mound sinks, without sitting", () => {
   const at = (finale: number) => {
     const g = card();
     removal.paint(g, area, "bury", 1, finale, 0);
     return row(g, 2);
   };
-  expect(at(0.1)).toContain("ᐱ•ᴥ•ᐱ");
-  for (const finale of [0.25, 0.4, 0.5]) expect(at(finale)).toContain("ᐯ•ᴥ•ᐯ");
-  expect(at(0.7)).toContain("ᐯ◡ᴥ◡ᐯ");
-  expect(at(0.9)).not.toContain("ᴥ");
+  for (const finale of [0.1, 0.25, 0.5, 0.75, 0.9]) expect(at(finale)).not.toContain("ᴥ");
+  expect(at(0.1)).toContain("‹o[");
+  expect(at(0.5)).toContain("~");
+  expect(at(0.5)).not.toContain("‹o");
   expect(at(1).trim()).toBe("");
-  expect(finale_ms.bury).toBeLessThanOrEqual(2000);
+  expect(finale_ms.bury).toBeLessThanOrEqual(finale_ms.dust);
 });

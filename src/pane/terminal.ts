@@ -15,6 +15,10 @@ export type Title = { text: string; pid: number; revision: bigint };
 let readiness: ReadyLoop | null = null;
 const loop = () => (readiness ??= new ReadyLoop());
 const bytes_length = new BigUint64Array(1);
+/** Configure the scrollback byte limit for newly created terminals (`null` for unlimited). */
+export function configureScrollback(bytes: number | null): void {
+  n.terminal_scrollback_configure(bytes === null ? 0n : BigInt(bytes), bytes === null);
+}
 const title_info = new BigUint64Array(3);
 export function closeReadiness(): void {
   readiness?.close();
@@ -49,6 +53,8 @@ export class Terminal extends EventEmitter {
   redrawing = false;
   /** When it last sent input to its program, in ms on the wall clock; 0 before any. */
   sent_at = 0;
+  /** Distinguishes writes even when two callers send input in the same millisecond. */
+  input_revision = 0;
   static create(cols: number, rows: number): Terminal {
     return new Terminal(cols, rows);
   }
@@ -264,12 +270,24 @@ export class Terminal extends EventEmitter {
   due(): boolean {
     return this.dirty || this.waiting || this.redrawing;
   }
+  /** Compress one step of cold scrollback once scrollback activity is idle. */
+  compressIdle(): boolean {
+    if (this.destroyed) throw Error("TerminalClosed");
+    if (this.paused && !this.exited) return false;
+    return n.terminal_compress(this.handle);
+  }
+  /** Update this terminal's primary scrollback byte limit (`null` for unlimited). */
+  setScrollback(bytes: number | null): void {
+    if (this.destroyed) throw Error("TerminalClosed");
+    n.terminal_set_scrollback(this.handle, bytes === null ? 0n : BigInt(bytes), bytes === null);
+  }
   send(bytes: Uint8Array | string): void {
     const data = typeof bytes === "string" ? Buffer.from(bytes) : bytes;
     if (data.length) {
       const result = n.terminal_send(this.handle, ptr(data), data.length);
       if (result) throw Error(result === -2 ? "InputBackpressure" : "OutOfMemory");
       this.sent_at = Date.now();
+      this.input_revision++;
     }
     this.arm();
   }
@@ -292,8 +310,8 @@ export class Terminal extends EventEmitter {
   text(): string {
     return this.native({ op: "text" });
   }
-  history(): string {
-    return this.native({ op: "history" });
+  history(maxBytes?: number): string {
+    return this.readBytes("history", bytes => bytes.toString(), maxBytes ?? 0);
   }
   liveText(): string {
     const revision = this.surface_revision;
@@ -314,13 +332,15 @@ export class Terminal extends EventEmitter {
     return this.readBytes("snapshot", bytes => bytes.toString("base64"));
   }
   /** Borrow the native allocation only until this synchronous read finishes. */
-  private readBytes<T>(kind: "snapshot" | "text", read: (bytes: Buffer) => T): T {
+  private readBytes<T>(kind: "snapshot" | "text" | "history", read: (bytes: Buffer) => T, maxBytes = 0): T {
     if (this.destroyed) throw Error("TerminalClosed");
     const started = telemetry.begin();
     const address =
       kind === "snapshot"
         ? n.terminal_recovery_snapshot(this.handle, ptr(bytes_length))
-        : n.terminal_live_text(this.handle, ptr(bytes_length));
+        : kind === "history"
+          ? n.terminal_history(this.handle, maxBytes, ptr(bytes_length))
+          : n.terminal_live_text(this.handle, ptr(bytes_length));
     if (address === null) throw Error(kind === "snapshot" ? "SnapshotFailed" : "NativeOperationFailed");
     const length = Number(bytes_length[0]);
     try {
@@ -329,7 +349,11 @@ export class Terminal extends EventEmitter {
       return read(bytes);
     } finally {
       n.terminal_bytes_free(address, length);
-      telemetry.end(kind === "snapshot" ? "terminal.snapshot" : "native.live_text", started, length);
+      telemetry.end(
+        kind === "snapshot" ? "terminal.snapshot" : kind === "history" ? "native.history" : "native.live_text",
+        started,
+        length,
+      );
     }
   }
   liveSnapshot(): Buffer {
@@ -384,10 +408,12 @@ export class Terminal extends EventEmitter {
     this.waiting = true;
   }
   pasteEvent(contents: { mime: string; data: string | Uint8Array }[]): boolean {
-    return this.native({
+    const pasted = this.native({
       op: "paste",
       contents: contents.map(c => ({ mime: c.mime, data: Buffer.from(c.data).toString("base64") })),
     });
+    if (pasted) this.input_revision++;
+    return pasted;
   }
   takeCopied(): string | null {
     if (this.destroyed) throw Error("TerminalClosed");

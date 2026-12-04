@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { captureDaemonLog } from "./fixtures/event_log";
+import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import * as wire_websocket from "./wire_websocket";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,7 @@ import * as agentModels from "./agent_models";
 import { Preview } from "./launch/preview";
 import { Launch, Pane } from "./runtime";
 import { Terminal } from "./pane/terminal";
-import { Workspace } from "./workspace";
+import { Store, Workspace } from "./workspace";
 import * as handoff from "./persist/handoff";
 import * as handoffRollback from "./persist/handoff_rollback";
 import * as json from "./json";
@@ -317,8 +318,8 @@ test("a viewer's protocol version is checked before its request is decoded", asy
 });
 test("one client's or pane's error must not end the daemon loop", async () => {
   const { server, dispose } = fixture(),
-    report = spyOn(console, "error").mockImplementation(() => {}),
     ran: string[] = [];
+  using capture = captureDaemonLog("error");
   try {
     (server as any).enqueue(async () => {
       ran.push("failed");
@@ -329,9 +330,8 @@ test("one client's or pane's error must not end the daemon loop", async () => {
     });
     await (server as any).jobs;
     expect(ran).toEqual(["failed", "next client"]);
-    expect(report).toHaveBeenCalledTimes(1);
+    expect(capture.output.mock.calls.map(([s]) => String(s))).toEqual([expect.stringContaining("daemon job failed")]);
   } finally {
-    report.mockRestore();
     dispose();
   }
 });
@@ -721,6 +721,35 @@ test("startup waits are shared, cancellable, and removed when their reporter dis
   }
 });
 
+test("pane I/O and layout edits keep the saved workspace list until a workspace changes", async () => {
+  const { server, dispose } = fixture(),
+    root = mkdtempSync(join(tmpdir(), "corgi-workspace-save-"));
+  using env = scopedEnv({ CORGI_ENV_DIR: root });
+  try {
+    const { pane, workspace } = await server.execute({ "workspace.create": { name: "Before", cwd: root } });
+    const file = Store.statePath(server.socket);
+    // Hold the inode so a later atomic replacement cannot reuse its number.
+    linkSync(file, join(root, "original"));
+    const inode = statSync(file).ino;
+    for (const command of [
+      { "pane.input": { target: pane, data: "x" } },
+      { "pane.keys": { target: pane, text: "left" } },
+      { "pane.send": { target: pane, text: "text" } },
+      { "pane.read": { target: pane, view: "screen" } },
+      { "pane.rename": { target: pane, name: "Shell" } },
+      { "workspace.edit": { target: workspace, name: "Before" } },
+    ] satisfies protocol.CommandInput[]) {
+      await server.execute(command);
+      expect(statSync(file).ino).toBe(inode);
+    }
+    await server.execute({ "workspace.edit": { target: workspace, name: "After" } });
+    expect(JSON.parse(readFileSync(file, "utf8")).workspaces[0].name).toBe("After");
+  } finally {
+    dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a numbered command sent again over a link gets its reply without running twice", async () => {
   const { server, dispose } = fixture();
   // The new workspace is saved; keep it out of the user's state.
@@ -944,5 +973,60 @@ test("shutdown stops a server a handoff bound that never took the socket", async
     expect(existsSync(bound)).toBe(false);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("pane.view carries switchable and renames the pane only when switching paths", async () => {
+  const { server, dispose } = fixture();
+  const pane = new Pane(1, Terminal.create(20, 4), "/tmp");
+  pane.label = "first.ts";
+  server.runtime.panes.push(pane);
+  const cl = server.addClient(null, false);
+  spyOn(cl, "queue").mockImplementation(() => {});
+  try {
+    // An older viewer process omitting `switchable` defaults to false.
+    await server.request(cl, {
+      op: "pane.view",
+      protocol: protocol.version,
+      pane: pane.id,
+      path: "/tmp/first.ts",
+      line: 10,
+      column: null,
+    });
+    expect(pane.view?.switchable).toBe(false);
+    expect(pane.label).toBe("first.ts");
+    // A switchable process naming a different path updates both view and label.
+    await server.request(cl, {
+      op: "pane.view",
+      protocol: protocol.version,
+      pane: pane.id,
+      path: "/tmp/second.ts",
+      line: 20,
+      end_line: 24,
+      column: null,
+      switchable: true,
+    });
+    expect(pane.view).toMatchObject({
+      path: "/tmp/second.ts",
+      line: 20,
+      end_line: 24,
+      column: null,
+      switchable: true,
+    });
+    expect(pane.label).toBe("second.ts");
+    // Pausing for an editor clears view without touching the label.
+    await server.request(cl, {
+      op: "pane.view",
+      protocol: protocol.version,
+      pane: pane.id,
+      path: null,
+      line: null,
+      column: null,
+    });
+    expect(pane.view).toBeNull();
+    expect(pane.label).toBe("second.ts");
+  } finally {
+    cl.close();
+    dispose();
   }
 });

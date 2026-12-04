@@ -131,13 +131,17 @@ export class Picker {
   constructor(
     public current: string,
     public effort?: effort.Effort,
+    public current_name = "",
   ) {
     this.selected = current ? 1 : 0;
+  }
+  label(id: string): string {
+    return this.values.find(c => c.id === id)?.name ?? (id === this.current ? this.current_name : "");
   }
   choices(): Choice[] {
     const all = [{ id: "", name: "Auto (last chosen)" }, ...this.values];
     if (this.current && !all.some(c => c.id === this.current))
-      all.push({ id: this.current, name: Model.resolve(this.current).label() });
+      all.push({ id: this.current, name: this.current_name || Model.resolve(this.current).label() });
     return all.filter(c => !c.id || matches(this.query.name(), `${c.name} ${c.id}`));
   }
   received(values: Choice[], failed = false, pending = false): void {

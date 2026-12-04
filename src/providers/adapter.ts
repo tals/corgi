@@ -1,6 +1,8 @@
+import type { Brand } from "../assets/brand_icons";
 import type { Progress } from "../startup";
 import type { Effort } from "./effort";
 import type { Hook, Text } from "./common";
+import type { Reading } from "../usage/context_window";
 import type { Quit } from "../subprocess";
 import type { Info as Account } from "../usage/account";
 import type { Entry as Session, Store } from "../launch/history";
@@ -9,10 +11,11 @@ import type { Actor, Registry } from "../conversations";
 import type { Agent, State } from "../agents";
 import type { Outcome } from "../observation";
 import type { Counts } from "../usage/tokens";
+import type { Price } from "../usage/prices";
 import type { Tokens } from "../usage/live";
 import type { Request as UsageRequest, Result as UsageResult, Tail as UsageTail } from "../usage/worker";
-import type { Request as ObserverRequest, Snapshot } from "./snapshot";
-import type { Runtime } from "../runtime";
+import type { Lost, Snapshot } from "./snapshot";
+import type { Pane, Runtime } from "../runtime";
 import type { Search } from "./search";
 /** What the launcher shows about a provider. Corgi opens one per launcher
  * worker and closes it with that worker. */
@@ -150,15 +153,17 @@ export interface Transcript {
   reader(accounts: () => string[]): TranscriptReader;
 }
 export interface TranscriptReader {
-  /** Runs once a pass, before any transcript is read. */
-  refresh?(): Promise<void>;
+  /** The time of a record when the provider uses its own timestamp field. */
+  timestamp?(value: unknown): number | null;
+  /** Runs before the worker reads this pass's followed sessions for this provider. */
+  refresh?(requests: readonly UsageRequest[]): Promise<void>;
   /** Readies `t` for a file it just opened; `head` is the file's first record. */
   open(t: UsageTail, req: UsageRequest, head: unknown, catch_up: boolean): void;
   /** Folds one record into `t`; the tokens and tools it counted. */
   record(t: UsageTail, req: UsageRequest, value: any, appended: boolean, stamp: number | null): Counts;
   /** A session's name, when it comes from somewhere besides its transcript:
    * Corgi then follows the session even without one. */
-  name?(session: string): Text;
+  name?(session: string, account: string): Text;
   close?(): void;
 }
 /** Watches a provider's conversations over its own protocol, for what its
@@ -171,8 +176,8 @@ export interface Observer {
   run(): Promise<void>;
   /** What it saw since the last call. */
   take(): Snapshot[];
-  /** Panes whose title names a session it couldn't find. */
-  takeMissed(): ObserverRequest[];
+  /** Previously selected conversations which their panes have left. */
+  takeMissed(): Lost[];
   stop(): void;
 }
 /** How a provider renames a session. */
@@ -260,6 +265,8 @@ export type Seen = {
   answered: State | null;
   /** Whether a permission prompt its hooks announced shows; null when none was announced. */
   prompt: boolean | null;
+  /** Live progress text shown on screen while working, when transcripts lag behind. */
+  progress?: string | null;
 };
 /** How a provider judges its own clues: which pane a hook is about, and
  * what a screen says that hooks don't. Core keeps one per provider and
@@ -365,6 +372,10 @@ export type Accounts = {
   /** Null when the provider only supports its existing default account. */
   signin: Signin | null;
 };
+/** What a provider's local model-ID parser extracts: canonical id, display name and context window. */
+export type ParsedModel = { id?: string; name: string; window?: bigint };
+/** A model-ID prefix and its catalog rate for equivalent-token scaling. */
+export type ModelPrice = { id: string; price: Price };
 /** What a provider is called. */
 export type Info = {
   /** How data names it: the wire, checkpoints and the CLI. */
@@ -374,12 +385,18 @@ export type Info = {
   /** Marks its processes in the resource list. */
   glyph: string;
   launcher_key: string;
+  /** The mark for its tabs and archive entries, when one is available. */
+  brand?: Brand;
   /** The executable a user types to start it. */
   command: string;
   /** False when permission policy belongs to extensions, with no CLI bypass. */
   bypass?: boolean;
   /** How its processes show; the native layer gets these too. */
   programs: Programs;
+  /** Pure parser for this provider's model IDs (no I/O). */
+  parseModel?(reported: string): ParsedModel | null;
+  /** Catalog rates for this provider's models, matched by longest ID prefix. */
+  prices?: readonly ModelPrice[];
 };
 /** An agent CLI's executable names, paths only its installs contain, and the
  * scripts an interpreter runs for it. */
@@ -416,6 +433,18 @@ export type Fork = {
   session: string | null;
   /** Whether `args` names the fork; if not, core renames it once it shows up. */
   named: boolean;
+  /** Prepares options for this launch and confirms which session the new pane opened. */
+  prepare?(source: ForkSource): PreparedFork;
+};
+export type ForkSource = { args: string[]; shell?: CommandLine; cwd: string; pid: number; account: string };
+export type PreparedFork = {
+  /** Additional arguments the original launcher should keep when reopening the child. */
+  keep: string[];
+  /** Arguments and environment used only for this fork. */
+  args: string[];
+  env: [string, string][];
+  finish(terminal: Terminal, live: () => boolean): Promise<string>;
+  close(): void;
 };
 /** What became of starting a failed turn again: "held" when someone worked
  * in its pane meanwhile, so it may try once they stop; "declined" when it
@@ -444,6 +473,8 @@ export interface Conversation {
   applied?(registry: Registry, actor: Actor, event: Hook, seq: bigint, now: number): void;
   /** Follows a child's start or stop, which leaves the actor's own state alone. */
   child?(registry: Registry, actor: Actor, event: Hook, now: number): void;
+  /** Claims a hook whose session is a child of the pane's conversation, returning the child actor if handled. */
+  childHook?(registry: Registry, pane: Pane, event: Hook, seq: bigint, now: number): Actor | null;
   /** Whether the process holding an actor's pause still runs. */
   holds?(pid: number): boolean;
 }
@@ -467,6 +498,8 @@ export interface Adapter extends Info {
   /** Its judge of hooks and screens, for an account ("" for the default). */
   watch(account: string): Watcher;
   hook(v: unknown): Hook;
+  /** A context sample for a session, when the provider reports one separately from its turn events. */
+  context?(v: unknown): { session: string; reading: Reading } | null;
   /** Where a hook comes from, as `corgi hook` reads it inside the agent: the
    * process it runs under, and whether that is a background session rather
    * than its pane's own. Null drops a hook its pane didn't send. */
@@ -474,6 +507,8 @@ export interface Adapter extends Info {
   /** Clears what tells a process it runs inside this provider, so an agent a
    * pane starts isn't taken for one nested in the agent Corgi started from. */
   unnest?(env: Record<string, string | undefined>): void;
+  /** Display name supplied by the provider for a model ID. */
+  modelName?(id: string): string;
   /** The session a terminal title names, for a provider that titles it so;
    * the pane then shows the conversation its title names. */
   titleSession?(title: string): Text | null;

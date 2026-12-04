@@ -1,8 +1,11 @@
+import * as agentEvents from "./agent_events";
 import * as startup from "./startup_service";
 import * as telemetry from "./telemetry";
 import { Worker as TranscriptWorker } from "./transcript";
 import { Worker as UsageWorker } from "./usage/worker";
 import { Worker as SummaryWorker } from "./activity/worker";
+import { Text as SummaryText } from "./activity/summary";
+import { clip } from "./activity/tools";
 import { Provider, adapter } from "./providers";
 import { Path } from "./agents";
 import { ResumeHint } from "./resume_hint";
@@ -15,7 +18,7 @@ import type { Server } from "./server";
 import { Launch, type Runtime, type Pane } from "./runtime";
 import type { Text } from "./providers";
 import type { Known, Observer, Watcher } from "./providers/adapter";
-import type { Snapshot, Request as ObserverRequest } from "./providers/snapshot";
+import type { Snapshot, Lost, Request as ObserverRequest } from "./providers/snapshot";
 import type { Request } from "./protocol";
 import { Model } from "./providers/model";
 import * as accounts from "./accounts";
@@ -26,6 +29,10 @@ import type { Title } from "./pane/terminal";
 import type { Actor } from "./conversations";
 import { HeldHooks, type Held } from "./held_hooks";
 
+type LiveCommentary = {
+  turn_epoch: number;
+  screen: SummaryText;
+};
 type Workers = {
   transcripts: TranscriptWorker;
   /** Each account's observer, by provider and account. */
@@ -34,6 +41,8 @@ type Workers = {
   watchers: Map<string, Watcher>;
   usage: UsageWorker;
   summaries: SummaryWorker;
+  /** Latest transcript vs live screen commentary per active actor. */
+  commentary: WeakMap<Actor, LiveCommentary>;
   /** Hooks about conversations no pane shows yet. */
   held: HeldHooks;
   detected: number;
@@ -58,6 +67,7 @@ export function start(server: Server) {
         setup.initial(setup.load(setup.path(server.socket))),
         setup.loadUses(setup.path(server.socket)),
       ),
+    commentary: new WeakMap<Actor, LiveCommentary>(),
     held: new HeldHooks(),
     detected: 0,
     settling: 0,
@@ -145,33 +155,27 @@ function attention(server: Server, ding: boolean, state: string) {
   server.attention(ding, state);
 }
 
-/** The pane, when it still shows the title session `request` asked about. */
-function titled(runtime: Runtime, provider: Provider, request: ObserverRequest) {
+/** Keep delayed results on the pane and attachment the observer actually read. */
+function observedPane(runtime: Runtime, provider: Provider, request: ObserverRequest) {
   const pane = runtime.pane(request.pane);
   if (
     !pane ||
     pane.terminal.exited ||
+    pane.detection.claim ||
     pane.detection.missing ||
     pane.detection.pid !== request.pid ||
-    pane.attachment.generation !== request.generation
-  )
-    return null;
-  const title = pane.terminal.titleInfo(),
-    prefix = adapter(provider).titleSession?.(title.text);
-  if (
-    !prefix ||
-    title.pid !== request.pid ||
-    title.revision !== request.title_revision ||
-    prefix.text() !== request.prefix.text()
+    pane.agent().provider !== provider ||
+    pane.attachment.generation !== request.generation ||
+    request.current?.(pane) === false
   )
     return null;
   return pane;
 }
-/** The conversation an observer's snapshot is of, shown in the pane whose title named it. */
+/** The conversation an observer found, either followed directly or selected in a pane. */
 export function snapshotActor(server: Server, provider: Provider, snapshot: Snapshot) {
   const runtime = server.runtime;
   if (snapshot.request.actor) return runtime.conversations.byId(snapshot.request.actor);
-  const pane = titled(runtime, provider, snapshot.request);
+  const pane = observedPane(runtime, provider, snapshot.request);
   if (!pane) return null;
   // A side conversation leaves the pane on the conversation it forked.
   if (snapshot.ephemeral) {
@@ -179,19 +183,21 @@ export function snapshotActor(server: Server, provider: Provider, snapshot: Snap
     return null;
   }
   const actor = runtime.conversations.get(provider, snapshot.session);
+  if (snapshot.request.pid > 0) actor.pid = snapshot.request.pid;
   // The snapshot, applied next, speaks for the hooks sent before it was read.
   show(server, pane, actor, snapshot.lifecycle ? BigInt(snapshot.observed_at) : 0n);
+  pane.resume_hint.observe(actor.state);
   if (!actor.workspace || !runtime.workspaces.get(actor.workspace))
     actor.workspace = runtime.workspaces.owner(pane.id)?.id ?? actor.workspace;
   return actor;
 }
-/** The observer can't see the thread the title moved to, so the pane no
- * longer shows a conversation it knows. */
-export function missed(server: Server, provider: Provider, request: ObserverRequest) {
-  const pane = titled(server.runtime, provider, request),
-    actor = pane?.attachment.actor;
-  if (!pane || !actor || pane.attachment.side || actor.state.sessionId().startsWith(request.prefix.text())) return;
+/** Detach only the specific selection the observer saw the pane leave. */
+export function missed(server: Server, provider: Provider, loss: Lost) {
+  const pane = observedPane(server.runtime, provider, loss);
+  if (!pane || pane.attachment.side || pane.attachment.actor?.state.sessionId() !== loss.session) return;
   pane.attachment.deselect();
+  pane.attachment.provisional.provider = provider;
+  pane.resume_hint = new ResumeHint();
   changed(server);
 }
 /** The one known conversation whose session the title names. */
@@ -283,10 +289,10 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
       pane.releaseDetection();
     // An agent someone typed into the pane's shell comes back as they typed it.
     if (job.pid !== previous && (!pane.launch || pane.launch.agent?.observed))
-      pane.launch = Launch.observed(job.provider, job.pid);
+      pane.launch = Launch.observed(job.provider, job.pid, pane.cwd);
     // A saved command's own variables may be spelled past reading; its agent's say.
     if (job.pid !== previous && pane.launch?.command)
-      pane.running_account = Launch.observed(job.provider, job.pid).account() || null;
+      pane.running_account = Launch.observed(job.provider, job.pid, pane.cwd).account() || null;
     // An agent in an account Corgi hadn't seen, or that wasn't there when
     // Corgi started, gets its hooks and setup from the next start on.
     if (job.pid !== previous) {
@@ -304,6 +310,7 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
   const now = clock.microTimestamp(),
     actor = pane.attachment.actor,
     watched = paneWatched(server, pane.id);
+  if (actor && job && actor.provider() === job.provider && !actor.pid) actor.pid = job.pid;
   const authoritative = actor?.authoritative(now) ?? false;
   pane.attachment.provisional.last_seq = authoritative ? 1n : 0n;
   let speaks: boolean;
@@ -333,20 +340,39 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
         state: actor.state.state,
         authoritative,
         pending_stop: actor.state.observation.pending_stop,
-        permission_review: !!actor.state.permission_review,
+        permission_review: actor.state.permission_review !== null,
         prompt: actor.prompt_watch,
       },
       seen = watcher(workers, judge, pane.account()).read(view, pane.detection, known, now);
     const target = actor && pane.detection.screen_only ? actor.state : pane.attachment.provisional;
+    const shown = pane.agent(),
+      previous_state = shown.state,
+      completed = shown.observation.completed;
     if (seen.shown && speaks && (claim || job)) ding = pane.detection.show(target, seen.shown, watched);
     if (actor) {
       if (target !== actor.state) actor.screen(pane.attachment.provisional, ding, now);
       if (actor.state.state === "working") actor.observeCompactionScreen(seen.compacting, now);
       if (seen.interrupted) actor.state.abandonTurn(now);
       if (seen.answered) actor.state.observeAnswer(seen.answered, now);
-      if (actor.state.permission_review)
+      if (actor.state.permission_review !== null)
         ding = actor.state.observePermissionPrompt(seen.prompt === true, watched, now) || ding;
+      if (seen.progress !== undefined) {
+        if (seen.progress && actor.state.state === "working" && !actor.state.compacting && actor.state.turn.len) {
+          const screen = new SummaryText("Latest agent update: " + seen.progress),
+            previous = workers.commentary.get(actor);
+          if (previous?.turn_epoch !== actor.state.turn_epoch || previous.screen.text() !== screen.text()) {
+            workers.commentary.set(actor, { turn_epoch: actor.state.turn_epoch, screen });
+            if (!actor.state.activity_inferred) {
+              actor.state.setActivity(clip(seen.progress, 160));
+              actor.state.activity_at = now;
+            }
+            actor.state.activity_generation = Bun.hash.wyhash(actor.state.turnId(), 0n);
+            worker.submit(actor, screen, null, runtime.panes);
+          }
+        } else workers.commentary.delete(actor);
+      }
     }
+    agentEvents.observed(actor ?? pane, shown, previous_state, completed, "screen");
   }
   if (!claim) pane.resume_hint.observe(pane.agent());
   if (generation !== pane.attachment.generation || !Bun.deepEquals(before, pane.agent().comparison())) changed(server);
@@ -362,18 +388,30 @@ function found(server: Server, provider: Provider, pid: number) {
   void import("./launch_service").then(l => l.agentRan(server, provider, pid)).catch(() => {});
 }
 export function hook(server: Server, query: Request<"hook">) {
-  found(server, query.provider, query.pid);
   const workers = start(server),
-    runtime = server.runtime;
-  const event = adapter(query.provider).hook(query.event);
+    runtime = server.runtime,
+    source = adapter(query.provider),
+    now = clock.microTimestamp(),
+    seq = query.seq ?? BigInt(now),
+    sample = source.context?.(query.event);
+  if (sample) {
+    if (!query.background && runtime.pane(query.pane)?.detection.claim) return;
+    const actor = runtime.conversations.find(query.provider, sample.session);
+    if (actor) {
+      if (actor.observeContext(sample.reading, seq)) changed(server);
+    } else if (!query.background)
+      runtime.conversations.pending_context.add(query.provider, sample.session, sample.reading, seq, now);
+    return;
+  }
+  found(server, query.provider, query.pid);
+  const event = source.hook(query.event);
   if (!event) return;
-  const now = clock.microTimestamp(),
-    known = runtime.conversations.find(query.provider, event.session),
+  const known = runtime.conversations.find(query.provider, event.session),
     held: Held = {
       provider: query.provider,
       pid: query.pid,
       event,
-      seq: query.seq ?? BigInt(now),
+      seq,
       at: now,
       presence: known && runtime.attachments(known) > 0 ? "attached" : query.background ? "detached" : "attaching",
     };
@@ -393,7 +431,17 @@ export function hook(server: Server, query: Request<"hook">) {
   }
   if (pane.detection.claim) return;
   detectPane(server, pane);
-  if (!event.independent_child && held.seq <= pane.attachment.hook_seq) return;
+  if (source.conversation?.childHook?.(runtime.conversations, pane, event, seq, now)) {
+    if (query.pid > 0 && pane.attachment.actor && !pane.attachment.actor.pid) pane.attachment.actor.pid = query.pid;
+    workers.summaries.reconcile(runtime.conversations.items, runtime.panes);
+    changed(server);
+    return;
+  }
+  if (!event.independent_child && held.seq <= pane.attachment.hook_seq) {
+    if (source.conversation?.childHook && event.session && (!known || !pane.attachment.knows(known.id)))
+      workers.held.add(held);
+    return;
+  }
   const actor = routed(runtime, pane, held, route.binds);
   // A pane learns its conversation from its title, which can trail the first hooks.
   if (actor) apply(server, actor, held, now);
@@ -432,7 +480,7 @@ function applyUsage(server: Server, workers: Workers) {
     if (result.checklist) actor.observeChecklist(result.checklist);
     if (!actor.model_from_hook && result.model.id.len) actor.model = result.model;
     if (!actor.headless_usage) actor.live_usage = result.live;
-    actor.context = result.context;
+    actor.observeContext(result.context);
     runtime.conversations.compaction_points.learn(result.context.model.id.text(), result.context.auto_compaction);
     const continuation = adapter(actor.provider()).transcript?.continuation;
     if (result.continued.len && continuation && result.continued.text() !== actor.state.sessionId()) {
@@ -450,6 +498,8 @@ function applyUsage(server: Server, workers: Workers) {
           followed = true;
         }
       if (followed) {
+        if (actor.state.state !== "done")
+          agentEvents.record(actor, actor.state, agentEvents.state("done"), "transcript");
         actor.state.state = "done";
         actor.state.tool_active = false;
         actor.state.paused = false;
@@ -461,7 +511,11 @@ function applyUsage(server: Server, workers: Workers) {
     const now = clock.microTimestamp();
     if (result.fallback(actor.state, now)) {
       if (adapter(actor.provider()).caps.native_activity) actor.checkpointActivity(false, now);
-      else workers.summaries.submit(actor, result.progress!.commentary, result.progress, runtime.panes);
+      else {
+        const live = workers.commentary.get(actor);
+        const commentary = live?.turn_epoch === actor.state.turn_epoch ? live.screen : result.progress!.commentary;
+        workers.summaries.submit(actor, commentary, result.progress, runtime.panes);
+      }
     } else if (result.progress) workers.summaries.tools(actor.id, actor.state, result.progress);
     if (!actor.headless_usage && !workspaceWatched(server, result.workspace))
       runtime.workspaces.get(result.workspace)?.away.record(result.since, result.delta);
@@ -481,6 +535,23 @@ function show(server: Server, pane: Pane, actor: Actor, covered = 0n) {
     if (!held.event.independent_child && held.seq <= pane.attachment.hook_seq) continue;
     const target = routed(server.runtime, pane, held, false);
     if (target) apply(server, target, held, now);
+  }
+}
+/** Applies the index relationships before delivering hooks that arrived ahead of them. */
+export function observeChildren(server: Server, actor: Actor, snapshot: Snapshot, observedAt: number) {
+  const runtime = server.runtime;
+  runtime.conversations.observeChildren(actor, snapshot, observedAt);
+  const pane = runtime.pane(snapshot.request.pane);
+  const claim = adapter(actor.provider()).conversation?.childHook;
+  if (!pane || !claim) return;
+  const held = start(server).held;
+  for (const meta of snapshot.children) {
+    const child = runtime.conversations.find(actor.provider(), meta.session);
+    if (!child || !runtime.conversations.descendant(child, actor.id)) continue;
+    for (const hook of held.take(actor.provider(), meta.session, observedAt)) {
+      if (meta.killed && hook.seq <= snapshot.observed_at) continue;
+      claim(runtime.conversations, pane, hook.event, hook.seq, observedAt);
+    }
   }
 }
 export async function tick(server: Server) {
@@ -508,7 +579,11 @@ export async function tick(server: Server) {
       }
       pane.detected = { output: pane.terminal.surface_revision, at: now };
     }
-    for (const actor of runtime.conversations.items) actor.checkPause();
+    const checkedAt = clock.microTimestamp();
+    for (const actor of runtime.conversations.items) {
+      const unpaused = actor.checkPause();
+      if (runtime.conversations.checkChildren(actor, checkedAt) || unpaused) changed(server);
+    }
     observeAccounts(workers, runtime);
     for (const { provider, account, observer } of workers.observers.values()) {
       observer.reconcile(runtime);
@@ -530,8 +605,10 @@ export async function tick(server: Server) {
           actor.observeSnapshot(snapshot, actorWatched(server, actor.id), clock.microTimestamp(), retry_at > 0),
           actor.state.state,
         );
+        if (snapshot.lifecycle || snapshot.children_complete || snapshot.children.length) {
+          observeChildren(server, actor, snapshot, clock.microTimestamp());
+        }
         if (snapshot.lifecycle) {
-          runtime.conversations.observeChildren(actor, snapshot, clock.microTimestamp());
           workers.summaries.submit(actor, snapshot.evidence, null, runtime.panes);
         }
         changed(server);
@@ -593,7 +670,9 @@ export async function tick(server: Server) {
       if (result.outcome === "failed" && agentRetry.hold(runtime, actor, result.seq, Date.now())) continue;
       attention(
         server,
-        actor.confirmStop(result.seq, result.outcome, clock.microTimestamp()) && !actorWatched(server, actor.id),
+        actor.confirmStop(result.seq, result.outcome, clock.microTimestamp()) &&
+          !actor.state.paused &&
+          !actorWatched(server, actor.id),
         actor.state.state,
       );
       changed(server);

@@ -61,7 +61,10 @@ export function validateCheckpoint(value: any): void {
     requireFields(closed.screen, ["cols", "rows", "data"]);
     requireFields(closed.tab, ["id", "root"]);
   }
-  for (const actor of value.conversations ?? []) requireFields(actor, ["id", "agent"]);
+  for (const actor of value.conversations ?? []) {
+    requireFields(actor, ["id", "agent"]);
+    if (actor.pause != null) requireFields(actor.pause, ["at", "for_wakeup", "pid", "shells"]);
+  }
   for (const session of value.sessions)
     requireFields(session, [
       "binding",

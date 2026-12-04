@@ -41,7 +41,7 @@ scroll position and selection. CLI and viewer mutations use the same commands.
 | --- | --- |
 | Daemon and shared state | [server.ts](src/server.ts), [runtime.ts](src/runtime.ts), [session.ts](src/session.ts) |
 | Viewer and actions | [controller.ts](src/controller.ts), [action.ts](src/action.ts), [viewer_protocol.ts](src/viewer_protocol.ts) |
-| Provider observations | [agents guide](docs/agents.md), [conversations.ts](src/conversations.ts) |
+| Provider observations | [harness overview](docs/agents_overview.md), [conversations.ts](src/conversations.ts) |
 | Native terminal, PTYs and rendering | [native/](native/), [native_bridge.ts](src/native_bridge.ts) |
 | Persistence and handoff | [persist/](src/persist/) |
 
@@ -145,10 +145,10 @@ recovery files also retain the legacy checkpoint fields for older readers.
 
 Development launches through `./go.ts` dial each saved SSH machine and check its build in parallel. You can use a compatible remote daemon throughout a cross-build and upload. Each machine has one status row. Builds show elapsed time, and uploads show the percentage and average transfer speed. On a narrow sidebar the label shortens to keep the metrics visible. Hover over the machine for the full build target, update details, daemon version, and any mismatch with the viewer. A quick hello that matches this checkout and its deployment receipt skips setup entirely. Older peers can report their installed source during setup before a cross-build is needed. The viewer reconnects when installation reloads the daemon. An update failure has its own details and can be retried from the picker while the session stays online. Local startup waits only for the local incremental build and daemon. Remote commands and machine add/check wait for setup. Machine status and `list --all-machines` report on the existing installation.
 
-Each dev launch installs this checkout’s build on a mismatched machine, including one updated by another checkout. Use `./go.ts --no-remote-update` to connect to the installed builds for one launch. Verified executable hashes in `dist/dev-deploy/` let a matching machine skip setup on reattach. Pause or quit cancels pending builds and transfers. A helper that has started the atomic install finishes verification independently. Helpers serialize target builds and updates to the same machine.
+Each dev launch installs this checkout’s build on a mismatched machine, including one updated by another checkout. Use `./go.ts --no-remote-update` to connect to the installed builds for one launch. Verified build IDs in `dist/dev-deploy/` let a matching machine skip setup on reattach. Pause or quit cancels pending builds and transfers. A helper that has started the atomic install finishes verification independently. Helpers serialize target builds and updates to the same machine.
 
 `go.ts` uses `bun build.ts --incremental`: unchanged artifacts are reused, and
-TypeScript-only changes skip Zig. Each target keeps one artifact and native output;
+TypeScript-only changes skip Zig. The daemon reports its embedded UTC build timestamp and Git revision for reload checks. Transfers verify the executable bytes against their SHA-256. Each target keeps one artifact and native output;
 the native key includes the target, native sources, build script, pinned toolchain
 and SDK identity. Binaries publish by atomic rename after checking that sources
 didn't change during compilation. Builds that share native output or an executable
@@ -690,12 +690,15 @@ Viewer revision `7f791e9ff70d` stores the prefix as a key chord. Its up step rew
    `corgi/resume-commands/`. Older readers can execute these references; new readers
    recover the original command. Keep these files while saved sessions may refer
    to them, including across downgrades and cold recovery.
-5. `state_formats.test.ts` compares the current structures with the fixture
-   recorded for that revision in `fixtures/state_revisions/`. Schema changes
-   require a new revision; never refresh an existing revision's fixture to
-   silence this check. These fingerprints are test-only. Existing schema
-   coverage still has opaque payloads and custom types: changes to those,
-   defaults or meanings need explicit revisions even when the test passes.
+5. `state_formats.test.ts` compares the current saved-state structures
+   (`checkpoint` and `handoff`) with the fixture recorded for that revision in
+   `fixtures/state_revisions/`. Saved-state schema changes require a new
+   revision; never refresh an existing revision's fixture to silence this
+   check. Wire-only changes in `protocol.schema` and `viewer.schema` are
+   checked separately by `core_schema.test.ts` and do not need a state
+   revision. These fingerprints are test-only. Existing schema coverage still
+   has opaque payloads and custom types: changes to those, defaults or meanings
+   need explicit revisions even when the test passes.
 6. Keep schema snapshots and migration fixtures, and test divergent siblings,
    downgrade/upgrade cycles, unknown cold formats, descriptor ownership,
    pending input and pre-commit failure. `branch_handoff` exercises real shell
@@ -741,8 +744,13 @@ daemon and handoff process log there. Use `getLogger("scope")` from `src/log.ts`
 and `log.warn("Message", { err, ...fields })` for diagnostics. The logger adds
 the time and scope; polling jobs keep their own `Failure` to suppress repeats.
 `CORGI_LOG_LEVEL` selects `debug`, `info` (the default), `warn` or `error` when
-the daemon starts. Activity-summary records include exact
-model inputs and outputs, so inspect and redact before sharing logs.
+the daemon starts. Use the same logger for activity, for example
+`log.event({ kind: "pane.opened", message: "opened", subject: { kind: "pane", id } })`.
+The daemon keeps activity and enabled diagnostic messages in the 10,000-entry
+buffer behind `corgi log`. Diagnostic fields go to `server.log` and can include
+exact model inputs and outputs. Keep diagnostic messages suitable for a bug report.
+Checkpoints take the last 128 pane, conversation attachment and recovery changes
+from this logger and save their timestamps and IDs.
 
 Remote recovery traces use the existing opt-in recorder. Start a viewer with
 `CORGI_TELEMETRY_DIR=/tmp/corgi-trace CORGI_TELEMETRY_TRACE=1

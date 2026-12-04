@@ -125,6 +125,31 @@ class AgentCli extends Runtime {
     await this.cli(["tab", "close", one.tab]);
     this.assertEqual((await this.snapshot()).panes, []);
   }
+  async test_log_reads_events_across_workspaces() {
+    const ws = (await this.command("workspace.create", { name: "other", cwd: this.temp.name })).workspace,
+      one = await this.new(),
+      two = await this.new("tab", ws);
+    const page = await this.cli(["log", "pane.opened", "--limit", "2"], { caller: one.pane });
+    this.assertEqual(
+      page.entries.map((e: any) => [e.kind, e.message, e.source, e.subject.id]),
+      [
+        ["pane.opened", "opened", "daemon", one.pane],
+        ["pane.opened", "opened", "daemon", two.pane],
+      ],
+    );
+    this.assertEqual(page.path, join(this.temp.name, "server.log"));
+    this.assertEqual(page.entries, (await this.rpc({ op: "log.list", query: "pane.opened", limit: 2 })).entries);
+    const disk = readFileSync(join(this.temp.name, "server.log"), "utf8")
+      .split("\n")
+      .filter(line => line.startsWith("info(runtime): "))
+      .map(line => JSON.parse(line.slice("info(runtime): ".length)))
+      .filter(e => e.kind === "pane.opened" && [one.pane, two.pane].includes(e.subject.id));
+    this.assertEqual(
+      disk.map(e => [e.subject.id, e.at]),
+      page.entries.map((e: any) => [e.subject.id, e.at]),
+    );
+    this.assertIn(`opened  daemon  pane ${two.pane}`, await this.run_cli("log", "pane.opened", "--limit", "1"));
+  }
   async test_docs_show_the_current_shortcuts() {
     const table = (await run([EXE, "keys"])).stdout;
     this.assertIn("| New tab (agent picker) |", table);
@@ -164,7 +189,18 @@ class AgentCli extends Runtime {
     this.assertIn(`    pane ${one.pane}`, await this.run_cli("list"));
     // A shell would run a message as a command.
     await this.cli(["message", `pane:${one.pane}`, "printf 'message_marker_456\\n'"], { error: "NoAgent" });
-    await this.cli(["message", "headless:999", "hello"], { error: "NoHeadlessSession" });
+    await this.cli(["message", "headless:999", "hello"], { error: "NoAgent" });
+    await this.cli(["message", "claude:not-running", "hello"], { error: "AgentNotRunning" });
+    const ident = (
+      await this.rpc({ op: "headless.start", prompt: "test/init", provider: "codex", cwd: this.temp.name })
+    ).session;
+    const headless = (await this.snapshot()).headless_sessions.find((s: any) => s.session === ident);
+    this.assertIn(`messaged headless:${headless.id}`, await this.run_cli("message", `codex:${ident}`, "follow up"));
+    await this.rpc({ op: "headless.stop", provider: "codex", session: ident });
+    await this.until(
+      async () => !(await this.snapshot()).headless_sessions.some((s: any) => s.session === ident && !s.exited),
+    );
+    await this.cli(["message", `codex:${ident}`, "after stop"], { error: "AgentNotRunning" });
     await this.cli(["pane", "keys", one.pane, "ctrl+c"]);
     await this.cli(["focus", one.pane, "--viewer", 999], { error: "NoViewer" });
   }

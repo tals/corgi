@@ -1,19 +1,21 @@
 //! The last changes to which conversations panes and native sessions show,
 //! kept so a checkpoint a release turns down can say how it got that way.
 //! It goes in bug reports, so an entry holds ids only.
-export const kinds = [
-  "opened",
-  "closed",
-  "bound",
-  "unbound",
-  "released",
-  "forgot",
-  "restored_live",
-  "restored_cold",
-  "reloading",
-  "imported",
-] as const;
-export type Kind = (typeof kinds)[number];
+const recoveryKinds = {
+  "pane.opened": "opened",
+  "pane.closed": "closed",
+  "conversation.bound": "bound",
+  "conversation.unbound": "unbound",
+  "conversation.released": "released",
+  "conversation.forgot": "forgot",
+  "daemon.restored_live": "restored_live",
+  "daemon.restored_cold": "restored_cold",
+  "daemon.reloading": "reloading",
+  "pane.imported": "imported",
+} as const;
+export type EventKind = keyof typeof recoveryKinds;
+export type Kind = (typeof recoveryKinds)[EventKind];
+export const kinds = Object.values(recoveryKinds);
 export const parseKind = (value: unknown): Kind | null => kinds.find(k => k === value) ?? null;
 /** `pane` or `session` is 0 when the entry isn't about one. */
 export type Entry = { at: number; kind: Kind; pane: number; session: number; actors: number[] };
@@ -22,14 +24,20 @@ export type Owner = { readonly holder: "pane" | "session"; readonly id: number }
 export const capacity = 128;
 let entries: Entry[] = [];
 
-export function record(kind: Kind, about: { owner?: Owner | null; actors?: number[] } = {}): void {
-  const owner = about.owner ?? null;
+/** The ID-only checkpoint projection of one log record. */
+export function observe(
+  at: number,
+  event: string,
+  subject?: { kind: string; id: number } | null,
+  actors?: number[],
+): void {
+  if (!Object.hasOwn(recoveryKinds, event)) return;
   entries.push({
-    at: Date.now(),
-    kind,
-    pane: owner?.holder === "pane" ? owner.id : 0,
-    session: owner?.holder === "session" ? owner.id : 0,
-    actors: about.actors ?? [],
+    at,
+    kind: recoveryKinds[event as EventKind],
+    pane: subject?.kind === "pane" ? subject.id : 0,
+    session: subject?.kind === "session" ? subject.id : 0,
+    actors: actors?.slice() ?? [],
   });
   if (entries.length > capacity) entries.splice(0, entries.length - capacity);
 }

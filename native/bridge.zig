@@ -57,6 +57,15 @@ pub export fn terminal_maintain(t: *pane.Terminal, exited: bool) u32 {
     return @as(u32, @intFromBool(changed)) | (@as(u32, @intFromBool(t.expecting())) << 1) |
         (@as(u32, @intFromBool(t.copied != null)) << 2);
 }
+pub export fn terminal_compress(t: *pane.Terminal) bool {
+    return t.compressIdle();
+}
+pub export fn terminal_scrollback_configure(bytes: u64, unlimited: bool) void {
+    pane.Terminal.setDefaultScrollback(if (unlimited) null else std.math.cast(usize, bytes) orelse std.math.maxInt(usize));
+}
+pub export fn terminal_set_scrollback(t: *pane.Terminal, bytes: u64, unlimited: bool) void {
+    t.setScrollback(if (unlimited) null else std.math.cast(usize, bytes) orelse std.math.maxInt(usize));
+}
 pub export fn terminal_has_copied(t: *pane.Terminal) bool {
     return t.copied != null;
 }
@@ -98,6 +107,16 @@ pub export fn terminal_recovery_snapshot(t: *pane.Terminal, length: [*]u64) ?[*]
 pub export fn terminal_live_text(t: *pane.Terminal, length: [*]u64) ?[*]u8 {
     length[0] = 0;
     const bytes = t.liveText() catch return null;
+    const owned = if (bytes.len == 0) a.alloc(u8, 1) catch return null else bytes;
+    length[0] = bytes.len;
+    return owned.ptr;
+}
+/// Plain unwrapped screen and scrollback text without decompressing cold pages.
+/// `max_bytes == 0` returns all retained history; otherwise keeps the trailing
+/// scrollback that fits in `max_bytes`. Owned until terminal_bytes_free.
+pub export fn terminal_history(t: *pane.Terminal, max_bytes: usize, length: [*]u64) ?[*]u8 {
+    length[0] = 0;
+    const bytes = t.history(if (max_bytes == 0) null else max_bytes) catch return null;
     const owned = if (bytes.len == 0) a.alloc(u8, 1) catch return null else bytes;
     length[0] = bytes.len;
     return owned.ptr;

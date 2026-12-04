@@ -312,6 +312,7 @@ export function draw(
   state: State,
   badge: Rect | null = null,
   now = milliTimestamp(),
+  tinted = false,
 ) {
   const c = palette.colors,
     grid = new Grid(rect.w, rect.h, c.text);
@@ -605,9 +606,13 @@ export function draw(
   grid.write(w, rect.x, rect.y, new palette.Style({ fg: "text", bg: "surface" }).sgr());
   if (badge) {
     const bend = rect.x - 2;
-    const cell = (x: number, y: number, text: string) =>
-      w.write(`\x1b[${y + 1};${x + 1}H${new palette.Style({ fg: "muted", bg: "bg" }).sgr()}${text}`);
-    cell(badge.x + badge.w, badge.y, "╶" + "─".repeat(Math.max(0, bend - badge.x - badge.w - 1)));
+    const cell = (x: number, y: number, text: string, bg: palette.Token = "bg") =>
+      w.write(`\x1b[${y + 1};${x + 1}H${new palette.Style({ fg: "muted", bg }).sgr()}${text}`);
+    const lead = "╶" + "─".repeat(Math.max(0, bend - badge.x - badge.w - 1)),
+      // Cells left of the sidebar's border (`bend - 1`) sit inside the workspace card.
+      inside = tinted ? Math.max(0, Math.min(lead.length, bend - 1 - badge.x - badge.w)) : 0;
+    if (inside > 0) cell(badge.x + badge.w, badge.y, lead.slice(0, inside), "selected");
+    if (inside < lead.length) cell(badge.x + badge.w + inside, badge.y, lead.slice(inside));
     if (port !== badge.y) {
       cell(bend, badge.y, port > badge.y ? "╮" : "╯");
       for (let y = Math.min(port, badge.y) + 1; y < Math.max(port, badge.y); y++) cell(bend, y, "│");

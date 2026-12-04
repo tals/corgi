@@ -176,7 +176,7 @@ function header<T, W>(
   gap = false,
 ) {
   const group = { agents: 0, working: 0, attention: 0, folded, current: false, gap };
-  for (const item of rows) sidebar.tally(group, item.entry.state, item.entry.attention);
+  for (const item of rows) sidebar.tally(group, item.entry.state, item.entry.attention, item.entry.paused);
   return sidebar.entry<sidebar.Heading<W>, W>({
     target,
     name,

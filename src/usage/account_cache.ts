@@ -41,7 +41,7 @@ function lock(fd: number, operation: number) {
   return flock(fd, operation !== 8);
 }
 
-function restoreState(value: any) {
+export function restoreState(value: any) {
   const state = new State();
   state.info = Object.assign(new Info(), value.info ?? {});
   for (const key of ["account", "plan", "usage_error"] as const)

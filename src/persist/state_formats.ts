@@ -33,6 +33,9 @@ import * as r_08e793e2e4fa from "./revisions/20261122_195524_08e793e2e4fa_add_fi
 import * as r_1047006f32d4 from "./revisions/20261122_231223_1047006f32d4_add_folder_list_find_and_open_rpcs";
 import * as r_531e30a41925 from "./revisions/20261124_035837_531e30a41925_keep_announced_ports_through_a_live_handoff";
 import * as r_428273850636 from "./revisions/20261124_160133_428273850636_add_pane_view_and_a_pane_s_viewer_shown_file";
+import * as r_824b2a5fd0b2 from "./revisions/20261201_002331_824b2a5fd0b2_preserve_the_wake_conditions_of_paused_conversat";
+import * as r_72fe276c9682 from "./revisions/20261201_024517_72fe276c9682_add_end_line_and_switchable_to_pane_view_and_vie";
+import * as r_6c574b63e0a3 from "./revisions/20261201_221850_6c574b63e0a3_address_agent_message_by_provider_and_session";
 
 export const revisions = [
   r_1dfaa1773956.revision,
@@ -68,9 +71,12 @@ export const revisions = [
   r_1047006f32d4.revision,
   r_531e30a41925.revision,
   r_428273850636.revision,
+  r_824b2a5fd0b2.revision,
+  r_72fe276c9682.revision,
+  r_6c574b63e0a3.revision,
 ];
 export const heads = {
-  state: r_428273850636.revision.id,
+  state: r_6c574b63e0a3.revision.id,
   checkpoint: r_1dfaa1773956.revision.id,
   handoff: r_3a005bd21b0d.revision.id,
   workspaces: r_f4c12b1642bd.revision.id,

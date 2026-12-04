@@ -467,11 +467,11 @@ export const sections: Record<SectionKind, { glyph: string; token: palette.Token
 /** A group's agents: how many work, how many need input; the rest idle. */
 export type Tally = Pick<Group, "agents" | "working" | "attention">;
 /** Counts an agent under the glyph its row shows. */
-export function tally(into: Tally, state: State, attention: Attention): void {
+export function tally(into: Tally, state: State, attention: Attention, paused = false): void {
   into.agents += 1;
   if (state === "done") return;
   if (state === "blocked" || attention === "needs_input") into.attention += 1;
-  else if (state === "working") into.working += 1;
+  else if (state === "working" || (state === "idle" && paused)) into.working += 1;
 }
 /** A tally as its rows' glyphs, each after its count: "1▶ 1● 2○". */
 export function histogram(t: Tally): [string, palette.Token, boolean][] {
@@ -672,7 +672,7 @@ export interface Badge extends BadgeCounts {
 export function badgeKind(e: Entry): BadgeKind | null {
   if (!isAgent(e.target) || e.exit !== null || e.state === "done") return null;
   if (e.state === "blocked" || e.attention === "needs_input") return "attention";
-  if (e.state === "working") return "working";
+  if (e.state === "working" || (e.state === "idle" && e.paused)) return "working";
   return e.attention === "finished" ? "unread" : null;
 }
 export type Hit =

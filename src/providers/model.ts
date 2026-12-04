@@ -1,6 +1,11 @@
 import { BoundedText } from "../bounded_text";
 import type { Price } from "../usage/prices";
+import type { ParsedModel } from "./adapter";
+import { infos } from "./infos";
 const Text = BoundedText(160);
+type Parser = (reported: string) => ParsedModel | null;
+const extra: Parser[] = [];
+const efforts: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "XHigh" };
 export class Model {
   id = new Text();
   name = new Text();
@@ -12,6 +17,14 @@ export class Model {
   label() {
     return this.name.len ? this.name.text() : this.id.text();
   }
+  /** Registers a model parser for a dynamically registered provider until the returned function runs. */
+  static registerParser(parse: Parser): () => void {
+    extra.push(parse);
+    return () => {
+      const i = extra.indexOf(parse);
+      if (i >= 0) extra.splice(i, 1);
+    };
+  }
   static resolve(reported: string): Model {
     const variant = /^([^#]+)#([^#]+)$/.exec(reported);
     if (variant) {
@@ -20,78 +33,31 @@ export class Model {
       if (model.name.len) model.name = new Text(`${model.name.text()} (${variant[2]})`);
       return model;
     }
-    let id = reported;
-    const million = id.endsWith("[1m]");
-    if (million) id = id.slice(0, -4);
-    const aliases: Record<string, string> = {
-      opus: "Opus",
-      sonnet: "Sonnet",
-      haiku: "Haiku",
-      fable: "Fable",
-      opusplan: "Opus Plan Mode",
-    };
-    if (aliases[id])
-      return new Model({
-        id: Text.ascii(reported),
-        name: new Text(aliases[id] + (million ? " (1M)" : "")),
-      });
-    id = id.slice(id.lastIndexOf("/") + 1);
-    id = id.replace(/^(?:[a-z-]+\.)?anthropic\.(?=claude-)/, "");
-    if (id.startsWith("claude-")) {
-      const tokens = id
-        .slice(7)
-        .match(/^([a-z]+)-(\d{1,2})(?:-(\d{1,2})(?!\d))?|^(\d{1,2})(?:-(\d{1,2})(?!\d))?-([a-z]+)/);
-      if (tokens) {
-        const legacy = !!tokens[4],
-          family = tokens[1] ?? tokens[6],
-          major = Number(tokens[2] ?? tokens[4]),
-          minor = tokens[3] ?? tokens[5];
-        let rest = id.slice(7 + tokens[0].length);
-        rest = rest.replace(/^-(fast|latest)/, "");
-        let date = "";
-        const vertex = rest.match(/^-v\d{1,3}@(\d{8})/),
-          normal = rest.match(/^[-@](\d{8})/);
-        const dated = vertex ?? normal;
-        if (dated) {
-          date = dated[1];
-          rest = rest.slice(dated[0].length);
-        }
-        rest = rest.replace(/^-v\d{1,3}(?::\d{1,3})?/, "");
-        if (!rest) {
-          const native =
-            (family === "opus" && (major > 4 || (major === 4 && Number(minor ?? 0) >= 7))) ||
-            (family === "sonnet" && major >= 5) ||
-            (family === "haiku" && major >= 5) ||
-            ["fable", "mythos"].includes(family);
-          const canonical =
-            (legacy ? `claude-${major}` : `claude-${family}-${major}`) +
-            (minor === undefined ? "" : `-${Number(minor)}`) +
-            (legacy ? `-${family}` : "") +
-            (date ? `-${date}` : "");
-          return new Model({
-            id: Text.ascii(canonical),
-            name: new Text(
-              family[0].toUpperCase() +
-                family.slice(1) +
-                ` ${major}` +
-                (Number(minor ?? 0) ? `.${Number(minor)}` : "") +
-                (million && !native ? " (1M)" : ""),
-            ),
-            window: million || native ? 1000000n : 200000n,
-          });
-        }
+    const suffixed = /^(.+)-(low|medium|high|xhigh)$/.exec(reported);
+    if (suffixed) {
+      const model = Model.resolve(suffixed[1]);
+      if (model.name.len) {
+        model.id = Text.ascii(reported);
+        model.name = new Text(`${model.name.text()} (${efforts[suffixed[2]]})`);
+        return model;
       }
     }
-    if (/^[a-z0-9.-]+$/.test(id)) {
-      const words = id.split("-");
-      const first = words.shift();
-      let name = "";
-      if (first === "gpt" && words[0] && /^\d/.test(words[0])) name = "GPT-" + words.shift();
-      else if (first === "codex") name = "Codex";
-      if (name && words.every(Boolean))
+    for (const info of Object.values(infos)) {
+      const parsed = info.parseModel?.(reported);
+      if (parsed)
         return new Model({
-          id: Text.ascii(reported),
-          name: new Text(name + words.map(w => " " + w[0].toUpperCase() + w.slice(1)).join("")),
+          id: Text.ascii(parsed.id ?? reported),
+          name: new Text(parsed.name),
+          window: parsed.window ?? 0n,
+        });
+    }
+    for (const parse of extra) {
+      const parsed = parse(reported);
+      if (parsed)
+        return new Model({
+          id: Text.ascii(parsed.id ?? reported),
+          name: new Text(parsed.name),
+          window: parsed.window ?? 0n,
         });
     }
     return new Model({ id: Text.ascii(reported) });

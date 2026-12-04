@@ -147,6 +147,8 @@ export class Hooks {
       /** A provider settlement event, unlike a pre-completion Stop hook. */
       outcome: null as Outcome | null,
       awaiting_async_work: false,
+      /** An invocation within an active turn, or a wakeup after a pause. */
+      continuation: false,
       child_transcript: "",
       /** This event updates only its named child, not a session-wide child list. */
       independent_child: false,
@@ -165,6 +167,7 @@ export class Hooks {
           ? "default"
           : null) as Permissions | null,
       tool,
+      tool_call_id: "",
       writes:
         kind === "tool_finish" &&
         !field(response, "is_error") &&

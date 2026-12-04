@@ -171,7 +171,7 @@ export async function synchronize(
   } else unlock = await machines.updating(old, signal);
   try {
     const installation = await setup.reconcile(old.target, old.executable, [], old.socket, deployment, {
-      verifiedBuild: deployment && (hash => dev.recorded(old, hash)),
+      verifiedId: deployment && (() => dev.verifiedId(old)),
       automatic: !deployment,
       progress,
       signal,

@@ -458,7 +458,7 @@ agent through its provider's own channel where there is one (Claude Code's
 session inbox, Codex's app server, OpenCode's server, Corgi's Pi and OMP
 extension, a headless session's protocol), and otherwise types the text and presses Enter, refusing an agent
 that is waiting on a prompt or has a draft Corgi can see in its composer. It takes a pane ID,
-`current`, or `headless:ID` as `list` prints it. `pane close` and
+`current`, `headless:ID` as `list` prints it, or `provider:session` for a live conversation. `pane close` and
 `tab close` terminate their target processes without prompting. Layout changes
 do not focus a viewer; `focus` requires an explicit `--viewer` from `list`,
 and `workspace switch` and `action` take one too.
@@ -493,7 +493,7 @@ force it either way, as does `CORGI_AGENT_MODE=1` or `0`.
 agent mode prints the full list either way. Use `corgi pane read --help` or
 `corgi help pane read` for a command's syntax, or `corgi --skill` for the
 [bundled scripting guide](../assets/corgi-skill.md).
-[Agent internals](agents.md) covers hooks and headless provider sessions.
+[The harness guides](agents_overview.md) cover hooks and headless provider sessions.
 
 ### Agents behind a bridge
 
@@ -545,7 +545,7 @@ to `~/.local/state/corgi`:
 | --- | --- |
 | `viewer.json` | What viewers remember: setup completion, sidebar and review panel sizes, agent list scroll and order, the prompt's last model |
 | `workspaces.json` | Saved workspace configuration |
-| `settings.json` | Runtime settings, including shell and inference choices |
+| `settings.json` | Runtime settings, including `shell`, `scrollback_limit` (default `10mb`, or `"unlimited"`), and inference choices |
 | `recovery/` | Saved layout, terminal output and agent recovery context |
 | `account-previews/`, `limit-history/` | Each account's latest usage reading, and its limit and spend history |
 | `accounts.json`, `accounts/` | Provider accounts besides the default, and the folders Corgi made for them; shared by every environment. A new one waits in a private `corgi-account-*` folder in the temporary directory until it's signed in |
@@ -580,6 +580,13 @@ use the workflow in [HACKING](../HACKING.md).
 For remote work, run `ssh -t host corgi`; detaching or losing the connection
 leaves the runtime on that host. Image paste and sound behavior depend on the
 outer terminal; plain SSH uses the terminal bell for notifications.
+
+`corgi log` shows recent events across every workspace in the selected daemon. It prints the latest 100 matches in chronological order. Use `corgi log --limit 10000` for the full buffer or `corgi log turn.finished --json` to query a specific event kind. JSON entries carry a millisecond Unix timestamp (`at`), `level`, `scope`, `kind`, `message`, `source`, an optional subject (type, ID, provider and title), and event-specific `fields` such as `outcome` or `state`.
+
+**Setup → Report a bug** shows activity, warnings and errors from the same buffer below the report controls. Click the card or select it and press Enter to browse the daemon’s last 10,000 events with UTC timestamps. Click the `server.log` path above the feed or select it and press Enter to copy the full path. In the expanded view, Tab selects the path. Esc collapses the card.
+Rows run from oldest to newest, with the UTC timestamp on the left, the event next, and its subject on the right. For agent events, the subject is the provider icon and conversation title. Press `/` to search the whole buffer, including informational diagnostics, by title, provider, timestamp, severity, scope, source, or event text. Each word matches anywhere, in any order. Enter browses the matches and Esc clears the search.
+Use the arrows or mouse wheel to scroll, Page Up and Page Down to move a page, and End to follow new events.
+The log starts fresh when the daemon restarts. `corgi bugreport --full` includes activity and warnings with subject IDs. Detailed diagnostic fields such as model inputs and outputs stay in the local `server.log`.
 
 For a bug report, include `corgi --version`, OS, terminal, whether SSH/tmux is
 involved, and the shortest reproduction. The runtime's `server.log` sits beside

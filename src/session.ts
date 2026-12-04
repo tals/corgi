@@ -2,10 +2,10 @@ import * as accountLock from "./account_lock";
 import * as protocol from "./protocol";
 import { Runtime, Launch } from "./runtime";
 import { Store } from "./workspace";
-import type { Create } from "./runtime";
+import type { Create, CommandWait } from "./runtime";
 import { Model, Tab } from "./layout";
 import { label } from "./pane/label";
-import { Entry, Semantics, resolve, analyze, shellStatus } from "./launch/command";
+import { Entry, Semantics, resolve, analyze, shellStatus, anchorExecutable } from "./launch/command";
 import { ResumeHint } from "./resume_hint";
 import { Text, adapter } from "./providers";
 import { logicalKey } from "./keys";
@@ -22,7 +22,7 @@ import * as agentMessage from "./agent_message";
 import * as dockingSession from "./docking_session";
 import { Row } from "./launch/row";
 import type { Provider } from "./providers";
-export type Context = { socket: string; executable: string; theme: any };
+export type Context = { socket: string; executable: string; theme: any; defer?: (task: CommandWait) => void };
 /** The account a request names for `provider`: "" for the default. */
 function named(provider: Provider, spelled: string) {
   if (!spelled) return "";
@@ -43,6 +43,7 @@ export type Result = {
   workspace?: number;
   closed_panes?: number[];
   text?: string | null;
+  headless?: number;
   delivery?: protocol.Delivery;
   queued?: boolean;
 };
@@ -114,10 +115,11 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
       break;
     }
     case "agent.message": {
-      const target = request.payload.target,
-        sent = await agentMessage.send(r, target, request.payload.text);
+      const { target, delivery, queued } = await agentMessage.send(r, request.payload.target, request.payload.text);
       // Delivered is delivered, even if the pane closed while the channel answered.
-      return { ...("pane" in target && r.pane(target.pane) ? location(r, target.pane) : {}), ...sent };
+      if ("pane" in target) return { ...(r.pane(target.pane) ? location(r, target.pane) : {}), delivery, queued };
+      const headless = r.sessions.find(s => s.id === target.headless);
+      return { headless: target.headless, workspace: headless?.workspace_id ?? 0, delivery, queued };
     }
     case "agent.command": {
       if (request.payload.name !== null && request.payload.name !== undefined)
@@ -155,7 +157,8 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
         command: e.text(),
         interactive_command: true,
       });
-      r.pane(pane)!.launch = new Launch(undefined, e.command);
+      const created = r.pane(pane)!;
+      created.launch = new Launch(undefined, anchorExecutable(e.command, created.cwd));
       return location(r, pane);
     }
     case "agent.visibility": {
@@ -301,7 +304,7 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
         { pane: p.id },
         p.agent().directory() || opts.cwd,
       );
-      return location(r, await r.forkAgent(opts, request.payload.target, request.payload.name ?? null));
+      return location(r, await r.forkAgent(opts, request.payload.target, request.payload.name ?? null, ctx.defer));
     }
     case "pane.create":
       return location(
@@ -380,9 +383,14 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
     case "pane.read": {
       const p = r.pane(request.payload.target);
       if (!p) throw Error("NoPane");
-      let text = request.payload.view === "screen" ? p.terminal.text() : p.terminal.history();
-      if (request.payload.view !== "screen") {
+      let text: string;
+      if (request.payload.view === "screen") {
+        text = p.terminal.text();
+      } else {
         if (!request.payload.lines || request.payload.lines > 10000) throw Error("InvalidLines");
+        // Bound the native format past the 512 KB cap so huge scrollbacks
+        // aren't formatted whole while oversized reads still fail cleanly.
+        text = p.terminal.history(1024 * 1024);
         text = text.trimEnd().split("\n").slice(-Number(request.payload.lines)).join("\n");
         if (Buffer.byteLength(text) > 512 * 1024) throw Error("OutputTooLarge");
       }
@@ -744,7 +752,13 @@ function build(r: Runtime, viewer: boolean) {
       restoring: p.restoring(),
       forking: p.ghost?.fork !== null && p.ghost !== null,
       dormant: p.dormant,
-      view: p.view && { path: p.view.path, line: p.view.line, column: p.view.column },
+      view: p.view && {
+        path: p.view.path,
+        line: p.view.line,
+        end_line: p.view.end_line,
+        column: p.view.column,
+        switchable: p.view.switchable,
+      },
     })),
     headless_sessions: r.sessions.map(s => ({
       agent: agentView(r, s.attachment.agent(), s.attachment.actor?.id ?? 0),

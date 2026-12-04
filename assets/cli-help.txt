@@ -1,5 +1,6 @@
 Agent controls (--json prints the daemon's reply as JSON):
   corgi list [--json]                 layout, panes, agents, viewers
+  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces
   corgi workspace list
   corgi workspace new NAME [--cwd DIR]
   corgi workspace edit ID [--name NAME] [--cwd DIR]
@@ -24,7 +25,7 @@ Agent controls (--json prints the daemon's reply as JSON):
   corgi pane read ID|current [--lines N] [--json]
   corgi pane send ID|current TEXT|--stdin [--enter]
   corgi pane keys ID|current KEY...    enter, esc, ctrl+c, arrows, etc.
-  corgi message ID|current|pane:ID|headless:ID TEXT|--stdin
+  corgi message ID|current|pane:ID|headless:ID|PROVIDER:SESSION TEXT|--stdin
     prompt through the agent's own channel, or type it and press Enter
   corgi pane idle [--workspace ID] [--cwd DIR] [--first]  shells at their prompt
   corgi claim PROVIDER [--pane ID|current] [--owner PID]
@@ -54,6 +55,7 @@ Agent controls (--json prints the daemon's reply as JSON):
     to today's log, MEMORY.md or a workspace's note; an exact repeat isn't added
   corgi memory forget FILE:LINE
   corgi --skill                      print bundled agent instructions
+    corgi grep --skill
 
 IDs come from list; current means CORGI_PANE, never UI focus.
 New tabs and launcher mutations outside Corgi require --workspace.

@@ -10,6 +10,8 @@ export interface Ref {
   path: string;
   /** 1-based, as the text gave them. */
   line: number | null;
+  /** Last 1-based line of a range, when past `line`. */
+  end_line: number | null;
   column: number | null;
 }
 /** A line or column the text gave; null for none, or for 0, which none is. */
@@ -17,14 +19,34 @@ const count = (digits: string | undefined) => {
   const n = Number(digits ?? 0);
   return n >= 1 && Number.isSafeInteger(n) ? n : null;
 };
+const endLine = (line: number | null, digits: string | undefined) => {
+  const end = count(digits);
+  return line !== null && end !== null && end > line ? end : null;
+};
+/** A `:line`, `:line-end`, `:line:col`, `:line:col-end` or `:line:col-end:col` suffix. */
+const colon_suffix = /:(\d+)(?::(\d+)(?:-(?:(\d+):\d+|L(\d+)|\d+))?|-L?(\d+)(?::\d+)?)?$/i;
+/** A `#L12`, `#12`, `#L12-L20`, `#L12-20`, `#L12C3-L20C8` or `#L12:3-20:8` fragment. */
+const hash_fragment =
+  /^#L?(\d+)(?:(?::|C)(\d+)(?:-(?:L(\d+)(?:(?::|C)\d+)?|(\d+)(?::|C)\d+|C?\d+))?|-L?(\d+)(?:(?::|C)\d+)?)?$/i;
+
+function fromColon(text: string, allow_colon_in_path: boolean): Ref | null {
+  const m = colon_suffix.exec(text);
+  const path = m ? text.slice(0, m.index) : text;
+  if (!path || (!allow_colon_in_path && path.includes(":"))) return null;
+  if (!m) return { path, line: null, end_line: null, column: null };
+  const line = count(m[1]);
+  return {
+    path,
+    line,
+    end_line: endLine(line, m[3] ?? m[4] ?? m[5]),
+    column: line !== null ? count(m[2]) : null,
+  };
+}
 /** The file `uri` names: a found path's text, which is the path then
- * `:line` or `:line:column`, or a file:// link to `host`, or to any host
- * when `host` is null, as on a computer whose name isn't known. */
+ * `:line`, `:line-end` or `:line:column`, or a file:// link to `host`, or
+ * to any host when `host` is null, as on a computer whose name isn't known. */
 export function parse(uri: string, path: boolean, host: string | null = hostname().toLowerCase()): Ref | null {
-  if (path) {
-    const m = /^([^:]+)(?::(\d+)(?::(\d+))?)?$/.exec(uri);
-    return m ? { path: m[1], line: count(m[2]), column: count(m[3]) } : null;
-  }
+  if (path) return fromColon(uri, false);
   if (!/^file:\/\//i.test(uri)) return null;
   let url: URL, name: string;
   try {
@@ -37,11 +59,18 @@ export function parse(uri: string, path: boolean, host: string | null = hostname
   const named = url.hostname;
   if (host !== null && named !== "" && named !== "localhost" && named !== host) return null;
   if (!name || /[\x00-\x1f\x7f]/.test(name)) return null;
-  // Tools put the line after the path or in the fragment, as `#L12` or `#12`.
-  const fragment = /^#L?(\d+)(?::(\d+)|C(\d+))?$/i.exec(url.hash);
-  if (fragment) return { path: name, line: count(fragment[1]), column: count(fragment[2] ?? fragment[3]) };
-  const m = /^(.*?)(?::(\d+)(?::(\d+))?)?$/.exec(name)!;
-  return { path: m[1], line: count(m[2]), column: count(m[3]) };
+  // Tools put the line or range after the path or in the fragment, as `#L12` or `#L12-L20`.
+  const fragment = hash_fragment.exec(url.hash);
+  if (fragment) {
+    const line = count(fragment[1]);
+    return {
+      path: name,
+      line,
+      end_line: endLine(line, fragment[3] ?? fragment[4] ?? fragment[5]),
+      column: line !== null ? count(fragment[2]) : null,
+    };
+  }
+  return fromColon(name, true);
 }
 /** Where `path` leads from `cwd`, with `~` as the home folder. */
 export function absolute(path: string, cwd: string, home = homedir()): string {
@@ -55,7 +84,8 @@ export function candidates(path: string, cwd: string, home = homedir()): string[
   return out;
 }
 
-export type Status = { kind: "pending" } | { kind: "missing" } | { kind: "file"; path: string; size: number };
+export type Status =
+  { kind: "pending" } | { kind: "missing" } | { kind: "file"; path: string; size: number; binary: boolean };
 interface Entry {
   status: Status;
   at: number;
@@ -93,11 +123,18 @@ export class Resolver {
   }
   private async check(entry: Entry, path: string, cwd: string): Promise<void> {
     const info = await this.files.find(path, cwd).catch(() => null);
-    const found: Status = info ? { kind: "file", path: info.path, size: info.size } : { kind: "missing" };
+    const found: Status = info
+      ? { kind: "file", path: info.path, size: info.size, binary: info.binary }
+      : { kind: "missing" };
     entry.checking = false;
     const before = entry.status;
     entry.status = found;
-    if (before.kind !== found.kind || (before.kind === "file" && found.kind === "file" && before.path !== found.path))
+    if (
+      before.kind !== found.kind ||
+      (before.kind === "file" &&
+        found.kind === "file" &&
+        (before.path !== found.path || before.binary !== found.binary))
+    )
       this.wake();
   }
 }

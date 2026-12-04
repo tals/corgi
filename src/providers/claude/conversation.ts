@@ -135,9 +135,7 @@ export function applied(registry: Registry, actor: Actor, event: any, seq: bigin
   else {
     const wakes = wakeup(event.session_crons);
     if (actor.pid <= 0 || (!actor.shells.len && !wakes)) return;
-    actor.state.paused = true;
-    actor.paused_at = seq;
-    actor.paused_for_wakeup = wakes;
+    actor.pause(seq, wakes);
   }
 }
 /** A subagent's start or stop, which leaves its parent's own state alone. */

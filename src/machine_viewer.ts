@@ -33,6 +33,7 @@ import type { Differ } from "./frame_diff";
 import { Controller, type Effect } from "./controller";
 import type { Focus } from "./machine";
 import type { State as SyncNotice } from "./sync_notice";
+import { directoryLabel } from "./text";
 import * as i18n from "./i18n";
 
 /** A gap between frames this long means the computer slept. */
@@ -253,16 +254,58 @@ export async function run(
         return cardAct("stop");
     }
   };
+  const remoteFiles = (machine: number) => {
+    const from = endpoints.find(e => e.machine.id === machine);
+    if (!from) throw Error("UnknownMachine");
+    return view.filesOn(from.machine).files;
+  };
   /** An image's path here: its own, or a copy of another computer's. */
   const imageHere = async ({ open_image: path, machine }: Extract<Effect, { open_image: string }>) => {
     if (machine === undefined) return path;
-    const from = endpoints.find(e => e.machine.id === machine);
-    if (!from) throw Error("UnknownMachine");
-    return copies.fetch(view.filesOn(from.machine).files, path);
+    return copies.fetch(remoteFiles(machine), path);
   };
   const openDesktop = (effect: Exclude<Effect, { write_terminal: string }>) => {
     if ("open_url" in effect) {
       openLink(effect.open_url, endpoints.find(e => e.machine.id === effect.machine) ?? null);
+      return;
+    }
+    if ("download_file" in effect) {
+      const name = basename(effect.download_file);
+      const failed = (error: unknown) => {
+        const reason = errors.name(error) ?? i18n.t`unknown error`;
+        view.notice(i18n.t` Couldn't download ${name}: ${reason}`);
+        notify();
+      };
+      view.notice(i18n.t` Downloading ${name}…`);
+      notify();
+      void Promise.resolve()
+        .then(() => copies.download(remoteFiles(effect.machine), effect.download_file))
+        .then(saved => {
+          const shown = directoryLabel(saved, process.env.HOME ?? null);
+          view.notice(i18n.t` Downloaded ${shown}`);
+          notify();
+        })
+        .catch(error => errors.is(error, "Closed") || failed(error));
+      return;
+    }
+    if ("open_file" in effect) {
+      const name = basename(effect.open_file);
+      const failed = (error: unknown) => {
+        const reason = errors.name(error) ?? i18n.t`unknown error`;
+        view.notice(i18n.t` Couldn't open ${name}: ${reason}`);
+        notify();
+      };
+      if (!host.opens_desktop) return failed(Error("NoDesktop"));
+      view.notice(i18n.t` Downloading ${name}…`);
+      notify();
+      void Promise.resolve()
+        .then(() => copies.fetchFile(remoteFiles(effect.machine), effect.open_file))
+        .then(async path => {
+          await openers.openFile(path);
+          view.notice(i18n.t` Opened ${name}`);
+          notify();
+        })
+        .catch(error => errors.is(error, "Closed") || failed(error));
       return;
     }
     const failed = (error: unknown) => {
@@ -271,12 +314,23 @@ export async function run(
       view.notice(i18n.t` Couldn't open ${name}: ${reason}`);
       notify();
     };
-    if (host.opens_desktop)
+    if (host.opens_desktop) {
+      const name = basename(effect.open_image);
+      if (effect.machine !== undefined) {
+        view.notice(i18n.t` Downloading ${name}…`);
+        notify();
+      }
       void imageHere(effect)
-        .then(path => openers.openImage(path))
+        .then(async path => {
+          await openers.openImage(path);
+          if (effect.machine !== undefined) {
+            view.notice(i18n.t` Opened ${name}`);
+            notify();
+          }
+        })
         // A copy that finishes after the viewer has gone opens nothing.
         .catch(error => errors.is(error, "Closed") || failed(error));
-    else failed(Error("NoDesktop"));
+    } else failed(Error("NoDesktop"));
   };
   /** Opens desktop effects without waiting for the shown machine's turn. */
   const openDesktopEffects = () => {

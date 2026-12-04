@@ -91,3 +91,27 @@ test("a viewer left open counts as opened, and toward the limit until it closes"
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("openFile launches the native opener for regular files and rejects directories or failed launches", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-file-opener-")));
+  const log = join(dir, "opened");
+  using env = scopedEnv({ PATH: dir, CORGI_TEST_OPENER_LOG: log, CORGI_TEST_OPENER_EXIT: "0" });
+  try {
+    writeFileSync(
+      join(dir, command),
+      '#!/bin/sh\nprintf "%s\\n" "$#" "$@" >> "$CORGI_TEST_OPENER_LOG"\nexit "$CORGI_TEST_OPENER_EXIT"\n',
+      { mode: 0o700 },
+    );
+    const pdf = join(dir, "report.pdf");
+    writeFileSync(pdf, "%PDF-1.7\n");
+    const openers = new Openers();
+    await openers.openFile(pdf);
+    expect(readFileSync(log, "utf8")).toBe(`1\n${pdf}\n`);
+    await expect(openers.openFile("relative.pdf")).rejects.toThrow("NotAFile");
+    await expect(openers.openFile(dir)).rejects.toThrow("NotAFile");
+    using failed = scopedEnv({ CORGI_TEST_OPENER_EXIT: "1" });
+    await expect(openers.openFile(pdf)).rejects.toThrow("OpenFileFailed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

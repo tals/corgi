@@ -38,3 +38,41 @@ export function shell(file = path()): string | null {
   const value = read(file).shell;
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
+/** Default per-pane scrollback budget (10 MB). */
+export const default_scrollback_bytes = 10_000_000;
+const scrollback_units: Record<string, number> = {
+  "": 1,
+  b: 1,
+  k: 1_000,
+  kb: 1_000,
+  kib: 1024,
+  m: 1_000_000,
+  mb: 1_000_000,
+  mib: 1024 ** 2,
+  g: 1_000_000_000,
+  gb: 1_000_000_000,
+  gib: 1024 ** 3,
+};
+/** Parses a scrollback byte budget: a non-negative integer, human size like
+ * `"50mb"` / `"512kb"` / `"1gb"`, or `"unlimited"` (`null`). Returns
+ * `undefined` when unset or invalid. */
+export function parseScrollbackLimit(value: unknown): number | null | undefined {
+  if (value === null) return null;
+  if (typeof value === "number")
+    return Number.isInteger(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER ? value : undefined;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  if (trimmed === "unlimited") return null;
+  const match = /^(\d+(?:\.\d+)?)\s*(b|k|kb|kib|m|mb|mib|g|gb|gib)?$/.exec(trimmed);
+  if (!match) return undefined;
+  const [, amount, unit = ""] = match;
+  if (!unit && amount.includes(".")) return undefined;
+  const bytes = Math.floor(Number(amount) * scrollback_units[unit]);
+  return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : undefined;
+}
+/** Per-pane scrollback limit in bytes (`null` for unlimited), defaulting to 10 MB. */
+export function scrollbackLimit(file = path()): number | null {
+  const parsed = parseScrollbackLimit(read(file).scrollback_limit);
+  return parsed === undefined ? default_scrollback_bytes : parsed;
+}

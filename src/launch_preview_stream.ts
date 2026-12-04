@@ -18,6 +18,8 @@ export class Stream {
   workspace = 0;
   preview: Preview = previewValue({ configured: byProvider(() => false) });
   received = false;
+  /** A preview finished since the launcher last checked for newly learned model names. */
+  completed = false;
   retry_at = 0;
   history: History = { pending: true, entries: [] };
   changed = false;
@@ -158,6 +160,7 @@ export class Stream {
       }
     }
     const changed = stringify(this.preview) !== stringify(preview);
+    if (this.preview.pending && !preview.pending) this.completed = true;
     this.preview = preview;
     this.received = true;
     return changed;

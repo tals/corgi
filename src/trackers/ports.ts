@@ -629,7 +629,7 @@ export class Tracker {
       });
     this.pending = new Snapshot();
     this.done = false;
-    this.thread = this.scan(pane => runtime.pane(pane)?.terminal.history() ?? "")
+    this.thread = this.scan(pane => runtime.pane(pane)?.terminal.history(64 * 1024) ?? "")
       .catch(() => {
         this.pending = new Snapshot();
       })

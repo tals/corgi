@@ -34,16 +34,18 @@ export class Form {
   suggestion = "";
   error = "";
   model = "";
+  model_name = "";
   effort?: Effort;
   cloning = false;
   private first = 0;
   private room = visible_rows;
 
-  open(agent: Agent, options: agentOptions.Options, suggestion: string): void {
+  open(agent: Agent, options: agentOptions.Options, suggestion: string, model_name = ""): void {
     this.agent = agent;
     this.name = Dialog.init({ agent_name: null }, agent.name);
     this.flags = editor(options.flags);
     this.model = options.model || "";
+    this.model_name = options.model ? model_name : "";
     this.effort = options.effort;
     this.cloning = false;
     this.variables = options.env.map(([key, value]) => ({ key: editor(key), value: editor(value), added: null }));
@@ -323,7 +325,7 @@ export class Form {
     w.write(at(g.x, b.y + g.model) + model_style);
     writeModel(
       w,
-      this.model ? Model.resolve(this.model).label() : i18n.t`Auto (last chosen)`,
+      this.model ? this.model_name || Model.resolve(this.model).label() : i18n.t`Auto (last chosen)`,
       this.effort,
       g.width - 2,
       model_style,

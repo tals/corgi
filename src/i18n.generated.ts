@@ -26,8 +26,8 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `  corgi account COMMAND         列出、添加、登录或移除服务商账号`,
     '["  corgi action NAME [VALUE] [--viewer ID]  run a viewer action, named below"]': () =>
       `  corgi action NAME [VALUE] [--viewer ID]  执行下文列出的客户端操作`,
-    '["  corgi agent claude|codex ...   optional discovered-binary launcher"]': () =>
-      `  corgi agent claude|codex ...   可选：启动自动发现的智能体程序`,
+    '["  corgi agent PROVIDER ...      optional discovered-binary launcher"]': () =>
+      `  corgi agent PROVIDER ...      可选：启动自动发现的智能体程序`,
     '["  corgi bugreport [--full]      details for a bug report, and a link to file it"]': () =>
       `  corgi bugreport [--full]      生成问题报告详情和提交链接`,
     '["  corgi checkpoint               save recovery context now"]': () =>
@@ -71,6 +71,8 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `  corgi licenses                查看 Corgi 及其所含软件的许可证`,
     '["  corgi list [--json]                 layout, panes, agents, viewers"]': () =>
       `  corgi list [--json]                 布局、窗格、智能体和客户端`,
+    '["  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces"]': () =>
+      `  corgi log [--limit N] [--json] [QUERY...]   所有工作区的近期事件`,
     '["  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file\'s lines"]': () =>
       `  corgi memory get [FILE[:FROM[-TO]]]  列出记忆文件或读取文件中的行`,
     '["  corgi memory search WORDS... [--limit N]  the Corgi prompt\'s memory lines"]': () =>
@@ -111,8 +113,8 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `  corgi usage --json            以 JSON 输出各账号的额度和花费`,
     '["  corgi watch --json            print agent states as JSON lines as they change"]': () =>
       `  corgi watch --json            状态变化时以 JSON 行输出智能体状态`,
-    '["  corgi which claude|codex      show automatically selected executable"]': () =>
-      `  corgi which claude|codex      显示自动选择的可执行程序`,
+    '["  corgi which PROVIDER          show automatically selected executable"]': () =>
+      `  corgi which PROVIDER          显示自动选择的可执行程序`,
     '["  corgi workspace archive ID        hibernate panes and hide the workspace"]': () =>
       `  corgi workspace archive ID        休眠窗格并隐藏工作区`,
     '["  corgi workspace close ID          requires an empty workspace"]': () =>
@@ -148,6 +150,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '[" Could not read Ghostty config; no changes made"]': () => ` 无法读取 Ghostty 配置；未作更改`,
     '[" Could not rename this agent"]': () => ` 无法重命名此智能体`,
     '[" Couldn\'t add ",": ",""]': (v0, v1) => ` 无法添加 ${v0}：${v1}`,
+    '[" Couldn\'t download ",": ",""]': (v0, v1) => ` 无法下载 ${v0}：${v1}`,
     '[" Couldn\'t mark as unread"]': () => ` 无法标为未读`,
     '[" Couldn\'t open ",": ",""]': (v0, v1) => ` 无法打开 ${v0}：${v1}`,
     '[" Couldn\'t open it: ",""]': v0 => ` 无法打开：${v0}`,
@@ -155,8 +158,13 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '[" Deleted "," and its folder"]': v0 => ` 已删除 ${v0} 及其文件夹`,
     '[" Dings enabled"]': () => ` 提示音已开启`,
     '[" Dings muted; attention markers remain on"]': () => ` 提示音已静音；仍会显示提醒标记`,
+    '[" Downloaded ",""]': v0 => ` 已下载到 ${v0}`,
+    '[" Downloading ","…"]': v0 => ` 正在下载 ${v0}…`,
     '[" Esc done"]': () => ` Esc 完成`,
     '[" Focus pane "]': () => ` 聚焦窗格 `,
+    '[" Fork didn\'t start. Check the new tab."]': () => ` 未能开始创建分支。请检查新标签页。`,
+    '[" Fork was submitted. Check the new tab before trying again."]': () =>
+      ` 已提交创建分支的请求。请先检查新标签页，再决定是否重试。`,
     '[" Ghostty integration disabled. Reload Ghostty: Cmd+Shift+,"]': () =>
       ` Ghostty 集成已关闭。请按 Cmd+Shift+, 重载 Ghostty`,
     '[" Ghostty integration enabled. Reload Ghostty: Cmd+Shift+,"]': () =>
@@ -183,6 +191,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '[" No previous workspace"]': () => ` 没有上一个工作区`,
     '[" Notes · "," "]': v0 => ` 批注 · ${v0} `,
     '[" Nothing needs your attention"]': () => ` 暂无待处理事项`,
+    '[" Opened ",""]': v0 => ` 已打开 ${v0}`,
     '[" PREFIX "]': () => ` 前缀键 `,
     '[" Push "]': () => ` 推送 `,
     '[" Pushed ✓"]': () => ` 已推送 ✓`,
@@ -564,7 +573,9 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Discovering…"]': () => `正在检测…`,
     '["Done"]': () => `完成`,
     '["Down"]': () => `下`,
+    '["Download"]': () => `下载`,
     '["Download and apply an update"]': () => `下载并应用更新`,
+    '["Download file"]': () => `下载文件`,
     '["Download: "]': () => `下载：`,
     '["Drop an agent here"]': () => `将智能体拖到这里`,
     '["Duplicate variable: ",""]': v0 => `重复变量：${v0}`,
@@ -586,6 +597,8 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Esc close"]': () => `Esc 关闭`,
     '["Esc · Space select · E expand · H handoff"]': () => `Esc · Space 选择 · E 展开 · H 接管`,
     '["Escape is reserved for canceling Corgi controls"]': () => `Escape 专用于取消 Corgi 操作`,
+    '["Event log"]': () => `事件日志`,
+    '["Event log unavailable"]': () => `无法读取事件日志`,
     '["Expand lines"]': () => `展开行`,
     '["Extra flags"]': () => `附加参数`,
     '["File list"]': () => `文件列表`,
@@ -699,6 +712,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["List, diff"]': () => `列表、差异`,
     '["Live handoff unavailable for this session; turn it off to copy."]': () =>
       `此会话不支持进程接管；关闭接管即可复制。`,
+    '["Loading events…"]': () => `正在加载事件…`,
     '["Loading pane…"]': () => `正在加载窗格…`,
     '["Loading tabs…"]': () => `正在加载标签页…`,
     '["Looking for running sessions…"]': () => `正在查找运行中的会话…`,
@@ -771,6 +785,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["No commits since ",""]': v0 => `相较 ${v0} 无新提交`,
     '["No commits yet"]': () => `暂无提交`,
     '["No daemon connection"]': () => `未连接守护进程`,
+    '["No events yet"]': () => `暂无事件`,
     '["No executable shell there."]': () => `此处没有可执行的 Shell。`,
     '["No folders"]': () => `没有文件夹`,
     '["No folders match"]': () => `没有匹配的文件夹`,
@@ -816,6 +831,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Open "]': () => `打开 `,
     '["Open Link"]': () => `打开链接`,
     '["Open an Issue on GitHub"]': () => `在 GitHub 上提交问题`,
+    '["Open file"]': () => `打开文件`,
     '["Open folder"]': () => `打开文件夹`,
     '["Open folder as workspace"]': () => `将文件夹作为工作区打开`,
     '["Open image"]': () => `打开图像`,
@@ -869,6 +885,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Previous pane"]': () => `上一个窗格`,
     '["Previous tab"]': () => `上一个标签页`,
     '["Previous workspace"]': () => `上一个工作区`,
+    '["Print the "," for the command"]': v0 => `输出该命令的 ${v0}`,
     '["Process counts unavailable"]': () => `进程数量不可用`,
     '["Process information unavailable"]': () => `进程信息不可用`,
     '["Process list may be incomplete"]': () => `进程列表可能不完整`,
@@ -1351,6 +1368,7 @@ ${v1} 使用该账号。
     '["our TypeScript runtime"]': () => `我们的 TypeScript 运行时`,
     '["our terminal engine"]': () => `我们的终端引擎`,
     '["out / in"]': () => `移出 / 移入`,
+    '["page"]': () => `翻页`,
     '["pick"]': () => `选择`,
     '["pin"]': () => `固定`,
     '["play"]': () => `游玩`,
@@ -1374,6 +1392,7 @@ ${v1} 使用该账号。
     '["review panel design"]': () => `审查面板设计`,
     '["save"]': () => `保存`,
     '["scope"]': () => `范围`,
+    '["scroll"]': () => `滚动`,
     '["search"]': () => `搜索`,
     '["search or create"]': () => `搜索或创建`,
     '["search titles, branches and messages"]': () => `搜索标题、分支和消息`,
@@ -1505,8 +1524,8 @@ ${v1} 使用该账号。
       `  corgi account COMMAND         提供元のアカウント一覧、追加、ログイン、削除`,
     '["  corgi action NAME [VALUE] [--viewer ID]  run a viewer action, named below"]': () =>
       `  corgi action NAME [VALUE] [--viewer ID]  下記の名前でビューアー操作を実行`,
-    '["  corgi agent claude|codex ...   optional discovered-binary launcher"]': () =>
-      `  corgi agent claude|codex ...   検出済みの実行ファイルからエージェントを起動`,
+    '["  corgi agent PROVIDER ...      optional discovered-binary launcher"]': () =>
+      `  corgi agent PROVIDER ...      検出済みの実行ファイルからエージェントを起動`,
     '["  corgi bugreport [--full]      details for a bug report, and a link to file it"]': () =>
       `  corgi bugreport [--full]      バグ報告用の情報と報告先リンクを表示`,
     '["  corgi checkpoint               save recovery context now"]': () =>
@@ -1551,6 +1570,8 @@ ${v1} 使用该账号。
       `  corgi licenses                Corgiと同梱ソフトウェアのライセンス`,
     '["  corgi list [--json]                 layout, panes, agents, viewers"]': () =>
       `  corgi list [--json]                 レイアウト、ペイン、エージェント、ビューアーを表示`,
+    '["  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces"]': () =>
+      `  corgi log [--limit N] [--json] [QUERY...]   すべてのワークスペースの最近のイベント`,
     '["  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file\'s lines"]': () =>
       `  corgi memory get [FILE[:FROM[-TO]]]  記憶ファイルの一覧または指定行を表示`,
     '["  corgi memory search WORDS... [--limit N]  the Corgi prompt\'s memory lines"]': () =>
@@ -1591,8 +1612,8 @@ ${v1} 使用该账号。
       `  corgi usage --json            各アカウントの上限と利用額を JSON で出力`,
     '["  corgi watch --json            print agent states as JSON lines as they change"]': () =>
       `  corgi watch --json            エージェントの状態が変わるたびJSON行で出力`,
-    '["  corgi which claude|codex      show automatically selected executable"]': () =>
-      `  corgi which claude|codex      自動選択された実行ファイルを表示`,
+    '["  corgi which PROVIDER          show automatically selected executable"]': () =>
+      `  corgi which PROVIDER          自動選択された実行ファイルを表示`,
     '["  corgi workspace archive ID        hibernate panes and hide the workspace"]': () =>
       `  corgi workspace archive ID        ペインを休止してワークスペースを非表示にする`,
     '["  corgi workspace close ID          requires an empty workspace"]': () =>
@@ -1631,6 +1652,7 @@ ${v1} 使用该账号。
       ` Ghosttyの設定を読み込めませんでした。変更していません`,
     '[" Could not rename this agent"]': () => ` このエージェントの名前を変更できませんでした`,
     '[" Couldn\'t add ",": ",""]': (v0, v1) => ` ${v0}を追加できませんでした：${v1}`,
+    '[" Couldn\'t download ",": ",""]': (v0, v1) => ` ${v0}をダウンロードできませんでした：${v1}`,
     '[" Couldn\'t mark as unread"]': () => ` 未読にできませんでした`,
     '[" Couldn\'t open ",": ",""]': (v0, v1) => ` ${v0}を開けませんでした：${v1}`,
     '[" Couldn\'t open it: ",""]': v0 => ` 開けませんでした: ${v0}`,
@@ -1638,8 +1660,14 @@ ${v1} 使用该账号。
     '[" Deleted "," and its folder"]': v0 => ` ${v0}とそのフォルダーを削除しました`,
     '[" Dings enabled"]': () => ` 通知音を有効にしました`,
     '[" Dings muted; attention markers remain on"]': () => ` 通知音をミュートしました。要確認マークは表示します`,
+    '[" Downloaded ",""]': v0 => ` ${v0}にダウンロードしました`,
+    '[" Downloading ","…"]': v0 => ` ${v0}をダウンロード中…`,
     '[" Esc done"]': () => ` Esc 完了`,
     '[" Focus pane "]': () => ` ペインを選択 `,
+    '[" Fork didn\'t start. Check the new tab."]': () =>
+      ` フォークを開始できませんでした。新しいタブを確認してください。`,
+    '[" Fork was submitted. Check the new tab before trying again."]': () =>
+      ` フォークを要求しました。再試行する前に新しいタブを確認してください。`,
     '[" Ghostty integration disabled. Reload Ghostty: Cmd+Shift+,"]': () =>
       ` Ghostty連携を無効にしました。Cmd+Shift+,で再読み込みしてください`,
     '[" Ghostty integration enabled. Reload Ghostty: Cmd+Shift+,"]': () =>
@@ -1668,6 +1696,7 @@ ${v1} 使用该账号。
     '[" No previous workspace"]': () => ` 前のワークスペースはありません`,
     '[" Notes · "," "]': v0 => ` コメント · ${v0} `,
     '[" Nothing needs your attention"]': () => ` 確認が必要なものはありません`,
+    '[" Opened ",""]': v0 => ` ${v0}を開きました`,
     '[" PREFIX "]': () => ` プレフィックス `,
     '[" Push "]': () => ` プッシュ `,
     '[" Pushed ✓"]': () => ` プッシュ済み ✓`,
@@ -2067,7 +2096,9 @@ ${v1} 使用该账号。
     '["Discovering…"]': () => `検出中…`,
     '["Done"]': () => `完了`,
     '["Down"]': () => `下`,
+    '["Download"]': () => `ダウンロード`,
     '["Download and apply an update"]': () => `更新をダウンロードして適用`,
+    '["Download file"]': () => `ファイルをダウンロード`,
     '["Download: "]': () => `ダウンロード：`,
     '["Drop an agent here"]': () => `ここにエージェントをドロップ`,
     '["Duplicate variable: ",""]': v0 => `変数が重複しています：${v0}`,
@@ -2089,6 +2120,8 @@ ${v1} 使用该账号。
     '["Esc close"]': () => `Esc 閉じる`,
     '["Esc · Space select · E expand · H handoff"]': () => `Esc · Space 選択 · E 展開 · H 引き継ぎ`,
     '["Escape is reserved for canceling Corgi controls"]': () => `EscapeはCorgiの操作のキャンセル用です`,
+    '["Event log"]': () => `イベントログ`,
+    '["Event log unavailable"]': () => `イベントログを取得できません`,
     '["Expand lines"]': () => `行を展開`,
     '["Extra flags"]': () => `追加オプション`,
     '["File list"]': () => `ファイル一覧`,
@@ -2205,6 +2238,7 @@ ${v1} 使用该账号。
     '["List, diff"]': () => `一覧・差分`,
     '["Live handoff unavailable for this session; turn it off to copy."]': () =>
       `このセッションは実行中の引き継ぎに非対応です。オフにするとコピーできます。`,
+    '["Loading events…"]': () => `イベントを読み込み中…`,
     '["Loading pane…"]': () => `ペインを読み込み中…`,
     '["Loading tabs…"]': () => `タブを読み込み中…`,
     '["Looking for running sessions…"]': () => `実行中のセッションを検索中…`,
@@ -2278,6 +2312,7 @@ ${v1} 使用该账号。
     '["No commits since ",""]': v0 => `${v0}以降のコミットはありません`,
     '["No commits yet"]': () => `コミットはまだありません`,
     '["No daemon connection"]': () => `デーモンに接続されていません`,
+    '["No events yet"]': () => `イベントはまだありません`,
     '["No executable shell there."]': () => `その場所に実行可能なシェルはありません。`,
     '["No folders"]': () => `フォルダーなし`,
     '["No folders match"]': () => `一致するフォルダーなし`,
@@ -2324,6 +2359,7 @@ ${v1} 使用该账号。
     '["Open "]': () => `開く `,
     '["Open Link"]': () => `リンクを開く`,
     '["Open an Issue on GitHub"]': () => `GitHubでIssueを作成`,
+    '["Open file"]': () => `ファイルを開く`,
     '["Open folder"]': () => `フォルダーを開く`,
     '["Open folder as workspace"]': () => `フォルダーをワークスペースとして開く`,
     '["Open image"]': () => `画像を開く`,
@@ -2379,6 +2415,7 @@ ${v1} 使用该账号。
     '["Previous pane"]': () => `前のペイン`,
     '["Previous tab"]': () => `前のタブ`,
     '["Previous workspace"]': () => `前のワークスペース`,
+    '["Print the "," for the command"]': v0 => `コマンドの ${v0} を表示`,
     '["Process counts unavailable"]': () => `プロセス数は不明です`,
     '["Process information unavailable"]': () => `プロセス情報を取得できません`,
     '["Process list may be incomplete"]': () => `プロセス一覧が不完全な可能性があります`,
@@ -2871,6 +2908,7 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '["our TypeScript runtime"]': () => `TypeScriptランタイム`,
     '["our terminal engine"]': () => `端末エンジン`,
     '["out / in"]': () => `出力 / 入力`,
+    '["page"]': () => `ページ送り`,
     '["pick"]': () => `選択`,
     '["pin"]': () => `固定`,
     '["play"]': () => `遊ぶ`,
@@ -2895,6 +2933,7 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '["review panel design"]': () => `レビューパネルのデザイン`,
     '["save"]': () => `保存`,
     '["scope"]': () => `範囲`,
+    '["scroll"]': () => `スクロール`,
     '["search"]': () => `検索`,
     '["search or create"]': () => `検索または作成`,
     '["search titles, branches and messages"]': () => `タイトル、ブランチ、メッセージを検索`,
@@ -3026,8 +3065,8 @@ Corgiに登録された全アカウントが対象になります。--accountで
       `  corgi account COMMAND         제공업체 계정 목록, 추가, 로그인, 제거`,
     '["  corgi action NAME [VALUE] [--viewer ID]  run a viewer action, named below"]': () =>
       `  corgi action NAME [VALUE] [--viewer ID]  아래에 나열된 클라이언트 동작 실행`,
-    '["  corgi agent claude|codex ...   optional discovered-binary launcher"]': () =>
-      `  corgi agent claude|codex ...   선택 사항: 자동으로 찾은 에이전트 프로그램 실행`,
+    '["  corgi agent PROVIDER ...      optional discovered-binary launcher"]': () =>
+      `  corgi agent PROVIDER ...      선택 사항: 자동으로 찾은 에이전트 프로그램 실행`,
     '["  corgi bugreport [--full]      details for a bug report, and a link to file it"]': () =>
       `  corgi bugreport [--full]      버그 신고 정보와 제출 링크`,
     '["  corgi checkpoint               save recovery context now"]': () =>
@@ -3071,6 +3110,8 @@ Corgiに登録された全アカウントが対象になります。--accountで
       `  corgi licenses                Corgi와 포함된 소프트웨어의 라이선스`,
     '["  corgi list [--json]                 layout, panes, agents, viewers"]': () =>
       `  corgi list [--json]                 레이아웃, 패널, 에이전트, 클라이언트`,
+    '["  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces"]': () =>
+      `  corgi log [--limit N] [--json] [QUERY...]   모든 워크스페이스의 최근 이벤트`,
     '["  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file\'s lines"]': () =>
       `  corgi memory get [FILE[:FROM[-TO]]]  기억 파일 목록 또는 파일의 행 표시`,
     '["  corgi memory search WORDS... [--limit N]  the Corgi prompt\'s memory lines"]': () =>
@@ -3112,8 +3153,8 @@ Corgiに登録された全アカウントが対象になります。--accountで
       `  corgi usage --json            각 계정의 한도와 사용액을 JSON으로 출력`,
     '["  corgi watch --json            print agent states as JSON lines as they change"]': () =>
       `  corgi watch --json            에이전트 상태가 바뀔 때마다 JSON 줄로 출력`,
-    '["  corgi which claude|codex      show automatically selected executable"]': () =>
-      `  corgi which claude|codex      자동 선택된 실행 파일 표시`,
+    '["  corgi which PROVIDER          show automatically selected executable"]': () =>
+      `  corgi which PROVIDER          자동 선택된 실행 파일 표시`,
     '["  corgi workspace archive ID        hibernate panes and hide the workspace"]': () =>
       `  corgi workspace archive ID        창을 최대 절전 모드로 전환하고 작업 공간 숨기기`,
     '["  corgi workspace close ID          requires an empty workspace"]': () =>
@@ -3151,6 +3192,7 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '[" Could not read Ghostty config; no changes made"]': () => ` Ghostty 설정을 읽을 수 없어 변경하지 않았습니다`,
     '[" Could not rename this agent"]': () => ` 이 에이전트의 이름을 변경할 수 없습니다`,
     '[" Couldn\'t add ",": ",""]': (v0, v1) => ` ${v0} 추가 실패: ${v1}`,
+    '[" Couldn\'t download ",": ",""]': (v0, v1) => ` ${v0}을(를) 다운로드할 수 없습니다: ${v1}`,
     '[" Couldn\'t mark as unread"]': () => ` 읽지 않음으로 표시할 수 없습니다`,
     '[" Couldn\'t open ",": ",""]': (v0, v1) => ` ${v0} 열기 실패: ${v1}`,
     '[" Couldn\'t open it: ",""]': v0 => ` 열 수 없습니다: ${v0}`,
@@ -3158,8 +3200,13 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '[" Deleted "," and its folder"]': v0 => ` ${v0} 및 해당 폴더를 삭제했습니다`,
     '[" Dings enabled"]': () => ` 알림음 켜짐`,
     '[" Dings muted; attention markers remain on"]': () => ` 알림음 꺼짐; 알림 표시는 유지됩니다`,
+    '[" Downloaded ",""]': v0 => ` ${v0}에 다운로드했습니다`,
+    '[" Downloading ","…"]': v0 => ` ${v0} 다운로드 중…`,
     '[" Esc done"]': () => ` Esc 완료`,
     '[" Focus pane "]': () => ` 패널 포커스 `,
+    '[" Fork didn\'t start. Check the new tab."]': () => ` 포크를 시작하지 못했습니다. 새 탭을 확인하세요.`,
+    '[" Fork was submitted. Check the new tab before trying again."]': () =>
+      ` 포크를 요청했습니다. 다시 시도하기 전에 새 탭을 확인하세요.`,
     '[" Ghostty integration disabled. Reload Ghostty: Cmd+Shift+,"]': () =>
       ` Ghostty 연동이 꺼졌습니다. Cmd+Shift+,로 Ghostty를 다시 불러오세요`,
     '[" Ghostty integration enabled. Reload Ghostty: Cmd+Shift+,"]': () =>
@@ -3187,6 +3234,7 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '[" No previous workspace"]': () => ` 이전 작업 공간이 없습니다`,
     '[" Notes · "," "]': v0 => ` 메모 · ${v0} `,
     '[" Nothing needs your attention"]': () => ` 확인이 필요한 항목이 없습니다`,
+    '[" Opened ",""]': v0 => ` ${v0}을(를) 열었습니다`,
     '[" PREFIX "]': () => ` 접두 키 `,
     '[" Push "]': () => ` 푸시 `,
     '[" Pushed ✓"]': () => ` 푸시 완료 ✓`,
@@ -3586,7 +3634,9 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Discovering…"]': () => `검색 중…`,
     '["Done"]': () => `완료`,
     '["Down"]': () => `아래`,
+    '["Download"]': () => `다운로드`,
     '["Download and apply an update"]': () => `업데이트 다운로드 후 적용`,
+    '["Download file"]': () => `파일 다운로드`,
     '["Download: "]': () => `다운로드: `,
     '["Drop an agent here"]': () => `에이전트를 여기로 끌어오세요`,
     '["Duplicate variable: ",""]': v0 => `중복 변수: ${v0}`,
@@ -3608,6 +3658,8 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Esc close"]': () => `Esc 닫기`,
     '["Esc · Space select · E expand · H handoff"]': () => `Esc · Space 선택 · E 펼치기 · H 인계`,
     '["Escape is reserved for canceling Corgi controls"]': () => `Escape는 Corgi 조작을 취소하는 전용 키입니다`,
+    '["Event log"]': () => `이벤트 로그`,
+    '["Event log unavailable"]': () => `이벤트 로그를 불러올 수 없습니다`,
     '["Expand lines"]': () => `행 펼치기`,
     '["Extra flags"]': () => `추가 옵션`,
     '["File list"]': () => `파일 목록`,
@@ -3724,6 +3776,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["List, diff"]': () => `목록, 차이`,
     '["Live handoff unavailable for this session; turn it off to copy."]': () =>
       `이 세션은 실행 중인 프로세스를 인계할 수 없습니다. 인계를 끄면 복사합니다.`,
+    '["Loading events…"]': () => `이벤트 불러오는 중…`,
     '["Loading pane…"]': () => `창 불러오는 중…`,
     '["Loading tabs…"]': () => `탭 불러오는 중…`,
     '["Looking for running sessions…"]': () => `실행 중인 세션 찾는 중…`,
@@ -3796,6 +3849,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["No commits since ",""]': v0 => `${v0} 이후 커밋 없음`,
     '["No commits yet"]': () => `아직 커밋 없음`,
     '["No daemon connection"]': () => `데몬에 연결되어 있지 않음`,
+    '["No events yet"]': () => `아직 이벤트가 없습니다`,
     '["No executable shell there."]': () => `실행 가능한 셸이 없습니다.`,
     '["No folders"]': () => `폴더 없음`,
     '["No folders match"]': () => `일치하는 폴더 없음`,
@@ -3841,6 +3895,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Open "]': () => `열기 `,
     '["Open Link"]': () => `링크 열기`,
     '["Open an Issue on GitHub"]': () => `GitHub에 이슈 등록`,
+    '["Open file"]': () => `파일 열기`,
     '["Open folder"]': () => `폴더 열기`,
     '["Open folder as workspace"]': () => `폴더를 작업 공간으로 열기`,
     '["Open image"]': () => `이미지 열기`,
@@ -3896,6 +3951,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Previous pane"]': () => `이전 패널`,
     '["Previous tab"]': () => `이전 탭`,
     '["Previous workspace"]': () => `이전 작업 공간`,
+    '["Print the "," for the command"]': v0 => `명령어의 ${v0} 출력`,
     '["Process counts unavailable"]': () => `프로세스 수를 알 수 없음`,
     '["Process information unavailable"]': () => `프로세스 정보를 사용할 수 없습니다`,
     '["Process list may be incomplete"]': () => `프로세스 목록이 불완전할 수 있습니다`,
@@ -4388,6 +4444,7 @@ ${v1} 환경 변수를 설정하여 해당 계정을 사용할 수 있습니다.
     '["our TypeScript runtime"]': () => `TypeScript 런타임`,
     '["our terminal engine"]': () => `터미널 엔진`,
     '["out / in"]': () => `밖으로 / 안으로`,
+    '["page"]': () => `페이지 이동`,
     '["pick"]': () => `선택`,
     '["pin"]': () => `고정`,
     '["play"]': () => `플레이`,
@@ -4412,6 +4469,7 @@ ${v1} 환경 변수를 설정하여 해당 계정을 사용할 수 있습니다.
     '["review panel design"]': () => `리뷰 패널 디자인`,
     '["save"]': () => `저장`,
     '["scope"]': () => `범위`,
+    '["scroll"]': () => `스크롤`,
     '["search"]': () => `검색`,
     '["search or create"]': () => `검색 또는 만들기`,
     '["search titles, branches and messages"]': () => `제목, 브랜치, 메시지 검색`,
@@ -4544,8 +4602,8 @@ ${v1} 환경 변수를 설정하여 해당 계정을 사용할 수 있습니다.
       `  corgi account COMMAND         список, добавление, вход и удаление аккаунтов провайдеров`,
     '["  corgi action NAME [VALUE] [--viewer ID]  run a viewer action, named below"]': () =>
       `  corgi action NAME [VALUE] [--viewer ID]  выполнить действие клиента из списка ниже`,
-    '["  corgi agent claude|codex ...   optional discovered-binary launcher"]': () =>
-      `  corgi agent claude|codex ...   запустить найденный исполняемый файл агента`,
+    '["  corgi agent PROVIDER ...      optional discovered-binary launcher"]': () =>
+      `  corgi agent PROVIDER ...      запустить найденный исполняемый файл агента`,
     '["  corgi bugreport [--full]      details for a bug report, and a link to file it"]': () =>
       `  corgi bugreport [--full]      сведения об ошибке и ссылка для отправки обращения`,
     '["  corgi checkpoint               save recovery context now"]': () =>
@@ -4590,6 +4648,8 @@ ${v1} 환경 변수를 설정하여 해당 계정을 사용할 수 있습니다.
       `  corgi licenses                лицензия Corgi и входящего в него ПО`,
     '["  corgi list [--json]                 layout, panes, agents, viewers"]': () =>
       `  corgi list [--json]                 расположение, панели, агенты, клиенты`,
+    '["  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces"]': () =>
+      `  corgi log [--limit N] [--json] [QUERY...]   недавние события во всех рабочих пространствах`,
     '["  corgi memory get [FILE[:FROM[-TO]]]  its files, or a file\'s lines"]': () =>
       `  corgi memory get [FILE[:FROM[-TO]]]  список файлов памяти или строки файла`,
     '["  corgi memory search WORDS... [--limit N]  the Corgi prompt\'s memory lines"]': () =>
@@ -4631,8 +4691,8 @@ ${v1} 환경 변수를 설정하여 해당 계정을 사용할 수 있습니다.
       `  corgi usage --json            вывести лимиты и расходы каждого аккаунта в JSON`,
     '["  corgi watch --json            print agent states as JSON lines as they change"]': () =>
       `  corgi watch --json            выводить состояния агентов строками JSON при изменении`,
-    '["  corgi which claude|codex      show automatically selected executable"]': () =>
-      `  corgi which claude|codex      показать автоматически выбранный исполняемый файл`,
+    '["  corgi which PROVIDER          show automatically selected executable"]': () =>
+      `  corgi which PROVIDER          показать автоматически выбранный исполняемый файл`,
     '["  corgi workspace archive ID        hibernate panes and hide the workspace"]': () =>
       `  corgi workspace archive ID        усыпить панели и скрыть рабочее пространство`,
     '["  corgi workspace close ID          requires an empty workspace"]': () =>
@@ -4672,6 +4732,7 @@ ${v1} 환경 변수를 설정하여 해당 계정을 사용할 수 있습니다.
       ` Не удалось прочитать настройки Ghostty; изменений нет`,
     '[" Could not rename this agent"]': () => ` Не удалось переименовать этого агента`,
     '[" Couldn\'t add ",": ",""]': (v0, v1) => ` Не удалось добавить ${v0}: ${v1}`,
+    '[" Couldn\'t download ",": ",""]': (v0, v1) => ` Не удалось скачать ${v0}: ${v1}`,
     '[" Couldn\'t mark as unread"]': () => ` Не удалось отметить как непрочитанное`,
     '[" Couldn\'t open ",": ",""]': (v0, v1) => ` Не удалось открыть ${v0}: ${v1}`,
     '[" Couldn\'t open it: ",""]': v0 => ` Не удалось открыть: ${v0}`,
@@ -4679,8 +4740,13 @@ ${v1} 환경 변수를 설정하여 해당 계정을 사용할 수 있습니다.
     '[" Deleted "," and its folder"]': v0 => ` ${v0} и его папка удалены`,
     '[" Dings enabled"]': () => ` Звуки включены`,
     '[" Dings muted; attention markers remain on"]': () => ` Звуки выключены; индикаторы внимания остаются`,
+    '[" Downloaded ",""]': v0 => ` Скачано: ${v0}`,
+    '[" Downloading ","…"]': v0 => ` Скачивание ${v0}…`,
     '[" Esc done"]': () => ` Esc готово`,
     '[" Focus pane "]': () => ` Выбрать панель `,
+    '[" Fork didn\'t start. Check the new tab."]': () => ` Не удалось начать ответвление. Проверьте новую вкладку.`,
+    '[" Fork was submitted. Check the new tab before trying again."]': () =>
+      ` Запрос на ответвление отправлен. Перед повторной попыткой проверьте новую вкладку.`,
     '[" Ghostty integration disabled. Reload Ghostty: Cmd+Shift+,"]': () =>
       ` Интеграция с Ghostty отключена. Перезагрузите Ghostty: Cmd+Shift+,`,
     '[" Ghostty integration enabled. Reload Ghostty: Cmd+Shift+,"]': () =>
@@ -4709,6 +4775,7 @@ ${v1} 환경 변수를 설정하여 해당 계정을 사용할 수 있습니다.
     '[" No previous workspace"]': () => ` Нет предыдущего пространства`,
     '[" Notes · "," "]': v0 => ` Заметки · ${v0} `,
     '[" Nothing needs your attention"]': () => ` Ничто не требует вашего внимания`,
+    '[" Opened ",""]': v0 => ` Открыт файл ${v0}`,
     '[" PREFIX "]': () => ` ПРЕФИКС `,
     '[" Push "]': () => ` Отправить `,
     '[" Pushed ✓"]': () => ` Отправлено ✓`,
@@ -5553,7 +5620,9 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Discovering…"]': () => `Поиск…`,
     '["Done"]': () => `Готово`,
     '["Down"]': () => `Вниз`,
+    '["Download"]': () => `Скачать`,
     '["Download and apply an update"]': () => `Скачать и применить обновление`,
+    '["Download file"]': () => `Скачать файл`,
     '["Download: "]': () => `Скачать: `,
     '["Drop an agent here"]': () => `Перетащите агента сюда`,
     '["Duplicate variable: ",""]': v0 => `Повторяющаяся переменная: ${v0}`,
@@ -5575,6 +5644,8 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Esc close"]': () => `Esc закрыть`,
     '["Esc · Space select · E expand · H handoff"]': () => `Esc · Space выбрать · E развернуть · H передать`,
     '["Escape is reserved for canceling Corgi controls"]': () => `Escape зарезервирован для отмены действий в Corgi`,
+    '["Event log"]': () => `Журнал событий`,
+    '["Event log unavailable"]': () => `Журнал событий недоступен`,
     '["Expand lines"]': () => `Развернуть строки`,
     '["Extra flags"]': () => `Дополнительные флаги`,
     '["File list"]': () => `Список файлов`,
@@ -5693,6 +5764,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["List, diff"]': () => `Список, изменения`,
     '["Live handoff unavailable for this session; turn it off to copy."]': () =>
       `Передача процессов для этого сеанса недоступна; отключите её для копирования.`,
+    '["Loading events…"]': () => `Загрузка событий…`,
     '["Loading pane…"]': () => `Загрузка панели…`,
     '["Loading tabs…"]': () => `Загрузка вкладок…`,
     '["Looking for running sessions…"]': () => `Поиск запущенных сеансов…`,
@@ -5779,6 +5851,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["No commits since ",""]': v0 => `Нет коммитов после ${v0}`,
     '["No commits yet"]': () => `Коммитов пока нет`,
     '["No daemon connection"]': () => `Нет связи с демоном`,
+    '["No events yet"]': () => `Событий пока нет`,
     '["No executable shell there."]': () => `Здесь нет исполняемой оболочки.`,
     '["No folders"]': () => `Нет папок`,
     '["No folders match"]': () => `Подходящих папок нет`,
@@ -5825,6 +5898,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Open "]': () => `Открыть `,
     '["Open Link"]': () => `Открыть ссылку`,
     '["Open an Issue on GitHub"]': () => `Создать обращение на GitHub`,
+    '["Open file"]': () => `Открыть файл`,
     '["Open folder"]': () => `Открыть папку`,
     '["Open folder as workspace"]': () => `Открыть папку как пространство`,
     '["Open image"]': () => `Открыть изображение`,
@@ -5881,6 +5955,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Previous pane"]': () => `Предыдущая панель`,
     '["Previous tab"]': () => `Предыдущая вкладка`,
     '["Previous workspace"]': () => `Предыдущее пространство`,
+    '["Print the "," for the command"]': v0 => `Вывести ${v0} для команды`,
     '["Process counts unavailable"]': () => `Число процессов неизвестно`,
     '["Process information unavailable"]': () => `Информация о процессах недоступна`,
     '["Process list may be incomplete"]': () => `Список процессов может быть неполным`,
@@ -6424,6 +6499,7 @@ ${v1}, чтобы использовать этот аккаунт.
     '["our TypeScript runtime"]': () => `наша среда TypeScript`,
     '["our terminal engine"]': () => `наш движок терминала`,
     '["out / in"]': () => `выход / вход`,
+    '["page"]': () => `страница`,
     '["pick"]': () => `выбрать`,
     '["pin"]': () => `закрепить`,
     '["play"]': () => `играть`,
@@ -6448,6 +6524,7 @@ ${v1}, чтобы использовать этот аккаунт.
     '["review panel design"]': () => `дизайн панели просмотра`,
     '["save"]': () => `сохранить`,
     '["scope"]': () => `область`,
+    '["scroll"]': () => `прокрутка`,
     '["search"]': () => `поиск`,
     '["search or create"]': () => `найти или создать`,
     '["search titles, branches and messages"]': () => `поиск по заголовкам, веткам и сообщениям`,

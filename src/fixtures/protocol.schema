@@ -47,6 +47,8 @@ $.requests|session.command.command|agent.place.before?|headless: u32
 $.requests|session.command.command|agent.message.target: one of
 $.requests|session.command.command|agent.message.target|pane: u32
 $.requests|session.command.command|agent.message.target|headless: u32
+$.requests|session.command.command|agent.message.target|conversation.provider: provider
+$.requests|session.command.command|agent.message.target|conversation.session: string
 $.requests|session.command.command|agent.message.text: string
 $.requests|session.command.command|agent.command.index: usize
 $.requests|session.command.command|agent.command.command: string
@@ -273,8 +275,11 @@ $.requests|pane.view.path: optional
 $.requests|pane.view.path?: string
 $.requests|pane.view.line: optional
 $.requests|pane.view.line?: u32
+$.requests|pane.view.end_line: optional
+$.requests|pane.view.end_line?: u32
 $.requests|pane.view.column: optional
 $.requests|pane.view.column?: u32
+$.requests|pane.view.switchable: bool
 $.requests|conversation.list: {}
 $.requests|conversation.acknowledge.conversation: u32
 $.requests|conversation.acknowledge.through: u64
@@ -942,8 +947,11 @@ $.snapshot.panes[].view: optional
 $.snapshot.panes[].view?.path: string
 $.snapshot.panes[].view?.line: optional
 $.snapshot.panes[].view?.line?: u32
+$.snapshot.panes[].view?.end_line: optional
+$.snapshot.panes[].view?.end_line?: u32
 $.snapshot.panes[].view?.column: optional
 $.snapshot.panes[].view?.column?: u32
+$.snapshot.panes[].view?.switchable: bool
 $.snapshot.headless_sessions[].agent: optional
 $.snapshot.headless_sessions[].agent?.conversation: u32
 $.snapshot.headless_sessions[].agent?.subagents.running: u32
@@ -1014,6 +1022,8 @@ $.replies.session.command.result.workspace: u32
 $.replies.session.command.result.text: optional
 $.replies.session.command.result.text?: string
 $.replies.session.command.result.closed_panes[]: u32
+$.replies.session.command.result.headless: optional
+$.replies.session.command.result.headless?: u32
 $.replies.session.command.result.delivery: optional
 $.replies.session.command.result.delivery?: enum message typed
 $.replies.session.command.result.queued: optional

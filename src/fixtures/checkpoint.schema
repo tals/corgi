@@ -102,6 +102,11 @@ $.conversations[].agent.working_since: i64
 $.conversations[].agent.updated_at: i64
 $.conversations[].screen_compacting: optional
 $.conversations[].screen_compacting?: bool
+$.conversations[].pause: optional
+$.conversations[].pause?.at: u64
+$.conversations[].pause?.for_wakeup: bool
+$.conversations[].pause?.pid: i32
+$.conversations[].pause?.shells[]: custom bounded_text.BoundedText(32)
 $.conversations[].parent: optional
 $.conversations[].parent?: u32
 $.conversations[].workspace: u32

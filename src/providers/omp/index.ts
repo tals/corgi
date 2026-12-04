@@ -1,3 +1,4 @@
+import { getLogger } from "../../log";
 import * as effort from "../effort";
 import path from "node:path";
 import type { Adapter } from "../adapter";
@@ -174,7 +175,7 @@ export const adapter: Adapter = {
     startup: async (account, _handoff, cwd) => {
       if (!(await import("../../discovery")).installed("omp", cwd)) return;
       const r = extension("install", account);
-      if (r.outcome === "failed") console.error("hook setup:", r.error);
+      if (r.outcome === "failed") getLogger("omp.setup").warn("hook setup failed", { err: r.error });
     },
   },
 };

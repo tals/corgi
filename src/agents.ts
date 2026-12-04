@@ -98,7 +98,7 @@ export class Agent {
     result.attention = result.observation.unread() ? "finished" : "none";
     result.last_seq = 0n;
     result.metadata_protocol_at = result.metadata_at = result.working_since = 0;
-    result.tool_active = result.compacting = false;
+    result.tool_active = result.compacting = result.paused = false;
     result.compacting_since = 0;
     result.permission_review = null;
     result.subagents = { running: 0, blocked: 0, waiting: false };
@@ -291,6 +291,7 @@ export class Agent {
       this.last_seq = seq;
       return false;
     }
+    if (hook.continuation && ["working", "blocked"].includes(this.state)) return null;
     if (
       ["stop", "interrupt"].includes(event) &&
       ((!binds_completion &&
@@ -328,7 +329,7 @@ export class Agent {
     if ((start && !screen_completed) || next === "working" || next === "blocked") this.finished_since_activity = false;
     if (hook.turn && Buffer.byteLength(hook.turn) <= 160) this.setTurn(hook.turn);
     this.last_seq = seq;
-    this.permission_review = event === "permission" && hook.confirm === "screen" ? 0 : null;
+    this.permission_review = hook.confirm === "screen" ? 0 : null;
     this.provider = provider;
     if (session && Buffer.byteLength(session) <= 160) this.session = new Text(session);
     const old = this.state;

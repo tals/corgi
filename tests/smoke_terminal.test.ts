@@ -602,14 +602,23 @@ appendFileSync(${JSON.stringify(played)}, JSON.stringify({hash:createHash('sha25
     await this.restart_runtime();
     await this.open_pane({ cwd: this.temp.name });
     for (const path of paths) this.assertEqual(json(path), original);
-    this.assertIn("· Claude Code  startup  off", await this.run_cli("integration", "status", "claude"));
+    const status = async () =>
+      (await this.run_cli("integration", "status", "claude"))
+        .trimEnd()
+        .split("\n")
+        .map(line => line.split(/ {2,}/));
+    this.assertEqual(await status(), [
+      ["· Claude Code", "hooks", "not in ~/.claude/settings.json"],
+      ["· Claude Code", "team completion mod", "not in ~/.claude/skills/corgi-team-completion"],
+      ["· Claude Code", "startup", "off, so Corgi won't add them when it starts"],
+    ]);
     await this.run_cli("integration", "install", "claude");
     this.assertTrue(file(paths[1]).includes("CORGI_BIN"));
     this.assertEqual(json(paths[0]), original);
-    this.assertEqual(
-      await this.run_cli("integration", "status", "claude"),
-      "✓ Claude Code  hooks  in ~/.claude/settings.json\n",
-    );
+    this.assertEqual(await status(), [
+      ["✓ Claude Code", "hooks", "in ~/.claude/settings.json"],
+      ["✓ Claude Code", "team completion mod", "in ~/.claude/skills/corgi-team-completion"],
+    ]);
     this.assertIn("status", await this.run_cli("integration", "--help"));
   }
   async test_invalid_settings_are_left_intact_and_linked_ones_get_hooks() {

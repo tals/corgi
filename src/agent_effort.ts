@@ -1,9 +1,11 @@
 //! Sets the effort a launch left off its agent's command line on each
 //! conversation that agent shows, through its provider's own channel.
+import { getLogger } from "./log";
 import { adapter, type Provider } from "./providers";
 import * as effort from "./providers/effort";
 import type { Pane, Runtime } from "./runtime";
 import type { Terminal } from "./pane/terminal";
+const log = getLogger("agent.effort");
 /** An effort for the agent `terminal` runs in pane `pane`, while it runs. */
 export class WantedEffort {
   /** How long a conversation may take to reach the provider's channel. */
@@ -66,7 +68,7 @@ export function advance(runtime: Runtime, now: number) {
     wanted.seen.set(named, seen);
     if (now - seen > WantedEffort.wait_ms) {
       wanted.done.add(named);
-      console.warn(`setting an agent's effort: ${named} never ran on ${provider}'s shared server`);
+      log.warn("effort unavailable for unloaded conversation", { session: named, provider });
       continue;
     }
     wanted.busy = true;
@@ -84,7 +86,7 @@ export function advance(runtime: Runtime, now: number) {
       })
       .catch(error => {
         wanted.done.add(named);
-        console.warn("setting an agent's effort:", error);
+        log.warn("could not set agent effort", { err: error });
       })
       .finally(() => (wanted.busy = false));
   }

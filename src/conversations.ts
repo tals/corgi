@@ -1,5 +1,9 @@
 import * as background_tasks from "./activity/background_tasks";
-import * as breadcrumbs from "./breadcrumbs";
+import type { Owner } from "./breadcrumbs";
+import { getLogger } from "./log";
+import * as agentEvents from "./agent_events";
+import * as clock from "./clock";
+import { HeldReadings } from "./held_hooks";
 import * as checklist from "./activity/checklist";
 import { Conversation, hash } from "./activity/summary";
 import { Timeline } from "./activity/timeline";
@@ -12,6 +16,7 @@ import { PromptWatch } from "./detection";
 import type { Snapshot } from "./providers/snapshot";
 import { adapter } from "./providers";
 import * as worktrees from "./worktrees";
+const log = getLogger("conversations");
 export const max_actors = 1024;
 export type ActorId = number & { readonly __actorId: unique symbol };
 export class Actor {
@@ -49,6 +54,7 @@ export class Actor {
   shells = new background_tasks.Shells();
   live_usage = new View();
   context = new Reading();
+  private context_report_seq = 0n;
   headless_meter = new Counter();
   usageView(now: number) {
     return this.headless_usage ? this.headless_meter.meter.view(now) : this.live_usage;
@@ -84,6 +90,16 @@ export class Actor {
   observeChecklist(list: checklist.List) {
     if (list.at >= this.checklist.at) this.checklist = list;
   }
+  /** A transcript or snapshot timestamps its sample in ms; hooks can distinguish writes within a millisecond. */
+  observeContext(reading: Reading, stamp?: bigint) {
+    const at = stamp === undefined ? reading.at : Number(stamp / 1000n);
+    if (!reading.window || !Number.isSafeInteger(at) || at < this.context.at) return false;
+    if ((stamp ?? BigInt(at) * 1000n) <= this.context_report_seq) return false;
+    if (stamp !== undefined) this.context_report_seq = stamp;
+    reading.at = at;
+    this.context = reading;
+    return true;
+  }
   observeTaskEnds(ended: background_tasks.Ended) {
     this.shells.drop(ended);
     if (!this.state.paused || this.paused_for_wakeup || this.shells.len) return false;
@@ -109,11 +125,16 @@ export class Actor {
       if (snapshot.transcript.len && !a.transcript.len) a.transcript = snapshot.transcript;
       if (snapshot.cwd.len && !a.cwd.len) a.cwd = snapshot.cwd;
       if (snapshot.name.len && !a.name.len) a.name = snapshot.name;
+      if (snapshot.children_complete && !adapter(this.provider()).conversation?.childHook)
+        a.subagents = snapshot.subagents;
+      if (snapshot.killed && snapshot.observed_at > a.last_seq) a.paused = false;
       return false;
     }
     if (snapshot.observed_at <= a.last_seq) return false;
     this.child_refresh = false;
-    const binding = a.last_seq === 0n;
+    const previous = a.state,
+      completed = a.observation.completed,
+      binding = a.last_seq === 0n;
     if (a.session.len && a.sessionId() !== snapshot.session) return false;
     if (binding) {
       const provider = a.provider;
@@ -136,7 +157,7 @@ export class Actor {
         Math.floor(now / 1000),
       );
     }
-    if (snapshot.context) this.context = snapshot.context;
+    if (snapshot.context) this.observeContext(snapshot.context);
     if (snapshot.location) worktrees.recordLocation(a, snapshot.location);
     this.observed_at = Math.max(this.observed_at, snapshot.observed_at);
     this.background_tasks = snapshot.background_tasks;
@@ -180,6 +201,7 @@ export class Actor {
     }
     a.attention =
       snapshot.state === "blocked" && !watched ? "needs_input" : a.observation.unread() ? "finished" : "none";
+    agentEvents.observed(this, a, previous, completed, "protocol");
     this.compactionChanged(was, snapshot.observed_at);
     return ding || (!binding && snapshot.state === "blocked" && old !== "blocked" && !watched);
   }
@@ -191,7 +213,9 @@ export class Actor {
     return this.state.provider!;
   }
   observeHook(event: any, seq: bigint, watched: boolean, now: number, presence: Presence = "detached") {
-    const was = this.state.compacting;
+    const was = this.state.compacting,
+      previous = this.state.state,
+      completed = this.state.observation.completed;
     const ding = this.state.observeHook(this.provider(), event, seq, watched, now, presence);
     if (ding === null) return false;
     if (event.checklist) this.observeChecklist(event.checklist.stamped(now));
@@ -205,7 +229,15 @@ export class Actor {
     adapter(this.provider()).conversation?.hooked?.(this, event, now);
     this.observed_at = Math.max(this.observed_at, now);
     this.hooked_at = now;
+    if (event.kind === "prompt" && !event.continuation)
+      agentEvents.record(this, this.state, { kind: "message.received", message: "received a user message" }, "hook");
+    agentEvents.observed(this, this.state, previous, completed, "hook");
     return ding;
+  }
+  pause(seq: bigint, for_wakeup: boolean) {
+    this.state.paused = true;
+    this.paused_at = seq;
+    this.paused_for_wakeup = for_wakeup;
   }
   checkPause() {
     if (!this.state.paused || (adapter(this.provider()).conversation?.holds?.(this.pid) ?? false)) return false;
@@ -253,7 +285,11 @@ export class Actor {
     }
   }
   confirmStop(seq: bigint, outcome: Outcome, now: number) {
-    return this.state.confirmStop(seq, outcome, now);
+    const previous = this.state.state,
+      completed = this.state.observation.completed,
+      ding = this.state.confirmStop(seq, outcome, now);
+    agentEvents.observed(this, this.state, previous, completed, "transcript");
+    return ding;
   }
   acknowledge(through: bigint, attention_at: bigint | null) {
     if (attention_at !== null && attention_at === BigInt(this.state.changed_at)) this.state.attention = "none";
@@ -270,7 +306,17 @@ export class Attachment {
   hook_seq = 0n;
   known: ActorId[] = [];
   /** The pane or native session it belongs to, for breadcrumbs. */
-  owner: breadcrumbs.Owner | null = null;
+  owner: Owner | null = null;
+  private subject(actor: Actor | null) {
+    return (
+      this.owner && {
+        kind: this.owner.holder,
+        id: this.owner.id,
+        provider: actor?.state.provider,
+        name: actor?.state.displayName(),
+      }
+    );
+  }
   get known_len() {
     return this.known.length;
   }
@@ -299,7 +345,12 @@ export class Attachment {
     }
     this.side = false;
     if (this.actor === actor) return;
-    breadcrumbs.record("bound", { owner: this.owner, actors: [actor.id] });
+    log.event({
+      kind: "conversation.bound",
+      message: "attached conversation",
+      subject: this.subject(actor),
+      actors: [actor.id],
+    });
     this.actor = actor;
     this.generation = BigInt.asUintN(64, this.generation + 1n);
   }
@@ -307,7 +358,13 @@ export class Attachment {
     return this.known.includes(id as ActorId);
   }
   deselect() {
-    if (this.actor) breadcrumbs.record("unbound", { owner: this.owner, actors: [this.actor.id] });
+    if (this.actor)
+      log.event({
+        kind: "conversation.unbound",
+        message: "detached conversation",
+        subject: this.subject(this.actor),
+        actors: [this.actor.id],
+      });
     this.clear();
   }
   private clear() {
@@ -317,7 +374,13 @@ export class Attachment {
     this.generation = BigInt.asUintN(64, this.generation + 1n);
   }
   detach() {
-    if (this.actor || this.known.length) breadcrumbs.record("released", { owner: this.owner, actors: [...this.known] });
+    if (this.actor || this.known.length)
+      log.event({
+        kind: "conversation.released",
+        message: "released agent",
+        subject: this.subject(this.actor),
+        actors: [...this.known],
+      });
     this.clear();
     this.known = [];
     this.selection_hash = 0n;
@@ -329,6 +392,7 @@ export class Attachment {
 }
 export class Registry {
   items: Actor[] = [];
+  pending_context = new HeldReadings();
   compaction_points = new Points();
   next_id: ActorId = Actor.Id.first;
   find(provider: Provider, session: string) {
@@ -348,6 +412,8 @@ export class Registry {
       state: new Agent({ provider, session: new Text(session) }),
     });
     actor.tracked_since = Date.now();
+    const sample = this.pending_context.take(provider, session, clock.microTimestamp());
+    if (sample) actor.observeContext(sample.reading, sample.seq);
     this.items.push(actor);
     this.next_id = Actor.Id.next(this.next_id);
     return actor;
@@ -373,7 +439,11 @@ export class Registry {
         }
     }
     if (kept.size === this.items.length) return false;
-    breadcrumbs.record("forgot", { actors: this.items.flatMap(actor => (kept.has(actor.id) ? [] : [actor.id])) });
+    log.event({
+      kind: "conversation.forgot",
+      message: "forgot unreferenced conversations",
+      actors: this.items.flatMap(actor => (kept.has(actor.id) ? [] : [actor.id])),
+    });
     this.items = this.items.filter(actor => kept.has(actor.id));
     return true;
   }
@@ -412,15 +482,89 @@ export class Registry {
     const ding = actor.observeHook(event, seq, watched, now, presence);
     if (actor.state.last_seq !== accepted)
       adapter(actor.provider()).conversation?.applied?.(this, actor, event, seq, now);
-    return ding;
+    return ding && !actor.state.paused;
+  }
+  descendant(child: Actor, ancestor: ActorId) {
+    let parent = child.parent;
+    for (let i = 0; i < max_actors && parent !== null; i++) {
+      if (parent === ancestor) return true;
+      const next = this.byId(parent);
+      if (!next) return false;
+      parent = next.parent;
+    }
+    return false;
+  }
+  recountSubagents(parent: Actor, now: number) {
+    let root = parent;
+    for (let i = 0; i < max_actors && root.parent !== null; i++) {
+      const ancestor = this.byId(root.parent);
+      if (!ancestor) break;
+      root = ancestor;
+    }
+    const children = new Map<ActorId, Actor[]>();
+    for (const actor of this.items) {
+      if (actor.parent === null) continue;
+      const siblings = children.get(actor.parent);
+      if (siblings) siblings.push(actor);
+      else children.set(actor.parent, [actor]);
+    }
+    const visited = new Set<ActorId>();
+    const count = (actor: Actor) => {
+      if (visited.has(actor.id)) return;
+      visited.add(actor.id);
+      const totals = actor.state.subagents;
+      totals.running = totals.blocked = 0;
+      for (const child of children.get(actor.id) ?? []) {
+        if (visited.has(child.id)) continue;
+        count(child);
+        totals.running += child.state.subagents.running + Number(child.state.state === "working");
+        totals.blocked += child.state.subagents.blocked + Number(child.state.state === "blocked");
+      }
+      actor.children_observed_at = Math.max(actor.children_observed_at, now);
+    };
+    count(root);
+  }
+  checkChildren(actor: Actor, now: number) {
+    if (
+      actor.parent !== null ||
+      actor.pid <= 0 ||
+      (!actor.state.subagents.running && !actor.state.subagents.blocked) ||
+      !adapter(actor.provider()).conversation?.childHook
+    )
+      return false;
+    const holds = adapter(actor.provider()).conversation?.holds;
+    if (!holds || holds(actor.pid)) return false;
+    for (const item of this.items) {
+      if (!this.descendant(item, actor.id)) continue;
+      item.state.subagents.running = 0;
+      item.state.subagents.blocked = 0;
+      if (item.state.state === "idle") continue;
+      item.state.state = "idle";
+      item.state.tool = new Text();
+      item.state.tool_active = false;
+      item.state.activity = new Text();
+      item.state.trackWorking(now);
+      item.observed_at = Math.max(item.observed_at, now);
+    }
+    actor.state.subagents.running = 0;
+    actor.state.subagents.blocked = 0;
+    return true;
   }
   observeChildren(parent: Actor, snapshot: Snapshot, now: number) {
-    if (snapshot.observed_at <= parent.children_observed_at) return;
-    if (!snapshot.children_complete) {
-      parent.children_observed_at = 0;
+    const hookChildren = !!adapter(parent.provider()).conversation?.childHook;
+    if (!hookChildren && snapshot.observed_at <= parent.children_observed_at) return;
+    if (hookChildren && snapshot.root && parent.parent !== null) {
+      const previous = this.byId(parent.parent);
+      parent.parent = null;
+      parent.role = new Text();
+      if (snapshot.name.len) parent.state.setName(snapshot.name.text());
+      if (previous) this.recountSubagents(previous, now);
+    }
+    if (!snapshot.children_complete && !(hookChildren && snapshot.children.length)) {
+      if (!hookChildren) parent.children_observed_at = 0;
       return;
     }
-    parent.children_observed_at = snapshot.observed_at;
+    parent.children_observed_at = Math.max(parent.children_observed_at, snapshot.observed_at);
     for (const meta of snapshot.children) {
       let child: Actor;
       try {
@@ -428,20 +572,48 @@ export class Registry {
       } catch {
         continue;
       }
-      if (!this.linkChild(parent, child)) continue;
-      if (meta.role.len) child.role = meta.role;
+      const owner = meta.parent ? this.find(parent.provider(), meta.parent) : parent;
+      if (!owner) continue;
+      // The index can identify a different parent than a hook received during a pending launch.
+      const former = child.parent;
+      const correcting = !!meta.parent && former !== null && former !== owner.id;
+      if (correcting) child.parent = null;
+      if (!this.linkChild(owner, child)) {
+        child.parent = former;
+        continue;
+      }
+      if (correcting) {
+        child.role = meta.role;
+        child.state.setName(meta.name.text());
+        const previous = this.byId(former);
+        if (previous) this.recountSubagents(previous, now);
+      }
+      if (meta.role.len && (!hookChildren || !child.role.len)) child.role = meta.role;
       const state = child.state;
       if (snapshot.observed_at <= state.metadata_protocol_at) continue;
-      if (state.state !== meta.state || state.updated_at !== meta.updated_at || !state.last_seq)
+      const hookOwned = hookChildren && (state.observation.source === "hook" || state.last_seq > 0n);
+      const killed = meta.killed && snapshot.observed_at > state.last_seq;
+      const nextState = hookOwned && !killed ? state.state : meta.state;
+      if (state.state !== nextState || state.updated_at !== meta.updated_at || !state.last_seq)
         child.child_refresh = true;
-      if (meta.name.len) state.setName(meta.name.text());
-      if (meta.transcript.len) state.transcript = meta.transcript;
-      state.state = meta.state;
+      if (meta.name.len && (!hookChildren || !state.name.len)) state.setName(meta.name.text());
+      if (meta.transcript.len && (!hookChildren || !state.transcript.len)) state.transcript = meta.transcript;
+      const changed = nextState !== state.state;
+      state.state = nextState;
+      if (hookChildren && changed) {
+        if (nextState === "idle") {
+          state.tool = new Text();
+          state.tool_active = false;
+          state.activity = new Text();
+        }
+        state.trackWorking(now);
+      }
       state.updated_at = meta.updated_at;
       state.metadata_protocol_at = snapshot.observed_at;
       state.metadata_at = now;
       child.observed_at = Math.max(child.observed_at, snapshot.observed_at);
     }
+    if (hookChildren) this.recountSubagents(parent, Math.max(now, snapshot.observed_at));
   }
   /** The conversation a hook is about, in the pane `binding` its watcher
    * routed it to. A hook that doesn't `bind` goes only where its session

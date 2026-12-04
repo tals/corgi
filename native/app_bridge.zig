@@ -88,10 +88,9 @@ fn perform(t: *pane.Terminal, alloc: std.mem.Allocator, req: Request, out: [*]u8
             return result(alloc, text, out, cap);
         },
         .history => {
-            var writer: std.Io.Writer.Allocating = .init(alloc);
-            const formatter: pane.terminal.vt.formatter.ScreenFormatter = .init(t.vt.screens.active, .{ .emit = .plain, .unwrap = true });
-            try formatter.format(&writer.writer);
-            return result(alloc, writer.written(), out, cap);
+            const text = try t.history(null);
+            defer a.free(text);
+            return result(alloc, text, out, cap);
         },
         .snapshot, .fadedSnapshot => {
             const text = if (req.op == .snapshot) try t.snapshot() else try t.fadedSnapshot();

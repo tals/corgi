@@ -17,6 +17,8 @@ import { Writer, displayWidth, writeClipped, directoryLabel } from "./text";
 import {
   View,
   entry,
+  tally,
+  badgeKind,
   animationKey,
   groupEnd,
   workspaceEntry,
@@ -402,6 +404,11 @@ test("a paused agent takes the pause glyph, green while unread and gray once rea
   expect(has(out, "\x1b[1m" + fg("strong") + "Squash history")).toBe(true);
   expect(has(out, "●")).toBe(false);
   expect(has(out, "Paused")).toBe(false);
+  // While paused, tallies and offscreen badges still count it as working rather than idle or unread.
+  const counts = { agents: 0, working: 0, attention: 0 };
+  tally(counts, e.state, e.attention, e.paused);
+  expect(counts).toEqual({ agents: 1, working: 1, attention: 0 });
+  expect(badgeKind(e)).toBe("working");
   e.attention = "none";
   out = draw(view, [e], []);
   expect(has(out, fg("muted") + "‖")).toBe(true);

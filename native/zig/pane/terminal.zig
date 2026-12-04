@@ -60,8 +60,24 @@ pub const Terminal = struct {
     imported: bool = false,
     redraw_pending: bool = false,
     redraw_restore_at: ?i64 = null,
+    compression_activity: u64 = 0,
+    compression_changed_at: i64 = 0,
+    compression_pending: bool = false,
 
     pub const Owner = enum { runtime, candidate };
+
+    const default_max_scrollback_bytes: usize = 10_000_000;
+    const snapshot_max_bytes = 50 * 1024;
+    const compression_idle_ms = 250;
+
+    var max_scrollback_bytes: ?usize = default_max_scrollback_bytes;
+
+    pub fn setDefaultScrollback(bytes: ?usize) void {
+        max_scrollback_bytes = bytes;
+    }
+    pub fn setScrollback(t: *Terminal, bytes: ?usize) void {
+        t.vt.setScrollbackMaxBytes(bytes);
+    }
 
     pub fn applyTheme(t: *Terminal, theme: Theme) void {
         if (theme.foreground) |color| t.vt.colors.foreground.default = color;
@@ -88,7 +104,8 @@ pub const Terminal = struct {
         vt.sys.decode_png = graphics.decodePng;
         const t = try a.create(Terminal);
         errdefer a.destroy(t);
-        t.* = .{ .vt = try vt.Terminal.init(os.io(), a, .{ .cols = @max(1, cols), .rows = @max(1, rows), .max_scrollback_bytes = 10_000, .kitty_image_loading_limits = .{ .file = true, .temporary_file = .disabled, .shared_memory = false } }), .stream = undefined, .surface_identity = os.random.int(u64) };
+        t.* = .{ .vt = try vt.Terminal.init(os.io(), a, .{ .cols = @max(1, cols), .rows = @max(1, rows), .max_scrollback_bytes = max_scrollback_bytes, .kitty_image_loading_limits = .{ .file = true, .temporary_file = .disabled, .shared_memory = false } }), .stream = undefined, .surface_identity = os.random.int(u64) };
+        t.compression_activity = t.vt.compressionActivity();
         t.vt.width_px = @as(u32, t.vt.cols) * 8;
         t.vt.height_px = @as(u32, t.vt.rows) * 16;
         // Answer OSC 10/11 even before a client supplies its host theme. These
@@ -433,18 +450,147 @@ pub const Terminal = struct {
         t.vt.deinit(a);
         a.destroy(t);
     }
+    /// Format a PageList range without decompressing compressed cold pages or
+    /// scanning from the list head through a Selection.
+    fn formatPageListPreserving(
+        list: *const vt.PageList,
+        opts: vt.formatter.Options,
+        top_left: ?vt.Pin,
+        bottom_right: ?vt.Pin,
+        writer: *std.Io.Writer,
+    ) !void {
+        const tl = top_left orelse list.getTopLeft(.screen);
+        const br = bottom_right orelse (list.getBottomRight(.screen) orelse return);
+        var page_state: ?vt.formatter.PageFormatter.TrailingState = null;
+        var iter = tl.pageIterator(.right_down, br);
+        while (iter.next()) |chunk| {
+            var preserved = try chunk.node.pagePreservingState(a);
+            defer preserved.deinit();
+            var formatter: vt.formatter.PageFormatter = .init(preserved.page(), opts);
+            formatter.start_y = chunk.start;
+            formatter.end_y = chunk.end - 1;
+            formatter.trailing_state = page_state;
+            if (chunk.node == tl.node) formatter.start_x = tl.x;
+            if (chunk.node == br.node) formatter.end_x = br.x;
+            page_state = try formatter.formatWithState(writer);
+        }
+    }
+    fn measureRange(pages: *const vt.PageList, opts: vt.formatter.Options, start: ?vt.Pin, end: ?vt.Pin) !usize {
+        var discarding: std.Io.Writer.Discarding = .init(&.{});
+        try formatPageListPreserving(pages, opts, start, end, &discarding.writer);
+        return std.math.cast(usize, discarding.count) orelse std.math.maxInt(usize);
+    }
+    fn hasCompressedInRange(start: vt.Pin, end: vt.Pin) bool {
+        var iter = start.pageIterator(.right_down, end);
+        while (iter.next()) |chunk| {
+            if (chunk.node.storage() == .compressed) return true;
+        }
+        return false;
+    }
+    /// Starting pin covering the active screen plus as much recent scrollback as
+    /// fits within `budget` formatted bytes, without decompressing older pages.
+    /// Returns null when the entire screen fits.
+    fn tailPin(screen: *const vt.Screen, opts: vt.formatter.Options, budget: usize) !?vt.Pin {
+        const pages = &screen.pages;
+        if (pages.total_rows <= pages.rows) return null;
+        const br = pages.getBottomRight(.screen) orelse return null;
+        const active_top = pages.getTopLeft(.active);
+        var used = try measureRange(pages, opts, active_top, br);
+        if (used >= budget) return active_top;
+
+        const chunk_rows: usize = 32;
+        var top = active_top;
+        var rows_above_active: usize = 0;
+        var reached_screen_top = false;
+        while (top.up(1)) |prev_row| {
+            const chunk_end: vt.Pin = .{ .node = prev_row.node, .x = prev_row.node.cols() - 1, .y = prev_row.y };
+            const chunk_start, const rows_in_chunk, const reached_top = switch (prev_row.upOverflow(chunk_rows - 1)) {
+                .offset => |p| .{ p, chunk_rows, false },
+                .overflow => |o| .{ o.end, chunk_rows - o.remaining, true },
+            };
+            // Each row can add at most `\r\n` when trailing blank rows join
+            // onto content below (except wrapped blank-cell expansion under
+            // unwrap, which is verified and tightened below).
+            const chunk_cost = (try measureRange(pages, opts, chunk_start, chunk_end)) +| (rows_in_chunk *| 2);
+            if (used +| chunk_cost <= budget) {
+                used +|= chunk_cost;
+                top = chunk_start;
+                rows_above_active += rows_in_chunk;
+                if (reached_top) {
+                    reached_screen_top = true;
+                    break;
+                }
+                continue;
+            }
+            var cursor = prev_row;
+            var remaining = rows_in_chunk;
+            while (remaining > 0) : (remaining -= 1) {
+                const row_end: vt.Pin = .{ .node = cursor.node, .x = cursor.node.cols() - 1, .y = cursor.y };
+                const row_cost = (try measureRange(pages, opts, cursor, row_end)) +| 2;
+                if (used +| row_cost > budget) break;
+                used +|= row_cost;
+                top = cursor;
+                rows_above_active += 1;
+                if (cursor.up(1)) |next| {
+                    cursor = next;
+                } else {
+                    reached_screen_top = true;
+                    break;
+                }
+            }
+            break;
+        } else {
+            reached_screen_top = true;
+        }
+        // Under unwrap, blank cells carried across soft-wrapped rows can expand
+        // from CUF sequences into literal spaces when formatted together; tighten
+        // with a binary search if the combined size exceeds budget.
+        if (opts.unwrap and rows_above_active > 0 and (try measureRange(pages, opts, top, br)) > budget) {
+            var lo: usize = 0;
+            var hi: usize = rows_above_active - 1;
+            while (lo < hi) {
+                const mid = lo + (hi - lo + 1) / 2;
+                const cand = active_top.up(mid).?;
+                if ((try measureRange(pages, opts, cand, br)) <= budget) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            top = if (lo == 0) active_top else active_top.up(lo).?;
+            reached_screen_top = false;
+        }
+        if (reached_screen_top or top.up(1) == null) return null;
+        return top;
+    }
+    /// Plain unwrapped screen and scrollback text without decompressing cold pages.
+    /// When `max_bytes` is non-null, keeps the active screen plus the trailing
+    /// scrollback that fits in `max_bytes`.
+    pub fn history(t: *Terminal, max_bytes: ?usize) ![]u8 {
+        var out: std.Io.Writer.Allocating = .init(a);
+        defer out.deinit();
+        const opts: vt.formatter.Options = .{ .emit = .plain, .unwrap = true };
+        const screen = t.vt.screens.active;
+        const start = if (max_bytes) |budget| try tailPin(screen, opts, budget) else null;
+        try formatPageListPreserving(&screen.pages, opts, start, null, &out.writer);
+        return out.toOwnedSlice();
+    }
     // Replay content into a fresh terminal, without restoring input modes or
     // parser state left behind by the old process (e.g. mouse/alternate screen).
     pub fn snapshot(t: *Terminal) ![]u8 {
         var out: std.Io.Writer.Allocating = .init(a);
         defer out.deinit();
+        const opts: vt.formatter.Options = .{ .emit = .vt, .unwrap = true };
         if (t.vt.screens.active_key == .alternate) {
-            const primary: vt.formatter.ScreenFormatter = .init(t.vt.screens.get(.primary).?, .{ .emit = .vt, .unwrap = true });
-            try primary.format(&out.writer);
+            const alt_bytes = try measureRange(&t.vt.screens.active.pages, opts, null, null);
+            const primary_screen = t.vt.screens.get(.primary).?;
+            const start = try tailPin(primary_screen, opts, snapshot_max_bytes -| (alt_bytes +| "\x1b[0m\r\n".len));
+            try formatPageListPreserving(&primary_screen.pages, opts, start, null, &out.writer);
             try out.writer.writeAll("\x1b[0m\r\n");
         }
-        const formatter: vt.formatter.ScreenFormatter = .init(t.vt.screens.active, .{ .emit = .vt, .unwrap = true });
-        try formatter.format(&out.writer);
+        const active_screen = t.vt.screens.active;
+        const start = if (t.vt.screens.active_key == .primary) try tailPin(active_screen, opts, snapshot_max_bytes) else null;
+        try formatPageListPreserving(&active_screen.pages, opts, start, null, &out.writer);
         return out.toOwnedSlice();
     }
     /// `snapshot` drawn faint throughout, for a terminal of the same size:
@@ -491,16 +637,59 @@ pub const Terminal = struct {
     pub fn liveSnapshot(t: *Terminal) ![]u8 {
         var out: std.Io.Writer.Allocating = .init(a);
         defer out.deinit();
+        // Keep trailing blank rows so replaying into a fresh screen preserves
+        // row positions when scrollback is present.
+        const opts: vt.formatter.Options = .{ .emit = .vt, .trim = false };
+        var overhead: usize = "\x1b[?2026l".len;
+        if (t.vt.getTitle()) |title| overhead +|= "\x1b]2;\x1b\\".len + title.len;
+        {
+            var discarding: std.Io.Writer.Discarding = .init(&.{});
+            var meta: vt.formatter.TerminalFormatter = .init(&t.vt, opts);
+            meta.content = .none;
+            meta.extra = .all;
+            try meta.format(&discarding.writer);
+            var cursor_meta: vt.formatter.ScreenFormatter = .init(t.vt.screens.active, opts);
+            cursor_meta.content = .none;
+            cursor_meta.extra = .none;
+            cursor_meta.extra.cursor = true;
+            try cursor_meta.format(&discarding.writer);
+            if (t.vt.screens.active_key == .alternate) {
+                try formatPageListPreserving(&t.vt.screens.active.pages, opts, null, null, &discarding.writer);
+                var primary_meta: vt.formatter.ScreenFormatter = .init(t.vt.screens.get(.primary).?, opts);
+                primary_meta.content = .none;
+                primary_meta.extra = .all;
+                try primary_meta.format(&discarding.writer);
+            }
+            overhead +|= std.math.cast(usize, discarding.count) orelse std.math.maxInt(usize);
+        }
+        const primary_budget = snapshot_max_bytes -| overhead;
+        const primary_screen = t.vt.screens.get(.primary).?;
+        const primary_start = try tailPin(primary_screen, opts, primary_budget);
+        const primary_sel: ?vt.Selection = if (primary_start) |start|
+            if (primary_screen.pages.getBottomRight(.screen)) |br| .init(start, br, false) else null
+        else
+            null;
+        if (primary_screen.pages.getBottomRight(.screen)) |br| {
+            const range_start = primary_start orelse primary_screen.pages.getTopLeft(.screen);
+            if (hasCompressedInRange(range_start, br)) {
+                t.compression_pending = true;
+                t.compression_changed_at = os.milliTimestamp();
+            }
+        }
         if (t.vt.screens.active_key == .alternate) {
-            var primary: vt.formatter.ScreenFormatter = .init(t.vt.screens.get(.primary).?, .{ .emit = .vt });
+            var primary: vt.formatter.ScreenFormatter = .init(primary_screen, opts);
+            primary.content = .{ .selection = primary_sel };
             primary.extra = .all;
             try primary.format(&out.writer);
         }
-        var formatter: vt.formatter.TerminalFormatter = .init(&t.vt, .{ .emit = .vt });
+        var formatter: vt.formatter.TerminalFormatter = .init(&t.vt, opts);
+        if (t.vt.screens.active_key == .primary) {
+            formatter.content = .{ .selection = primary_sel };
+        }
         formatter.extra = .all;
         try formatter.format(&out.writer);
         // Tabstop and margin restoration can move the cursor after content.
-        var cursor: vt.formatter.ScreenFormatter = .init(t.vt.screens.active, .{ .emit = .vt });
+        var cursor: vt.formatter.ScreenFormatter = .init(t.vt.screens.active, opts);
         cursor.content = .none;
         cursor.extra = .none;
         cursor.extra.cursor = true;
@@ -668,6 +857,32 @@ pub const Terminal = struct {
     pub fn maintain(t: *Terminal) bool {
         if (!t.exited) t.fillInput();
         return t.expireSynchronizedOutput(os.milliTimestamp());
+    }
+    /// Compress cold scrollback pages incrementally once scrollback activity
+    /// has been quiet for `compression_idle_ms`.
+    pub fn compressIdle(t: *Terminal) bool {
+        const activity = t.vt.compressionActivity();
+        if (activity == t.compression_activity and !t.compression_pending) return false;
+        return t.compressIdleAt(os.milliTimestamp());
+    }
+    fn compressIdleAt(t: *Terminal, now: i64) bool {
+        const activity = t.vt.compressionActivity();
+        if (activity != t.compression_activity) {
+            t.compression_activity = activity;
+            t.compression_changed_at = now;
+            t.compression_pending = true;
+            return false;
+        }
+        if (!t.compression_pending) return false;
+        if (now < t.compression_changed_at) t.compression_changed_at = now;
+        if (now - t.compression_changed_at < compression_idle_ms) return false;
+        switch (t.vt.compress(.incremental)) {
+            .pending => return true,
+            .complete, .unsupported => {
+                t.compression_pending = false;
+                return false;
+            },
+        }
     }
     /// True once, when the shell exits. Only this reaps our own shell; an
     /// imported shell belongs to another parent and is probed instead.
@@ -948,6 +1163,190 @@ test "snapshot restores primary history and alternate output without input modes
     try std.testing.expect((try fresh.search("NEW_SHELL", 0)).offset != null);
     try std.testing.expectEqualDeep(viewport, fresh.vt.screens.active.pages.viewport);
     try std.testing.expectEqualDeep(selection, fresh.vt.screens.active.selection);
+}
+
+test "scrollback retains multi-page history while snapshots cap to the tail 50 KB" {
+    const old = try Terminal.create(80, 24);
+    defer old.destroy();
+    var line: [128]u8 = undefined;
+    const pad: [60]u8 = @splat('x');
+    for (0..2000) |i| {
+        const text = try std.fmt.bufPrint(&line, "LINE_{d:0>4} {s}\r\n", .{ i, &pad });
+        old.feed(text);
+    }
+    // Earlier history beyond two standard pages is still retained in scrollback.
+    try std.testing.expect((try old.search("LINE_0000", 0)).offset != null);
+
+    // Primary screen: both recovery and live snapshots stay within 50 KB and keep the tail.
+    const saved = try old.snapshot();
+    defer a.free(saved);
+    try std.testing.expect(saved.len <= Terminal.snapshot_max_bytes);
+    const replayed = try Terminal.create(80, 24);
+    defer replayed.destroy();
+    replayed.feed(saved);
+    try std.testing.expect((try replayed.search("LINE_1999", 0)).offset != null);
+    try std.testing.expect((try replayed.search("LINE_0000", 0)).offset == null);
+
+    const live = try old.liveSnapshot();
+    defer a.free(live);
+    try std.testing.expect(live.len <= Terminal.snapshot_max_bytes);
+    const live_replayed = try Terminal.create(80, 24);
+    defer live_replayed.destroy();
+    live_replayed.feed(live);
+    try std.testing.expect((try live_replayed.search("LINE_1999", 0)).offset != null);
+    try std.testing.expect((try live_replayed.search("LINE_0000", 0)).offset == null);
+    try std.testing.expectEqual(old.vt.screens.active.cursor.x, live_replayed.vt.screens.active.cursor.x);
+    try std.testing.expectEqual(old.vt.screens.active.cursor.y, live_replayed.vt.screens.active.cursor.y);
+
+    // Alternate screen: snapshots still fit in 50 KB and keep alternate output plus recent primary history.
+    old.feed("\x1b[?1049hALT_ACTIVE");
+    const alt_saved = try old.snapshot();
+    defer a.free(alt_saved);
+    try std.testing.expect(alt_saved.len <= Terminal.snapshot_max_bytes);
+    const alt_replayed = try Terminal.create(80, 24);
+    defer alt_replayed.destroy();
+    alt_replayed.feed(alt_saved);
+    try std.testing.expect((try alt_replayed.search("ALT_ACTIVE", 0)).offset != null);
+    try std.testing.expect((try alt_replayed.search("LINE_1999", 0)).offset != null);
+    try std.testing.expect((try alt_replayed.search("LINE_0000", 0)).offset == null);
+
+    const alt_live = try old.liveSnapshot();
+    defer a.free(alt_live);
+    try std.testing.expect(alt_live.len <= Terminal.snapshot_max_bytes);
+}
+
+test "idle compression compresses cold scrollback pages and snapshots leave them compressed" {
+    const t = try Terminal.create(80, 24);
+    defer t.destroy();
+    var line: [128]u8 = undefined;
+    const pad: [60]u8 = @splat('y');
+    for (0..2500) |i| {
+        const text = try std.fmt.bufPrint(&line, "HIST_{d:0>4} {s}\r\n", .{ i, &pad });
+        t.feed(text);
+    }
+    const primary = t.vt.screens.get(.primary).?;
+    const first = primary.pages.pages.first.?;
+    try std.testing.expectEqual(.resident, first.storage());
+
+    // First call observes the new activity and arms the idle delay; before 250 ms nothing compresses.
+    try std.testing.expect(!t.compressIdleAt(1000));
+    try std.testing.expect(!t.compressIdleAt(1249));
+    try std.testing.expectEqual(.resident, first.storage());
+
+    var steps: usize = 0;
+    while (t.compressIdleAt(1250)) : (steps += 1) {
+        try std.testing.expect(steps < 256);
+    }
+    try std.testing.expectEqual(.compressed, first.storage());
+    // Already idle and complete: another step does no work.
+    try std.testing.expect(!t.compressIdleAt(2000));
+
+    // Tail-capped snapshots never decompress older cold pages.
+    const saved = try t.snapshot();
+    defer a.free(saved);
+    try std.testing.expectEqual(.compressed, first.storage());
+    const live = try t.liveSnapshot();
+    defer a.free(live);
+    try std.testing.expectEqual(.compressed, first.storage());
+
+    // Old compressed history remains searchable.
+    try std.testing.expect((try t.search("HIST_0000", 0)).offset != null);
+}
+
+test "snapshot stays within 50 KB even when unwrapped wrapped rows expand blank cells" {
+    const t = try Terminal.create(80, 24);
+    defer t.destroy();
+    for (0..1000) |_| t.feed("\r\x1b[2X\x1b[2Ga\x1b[80G中");
+    const saved = try t.snapshot();
+    defer a.free(saved);
+    try std.testing.expect(saved.len <= Terminal.snapshot_max_bytes);
+}
+
+test "snapshot and history leave compressed tail pages compressed, and liveSnapshot re-arms compression" {
+    const t = try Terminal.create(80, 24);
+    defer t.destroy();
+    for (0..2500) |_| t.feed("a\r\n");
+    try std.testing.expect(!t.compressIdleAt(1000));
+    // Backward clock jump re-anchors rather than stalling compression.
+    try std.testing.expect(!t.compressIdleAt(500));
+    try std.testing.expect(!t.compressIdleAt(749));
+    var steps: usize = 0;
+    while (t.compressIdleAt(750)) : (steps += 1) try std.testing.expect(steps < 256);
+
+    const primary = t.vt.screens.get(.primary).?;
+    const active_node = primary.pages.getTopLeft(.active).node;
+    var node = primary.pages.pages.first;
+    var cold_count: usize = 0;
+    while (node) |n| : (node = n.next) {
+        if (n == active_node) break;
+        cold_count += 1;
+        try std.testing.expectEqual(.compressed, n.storage());
+    }
+    try std.testing.expect(cold_count >= 2);
+
+    // Neither snapshot nor history (full or bounded) decompresses any cold page.
+    const saved = try t.snapshot();
+    defer a.free(saved);
+    const full_hist = try t.history(null);
+    defer a.free(full_hist);
+    const tail_hist = try t.history(64 * 1024);
+    defer a.free(tail_hist);
+    node = primary.pages.pages.first;
+    while (node) |n| : (node = n.next) {
+        if (n == active_node) break;
+        try std.testing.expectEqual(.compressed, n.storage());
+    }
+
+    // liveSnapshot may restore pages in the 50 KB tail, and re-arms idle compression.
+    const live = try t.liveSnapshot();
+    defer a.free(live);
+    try std.testing.expect(t.compression_pending);
+    const after_live = t.compression_changed_at + Terminal.compression_idle_ms;
+    steps = 0;
+    while (t.compressIdleAt(after_live)) : (steps += 1) try std.testing.expect(steps < 256);
+    node = primary.pages.pages.first;
+    while (node) |n| : (node = n.next) {
+        if (n == active_node) break;
+        try std.testing.expectEqual(.compressed, n.storage());
+    }
+}
+
+test "liveSnapshot preserves active row positions when trailing rows are blank" {
+    const old = try Terminal.create(80, 24);
+    defer old.destroy();
+    for (0..2000) |i| {
+        var line: [96]u8 = undefined;
+        old.feed(try std.fmt.bufPrint(&line, "HIST_{d:0>4}\r\n", .{i}));
+    }
+    old.feed("\x1b[H\x1b[JTOP_ONLY");
+    const live = try old.liveSnapshot();
+    defer a.free(live);
+    try std.testing.expect(live.len <= Terminal.snapshot_max_bytes);
+    const fresh = try Terminal.create(80, 24);
+    defer fresh.destroy();
+    fresh.feed(live);
+    const before = try old.liveText();
+    defer a.free(before);
+    const after = try fresh.liveText();
+    defer a.free(after);
+    try std.testing.expectEqualStrings(before, after);
+    try std.testing.expectEqual(old.vt.screens.active.cursor.x, fresh.vt.screens.active.cursor.x);
+    try std.testing.expectEqual(old.vt.screens.active.cursor.y, fresh.vt.screens.active.cursor.y);
+}
+
+test "setDefaultScrollback and setScrollback update scrollback limits" {
+    defer Terminal.setDefaultScrollback(Terminal.default_max_scrollback_bytes);
+    Terminal.setDefaultScrollback(0);
+    const disabled = try Terminal.create(30, 4);
+    defer disabled.destroy();
+    disabled.feed("DROPPED\r\n1\r\n2\r\n3\r\n4\r\n5\r\n");
+    try std.testing.expect((try disabled.search("DROPPED", 0)).offset == null);
+
+    disabled.setScrollback(null);
+    disabled.feed("UNLIMITED\r\n1\r\n2\r\n3\r\n4\r\n5\r\n");
+    try std.testing.expect((try disabled.search("UNLIMITED", 0)).offset != null);
+    disabled.setScrollback(0);
+    try std.testing.expect((try disabled.search("UNLIMITED", 0)).offset == null);
 }
 
 test "a faded snapshot keeps each style and draws all of it faint" {

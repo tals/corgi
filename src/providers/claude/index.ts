@@ -1,9 +1,11 @@
+import { getLogger } from "../../log";
 import * as effort from "../effort";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
-import { Hooks, planLabel } from "../common";
+import { Hooks, field, planLabel } from "../common";
 import type { Adapter } from "../adapter";
+import { teamMod } from "./team_mod";
 import * as hooksFile from "../hooks_file";
 import { Watcher } from "./screen";
 import * as daemon from "./daemon";
@@ -77,7 +79,11 @@ export const adapter: Adapter = {
     signin,
   },
   watch: () => new Watcher(),
-  hook: v => hooks.decode(v),
+  hook(v) {
+    const hook = hooks.decode(v);
+    if (hook?.kind === "stop" && field(v, "corgi_team_complete") === true) hook.outcome = "completed";
+    return hook;
+  },
   origin: hookOrigin,
   unnest,
   launch: {
@@ -151,17 +157,18 @@ export const adapter: Adapter = {
   conversation,
   integration: {
     directory: dir,
-    install: async account => [settings(account).install()],
+    install: async account => [settings(account).install(), teamMod(dir(account), "install")],
     async uninstall(account) {
       const file = settings(account),
         { result } = file.uninstall();
-      if (result.outcome === "no_config" || result.outcome === "failed") return [result];
-      return [result, ...file.cleanup([file.path + ".corgi-backup"])];
+      const mod = teamMod(dir(account), "uninstall");
+      if (result.outcome === "no_config" || result.outcome === "failed") return [result, mod];
+      return [result, mod, ...file.cleanup([file.path + ".corgi-backup"])];
     },
-    status: async account => [settings(account).status()],
+    status: async account => [settings(account).status(), teamMod(dir(account), "status")],
     async startup(account) {
-      const hooks = settings(account).install();
-      if (hooks.outcome === "failed") console.error("hook setup:", hooks.error);
+      for (const result of [settings(account).install(), teamMod(dir(account), "install")])
+        if (result.outcome === "failed") getLogger("claude.setup").warn("hook setup failed", { err: result.error });
     },
   },
 };

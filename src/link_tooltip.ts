@@ -42,31 +42,43 @@ export interface Thumbnail {
   /** Its picture, once loaded. */
   image?: Image;
 }
+/** What the card's Open row opens on this computer's desktop. */
+export interface OpenTarget {
+  path: string;
+  kind: "image" | "file";
+}
 export interface Card {
   link: Link;
   copied: boolean;
   thumbnail: Thumbnail | null;
-  /** The image the card opens on this computer's desktop. */
-  open_image?: string;
-  /** The card has room for its Open row; the picture and key open the image either way. */
+  /** The image or remote binary file the card opens on this computer's desktop. */
+  open?: OpenTarget;
+  /** The card has room for its Open row; the picture and key still open it. */
   open_row?: boolean;
+  /** The remote binary file the card downloads to this computer. */
+  download?: string;
+  /** The card has room for its Download row; the key still downloads it. */
+  download_row?: boolean;
   /** The card takes no keys, and shows no keycaps, where typing goes to
    * sign-in, setup or the review panel. */
   keyless?: boolean;
   /** The row the arrow keys chose, which Enter acts on. */
   selected?: Button;
 }
-export type Button = "copy" | "open";
+export type Button = "copy" | "open" | "download";
 /** The keys a shown card takes, as its keycaps show them. */
-export const keys: Record<Button, string> = { copy: "c", open: "o" };
+export const keys: Record<Button, string> = { copy: "c", open: "o", download: "d" };
 /** The row an unmodified key acts as on a shown card, or null. */
 export function keyButton(codepoint: number): Button | null {
   const key = String.fromCodePoint(codepoint);
-  return key === keys.copy ? "copy" : key === keys.open ? "open" : null;
+  return key === keys.copy ? "copy" : key === keys.open ? "open" : key === keys.download ? "download" : null;
 }
 /** The rows the arrow keys move between, top first. */
 export function rows(card: Card): Button[] {
-  return card.open_row ? ["copy", "open"] : ["copy"];
+  const out: Button[] = ["copy"];
+  if (card.open_row) out.push("open");
+  if (card.download_row) out.push("download");
+  return out;
 }
 /** The path a file:// link names, which the card copies instead of the URL. */
 export function filePath(uri: string): string | null {
@@ -112,6 +124,15 @@ function delay(target: Target | null): number {
 }
 /** The keycap column, which a ✓ takes once the link is copied. */
 const cap = 3;
+export interface GeometryOptions {
+  open?: "image" | "file" | false;
+  download?: boolean;
+}
+function normalizeOptions(opts: GeometryOptions | boolean): { open: "image" | "file" | false; download: boolean } {
+  return typeof opts === "boolean"
+    ? { open: opts ? "image" : false, download: false }
+    : { open: opts.open ?? false, download: !!opts.download };
+}
 /** The card under or over the link at `anchor`: its action rows, then
  * `thumbnail` under a rule. A thumbnail that fits neither below nor above
  * the link gets null, and the card goes without it. */
@@ -120,16 +141,30 @@ export function geometry(
   height: number,
   anchor: { x: number; y: number },
   thumbnail: Thumbnail | null = null,
-  openImage = false,
+  opts: GeometryOptions | boolean = false,
 ): Rect | null {
+  const { open, download } = normalizeOptions(opts);
+  const extra = Number(!!open) + Number(download);
   const cells = thumbnail ? thumbnailCells(thumbnail) : { cols: 0, rows: 0 };
-  const labels = [i18n.t`Copied`, i18n.t`Copy path`, i18n.t`Copy link`, ...(openImage ? [openLabel()] : [])];
+  const labels = [
+    i18n.t`Copied`,
+    i18n.t`Copy path`,
+    i18n.t`Copy link`,
+    ...(open ? [openLabel(open)] : []),
+    ...(download ? [downloadLabel()] : []),
+  ];
   const w = Math.max(17, 4 + cap + Math.max(...labels.map(displayWidth)) + 1, cells.cols + 2),
-    h = 3 + Number(openImage) + (thumbnail ? cells.rows + 1 : 0);
+    h = 3 + extra + (thumbnail ? cells.rows + 1 : 0);
   if (width < w || height < h + 1) return null;
   const below = anchor.y + h < height;
-  if ((thumbnail || openImage) && !below && anchor.y < h) return null;
+  if ((thumbnail || extra > 0) && !below && anchor.y < h) return null;
   return new Rect(Math.max(0, Math.min(anchor.x, width - w)), below ? anchor.y + 1 : Math.max(0, anchor.y - h), w, h);
+}
+export function cardGeometry(width: number, height: number, card: Card): Rect | null {
+  return geometry(width, height, card.link, card.thumbnail, {
+    open: card.open_row ? (card.open?.kind ?? "image") : false,
+    download: !!card.download_row,
+  });
 }
 /** `t`, shrunk if it must be for its card to fit beside `anchor` on a
  * `width` by `height` screen; null when even a small one wouldn't. */
@@ -138,32 +173,39 @@ export function fit(
   height: number,
   anchor: { x: number; y: number },
   t: Thumbnail,
-  openImage = false,
+  opts: GeometryOptions | boolean = false,
 ): Thumbnail | null {
-  if (geometry(width, height, anchor, t, openImage)) return t;
+  if (geometry(width, height, anchor, t, opts)) return t;
+  const { open, download } = normalizeOptions(opts);
+  const extra = Number(!!open) + Number(download);
   // The card adds a border, its action rows and a rule to the picture's rows.
-  const space = { cols: width - 2, rows: Math.max(height - anchor.y - 5, anchor.y - 4) - Number(openImage) };
+  const space = { cols: width - 2, rows: Math.max(height - anchor.y - 5, anchor.y - 4) - extra };
   const scale = Math.min((space.cols * t.cell.width) / t.width, (space.rows * t.cell.height) / t.height),
     cols = Math.min(space.cols, Math.max(1, Math.round((t.width * scale) / t.cell.width))),
     rows = Math.min(space.rows, Math.max(1, Math.round((t.height * scale) / t.cell.height)));
   if (rows < 3) return null;
   const shrunk = { width: cols * t.cell.width, height: rows * t.cell.height, cell: t.cell, of: t };
-  return geometry(width, height, anchor, shrunk, openImage) ? shrunk : null;
+  return geometry(width, height, anchor, shrunk, opts) ? shrunk : null;
 }
 export function copyAt(rect: Rect, x: number, y: number): boolean {
   return y === rect.y + 1 && x > rect.x && x < rect.x + rect.w - 1;
 }
-/** The row or picture at (`x`, `y`) that acts: Copy, or Open on its row
- * or the picture of an image that opens here. */
+/** The row or picture at (`x`, `y`) that acts: Copy, Open (on its row or
+ * the picture of an image that opens here), or Download. */
 export function buttonAt(rect: Rect, card: Card, x: number, y: number): Button | null {
-  if (copyAt(rect, x, y)) return "copy";
-  if (!card.open_image || x <= rect.x || x >= rect.x + rect.w - 1) return null;
-  if (card.open_row && y === rect.y + 2) return "open";
-  const rule = rect.y + 2 + Number(!!card.open_row);
+  if (x <= rect.x || x >= rect.x + rect.w - 1) return null;
+  const list = rows(card);
+  const index = y - rect.y - 1;
+  if (index >= 0 && index < list.length) return list[index];
+  if (!card.open) return null;
+  const rule = rect.y + 1 + list.length;
   return card.thumbnail && y > rule && y < rect.y + rect.h - 1 ? "open" : null;
 }
-function openLabel(): string {
-  return i18n.t`Open image`;
+function openLabel(kind: "image" | "file"): string {
+  return kind === "image" ? i18n.t`Open image` : i18n.t`Open`;
+}
+function downloadLabel(): string {
+  return i18n.t`Download`;
 }
 export function draw(w: Writer, rect: Rect, card: Card, hovered: Button | null): void {
   const border = new palette.Style({ fg: "line", bg: "surface" }).sgr();
@@ -185,10 +227,15 @@ export function draw(w: Writer, rect: Rect, card: Card, hovered: Button | null):
     w.splat(" ", rect.w - 4 - cap - displayWidth(label));
     w.write(border + "│");
   };
-  button(rect.y + 1, label, "copy");
-  if (card.open_row) button(rect.y + 2, openLabel(), "open");
+  const list = rows(card);
+  for (let i = 0; i < list.length; i++) {
+    const name = list[i];
+    const rowLabel =
+      name === "copy" ? label : name === "open" ? openLabel(card.open?.kind ?? "image") : downloadLabel();
+    button(rect.y + 1 + i, rowLabel, name);
+  }
   if (card.thumbnail) {
-    const top = rect.y + 2 + Number(!!card.open_row);
+    const top = rect.y + 1 + list.length;
     w.write(`\x1b[${top + 1};${rect.x + 1}H├${rule}┤`);
     // The thumbnail draws over these rows.
     for (let y = top + 1; y < rect.y + rect.h - 1; y++)
@@ -237,6 +284,7 @@ export class State {
       this.chosen = null;
       return false;
     }
+    if (!this.shown && target.file && target.link) this.target = target;
     this.shown = now - this.since >= delay(target);
     return this.shown;
   }

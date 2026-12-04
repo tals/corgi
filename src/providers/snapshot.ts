@@ -3,7 +3,7 @@
 import { BoundedText, Path } from "../bounded_text";
 import { Inventory } from "../activity/background_tasks";
 import { Text as SummaryText } from "../activity/summary";
-import type { Text } from "./common";
+import type { Pane } from "../runtime";
 import type { State } from "../agents";
 import type { Location } from "../worktrees";
 import type { Tokens } from "../usage/live";
@@ -12,26 +12,35 @@ import type { Model } from "./model";
 export class Name extends BoundedText(160) {}
 export class Role extends BoundedText(80) {}
 export class Turn extends BoundedText(128) {}
-/** A pane whose title names a session, or, with `actor`, a conversation to follow. */
+/** The attachment an observer read, or a known conversation when actor is set. */
 export type Request = {
   pane: number;
   pid: number;
-  prefix: Text;
   actor: number;
   generation: bigint;
-  title_revision: bigint;
+  /** Recheck provider-owned evidence that may change before the observation is applied. */
+  current?(pane: Pane): boolean;
 };
+/** The session whose selection this pane lost. */
+export type Lost = Request & { session: string };
 export class Child {
+  /** Parent session ID, or empty for a direct child of the observed session. */
+  parent = "";
   session = "";
   name = new Name();
   role = new Role();
   transcript = new Path();
   state: State = "unknown";
+  killed = false;
   updated_at = 0;
 }
 export class Snapshot {
   /** False when the source identifies a session but does not own its live state. */
   lifecycle = true;
+  /** The index identifies the selected conversation as a root. */
+  root = false;
+  /** The session index confirms that this conversation was killed. */
+  killed = false;
   model = "";
   model_info: Model | null = null;
   tool_active: boolean | null = null;

@@ -1,5 +1,6 @@
 import { test, expect, beforeEach } from "bun:test";
 import * as breadcrumbs from "./breadcrumbs";
+import { getLogger } from "./log";
 import * as cp from "./persist/checkpoint";
 import * as json from "./json";
 import { Runtime, Pane } from "./runtime";
@@ -39,11 +40,15 @@ test("breadcrumbs ride the checkpoint and continue after a restore", async () =>
   using r = new Runtime();
   r.workspaces.items.push(new Workspace(1, "/tmp"));
   r.workspaces.next_id = 2;
-  breadcrumbs.record("forgot", { actors: [3] });
+  getLogger("conversations").event({
+    kind: "conversation.forgot",
+    message: "forgot unreferenced conversations",
+    actors: [3],
+  });
   const saved = json.parse(json.stringify(cp.capture(r, false)));
   breadcrumbs.clear();
   using next = new Runtime();
-  await cp.restore(next, saved, false, "/tmp/unused-breadcrumbs.sock", "/tmp/corgi", false);
+  await cp.restore(next, saved, false, "/tmp/unused-breadcrumbs.sock", "/tmp/corgi");
   expect(said()).toEqual([
     "the daemon forgot conversation 3, which nothing referred to",
     "the daemon started from a saved checkpoint",
@@ -58,7 +63,12 @@ test("entries a build can't read are left out, and the log keeps the newest", ()
       "nonsense",
     ]),
   ).toEqual([{ at: 1, kind: "bound", pane: 2, session: 0, actors: [4] }]);
-  for (let i = 0; i < breadcrumbs.capacity + 5; i++) breadcrumbs.record("forgot", { actors: [i] });
+  for (let i = 0; i < breadcrumbs.capacity + 5; i++)
+    getLogger("conversations").event({
+      kind: "conversation.forgot",
+      message: "forgot unreferenced conversations",
+      actors: [i],
+    });
   const kept = breadcrumbs.capture();
   expect(kept).toHaveLength(breadcrumbs.capacity);
   expect(kept[0].actors).toEqual([5]);

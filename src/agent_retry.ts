@@ -1,10 +1,12 @@
 //! Starts a turn its provider failed on a condition that may pass, such as an
 //! overloaded model, again after a while, as long as the conversation a pane
 //! shows still stands on that failure. Until then the agent counts as at work.
+import { getLogger } from "./log";
 import { adapter, type Provider } from "./providers";
 import type { Snapshot } from "./providers/snapshot";
 import type { Agent } from "./agents";
 import type { Runtime } from "./runtime";
+const log = getLogger("agent.retry");
 /** How long it waits before each retry in a row; it gives up after the last. */
 export const delays_ms = [15_000, 60_000, 120_000, 300_000, 600_000];
 /** How old a failure may be when first seen, as after a reload, and still be retried. */
@@ -140,7 +142,7 @@ export function advance(runtime: Runtime, now: number, input_at: (pane: number) 
       })
       .catch(error => {
         retry.at = Infinity;
-        console.warn("retrying a failed turn:", error);
+        log.warn("could not retry failed turn", { err: error });
       })
       .finally(() => (retry.busy = false));
   }

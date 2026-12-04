@@ -76,10 +76,39 @@ test("an explicit clone model uses its display name in the launcher", () => {
         options: { flags: "", env: [], model: "gpt-6-astra" },
         yolo: false,
       },
+      {
+        id: "neon",
+        provider: "antigravity",
+        account: "",
+        name: "Neon",
+        options: { flags: "", env: [], model: "gemini-4-neon-xhigh" },
+        model_name: "Gemini 4 Neon",
+        yolo: false,
+      },
     ],
+    data: {
+      accounts: [
+        {
+          row: "antigravity",
+          folder: "~/.gemini/antigravity-cli",
+          suggest: "Antigravity",
+          options: { flags: "", env: [], model: "gemini-4-neon-xhigh" },
+          model_name: "Gemini 4 Neon",
+        },
+      ],
+      removed: [],
+    },
   });
+  m.preview.installed.antigravity = true;
   expect(m.cells(Row.ofProfile("astra"))).toContain("GPT-6 Astra");
   expect(m.cells(Row.ofProfile("astra"))).not.toContain("gpt-6-astra");
+  expect(m.cells(Row.ofProfile("neon"))).toContain("Gemini 4 Neon");
+  expect(m.cells(Row.ofProfile("neon"))).not.toContain("gemini-4-neon-xhigh");
+  expect(m.cells("antigravity")).toContain("Gemini 4 Neon");
+  expect(m.cells("antigravity")).not.toContain("gemini-4-neon-xhigh");
+  const managed = m.manageModel(),
+    agy = managed.agents.find(a => a.provider === "antigravity" && !a.profile)!;
+  expect(managed.modelName?.(agy, "gemini-4-neon-xhigh")).toBe("Gemini 4 Neon");
 });
 test("each agent has a launcher key of its own, apart from the launcher's", () => {
   // The controller's own launcher keys: all, move, manage, terminal, usage, worktrees, YOLO, search, help.
@@ -422,17 +451,18 @@ test("first load shows discovery instead of speculative launcher or Active rows"
   expect(m.count()).toBe(1);
   expect(m.first()).toBe("terminal");
   expect(m.manager.items(m.manageModel()).have).toEqual([]);
-  expect(screen(m, 120, 40, side).join("\n")).toContain("Discovering Codex, Claude Code, Pi, OpenCode, Oh My Pi…");
+  expect(m.discovering()).toBe(`Discovering ${Provider.all.map(p => adapter(p).label).join(", ")}…`);
+  expect(screen(m, 120, 40, side).join("\n")).toContain("Discovering Codex");
   m.preview = preview({
     pending: true,
-    installed: { codex: true, claude: false, pi: true, opencode2: false, omp: true },
-    options: {
-      codex: { pending: false, signed_in: true, account: "me@example.com" },
-      claude: { pending: false },
-      pi: { pending: true },
-      opencode2: { pending: false },
-      omp: { pending: true },
-    },
+    installed: byProvider(p => p === "codex" || p === "pi" || p === "omp"),
+    options: byProvider(p =>
+      p === "codex"
+        ? { pending: false, signed_in: true, account: "me@example.com" }
+        : p === "pi" || p === "omp"
+          ? { pending: true }
+          : { pending: false },
+    ),
   });
   expect(m.discovering()).toBe("Discovering Pi, Oh My Pi…");
   expect(m.rows().filter(row => m.shown(row))).toEqual(["codex", "terminal"]);
@@ -457,7 +487,7 @@ test("first load shows discovery instead of speculative launcher or Active rows"
 
 test("manual removals stay removed during discovery and after a successful refresh", () => {
   const m = new Menu();
-  m.hidden.pi = m.hidden.omp = m.hidden.opencode2 = true;
+  for (const p of Provider.all) if (p !== "codex" && p !== "claude") m.hidden[p] = true;
   expect(m.discovering()).toBe("Discovering Codex, Claude Code…");
   for (const pending of [true, false, true]) {
     m.preview = preview({ pending, options: byProvider(() => ({ pending, signed_in: true })) });

@@ -14,19 +14,20 @@ import type { Worker as SummaryWorker } from "./activity/worker";
 import type { Worker as UsageWorker } from "./usage/worker";
 import { existsSync, readFileSync, renameSync, rmSync, watch, type FSWatcher } from "node:fs";
 import { spawn } from "node:child_process";
-import { dirname, isAbsolute, join } from "node:path";
-import { Runtime } from "./runtime";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { Runtime, type CommandWait } from "./runtime";
+import { label } from "./pane/label";
 import * as agentEffort from "./agent_effort";
 import { Store, Workspace } from "./workspace";
 import { Client, Reply, type Transport } from "./peer";
 import { ReadyLoop } from "./native_bridge";
-import { closeReadiness } from "./pane/terminal";
+import { closeReadiness, configureScrollback } from "./pane/terminal";
 import { Theme } from "./theme";
 import * as protocol from "./protocol";
 import * as session from "./session";
 import * as viewer from "./viewer_protocol";
 import * as clock from "./clock";
-import { SocketPath, listen as bindSocket, running } from "./os";
+import { SocketPath, listen as bindSocket, running, serverLogPath } from "./os";
 import * as json from "./json";
 import * as recovery from "./persist/recovery";
 import * as transfer from "./persist/transfer";
@@ -38,6 +39,7 @@ import * as observers from "./observer_service";
 import * as trackers from "./trackers";
 import * as updates from "./updates";
 import * as user_agent from "./user_agent";
+import { getLogger, recent } from "./log";
 import * as bug_report from "./bug_report";
 import * as errors from "./errors";
 import * as machine_moved from "./machine_moved";
@@ -54,6 +56,7 @@ import * as link from "./link";
 import * as socket_server from "./socket_server";
 import * as legacy_socket from "./legacy_socket";
 import * as start_lock from "./start_lock";
+const log = getLogger("server");
 export class Server {
   readonly instance = crypto.randomUUID();
   summaries: SummaryWorker | null = null;
@@ -126,6 +129,7 @@ export class Server {
   private durableAt = 0;
   private lastRecovery = 0;
   private workspaceWrites: Promise<void> = Promise.resolve();
+  private savedWorkspaces?: string;
   private collecting = false;
   private collected = -Infinity;
   // Test builds stop with the test process that owns their runtime.
@@ -166,12 +170,13 @@ export class Server {
   saveWorkspaces(): Promise<void> {
     this.workspaceWrites = this.workspaceWrites.then(async () => {
       try {
-        await this.runtime.workspaces.save(
+        this.savedWorkspaces = await this.runtime.workspaces.save(
           Store.statePath(this.socket),
           this.initialWorkspace()?.id ?? Workspace.Id.none,
+          this.savedWorkspaces,
         );
       } catch (error) {
-        console.error("workspace save:", error);
+        log.error("workspace save failed", { err: error });
       }
     });
     return this.workspaceWrites;
@@ -227,7 +232,7 @@ export class Server {
   private context() {
     return { socket: this.socket, executable: this.executable, theme: this.theme };
   }
-  async execute(command: protocol.CommandInput): Promise<protocol.Result> {
+  async execute(command: protocol.CommandInput, defer?: (task: CommandWait) => void): Promise<protocol.Result> {
     importer.admit(this, "session.command");
     const lifecycle =
       "pane.hibernate" in command ||
@@ -235,14 +240,17 @@ export class Server {
       "workspace.unarchive" in command ||
       "pane.wake" in command;
     if (lifecycle) await recovery.save(this.runtime, this.socket);
-    const result = await session.execute(this.runtime, this.context(), protocol.decodeCommand(command));
+    const result = await session.execute(this.runtime, { ...this.context(), defer }, protocol.decodeCommand(command));
+    // Pane I/O cannot change the workspace list or introduce a new terminal.
+    if ("pane.input" in command || "pane.keys" in command || "pane.send" in command || "pane.read" in command)
+      return result;
     this.bindPanes();
     this.dirty = true;
     await this.saveWorkspaces();
     if (lifecycle) await recovery.save(this.runtime, this.socket);
     return { ...protocol.emptyResult(), ...result };
   }
-  private bindPanes(): void {
+  bindPanes(): void {
     for (const pane of this.runtime.panes)
       if (!this.watched.has(pane.terminal)) {
         this.watched.add(pane.terminal);
@@ -251,7 +259,7 @@ export class Server {
           this.dirty = true;
           this.wakeViewers();
         });
-        pane.terminal.on("ioError", error => console.error("terminal:", error));
+        pane.terminal.on("ioError", error => log.error("terminal I/O failed", { err: error }));
       }
   }
   wakeSeq(id: number): bigint {
@@ -313,8 +321,12 @@ export class Server {
     return at;
   }
   async run(): Promise<void> {
-    this.runtime.ports.configure(settings.smartLinks(settings.path(this.socket)));
-    this.runtime.auto_retry = settings.autoRetry(settings.path(this.socket));
+    const file = settings.path(this.socket);
+    this.runtime.ports.configure(settings.smartLinks(file));
+    this.runtime.auto_retry = settings.autoRetry(file);
+    const scrollback = settings.scrollbackLimit(file);
+    configureScrollback(scrollback);
+    for (const p of [...this.runtime.panes, ...this.runtime.closed]) p.terminal.setScrollback(scrollback);
     try {
       let selected: number | null = null;
       const handoff = this.imported;
@@ -327,14 +339,14 @@ export class Server {
           try {
             selected = await preferences.load(Store.statePath(this.socket));
           } catch (error) {
-            console.error("workspace load:", error);
+            log.error("workspace load failed", { err: error });
           }
         } else
           try {
             selected = await this.runtime.workspaces.load(Store.statePath(this.socket));
             saved = selected !== null;
           } catch (error) {
-            console.error("workspace load:", error);
+            log.error("workspace load failed", { err: error });
           }
         // Only a starter made now waits for the first viewer's folder and name.
         this.default_folder_pending = !saved && !this.runtime.workspaces.items.length;
@@ -372,7 +384,7 @@ export class Server {
     }
   }
   private enqueue(work: () => Promise<void>): void {
-    this.jobs = this.jobs.then(work).catch(error => console.error("daemon job:", error));
+    this.jobs = this.jobs.then(work).catch(error => log.error("daemon job failed", { err: error }));
   }
   /** `older`: its connections speak JSON lines. */
   private accept(older = false): socket_server.Accept {
@@ -419,7 +431,7 @@ export class Server {
       const ended = new Promise<void>(resolve => (this.endOlderWindow = resolve));
       this.listened?.();
       this.swapped = Promise.race([updated(this.executable, () => this.stopped), ended])
-        .catch(error => console.error("warning: older updater window:", error))
+        .catch(error => log.warn("older updater window failed", { err: error }))
         .then(() => this.serve());
       return;
     }
@@ -442,7 +454,7 @@ export class Server {
       // Without an older listener to keep answering, the daemon can't run.
       if (!this.legacy) throw error;
       // It keeps answering HTTP; WebSockets can't connect.
-      console.error("error: socket:", error);
+      log.error("socket failed", { err: error });
     }
     this.releaseStartLock();
     resumeHooks(this.socket);
@@ -669,11 +681,13 @@ export class Server {
         }
         if (p.terminal.redrawing) p.terminal.refreshRedraw(now);
       }
+      p.terminal.compressIdle();
       if (p.watchGhost(now)) this.runtime.changed();
       if (p.failed()) {
         if (p.keepFailed()) this.dirty = true;
       } else if (p.terminal.exited && !p.dormant) this.runtime.close(p.id);
     }
+    for (const closed of this.runtime.closed) closed.terminal.compressIdle();
     this.collectStartups();
     this.runtime.reapStopped();
     if (this.runtime.raiseEntered()) this.runtime.changed();
@@ -877,14 +891,31 @@ export class Server {
         reply.send({ ok: true });
         setTimeout(() => void this.shutdown(), 0);
         return;
-      case "session.command":
+      case "session.command": {
         if ("agent.message" in request.payload.command) {
           const command = request.payload.command;
           this.defer(cl, reply, null, async () => ({ result: await this.message(command) }));
           return;
         }
-        reply.ok({ result: await this.execute(request.payload.command) });
+        const pending: { task?: CommandWait } = {},
+          result = await this.execute(request.payload.command, task => {
+            pending.task = task;
+          }),
+          task = pending.task;
+        if (task) {
+          this.defer(cl, reply, null, async signal => {
+            signal.addEventListener("abort", task.cancel, { once: true });
+            try {
+              const error = await task.done;
+              if (error) throw Error(error);
+              return { result };
+            } finally {
+              signal.removeEventListener("abort", task.cancel);
+            }
+          });
+        } else reply.ok({ result });
         return;
+      }
       case "workspace.archive.preview":
         reply.ok({
           preview: await archiveInventory.preview(this.runtime, request.payload.target, request.payload.remote),
@@ -1027,10 +1058,13 @@ export class Server {
         reply.ok({});
         return;
       case "pane.view": {
-        const { pane: id, path, line, column } = request.payload,
+        const { pane: id, path, line, end_line, column, switchable } = request.payload,
           pane = this.runtime.pane(id);
         if (!pane) throw Error("NoPane");
-        pane.view = path === null ? null : { path, line, column, owner: cl };
+        const end = line !== null && end_line !== null && end_line > line ? end_line : null;
+        const switched = pane.view !== null && path !== null && pane.view.path !== path;
+        pane.view = path === null ? null : { path, line, end_line: end, column, switchable, owner: cl };
+        if (switched) pane.label = label(basename(path));
         this.dirty = true;
         this.runtime.changed();
         reply.ok({});
@@ -1095,6 +1129,16 @@ export class Server {
         }
         reply.send({ ok: true });
         return;
+      case "log.list": {
+        const { before, limit, query, offset, activity_and_warnings } = request.payload,
+          names = new Map(this.runtime.conversations.items.map(a => [a.id, a.state.displayName()]));
+        reply.send({
+          ok: true,
+          path: serverLogPath(this.socket),
+          ...recent.page(before === null ? null : Number(before), limit, query, offset, names, activity_and_warnings),
+        });
+        return;
+      }
       case "bugreport": {
         const now = clock.microTimestamp();
         reply.send({
@@ -1412,7 +1456,7 @@ export class Server {
       },
     });
     void pending
-      .catch(error => console.error("deferred reply:", error))
+      .catch(error => log.error("deferred reply failed", { err: error }))
       .finally(() => {
         this.deferred.delete(pending);
         release();
@@ -1437,7 +1481,7 @@ export class Server {
     } catch (error) {
       if (this.stopped) return;
       const failure = errors.name(error) ?? String(error);
-      if (failure !== this.updateFailure) console.error("checking for updates:", failure);
+      if (failure !== this.updateFailure) log.warn("update check failed", { err: error });
       this.updateFailure = failure;
     }
     if (!this.stopped) this.updateTimer = setTimeout(() => void this.checkForUpdates(), wait);
@@ -1471,7 +1515,7 @@ export class Server {
       this.pluginWatch = watch(dirname(plugin), { persistent: false }, check);
       this.pluginWatch.on("error", check);
     } catch (error) {
-      console.error("watching the Omarchy plugin:", error);
+      log.warn("could not watch the Omarchy plugin", { err: error });
     }
   }
   /** Uninstalls this Corgi after the plugin that installed it: viewers say
@@ -1479,7 +1523,7 @@ export class Server {
    * the rest, as its own uninstall would, keeping sessions and settings. */
   private async pluginRemoved(root: string, plugin: string): Promise<void> {
     if (this.stopped || this.uninstalling) return;
-    console.error(`The Omarchy plugin at ${plugin} was removed; uninstalling Corgi.`);
+    log.info("Omarchy plugin removed, uninstalling Corgi", { plugin });
     const script = join(root, "uninstall.sh"),
       bin = updates.launcherOf(root);
     await this.uninstalled(root);
@@ -1517,7 +1561,7 @@ export class Server {
     try {
       await recovery.save(this.runtime, this.socket);
     } catch (error) {
-      console.error("recovery save:", error);
+      log.error("recovery save failed", { err: error });
     }
     // Nothing new connects, and the path goes so pollers see it gone; replies
     // already on their way, such as the one to `shutdown`, still leave.
@@ -1578,7 +1622,7 @@ function resumeHooks(socket: string): void {
         .split("\n")
         .at(-1) ?? "";
   } catch {}
-  console.error(`warning(hooks): hooks skipped Corgi for a while; last: ${last}`);
+  getLogger("hooks").warn("hooks skipped Corgi for a while", { last });
 }
 /** XXX: Remove for next protocol bump. A listener on `socket` for an older updater. */
 function bindOlder(socket: string): number {

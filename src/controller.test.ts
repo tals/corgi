@@ -4,6 +4,7 @@ import type { Progress as ImageProgress } from "./image_upload";
 import * as protocol from "./protocol";
 import * as fileAccess from "./file_access";
 import * as filePane from "./file_pane";
+import * as filePeek from "./file_peek";
 import * as handoffUpload from "./handoff_upload";
 import { transport } from "./fixtures/transport";
 import * as worktrees from "./fixtures/worktrees";
@@ -1820,6 +1821,33 @@ test("the compact sidebar lists every workspace's agents in one tree, and its li
     await s.perform({ name: "compact-sidebar" });
     expect(s.prefs.compact_sidebar).toBe(false);
     expect((s.agentEntries() as sidebar.Entry[]).some(e => e.compact)).toBe(false);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("hovering a compact workspace row opens its resource card and moving along the row keeps it open", async () => {
+  const { s } = steering();
+  s.width = 120;
+  s.height = 40;
+  s.prefs.sidebar_position = "left";
+  s.prefs.compact_sidebar = true;
+  s.prefs.resources.enabled = true;
+  s.runtime.resources.workspaces = [{ id: 1, known: true, cpu: 1, processes: [] }];
+  try {
+    const side: sidebar.View = s.sidebarView(s.sidebarEntries());
+    const row = side.middle() + 3;
+    const workspace = s.workspaceRef(1);
+    await s.input(bytes(`\x1b[<35;5;${row}M`));
+    s.frame();
+    expect(s.link_tooltip.target).toEqual({ resource: workspace });
+    s.link_tooltip.since -= 1000;
+    s.frame();
+    expect(s.resourceDetail()).toBe(workspace);
+
+    await s.input(bytes(`\x1b[<35;6;${row}M`));
+    s.frame();
+    expect(s.resourceDetail()).toBe(workspace);
   } finally {
     viewer.close(s);
   }
@@ -3818,6 +3846,32 @@ test("the prompt's conversation is a Corgi agent while a Corgi pane holds it, an
   }
 });
 
+test("a paused agent counts as working in workspace tallies and stays out of unread counts until unpaused", () => {
+  const s = controller();
+  try {
+    const base = folders("/a");
+    const pane = (paused: boolean) => ({
+      ...base.panes[0],
+      agent: {
+        provider: "claude",
+        session: "11111111-1111-4111-8111-111111111111",
+        state: "idle",
+        attention: "finished",
+        paused,
+        observation: { completed: 1, read: 0 },
+      },
+    });
+    s.receiveSnapshot({ ...base, panes: [pane(true)] });
+    expect(s.workspaceEntries()[0]).toMatchObject({ agents: 1, working: 1, unread: 0 });
+    expect(s.firstUnreadAgent(1)).toBeNull();
+    s.receiveSnapshot({ ...base, panes: [pane(false)] });
+    expect(s.workspaceEntries()[0]).toMatchObject({ agents: 1, working: 0, unread: 1 });
+    expect(s.firstUnreadAgent(1)).toEqual(viewerRef.pane(s.machine.id, 1));
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("put away, the prompt says in the status line when it needs you or has answered", () => {
   const s = controller();
   s.receiveSnapshot(folders("/a"));
@@ -5117,24 +5171,40 @@ test("a file's name peeks after the pointer rests on it, and a click opens it in
     const shown = s.frame().replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
     expect(shown).toContain("click to open");
     expect(shown).toContain("30 const v30 = 30;");
-    // The wheel scrolls it, from the name it opened on too, and a sideways
-    // scroll leaves it open; a click opens the line under it.
+    // The wheel scrolls the peek only while over the card; a sideways scroll
+    // leaves it open, and a click opens the line under it.
+    const base_card = s.fileCard().rect;
+    await mouse(35, [base_card.x + 5, base_card.y + 4]);
+    s.frame();
+    clock.advance(filePeek.expand_duration_ms);
+    s.frame();
     const card = s.fileCard().rect;
     const before = s.file_peeks.current.reader.top;
-    await mouse(65, at(5));
+    await mouse(65, [card.x + 5, card.y + 4]);
     expect(s.file_peeks.current.reader.top).toBe(before + 3);
-    await mouse(66, at(5));
+    await mouse(66, [card.x + 5, card.y + 4]);
     await mouse(64, [card.x + 5, card.y + 4]);
     await mouse(65, [card.x + 5, card.y + 4]);
     expect(s.file_peeks.current.reader.top).toBe(before + 3);
     expect(s.fileCard()).not.toBeNull();
-    const line = s.file_peeks.current.lineAt(2);
+    const line = s.file_peeks.current.lineAt(2, filePeek.bodyRows(card));
     await mouse(0, [card.x + 5, card.y + 5]);
     await mouse(0, [card.x + 5, card.y + 5], true);
     expect(created).toHaveLength(1);
     expect(created[0][0]).toBe("horizontal");
     expect(created[0][1]).toBe(join(dir, "src"));
     expect(created[0][2]).toMatch(new RegExp(`^exec .* __view ${file} --line ${line}$`));
+    expect(s.fileCard()).toBeNull();
+    // Scrolling while resting on the file name dismisses the peek rather than capturing the wheel.
+    await mouse(35, at(5));
+    s.frame();
+    await s.file_peeks.current.opened;
+    clock.advance(200);
+    s.frame();
+    expect(s.fileCard()).not.toBeNull();
+    const top_on_name = s.file_peeks.current.reader.top;
+    await mouse(65, at(5));
+    expect(s.file_peeks.current.reader.top).toBe(top_on_name);
     expect(s.fileCard()).toBeNull();
     // A plain click on the name itself opens it at its line.
     clock.advance(clock.double_click_ms * 2);
@@ -5148,6 +5218,434 @@ test("a file's name peeks after the pointer rests on it, and a click opens it in
     native.destroy();
     setSystemTime();
     clock.reset();
+    viewer.close(s);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("source peeking a line range centers the range for both plain paths and file:// links", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-peek-range-")));
+  mkdirSync(join(dir, "src"));
+  const file = join(dir, "src", "account.ts");
+  writeFileSync(file, Array.from({ length: 400 }, (_, i) => `const v${i + 1} = ${i + 1};`).join("\n"));
+  const s: any = new Controller({ request: transport(async () => ({})).request });
+  const snapshot: any = folders(dir);
+  snapshot.panes[0].cwd = dir;
+  s.receiveSnapshot(snapshot);
+  s.width = 120;
+  s.height = 40;
+  s.input_state.attached = true;
+  setSystemTime(new Date(1000));
+  const rect = s.layoutView().placements(s.area())[0].rect;
+  const native = NativeTerminal.create(rect.w, rect.h);
+  try {
+    native.feed(
+      `  src/account.ts:313-316\r\n  \x1b]8;;file://${file}#L313-L316\x1b\\src/account.ts:313-316\x1b]8;;\x1b\\`,
+    );
+    s.pane(1).terminal.receive(native.surface(1));
+    const mouse = (button: number, [x, y]: number[], release = false) =>
+      mouseInput(s, `\x1b[<${button};${x};${y}${release ? "m" : "M"}`);
+    for (const [label, pt] of [
+      // Hovering over the `-316` tail of the plain path still peeks the full range.
+      ["plain", [rect.x + 24, rect.y + 1]],
+      // Hovering over an OSC 8 file://...#L313-L316 link peeks the range instead of line 1.
+      ["osc8", [rect.x + 8, rect.y + 2]],
+    ] as const) {
+      await mouse(35, [...pt]);
+      s.frame();
+      await Promise.all(s.file_refs.checks);
+      s.frame();
+      await s.file_peeks.current.opened;
+      clock.advance(200);
+      const shown = s.frame().replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+      expect(shown, label).toContain("account.ts:313-316");
+      expect(shown, label).toContain("313 const v313 = 313;");
+      expect(shown, label).toContain("316 const v316 = 316;");
+      expect(shown, label).not.toContain("1 const v1 = 1;");
+      // Move off the link so the next iteration opens fresh.
+      await mouse(35, [rect.x + 1, rect.y + 5]);
+      s.frame();
+    }
+  } finally {
+    native.destroy();
+    setSystemTime();
+    clock.reset();
+    viewer.close(s);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("hovering over a file peek doubles its height and moving back to the link shrinks it", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-peek-hover-")));
+  mkdirSync(join(dir, "src"));
+  const file = join(dir, "src", "app.ts");
+  writeFileSync(file, Array.from({ length: 200 }, (_, i) => `const v${i + 1} = ${i + 1};`).join("\n"));
+  const s: any = new Controller({ request: transport(async () => ({})).request });
+  const snapshot: any = folders(dir);
+  snapshot.panes[0].cwd = dir;
+  s.receiveSnapshot(snapshot);
+  s.width = 120;
+  s.height = 40;
+  s.input_state.attached = true;
+  setSystemTime(new Date(1000));
+  const created: unknown[][] = [];
+  s.create = async (...args: unknown[]) => {
+    created.push(args);
+    return 2;
+  };
+  const rect = s.layoutView().placements(s.area())[0].rect;
+  const native = NativeTerminal.create(rect.w, rect.h);
+  try {
+    native.feed("  see src/app.ts:30 here");
+    s.pane(1).terminal.receive(native.surface(1));
+    const link_pt = [rect.x + 8, rect.y + 1];
+    const mouse = (button: number, [x, y]: number[], release = false) =>
+      mouseInput(s, `\x1b[<${button};${x};${y}${release ? "m" : "M"}`);
+    await mouse(35, link_pt);
+    s.frame();
+    await Promise.all(s.file_refs.checks);
+    s.frame();
+    await s.file_peeks.current.opened;
+    clock.advance(200);
+    const base_text = s.frame().replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+    const base = s.fileCard().rect;
+    expect(base.h).toBe(filePeek.rows + 3);
+    expect(base_text).toContain("30 const v30 = 30;");
+    expect(base_text).not.toContain("44 const v44 = 44;");
+    // Moving the pointer onto the peek card doubles its body height without moving visible lines.
+    const rowOf = (line: number) => {
+      const card = s.fileCard().rect,
+        total = filePeek.bodyRows(card);
+      for (let r = 0; r < total; r++) if (s.file_peeks.current.lineAt(r, total) === line) return card.y + 2 + r;
+      return -1;
+    };
+    const line30_before = rowOf(30);
+    await mouse(35, [base.x + 5, base.y + 3]);
+    s.frame();
+    expect(s.nextFrame()).toBeLessThan(Infinity);
+    // Card sits immediately at its final rect while the title materializes via braille and code appends with the wave.
+    expect(s.fileCard().rect.h).toBe(filePeek.expanded_rows + 3);
+    clock.advance(Math.round(filePeek.expand_duration_ms * 0.25));
+    const early = s.frame().replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+    expect(s.fileCard().rect.h).toBe(filePeek.expanded_rows + 3);
+    expect(early).toMatch(/[\u2800-\u28ff]/);
+    expect(rowOf(30)).toBe(line30_before);
+    clock.advance(filePeek.expand_duration_ms);
+    const expanded_text = s.frame().replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+    const expanded = s.fileCard().rect;
+    expect(expanded.h).toBe(filePeek.expanded_rows + 3);
+    expect(expanded_text).toContain("44 const v44 = 44;");
+    expect(rowOf(30)).toBe(line30_before);
+    expect(s.nextFrame()).toBe(Infinity);
+    // Moving into the lower half keeps it expanded, and clicking opens that row's line.
+    const low_pt = [expanded.x + 5, expanded.y + 3 + 18];
+    await mouse(35, low_pt);
+    s.frame();
+    expect(s.fileCard().rect.h).toBe(filePeek.expanded_rows + 3);
+    // Moving back onto the file link animates it back down without closing it.
+    await mouse(35, link_pt);
+    s.frame();
+    expect(s.nextFrame()).toBeLessThan(Infinity);
+    clock.advance(filePeek.expand_duration_ms);
+    s.frame();
+    expect(s.fileCard().rect.h).toBe(filePeek.rows + 3);
+    expect(s.nextFrame()).toBe(Infinity);
+    // Hovering again and clicking a row in the lower half opens the line under it.
+    await mouse(35, [base.x + 5, base.y + 3]);
+    s.frame();
+    clock.advance(filePeek.expand_duration_ms);
+    s.frame();
+    await mouse(35, low_pt);
+    s.frame();
+    const expected_line = s.file_peeks.current.lineAt(18, filePeek.expanded_rows);
+    await mouse(0, low_pt);
+    await mouse(0, low_pt, true);
+    expect(created).toHaveLength(1);
+    expect(created[0][2]).toMatch(new RegExp(`^exec .* __view ${file} --line ${expected_line}$`));
+  } finally {
+    native.destroy();
+    setSystemTime();
+    clock.reset();
+    viewer.close(s);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("clicking a range link or inside its peek carries the full range into the file viewer", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-range-open-")));
+  mkdirSync(join(dir, "src"));
+  const file = join(dir, "src", "account.ts");
+  writeFileSync(file, Array.from({ length: 400 }, (_, i) => `const v${i + 1} = ${i + 1};`).join("\n"));
+  const s: any = new Controller({ request: transport(async () => ({})).request });
+  const snapshot: any = folders(dir);
+  snapshot.panes[0].cwd = dir;
+  s.receiveSnapshot(snapshot);
+  s.width = 120;
+  s.height = 40;
+  s.input_state.attached = true;
+  setSystemTime(new Date(1000));
+  const created: unknown[][] = [];
+  s.create = async (...args: unknown[]) => {
+    created.push(args);
+    return 2;
+  };
+  const rect = s.layoutView().placements(s.area())[0].rect;
+  const native = NativeTerminal.create(rect.w, rect.h);
+  try {
+    native.feed("  src/account.ts:313-316");
+    s.pane(1).terminal.receive(native.surface(1));
+    const link_pt = [rect.x + 8, rect.y + 1];
+    const mouse = (button: number, [x, y]: number[], release = false) =>
+      mouseInput(s, `\x1b[<${button};${x};${y}${release ? "m" : "M"}`);
+    await mouse(35, link_pt);
+    s.frame();
+    await Promise.all(s.file_refs.checks);
+    s.frame();
+    await s.file_peeks.current.opened;
+    clock.advance(200);
+    s.frame();
+    // Hover over the peek and click line 315 inside the highlighted range: full range carries over.
+    const base = s.fileCard().rect;
+    await mouse(35, [base.x + 5, base.y + 3]);
+    s.frame();
+    clock.advance(filePeek.expand_duration_ms);
+    s.frame();
+    const expanded = s.fileCard().rect;
+    const total = filePeek.bodyRows(expanded);
+    let row315 = -1,
+      row320 = -1;
+    for (let r = 0; r < total; r++) {
+      const line = s.file_peeks.current.lineAt(r, total);
+      if (line === 315) row315 = r;
+      if (line === 320) row320 = r;
+    }
+    expect(row315).toBeGreaterThanOrEqual(0);
+    expect(row320).toBeGreaterThanOrEqual(0);
+    const pt315 = [expanded.x + 5, expanded.y + 3 + row315];
+    await mouse(0, pt315);
+    await mouse(0, pt315, true);
+    expect(created).toHaveLength(1);
+    expect(created[0][2]).toMatch(new RegExp(`^exec .* __view ${file} --line 313 --end-line 316$`));
+    // Re-open the peek and click a line outside the range (320): opens only line 320.
+    clock.advance(clock.double_click_ms * 2);
+    await mouse(35, link_pt);
+    s.frame();
+    await s.file_peeks.current.opened;
+    clock.advance(200);
+    s.frame();
+    await mouse(35, [base.x + 5, base.y + 3]);
+    s.frame();
+    clock.advance(filePeek.expand_duration_ms);
+    s.frame();
+    const pt320 = [expanded.x + 5, expanded.y + 3 + row320];
+    await mouse(0, pt320);
+    await mouse(0, pt320, true);
+    expect(created).toHaveLength(2);
+    expect(created[1][2]).toMatch(new RegExp(`^exec .* __view ${file} --line 320$`));
+    // Plain-clicking the range link itself also carries the full range.
+    clock.advance(clock.double_click_ms * 2);
+    await mouse(0, link_pt);
+    await mouse(0, link_pt, true);
+    clock.advance(clock.double_click_ms);
+    await s.expireInput();
+    expect(created).toHaveLength(3);
+    expect(created[2][2]).toMatch(new RegExp(`^exec .* __view ${file} --line 313 --end-line 316$`));
+  } finally {
+    native.destroy();
+    setSystemTime();
+    clock.reset();
+    viewer.close(s);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("opening a file updates the last-used viewer pane in the tab instead of splitting a new pane", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-reuse-viewer-")));
+  mkdirSync(join(dir, "src"));
+  const first_file = join(dir, "src", "first.ts");
+  const second_file = join(dir, "src", "second.ts");
+  writeFileSync(first_file, Array.from({ length: 100 }, (_, i) => `const a${i + 1} = ${i + 1};`).join("\n"));
+  writeFileSync(second_file, Array.from({ length: 100 }, (_, i) => `const b${i + 1} = ${i + 1};`).join("\n"));
+  const commands: unknown[] = [];
+  // Tab 1 has pane 1 (agent) split beside two viewer panes (2 and 3); Tab 2 has pane 4 (agent).
+  const snapshot: any = {
+    workspaces: [
+      {
+        id: 1,
+        name: dir,
+        cwd: dir,
+        model: {
+          nodes: [
+            { split: { axis: "horizontal", first: 1, second: 2, ratio: 500 } },
+            { pane: 1 },
+            { split: { axis: "vertical", first: 3, second: 4, ratio: 500 } },
+            { pane: 2 },
+            { pane: 3 },
+            { pane: 4 },
+          ],
+          tabs: [
+            { id: 1, root: 0, title: "" },
+            { id: 2, root: 5, title: "" },
+          ],
+          revision: 0,
+        },
+      },
+    ],
+    panes: [
+      { id: 1, cwd: dir, view: null },
+      { id: 2, cwd: dir, view: { path: first_file, line: 10, end_line: null, column: null, switchable: true } },
+      { id: 3, cwd: dir, view: { path: first_file, line: 20, end_line: null, column: null, switchable: true } },
+      { id: 4, cwd: dir, view: null },
+    ],
+  };
+  const s: any = new Controller({
+    request: transport(async (op, fields) => {
+      if (op === "session.command") commands.push((fields as any).command);
+      if (op === "session.snapshot") return snapshot;
+      return {};
+    }).request,
+  });
+  s.receiveSnapshot(snapshot);
+  s.width = 120;
+  s.height = 40;
+  s.input_state.attached = true;
+  setSystemTime(new Date(1000));
+  const created: unknown[][] = [];
+  s.create = async (...args: unknown[]) => {
+    created.push(args);
+    return 99;
+  };
+  const rect1 = s
+    .layoutView()
+    .placements(s.area())
+    .find((p: any) => p.id === 1).rect;
+  const native = NativeTerminal.create(rect1.w, rect1.h);
+  try {
+    native.feed("  src/second.ts:40-44");
+    s.pane(1).terminal.receive(native.surface(1));
+    s.frame();
+    const link_pt = [rect1.x + 6, rect1.y + 1];
+    const mouse = (button: number, [x, y]: number[], release = false) =>
+      mouseInput(s, `\x1b[<${button};${x};${y}${release ? "m" : "M"}`);
+    await mouse(35, link_pt);
+    s.frame();
+    await Promise.all(s.file_refs.checks);
+    s.frame();
+    // Focus pane 2 so it becomes the most recently used viewer pane, then click the link in pane 1.
+    s.focusPane(2);
+    s.pane(2).terminal.pending.length = 0;
+    s.pane(3).terminal.pending.length = 0;
+    commands.length = 0;
+    await mouse(0, link_pt);
+    await mouse(0, link_pt, true);
+    clock.advance(clock.double_click_ms);
+    await s.expireInput();
+    expect(created).toHaveLength(0);
+    const expected = { path: second_file, line: 40, end_line: 44, column: null };
+    expect(Buffer.from(s.pane(2).terminal.pending).toString("latin1")).toBe(filePane.openRequest(expected));
+    expect(s.pane(3).terminal.pending).toHaveLength(0);
+    expect(commands.filter((c: any) => "pane.rename" in c)).toHaveLength(0);
+    expect(s.file_panes.get(2).file).toEqual(expected);
+    expect(s.focused().id).toBe(2);
+    // Focusing pane 3 makes pane 3 the last-used viewer pane for the next click.
+    s.focusPane(3);
+    s.pane(2).terminal.pending.length = 0;
+    s.pane(3).terminal.pending.length = 0;
+    clock.advance(clock.double_click_ms * 2);
+    await mouse(0, link_pt);
+    await mouse(0, link_pt, true);
+    clock.advance(clock.double_click_ms);
+    await s.expireInput();
+    expect(created).toHaveLength(0);
+    expect(Buffer.from(s.pane(3).terminal.pending).toString("latin1")).toBe(filePane.openRequest(expected));
+    expect(s.pane(2).terminal.pending).toHaveLength(0);
+    expect(s.focused().id).toBe(3);
+    // Switching to tab 2 (which has no viewer pane) opens a new viewer pane instead of jumping tabs.
+    s.focusPane(4);
+    const rect4 = s
+      .layoutView()
+      .placements(s.area())
+      .find((p: any) => p.id === 4).rect;
+    const native4 = NativeTerminal.create(rect4.w, rect4.h);
+    try {
+      native4.feed("  src/second.ts:40-44");
+      s.pane(4).terminal.receive(native4.surface(1));
+      s.frame();
+      const pt4 = [rect4.x + 6, rect4.y + 1];
+      await mouse(35, pt4);
+      s.frame();
+      await Promise.all(s.file_refs.checks);
+      s.frame();
+      clock.advance(clock.double_click_ms * 2);
+      await mouse(0, pt4);
+      await mouse(0, pt4, true);
+      clock.advance(clock.double_click_ms);
+      await s.expireInput();
+      expect(created).toHaveLength(1);
+      expect(created[0][2]).toMatch(new RegExp(`^exec .* __view ${second_file} --line 40 --end-line 44$`));
+    } finally {
+      native4.destroy();
+    }
+  } finally {
+    native.destroy();
+    setSystemTime();
+    clock.reset();
+    viewer.close(s);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("older viewer panes without switchable support are not reused, and failed switches notice and restore", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-file-reuse-compat-")));
+  mkdirSync(join(dir, "src"));
+  const first_file = join(dir, "src/first.ts"),
+    second_file = join(dir, "src/second.ts");
+  writeFileSync(first_file, "const first = 1;\n");
+  writeFileSync(second_file, "const second = 2;\n");
+  const snapshot: any = {
+    workspaces: [
+      {
+        id: 1,
+        name: dir,
+        cwd: dir,
+        model: {
+          nodes: [{ split: { axis: "horizontal", ratio: 500, first: 1, second: 2 } }, { pane: 1 }, { pane: 2 }],
+          tabs: [{ id: 1, root: 0, title: "" }],
+          revision: 0,
+        },
+      },
+    ],
+    panes: [
+      { id: 1, cwd: dir, view: null },
+      // Older `__view` kept through a live update omits `switchable`.
+      { id: 2, cwd: dir, view: { path: first_file, line: 1, column: null } },
+    ],
+  };
+  const s: any = new Controller({ request: transport(async () => ({})).request });
+  s.receiveSnapshot(snapshot);
+  s.width = 120;
+  s.height = 40;
+  s.input_state.attached = true;
+  const created: unknown[][] = [];
+  s.create = async (...args: unknown[]) => {
+    created.push(args);
+    return 99;
+  };
+  try {
+    await s.openFile(second_file, 1, null, null);
+    expect(created).toHaveLength(1);
+    expect(s.pane(2).terminal.pending).toHaveLength(0);
+    // Once a switchable viewer exists, failing to open a deleted file notices and restores the prior file.
+    snapshot.panes[1].view = { path: first_file, line: 1, end_line: null, column: null, switchable: true };
+    s.receiveSnapshot(snapshot);
+    rmSync(second_file);
+    await s.openFile(second_file, 1, null, null);
+    expect(created).toHaveLength(1);
+    for (let i = 0; i < 50 && !s.message; i++) await Bun.sleep(5);
+    expect(s.message).toContain("Couldn't open second.ts: ENOENT");
+    s.frame();
+    expect(s.file_panes.get(2).file.path).toBe(first_file);
+  } finally {
     viewer.close(s);
     rmSync(dir, { recursive: true, force: true });
   }
@@ -5321,6 +5819,7 @@ test("on another computer, an image link's card shows the picture that computer'
     const frame = s.frame();
     expect(frame).toContain("Copy path");
     expect(frame).toContain("Open image");
+    expect(frame).toContain("Download");
     // The card places the picture, which the viewer sends ahead of the frame.
     const shown = s.host.images.present(),
       id = /\x1b_Ga=p,i=(\d+),/.exec(shown.draw)?.[1];
@@ -5331,17 +5830,167 @@ test("on another computer, an image link's card shows the picture that computer'
     // Opening it names that computer, whose copy the viewer opens here.
     await s.perform({ name: "open-image" });
     expect(s.effects).toEqual([{ open_image: path, machine: other.id }]);
-    // A viewer with no desktop of its own opens neither computer's.
+    // Downloading it queues a download from that computer.
+    s.clearEffects();
+    await s.input(Buffer.from("d"));
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+    // Clicking the remote image link directly downloads and opens it.
+    s.clearEffects();
+    clock.advance(clock.double_click_ms * 2);
+    await mouseInput(s, `\x1b[<0;${rect.x + 3};${rect.y + 1}M`);
+    await mouseInput(s, `\x1b[<0;${rect.x + 3};${rect.y + 1}m`);
+    clock.advance(clock.double_click_ms);
+    await s.expireInput();
+    expect(s.effects).toEqual([{ open_image: path, machine: other.id }]);
+    // A viewer with no desktop of its own hides Open image, but still offers Download.
     s.clearEffects();
     s.host.opens_desktop = false;
+    await mouseInput(s, `\x1b[<35;${rect.x + 20};${rect.y + 5}M`);
+    setSystemTime(new Date(1400));
+    await mouseInput(s, `\x1b[<35;${rect.x + 3};${rect.y + 1}M`);
+    s.frame();
+    setSystemTime(new Date(1600));
     const headless = s.frame();
     expect(headless).toContain("Copy path");
     expect(headless).not.toContain("Open image");
+    expect(headless).toContain("Download");
     await s.perform({ name: "open-image" });
+    expect(s.effects).toEqual([]);
+    await s.input(Buffer.from("d"));
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+  } finally {
+    native.destroy();
+    setSystemTime();
+    clock.reset();
+    viewer.close(s);
+    other.runtime.destroy();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("on another computer, a binary file's card offers Copy path, Open, Download and clicking downloads and opens it", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-binary-remote-")));
+  const path = join(dir, "report.pdf");
+  writeFileSync(path, Buffer.from("%PDF-1.7\n\x00binary-data"));
+  const asked: string[] = [];
+  const s: any = new Controller({ request: transport(async () => ({})).request });
+  const other = new Machine(
+    {
+      request: transport(async (op, fields) => {
+        if (!op.startsWith("file.")) return {};
+        asked.push(op);
+        return fileAccess.answer(protocol.decoded(op, fields) as any);
+      }).request,
+    },
+    "work",
+    true,
+  );
+  s.adopt(other);
+  const snapshot: any = folders(dir);
+  snapshot.panes[0].cwd = dir;
+  s.receiveSnapshot(folders("/a"));
+  s.receiveSnapshot(snapshot, other);
+  s.switchMachine(other);
+  s.width = 120;
+  s.height = 40;
+  s.input_state.attached = true;
+  s.host.opens_desktop = true;
+  setSystemTime(new Date(1000));
+  const created: unknown[][] = [];
+  s.create = async (...args: unknown[]) => {
+    created.push(args);
+    return 2;
+  };
+  const rect = s.layoutView().placements(s.area())[0].rect;
+  const native = NativeTerminal.create(rect.w, rect.h);
+  const mouse = (button: number, [x, y]: number[], release = false) =>
+    mouseInput(s, `\x1b[<${button};${x};${y}${release ? "m" : "M"}`);
+  try {
+    native.feed("  see report.pdf here");
+    s.pane(1).terminal.receive(native.surface(1));
+    const at = [rect.x + 7, rect.y + 1];
+    await mouse(35, at);
+    s.frame();
+    await Promise.all(s.file_refs.checks);
+    s.frame();
+    // It uses the link card rather than opening a file peek.
+    expect(s.file_peeks.current).toBeNull();
+    expect(asked).toEqual(["file.stat"]);
+    setSystemTime(new Date(1200));
+    const frame = s.frame();
+    expect(frame).toContain("Copy path");
+    expect(frame).toContain("Open");
+    expect(frame).not.toContain("Open image");
+    expect(frame).toContain("Download");
+
+    // Keyboard shortcuts on the card: c copies, o opens, d downloads.
+    await s.input(Buffer.from("c"));
+    expect(s.clipboard).toBe("report.pdf");
+    s.clearEffects();
+    await s.input(Buffer.from("o"));
+    expect(s.effects).toEqual([{ open_file: path, machine: other.id }]);
+    s.clearEffects();
+    await s.input(Buffer.from("d"));
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+
+    // Arrow navigation reaches Download and Enter runs it.
+    s.clearEffects();
+    await s.input(Buffer.from("\x1b[A"));
+    await s.input(Buffer.from("\r"));
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+    s.clearEffects();
+    await s.input(Buffer.from("\x1b[A"));
+    await s.input(Buffer.from("\r"));
+    expect(s.effects).toEqual([{ open_file: path, machine: other.id }]);
+
+    // Clicking Open and Download buttons on the card (SGR mouse coordinates are 1-based).
+    const card = s.linkCard();
+    const card_rect = s.linkCardRect(card);
+    s.clearEffects();
+    await mouse(0, [card_rect.x + 4, card_rect.y + 3]);
+    await mouse(0, [card_rect.x + 4, card_rect.y + 3], true);
+    expect(s.effects).toEqual([{ open_file: path, machine: other.id }]);
+    s.clearEffects();
+    await mouse(0, [card_rect.x + 4, card_rect.y + 4]);
+    await mouse(0, [card_rect.x + 4, card_rect.y + 4], true);
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+
+    // Clicking the binary file link directly downloads and opens it rather than spawning __view.
+    s.clearEffects();
+    clock.advance(clock.double_click_ms * 2);
+    await mouse(0, at);
+    await mouse(0, at, true);
+    clock.advance(clock.double_click_ms);
+    await s.expireInput();
+    expect(created).toHaveLength(0);
+    expect(s.effects).toEqual([{ open_file: path, machine: other.id }]);
+
+    // Without a desktop, Open is hidden and direct click does nothing, while Download still works.
+    s.clearEffects();
+    s.host.opens_desktop = false;
+    await mouse(35, [rect.x + 20, rect.y + 5]);
+    setSystemTime(new Date(2000));
+    await mouse(35, at);
+    s.frame();
+    setSystemTime(new Date(2200));
+    const headless = s.frame();
+    expect(headless).toContain("Copy path");
+    expect(headless).not.toContain("Open");
+    expect(headless).toContain("Download");
+    await s.input(Buffer.from("d"));
+    expect(s.effects).toEqual([{ download_file: path, machine: other.id }]);
+    s.clearEffects();
+    clock.advance(clock.double_click_ms * 2);
+    await mouse(0, at);
+    await mouse(0, at, true);
+    clock.advance(clock.double_click_ms);
+    await s.expireInput();
+    expect(created).toHaveLength(0);
     expect(s.effects).toEqual([]);
   } finally {
     native.destroy();
     setSystemTime();
+    clock.reset();
     viewer.close(s);
     other.runtime.destroy();
     rmSync(dir, { recursive: true, force: true });
@@ -6286,7 +6935,7 @@ function twoMachines(reply: (op: string) => unknown) {
 test("a click waiting out the double-click window doesn't open on a machine switched to meanwhile", () => {
   const { s, other } = twoMachines(() => ({}));
   try {
-    const file = { path: "/a/app.ts", line: 3, column: null };
+    const file = { path: "/a/app.ts", line: 3, end_line: null, column: null };
     s.pending_open = { url: "/a/app.ts:3", machine: s.machine, file, pane: 1, due: 0 };
     s.switchMachine(other);
     expect(s.pending_open).toBeNull();
@@ -8136,6 +8785,64 @@ test("remote management reads options from its daemon and refreshes a saved conf
   }
 });
 
+test.each(["before", "after"])(
+  "a preview pushed %s the catalog reply refreshes the open launcher's saved model name",
+  async order => {
+    const cwd = "/remote",
+      model = "custom-agy-model",
+      first = Promise.withResolvers<void>(),
+      message = (pending: boolean) => ({ type: "agent.preview", cwd, preview: { pending } });
+    let reads = 0,
+      model_name = "",
+      push!: (event: protocol.Event) => void;
+    const connection = transport(async op => {
+      if (op === "agent.subscribe") return message(true);
+      if (op !== "launcher.catalog") return {};
+      const account = {
+        row: "antigravity",
+        folder: cwd,
+        suggest: "Antigravity",
+        options: { model, flags: "", env: [] },
+        model_name,
+      };
+      if (++reads === 1) await first.promise;
+      return { agents: [], data: { accounts: [account], removed: [] } };
+    });
+    connection.onEvent = listener => {
+      push = listener;
+      return () => {};
+    };
+    const s: any = new Controller(connection);
+    const finishFirstRead = async () => {
+      first.resolve();
+      await s.machine.tasks.idle();
+      await s.pollLauncher(false);
+    };
+    try {
+      s.receiveSnapshot(folders(cwd));
+      s.launch_previews.connect(connection);
+      s.openLauncher(true);
+      await s.pollLauncher(false);
+      if (order === "after") {
+        await finishFirstRead();
+        expect(s.agent_launcher.modelCell("antigravity").name).toBe(model);
+      }
+      model_name = "Custom Antigravity Model";
+      push(protocol.event(message(false))!);
+      await s.pollLauncher(false);
+      if (order === "before") await finishFirstRead();
+      await s.machine.tasks.idle();
+      await s.pollLauncher(false);
+      expect(s.agent_launcher.modelCell("antigravity").name).toBe(model_name);
+      expect(reads).toBe(2);
+    } finally {
+      first.resolve();
+      await s.machine.tasks.idle();
+      viewer.close(s);
+    }
+  },
+);
+
 test.each(["model", "configure"])(
   "reopening settings after %s waits for a fresh catalog, including an older reply in flight",
   async kind => {
@@ -8247,6 +8954,117 @@ test("model catalogs belong to the selected machine even when account paths matc
   } finally {
     viewer.close(s);
     home.runtime.destroy();
+  }
+});
+
+test("coalesced wheel bursts scroll panes and the sidebar by the full delta and forward every tick to mouse apps", async () => {
+  const s = controller();
+  s.width = 120;
+  s.height = 30;
+  s.input_state.attached = true;
+  const ids = Array.from({ length: 20 }, (_, i) => i + 1);
+  s.receiveSnapshot({
+    workspaces: [
+      {
+        id: 1,
+        name: "work",
+        cwd: "/work",
+        model: {
+          nodes: ids.map(pane => ({ pane })),
+          tabs: ids.map((id, root) => ({ id, root, title: `a${id}` })),
+          revision: 0,
+        },
+      },
+    ],
+    panes: ids.map(id => ({
+      id,
+      workspace: 1,
+      tab: id,
+      cols: 92,
+      rows: 29,
+      label: `a${id}`,
+      cwd: "/work",
+      agent: { provider: "claude", state: "idle", observation: { completed: 0, read: 0 } },
+    })),
+    conversations: [],
+    headless_sessions: [],
+  });
+  try {
+    // Sidebar agent list wheel burst: 4 identical wheel-down ticks advance offset by 4.
+    const sb_wheel = "\x1b[<65;5;20M".repeat(4);
+    await s.input(bytes(sb_wheel));
+    expect(s.sidebarView(s.sidebarEntries()).offset).toBe(4);
+
+    // Pane viewport scroll burst: 5 wheel-up ticks scroll by 15 lines in one call.
+    const pane = s.runtime.panes[0];
+    const deltas: number[] = [];
+    pane.terminal.scrollViewport = (arg: any) => {
+      if (typeof arg === "object" && "delta" in arg) deltas.push(arg.delta);
+    };
+    await s.input(bytes("\x1b[<64;60;15M".repeat(5)));
+    expect(deltas).toEqual([-15]);
+
+    // Mouse-aware pane still receives every individual wheel tick in a burst.
+    let sent = 0;
+    const orig_send = s.sendMouse.bind(s);
+    s.sendMouse = (...args: Parameters<Controller["sendMouse"]>) => {
+      sent += 1;
+      return orig_send(...args);
+    };
+    pane.terminal.mouseEvents = () => true;
+    await s.input(bytes("\x1b[<64;60;15M".repeat(5)));
+    expect(sent).toBe(5);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("coalesced round-trip hover in one batch still re-arms suppressed hover", async () => {
+  const s = controller();
+  s.width = 120;
+  s.height = 30;
+  s.input_state.attached = true;
+  s.receiveSnapshot({
+    workspaces: [
+      {
+        id: 1,
+        name: "work",
+        cwd: "/work",
+        model: { nodes: [{ pane: 1 }], tabs: [{ id: 1, root: 0, title: "a1" }], revision: 0 },
+      },
+    ],
+    panes: [
+      {
+        id: 1,
+        workspace: 1,
+        tab: 1,
+        cols: 92,
+        rows: 29,
+        label: "a1",
+        cwd: "/work",
+        agent: { provider: "claude", state: "idle", observation: { completed: 0, read: 0 } },
+      },
+    ],
+    conversations: [],
+    headless_sessions: [],
+  });
+  try {
+    // Establish pointer at (4, 9) and suppress hover (as a click or key does).
+    await s.input(bytes("\x1b[<35;5;10M"));
+    expect(s.pointer).toEqual({ x: 4, y: 9 });
+    s.link_tooltip.cancel();
+    expect(s.link_tooltip.suppressed).toBe(true);
+
+    // Duplicate same-cell hover reports do not count as movement.
+    await s.input(bytes("\x1b[<35;5;10M\x1b[<35;5;10M"));
+    expect(s.link_tooltip.suppressed).toBe(true);
+
+    // Moving away to (1, 1) and back to (4, 9) in one input batch still counts as movement.
+    await s.input(bytes("\x1b[<35;2;2M\x1b[<35;5;10M"));
+    expect(s.pointer).toEqual({ x: 4, y: 9 });
+    expect(s.link_tooltip.suppressed).toBe(false);
+  } finally {
+    viewer.close(s);
   }
 });
 

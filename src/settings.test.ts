@@ -57,3 +57,39 @@ test("smart links stay on unless the setting is false", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("scrollback_limit defaults to 10 MB and accepts bytes, unit strings, or unlimited", () => {
+  const root = mkdtempSync(join(tmpdir(), "corgi-settings-")),
+    file = join(root, "settings.json");
+  try {
+    expect(settings.scrollbackLimit(file)).toBe(10_000_000);
+    for (const [value, expected] of [
+      [0, 0],
+      [10_000_000, 10_000_000],
+      ["0", 0],
+      ["10000000", 10_000_000],
+      ["10mb", 10_000_000],
+      ["50 MB", 50_000_000],
+      ["512kb", 512_000],
+      ["512kib", 524_288],
+      ["1.5gb", 1_500_000_000],
+      ["10mib", 10 * 1024 * 1024],
+      ["unlimited", null],
+      [" UNLIMITED ", null],
+      [null, null],
+      // Invalid values fall back to the 10 MB default.
+      ["", 10_000_000],
+      ["-5mb", 10_000_000],
+      [-1, 10_000_000],
+      [1.5, 10_000_000],
+      ["1.5", 10_000_000],
+      ["10tb", 10_000_000],
+      [true, 10_000_000],
+    ] as const) {
+      writeFileSync(file, JSON.stringify({ scrollback_limit: value }));
+      expect(settings.scrollbackLimit(file)).toBe(expected);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
