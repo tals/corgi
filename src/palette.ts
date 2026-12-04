@@ -159,6 +159,12 @@ export let selection_bg: Rgb;
  * tint of the accent, not its full strength, so it doesn't glare on `surface`. */
 export let call_to_action: string;
 export let call_to_action_bg: Rgb;
+/** Cool steel-blue for structural workspace chrome: never competes with green
+ * (`accent` = working) or amber (`warm` = needs input / unpushed). In Animal
+ * Style it follows the terminal's ANSI blue (`4`/`12`), falling back to `muted`
+ * on monochrome themes. */
+const corgi_workspace: Rgb = [140, 183, 245];
+export let workspace: Rgb;
 derived(() => {
   keycap = new Style({ fg: "strong", bg: "line", bold: true }).sgr();
   outline = mix(colors.accent, colors.line, 50);
@@ -166,6 +172,11 @@ derived(() => {
   selection = fgRgb(colors.strong) + bgRgb(selection_bg);
   call_to_action_bg = mix(colors.surface, colors.accent, 22);
   call_to_action = "\x1b[0m" + bgRgb(call_to_action_bg) + "\x1b[1m" + fgRgb(colors.accent);
+  const host = current === "animal_style" ? terminal : null;
+  workspace = host
+    ? (terminalPalette.workspaceColor(host, [colors.bg, colors.surface, colors.selected], colors.accent) ??
+      colors.muted)
+    : readableOnBg(corgi_workspace);
 });
 
 /** Code colors, a family apart from the UI tokens: in code, green, warm and

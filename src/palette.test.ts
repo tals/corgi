@@ -14,6 +14,7 @@ import {
   mix,
   termhtmlTheme,
   colors,
+  workspace,
   derived,
   use,
   chosen,
@@ -116,5 +117,40 @@ test("unpicked, a light terminal gets Animal Style and only a painted background
     expect(chosen("animal_style")).toBe("animal_style");
   } finally {
     use(undefined, null);
+  }
+});
+test("workspace structural color follows ANSI blue in Animal Style and degrades to muted on monochrome themes", () => {
+  const ansi = (overrides: Record<number, Rgb>): (Rgb | null)[] =>
+    Array.from({ length: 16 }, (_, i) => overrides[i] ?? null);
+  try {
+    // Corgi theme uses its own cool steel-blue.
+    use("corgi", null);
+    expect(workspace[2]).toBeGreaterThan(workspace[0]);
+    expect(workspace[2]).toBeGreaterThan(workspace[1]);
+    // Animal Style dark: takes the terminal's ANSI blue, distinct from accent green.
+    use("animal_style", {
+      foreground: [192, 202, 245],
+      background: [26, 27, 38],
+      ansi: ansi({ 2: [158, 206, 106], 4: [122, 162, 247] }),
+    });
+    expect(workspace[2]).toBeGreaterThan(workspace[0]);
+    expect(workspace).not.toEqual(colors.accent);
+    // Animal Style light: darkens ANSI blue enough to read on light grounds.
+    use("animal_style", {
+      foreground: [76, 79, 105],
+      background: [239, 241, 245],
+      ansi: ansi({ 2: [64, 160, 43], 4: [30, 102, 245] }),
+    });
+    expect(workspace[2]).toBeGreaterThan(workspace[0]);
+    expect(workspace[0]).toBeLessThan(120);
+    // Monochrome terminal: falls back to muted gray instead of injecting an unrelated hue.
+    use("animal_style", {
+      foreground: [220, 220, 220],
+      background: [24, 24, 24],
+      ansi: ansi({ 4: [150, 150, 150], 12: [180, 180, 180] }),
+    });
+    expect(workspace).toEqual(colors.muted);
+  } finally {
+    use("corgi", null);
   }
 });

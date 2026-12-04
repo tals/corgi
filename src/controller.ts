@@ -9677,8 +9677,11 @@ export class Controller {
         this.sidebar_drag = grip;
         return;
       }
-      // Do not activate Git or URL controls hidden behind the resource card.
-      const git_hit = resource_workspace_press ? null : sidebar.gitActionWorkspace(side, rows, this.git_hover, x, y);
+      // Do not activate Git or URL controls hidden behind the resource card or worktree connector.
+      const git_hit =
+        resource_workspace_press || this.worktreeHoverContains(x, y, side)
+          ? null
+          : sidebar.gitActionWorkspace(side, rows, this.git_hover, x, y);
       this.git_hover = git_hit ? git_hit.id : null;
       if (!release && button === 0 && git_hit !== null && !this.copy_mode) {
         this.ui_mouse_down = true;
@@ -9767,7 +9770,8 @@ export class Controller {
               const owner = this.rowOf(target.group);
               if (button === 2) {
                 if (owner && owner.machine === this.machine) this.openWorkspaceMenu(owner.id, x, y);
-              } else if (x <= sidebar.lists_x + 1 + entries[index].indent) this.toggleGroup(target.group);
+              } else if (side.compactHeaderLine(index, y) && x <= sidebar.lists_x + 1 + entries[index].indent)
+                this.toggleGroup(target.group);
               else this.selectAgent(target);
               this.dirty = true;
               break;
@@ -10392,7 +10396,8 @@ export class Controller {
     this.sidebar_open = true;
     this.setWorktreeOwner(owner);
     this.worktree_card.pinned = pinned;
-    this.worktree_card.anchor = sidebar.worktreeBadge(this.sidebarView([]), this.workspaceRows(), owner)?.y ?? 3;
+    const rows = this.workspaceRows();
+    this.worktree_card.anchor = sidebar.worktreeBadge(this.workspaceSidebarView(rows), rows, owner)?.y ?? 3;
     this.dirty = true;
   }
   private setWorktreeOwner(owner: viewerRef.Workspace): void {
@@ -10768,34 +10773,38 @@ export class Controller {
   private shownSection(e: Entry): Section {
     return e.starred ? "starred" : this.agent_since.shown(sidebar.agentId(e)!, agentSections.section(e), e.focused);
   }
-  private worktreeRect(): Rect | null {
+  /** A sidebar view with workspace hit regions: raw entries included while compact
+   * (avoids `sidebarEntries()`'s spotlight recursion into `worktreeRect()`). */
+  private workspaceSidebarView(rows: WorkspaceEntry[]): sidebar.View {
+    return this.compactSidebar() ? this.sidebarView(this.agentEntries(), rows) : this.sidebarView([], rows);
+  }
+  private worktreeRect(side?: sidebar.View): Rect | null {
     const owner = this.resolveWorkspace(this.worktreeDetail());
     if (!owner) return null;
     const ws = owner.workspace;
-    const badge = sidebar.worktreeBadge(
-        this.sidebarView([]),
-        this.workspaceRows(),
-        this.workspaceRef(ws.id, owner.machine),
-      ),
+    const rows = this.workspaceRows(),
+      view = side ?? this.workspaceSidebarView(rows);
+    const badge = sidebar.worktreeBadge(view, rows, this.workspaceRef(ws.id, owner.machine)),
       shown = worktreeTooltip.listing(ws?.worktrees ?? null, this.worktree_card);
     return worktreeTooltip.geometry(
       this.width,
       this.height,
-      this.sidebarView([]).width,
+      view.width,
       badge?.y ?? this.worktree_card.anchor,
       shown.entries.length,
       shown.closed,
       this.worktree_card.lines(),
     );
   }
-  private worktreeHoverContains(x: number, y: number): boolean {
-    const rect = this.worktreeRect();
+  private worktreeHoverContains(x: number, y: number, side?: sidebar.View): boolean {
+    const rect = this.worktreeRect(side);
     const owner = this.resolveWorkspace(this.worktree_card.workspace);
     if (!rect || !owner) return false;
     if (rect.contains(x, y)) return true;
+    const rows = this.workspaceRows();
     const badge = sidebar.worktreeBadge(
-      this.sidebarView([]),
-      this.workspaceRows(),
+      side ?? this.workspaceSidebarView(rows),
+      rows,
       this.workspaceRef(owner.workspace.id, owner.machine),
     );
     return badge !== null && worktreeTooltip.between(rect, badge, x, y);
@@ -10889,11 +10898,11 @@ export class Controller {
   /** The card, its label, and the label's row on to the card's right edge. */
   private gitBridgeContains(ws: sidebar.WorkspaceEntry, rect: Rect, x: number, y: number): boolean {
     const at = this.git_card.anchor;
+    if (rect.contains(x, y) || (y === at.y && x >= at.x && x < rect.x + rect.w)) return true;
+    const rows = this.workspaceRows();
     return (
-      rect.contains(x, y) ||
-      (y === at.y && x >= at.x && x < rect.x + rect.w) ||
-      this.shownRow(sidebar.gitActionWorkspace(this.sidebarView([]), this.workspaceRows(), this.git_hover, x, y))
-        ?.id === ws.id
+      this.shownRow(sidebar.gitActionWorkspace(this.workspaceSidebarView(rows), rows, this.git_hover, x, y))?.id ===
+      ws.id
     );
   }
   private gitHoverContains(x: number, y: number): boolean {
@@ -11574,7 +11583,11 @@ export class Controller {
     this.readAhead(entries, side);
     this.revealTab();
     if (this.name_dialog instanceof newWorkspace.Dialog) this.name_dialog.catchUp();
-    if (this.pointer && side.contains(this.pointer.x, this.pointer.y)) {
+    if (
+      this.pointer &&
+      side.contains(this.pointer.x, this.pointer.y) &&
+      !this.worktreeHoverContains(this.pointer.x, this.pointer.y, side)
+    ) {
       const hit = sidebar.gitActionWorkspace(side, rows, this.git_hover, this.pointer.x, this.pointer.y);
       this.git_hover = hit ? hit.id : null;
     } else this.git_hover = null;

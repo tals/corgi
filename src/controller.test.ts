@@ -1891,6 +1891,103 @@ test.each(["workspace", "agent"])("clicking a visible %s keeps the compact sideb
     viewer.close(s);
   }
 });
+
+test("compact workspace second line supports worktree and git hover/click and keeps fold on line 1", async () => {
+  const sent: { op: string; params: Record<string, unknown> }[] = [];
+  const s = controller(async (op, params) => {
+    sent.push({ op, params: (params ?? {}) as Record<string, unknown> });
+    return {};
+  });
+  const checkout = (path: string, primary: boolean) => ({
+    path,
+    head: "abc",
+    branch: primary ? "main" : "feature",
+    primary,
+    bare: false,
+    detached: false,
+    locked: null,
+    holder: null,
+    prunable: null,
+    available: true,
+    comparison: null,
+    changes: null,
+    created: null,
+    edited: null,
+    stale: false,
+  });
+  s.input_state.attached = true;
+  s.width = 120;
+  s.height = 40;
+  s.prefs.sidebar_position = "left";
+  s.prefs.compact_sidebar = true;
+  try {
+    s.receiveSnapshot(pair());
+    const ws = s.runtime.workspaces.items[0];
+    ws.git_ahead = 3;
+    ws.git_ref = "refs/heads/main";
+    ws.git_commits = [
+      {
+        hash: "abc1234",
+        subject: "Fix layout",
+        author: "Tal",
+        date: "now",
+        timestamp: 1,
+        diff: { files: 1, insertions: 5, deletions: 2 },
+      },
+    ];
+    ws.worktrees = {
+      common_dir: "/a/.git",
+      base: null,
+      entries: [checkout("/a", true), checkout("/a-wt", false)],
+      agents: [],
+      stale: false,
+    };
+    const rows = s.workspaceRows(),
+      entries = s.sidebarEntries(),
+      side = s.sidebarView(entries, rows),
+      ref = s.workspaceRef(1),
+      badge = sidebar.worktreeBadge(side, rows, ref)!;
+    expect(badge).not.toBeNull();
+    // Clicking the rail on line 2 does not fold; clicking the chevron on line 1 does.
+    await s.input(bytes(`\x1b[<0;2;${badge.y + 1}M\x1b[<0;2;${badge.y + 1}m`));
+    expect(s.machine.folded_groups).toEqual([]);
+    await s.input(bytes(`\x1b[<0;2;${badge.y}M\x1b[<0;2;${badge.y}m`));
+    expect(s.machine.folded_groups).toEqual([1]);
+    await s.input(bytes(`\x1b[<0;2;${badge.y}M\x1b[<0;2;${badge.y}m`));
+    expect(s.machine.folded_groups).toEqual([]);
+
+    // Hovering the worktree badge on the right opens the worktree card cleanly.
+    await s.input(bytes(`\x1b[<35;${badge.x + 1};${badge.y + 1}M`));
+    s.frame();
+    expect(s.link_tooltip.target).toEqual({ worktree: ref });
+    s.link_tooltip.since -= 1000;
+    s.frame();
+    expect(s.worktreeDetail()).toBe(ref);
+
+    // Move away to close the worktree card, then hover and click the git badge on the left of line 2.
+    await s.input(bytes("\x1b[<35;60;35M"));
+    s.frame();
+    expect(s.worktreeDetail()).toBeNull();
+    await s.input(bytes(`\x1b[<35;4;${badge.y + 1}M`));
+    s.frame();
+    expect(s.git_hover).toBe(ref);
+    expect(s.link_tooltip.target).toEqual({ git: ref });
+    s.link_tooltip.since -= 1000;
+    s.frame();
+    // Moving right from the git badge across the worktree badge toward the push card keeps the push card open.
+    await s.input(bytes(`\x1b[<35;${badge.x + 1};${badge.y + 1}M`));
+    s.frame();
+    expect(s.worktreeDetail()).toBeNull();
+    await s.input(bytes(`\x1b[<35;4;${badge.y + 1}M`));
+    s.frame();
+    await s.input(bytes(`\x1b[<0;4;${badge.y + 1}M\x1b[<0;4;${badge.y + 1}m`));
+    await Bun.sleep(10);
+    expect(sent.some(call => call.op === "git.push" && call.params.workspace === 1)).toBe(true);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("the compact tree puts each machine's line above its workspaces, and the line folds them", async () => {
   const s = controller(),
     other = new Machine({ request: transport(async () => ({})).request }, "work", true);

@@ -59,6 +59,7 @@ export function unlit(entries: Entry[], spot: Spotlight | null): boolean[] {
   return entries.map(e => {
     if (isGroup(e.target)) workspace = e.target.group;
     if (spot === null) return false;
+    if (e.compact && isGroup(e.target) && e.target.group === spot.workspace) return false;
     if (e.worktree) return e.worktree.workspace !== spot.workspace || e.worktree.path !== spot.path;
     return spot.path !== null || (workspace ?? spot.workspace) !== spot.workspace;
   });
@@ -96,8 +97,15 @@ export let panel: string,
   /** Gold a quarter of the way into the panel: the starred heading's rules,
    * count and chevron, and the edge beside starred rows. */
   star_trim: string,
-  star_underline: string;
+  star_underline: string,
+  workspace_card_bg: string,
+  workspace_active_bg: string;
 let selected_bg: string,
+  workspace_underline: string,
+  workspace_active_underline: string,
+  workspace_chevron: string,
+  workspace_active_chevron: string,
+  workspace_rail: string,
   button: string,
   button_glyph: string,
   button_warm: string,
@@ -111,6 +119,13 @@ let selected_bg: string,
   rename_hint: string;
 palette.derived(() => {
   selected_bg = bg("selected");
+  workspace_card_bg = bgRgb(mix(mix(colors.bg, colors.surface, 65), palette.workspace, 7));
+  workspace_active_bg = bgRgb(mix(colors.selected, palette.workspace, 10));
+  workspace_underline = "\x1b[4m" + palette.underlineRgb(mix(colors.bg, palette.workspace, 32));
+  workspace_active_underline = "\x1b[4m" + palette.underlineRgb(mix(colors.line, palette.workspace, 55));
+  workspace_chevron = fgRgb(mix(colors.muted, palette.workspace, 45));
+  workspace_active_chevron = fgRgb(palette.workspace);
+  workspace_rail = fgRgb(mix(colors.line, palette.workspace, 35));
   rename_field = new Style({ fg: "text", bg: "surface" }).sgr();
   rename_hint = new Style({ fg: "muted", bg: "surface" }).sgr();
   machine_header = new Style({ fg: "text", bg: "surface", bold: true }).sgr();
@@ -1055,7 +1070,7 @@ export class View {
   }
   /** The row below entry `index` from the current scroll at `offset`. */
   private entryEnd(offset: number, index: number): number {
-    return this.middle() + 2 + this.pinned(offset).length + this.rowsBefore(index + 1) - this.rowsBefore(offset);
+    return this.middle() + 2 + this.pinnedRows(offset) + this.rowsBefore(index + 1) - this.rowsBefore(offset);
   }
   /** Entries drawn from `offset`: those that fit, then any cut off at `drawEnd`. */
   shown(end: number): number {
@@ -1138,11 +1153,18 @@ export class View {
     }
   }
   static height(e: Entry): number {
-    const content = isHeading(e.target) ? 1 + Number(e.group.gap === true) : e.compact ? 1 : 2;
+    const content = isHeading(e.target)
+      ? (e.compact && isGroup(e.target) ? 2 : 1) + Number(e.group.gap === true)
+      : e.compact
+        ? 1
+        : 2;
     return (
       content +
       (e.worktree?.ghost ? Number(isHeading(e.target) && "worktree" in e.target) + Number(e.worktree.end === true) : 0)
     );
+  }
+  private static pinnedHeight(e: Entry): number {
+    return e.compact && isGroup(e.target) ? 2 : 1;
   }
   /** The headers of the groups the entry at `from` belongs to, which stay
    * pinned above it: its workspace's in the grouped list, then its
@@ -1164,12 +1186,20 @@ export class View {
     )
       out.push(index.worktree[from]);
     const room = this.listRows() - (this.rowsBefore(this.entries.length) - this.rowsBefore(from));
-    return room >= 0 && room < out.length ? out.slice(out.length - room) : out;
+    if (room >= 0) {
+      let total = out.reduce((n, i) => n + View.pinnedHeight(this.entries[i]), 0);
+      while (out.length > 0 && total > room) total -= View.pinnedHeight(this.entries[out.shift()!]);
+    }
+    return out;
+  }
+  /** Terminal rows occupied by the pinned headers above `from`. */
+  private pinnedRows(from: number): number {
+    return this.pinned(from).reduce((n, i) => n + View.pinnedHeight(this.entries[i]), 0);
   }
   /** Entries that fit in the list starting at `from`, below its pinned headers. */
   fits(from: number): number {
     if (this.band) return this.agents().fits(from);
-    let used = this.pinned(from).length;
+    let used = this.pinnedRows(from);
     let n = 0;
     for (const e of this.entries.slice(Math.min(from, this.entries.length))) {
       used += View.height(e);
@@ -1185,7 +1215,7 @@ export class View {
     let start = this.entries.length;
     while (start > 0) {
       used += View.height(this.entries[start - 1]);
-      if (used + this.pinned(start - 1).length > this.listRows()) break;
+      if (used + this.pinnedRows(start - 1) > this.listRows()) break;
       start -= 1;
     }
     return start;
@@ -1346,7 +1376,7 @@ export class View {
     const index = v.entries.findIndex(e => viewerRef.isPane(e.target) && e.target === target);
     if (index < 0 || index < v.offset) return null;
     const end = v.drawEnd(v.badge("below"));
-    const y = v.middle() + 2 + v.pinned(v.offset).length + v.rowsBefore(index) - v.rowsBefore(v.offset);
+    const y = v.middle() + 2 + v.pinnedRows(v.offset) + v.rowsBefore(index) - v.rowsBefore(v.offset);
     if (y >= end) return null;
     const e = v.entries[index];
     const open = v.renaming(target);
@@ -1464,7 +1494,7 @@ export class View {
     if (y < v.middle() + 2 || y >= end) return hit("none");
     let top = v.middle() + 2;
     for (const index of v.pinned(v.offset)) {
-      top += 1;
+      top += View.pinnedHeight(v.entries[index]);
       if (y < top) return { tag: "entry", entry: index };
     }
     // Where rows are drawn, the one on top: a row stepping aside isn't where it lands yet.
@@ -1482,6 +1512,65 @@ export class View {
       top += h;
     }
     return found === null ? hit("none") : { tag: "entry", entry: found };
+  }
+  /** Top row `y` (line 1) of a visible compact workspace entry (pinned or in-list)
+   * whose second line is on screen, or null when off screen or clipped. */
+  compactWorkspaceSlot(id: viewerRef.Workspace): { entry: Entry; y: number } | null {
+    if (this.framed()) return this.lists().compactWorkspaceSlot(id);
+    if (!this.compact || this.width === 0) return null;
+    const end = this.drawEnd(this.badge("below"));
+    let top = this.middle() + 2;
+    for (const i of this.pinned(this.offset)) {
+      const e = this.entries[i];
+      if (e.compact && isGroup(e.target) && e.target.group === id && e.exit === null)
+        return top + 1 < end ? { entry: e, y: top } : null;
+      top += View.pinnedHeight(e);
+    }
+    const index = this.entries.findIndex(
+      e => e.compact && isGroup(e.target) && e.target.group === id && e.exit === null,
+    );
+    if (index < 0 || index < this.offset) return null;
+    if (index >= this.offset + this.shown(end)) return null;
+    const e = this.entries[index];
+    const y = top + this.rowsBefore(index) - this.rowsBefore(this.offset) + e.slide;
+    return y + 1 >= top && y + 1 < end ? { entry: e, y } : null;
+  }
+  /** The compact workspace entry whose visible second line (git/worktree) is at
+   * `(x, y)` in list coordinates (pinned or in-list), or null. */
+  compactMetaAt(x: number, y: number): { id: viewerRef.Workspace; entry: Entry } | null {
+    if (this.framed()) return this.lists().compactMetaAt(x - lists_x, y);
+    if (!this.compact || this.width === 0 || x < 0 || x >= this.width - 1) return null;
+    const end = this.drawEnd(this.badge("below"));
+    let top = this.middle() + 2;
+    if (y < top || y >= end) return null;
+    for (const i of this.pinned(this.offset)) {
+      const e = this.entries[i];
+      const h = View.pinnedHeight(e);
+      if (y < top + h)
+        return e.compact && isGroup(e.target) && e.exit === null && y === top + 1
+          ? { id: e.target.group, entry: e }
+          : null;
+      top += h;
+    }
+    const found = this.hit(x, y);
+    if (found.tag !== "entry" || found.entry >= this.entries.length) return null;
+    const e = this.entries[found.entry];
+    if (!e.compact || !isGroup(e.target) || e.exit !== null) return null;
+    const at = top + this.rowsBefore(found.entry) - this.rowsBefore(this.offset) + e.slide;
+    return y === at + 1 ? { id: e.target.group, entry: e } : null;
+  }
+  /** Whether screen row `y` is line 1 (the chevron/name line) of compact entry `index`. */
+  compactHeaderLine(index: number, y: number): boolean {
+    if (this.framed()) return this.lists().compactHeaderLine(index, y);
+    const e = this.entries[index];
+    if (!e || !e.compact || !isGroup(e.target)) return false;
+    let top = this.middle() + 2;
+    for (const i of this.pinned(this.offset)) {
+      if (i === index) return y === top;
+      top += View.pinnedHeight(this.entries[i]);
+    }
+    if (index < this.offset) return false;
+    return y === top + this.rowsBefore(index) - this.rowsBefore(this.offset) + e.slide;
   }
   /** Which rows draw over which: a moved row still hidden while its tint
    * glides in goes under rows stepping aside, and those under rows in place. */
@@ -1507,7 +1596,7 @@ export class View {
     const v = this;
     if (v.width === 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.listEnd() || v.entries.length === 0)
       return null;
-    let top = v.middle() + 2 + v.pinned(v.offset).length;
+    let top = v.middle() + 2 + v.pinnedRows(v.offset);
     const end = Math.min(v.count, v.offset + v.capacity);
     for (let i = v.offset; i < end; i++) {
       const h = View.height(v.entries[i]);
@@ -1652,7 +1741,7 @@ export class View {
       if (grip) w.write(boxed ? grip : fg("faint") + grip + fg("line"));
       w.write(stroke.repeat(run - left - grip.length) + (!boxed ? "┥" : v.focused() === "agents" ? "┐" : "┘"));
     }
-    v.drawAgents(w, entries, now_ms);
+    v.drawAgents(w, entries, workspaces, now_ms);
   }
   private drawBandRule(w: Writer): void {
     const corner = this.width - 1;
@@ -1965,7 +2054,7 @@ export class View {
     }
   }
   /** The agent list below its header. */
-  private drawAgents(w: Writer, entries: Entry[], now_ms: number): void {
+  private drawAgents(w: Writer, entries: Entry[], workspaces: WorkspaceEntry[], now_ms: number): void {
     const v = this;
     if (entries.length === 0) {
       if (v.search !== null) v.line(w, v.middle() + 2, i18n.t`No matching agents`, panel);
@@ -1996,6 +2085,11 @@ export class View {
       if (nested(i)) return isGroup(next.target) || isMachine(next.target);
       return isHeading(next.target) || entries[i].worktree?.path !== next.worktree?.path;
     };
+    const workspace_by_id = v.compact ? new Map(workspaces.map(ws => [ws.id, ws])) : null;
+    const hasChildren = (i: number) => {
+      const next = entries[i + 1];
+      return !!next && !isGroup(next.target) && !isMachine(next.target);
+    };
     const heading = (out: Writer, i: number, y: number, stuck: boolean) => {
       const e = entries[i];
       if (isMachine(e.target))
@@ -2012,7 +2106,8 @@ export class View {
       if (isSection(e.target)) return v.drawSection(out, e, e.target.section, y, stuck);
       if (isSubhead(e.target)) return v.drawSubhead(out, e, y, stuck);
       const lead = isGroup(e.target) ? "" : e.worktree?.ghost ? " " : !nested(i) ? "" : lastInGroup(i) ? "╰" : "├";
-      v.drawHeader(out, e, y, lead, stuck);
+      const ws = workspace_by_id && isGroup(e.target) ? workspace_by_id.get(e.target.group) : undefined;
+      v.drawHeader(out, e, y, lead, stuck, ws, hasChildren(i));
     };
     let next_y = v.middle() + 2;
     // Outside a lit checkout, rows fade most of the way into the panel.
@@ -2022,7 +2117,7 @@ export class View {
       const out = dimmed[i] ? new Writer(w.column) : w;
       heading(out, i, next_y, n === pinned.length - 1);
       if (out !== w) writeExit(w, out.buffered(), spotlight_dim);
-      next_y += 1;
+      next_y += View.pinnedHeight(entries[i]);
     });
     const list_top = next_y;
     const end = v.drawEnd(v.badge("below"));
@@ -2333,17 +2428,40 @@ export class View {
   /** A workspace or worktree group's header. A worktree's under a workspace
    * branches off the workspace's rail with `lead`; a ghost's leaves that
    * column to the outline. `stuck` marks the lowest pinned header. */
-  drawHeader(w: Writer, e: Entry, y: number, lead: string, stuck: boolean): void {
+  drawHeader(
+    w: Writer,
+    e: Entry,
+    y: number,
+    lead: string,
+    stuck: boolean,
+    ws?: WorkspaceEntry,
+    has_children = false,
+  ): void {
     const v = this;
     const g = e.group;
-    // The compact tree tints the current workspace's line, as the workspace list does.
-    const row_bg = e.focused || (e.compact && g.current && isGroup(e.target)) ? selected_bg : bg("bg");
-    // Pinned, it underlines its row where the list scrolls beneath.
-    w.write(`${w.cup(y + 1, 1)}\x1b[0m${row_bg}${stuck ? rule_underline : ""}`);
-    w.splat(" ", v.width - 1);
+    const compact_group = e.compact && isGroup(e.target);
+    const selected = e.focused || (compact_group && g.current);
+    // Compact workspace blocks take a subtle accent-tinted card shade, stronger when current.
+    const row_bg = compact_group
+      ? selected
+        ? workspace_active_bg
+        : workspace_card_bg
+      : selected
+        ? selected_bg
+        : bg("bg");
+    const card_x = compact_group ? e.indent : 0;
+    const card_rule = compact_group ? (selected ? workspace_active_underline : workspace_underline) : rule_underline;
+    // Pinned, it underlines its bottom row where the list scrolls beneath (line 2 for compact groups).
+    if (card_x > 0) {
+      w.write(`${w.cup(y + 1, 1)}\x1b[0m${bg("bg")}`);
+      w.splat(" ", card_x);
+    }
+    w.write(`${w.cup(y + 1, card_x + 1)}\x1b[0m${row_bg}${stuck && !compact_group ? card_rule : ""}`);
+    w.splat(" ", sat(v.width - 1, card_x));
     if (lead.length > 0) w.write(w.cup(y + 1, 1 + e.indent) + fg("line") + lead);
     const arrow_x = e.indent + lead.length;
-    w.write(w.cup(y + 1, arrow_x + 1) + fg("muted") + (g.folded ? "▸" : "▾"));
+    const arrow_color = compact_group ? (selected ? workspace_active_chevron : workspace_chevron) : fg("muted");
+    w.write(w.cup(y + 1, arrow_x + 1) + arrow_color + (g.folded ? "▸" : "▾"));
     // Its agents by state, as the worktree overview counts them.
     const bars = histogram(g);
     const status_width = bars.reduce((n, [text]) => n + displayWidth(text), 0);
@@ -2378,6 +2496,33 @@ export class View {
       // worktree inside a workspace takes a thin one.
       w.write(`${w.cup(y + 1, name_end + 2)}\x1b[22m` + (lead.length > 0 ? fg("line") : fg("muted")));
       w.write((lead.length > 0 ? "─" : "━").repeat(Math.max(0, status_x - 1 - (name_end + 1))));
+    }
+    if (compact_group) {
+      if (card_x > 0) {
+        w.write(`${w.cup(y + 2, 1)}\x1b[0m${bg("bg")}`);
+        w.splat(" ", card_x);
+      }
+      w.write(`${w.cup(y + 2, card_x + 1)}\x1b[0m${row_bg}`);
+      if (has_children) {
+        w.write(`${selected ? workspace_active_chevron : workspace_rail}${selected ? "┃" : "│"}`);
+        w.write(card_rule);
+        w.splat(" ", sat(v.width - 1, card_x + 1));
+      } else {
+        w.write(card_rule);
+        w.splat(" ", sat(v.width - 1, card_x));
+      }
+      if (ws) {
+        const git_range = compactGitRange(v, e, ws, false);
+        if (git_range) {
+          w.write(`${w.cup(y + 2, git_range.start + 1)}${gitColor(ws.git_push.phase)}`);
+          writeClipped(w, git_range.label, git_range.width);
+        }
+        const wt_range = compactWorktreeRange(v, e, ws);
+        if (wt_range) {
+          w.write(`${w.cup(y + 2, wt_range.start + 1)}${fg("muted")}`);
+          writeEllipsis(w, worktreeLabel(ws), wt_range.width);
+        }
+      }
     }
     w.write("\x1b[22;24;59m");
   }
@@ -2598,6 +2743,7 @@ export function compactResourceAt(
   x: number,
   y: number,
 ): WorkspaceEntry | null {
+  if (worktreeAt(v, workspaces, x, y) !== null || gitActionWorkspace(v, workspaces, null, x, y) !== null) return null;
   const found = v.hit(x, y);
   if (found.tag !== "entry" || found.entry >= entries.length) return null;
   const target = entries[found.entry].target;
@@ -2908,17 +3054,60 @@ export function worktreeLabel(ws: WorkspaceEntry): string {
   const count = worktrees.linked(ws.worktrees).length;
   return count ? (count === 1 ? i18n.t`${count} worktree` : i18n.t`${count} worktrees`) : "";
 }
+/** Horizontal span of a compact workspace's git badge on its second line, in `lists()` columns. */
+function compactGitRange(
+  v: View,
+  e: Entry,
+  ws: WorkspaceEntry,
+  expanded: boolean,
+): { start: number; width: number; label: string } | null {
+  const label = gitLabel(ws, expanded).trimStart();
+  if (!label) return null;
+  const start = e.indent + 2;
+  const room = sat(v.width - 2, start);
+  const width = Math.min(displayWidth(label), room);
+  return width > 0 ? { start, width, label } : null;
+}
+/** Horizontal span of a compact workspace's worktree label on its second line, in `lists()` columns. */
+function compactWorktreeRange(v: View, e: Entry, ws: WorkspaceEntry): { start: number; width: number } | null {
+  const label = worktreeLabel(ws);
+  if (!label) return null;
+  const git = compactGitRange(v, e, ws, false);
+  const left = git ? git.start + git.width + 1 : e.indent + 2;
+  const end = v.width - 2;
+  const room = sat(end, left);
+  const width = Math.min(displayWidth(label), room);
+  return width > 0 ? { start: end - width, width } : null;
+}
 export function worktreeBadge(v: View, workspaces: WorkspaceEntry[], id: viewerRef.Workspace): Rect | null {
+  if (v.width === 0) return null;
+  if (v.compact) {
+    const inner = v.lists();
+    const slot = inner.compactWorkspaceSlot(id);
+    if (!slot) return null;
+    const ws = workspaces.find(row => row.id === id);
+    if (!ws || ws.unavailable) return null;
+    const range = compactWorktreeRange(inner, slot.entry, ws);
+    return range ? new Rect((v.framed() ? lists_x : 0) + range.start, slot.y + 1, range.width, 1) : null;
+  }
   const index = workspaces.findIndex(ws => ws.id === id),
     slot = index - v.workspace_offset;
-  if (v.width === 0 || index < 0 || slot < 0 || slot >= v.workspaceCapacity() || workspaces[index].collapsed)
-    return null;
+  if (index < 0 || slot < 0 || slot >= v.workspaceCapacity() || workspaces[index].collapsed) return null;
   const width = displayWidth(worktreeLabel(workspaces[index]));
   return width ? new Rect(v.width - 2 - width, v.workspaceY(index) + 1, width, 1) : null;
 }
 export function worktreeAt(v: View, workspaces: WorkspaceEntry[], x: number, y: number): WorkspaceEntry | null {
   if (v.framed()) return worktreeAt(v.lists(), workspaces, x - lists_x, y);
-  if (v.width === 0 || v.workspaceAt(y, 1) === null) return null;
+  if (v.width === 0) return null;
+  if (v.compact) {
+    const found = v.compactMetaAt(x, y);
+    if (!found) return null;
+    const ws = workspaces.find(row => row.id === found.id);
+    if (!ws || ws.unavailable) return null;
+    const range = compactWorktreeRange(v, found.entry, ws);
+    return range && x >= range.start && x < range.start + range.width ? ws : null;
+  }
+  if (v.workspaceAt(y, 1) === null) return null;
   const hit = v.hit(x, y);
   if (hit.tag !== "workspace") return null;
   const ws = workspaces[hit.workspace];
@@ -3185,7 +3374,16 @@ export function gitActionWorkspace(
   y: number,
 ): WorkspaceEntry | null {
   if (v.framed()) return gitActionWorkspace(v.lists(), workspaces, expanded, x - lists_x, y);
-  if (v.width === 0 || v.workspaceAt(y, 0) === null) return null;
+  if (v.width === 0) return null;
+  if (v.compact) {
+    const found = v.compactMetaAt(x, y);
+    if (!found) return null;
+    const ws = workspaces.find(row => row.id === found.id);
+    if (!ws || ws.unavailable) return null;
+    const range = compactGitRange(v, found.entry, ws, expanded === ws.id);
+    return range && x >= range.start && x < range.start + range.width ? ws : null;
+  }
+  if (v.workspaceAt(y, 0) === null) return null;
   const found = v.hit(x, y);
   if (found.tag !== "workspace" || found.workspace >= workspaces.length) return null;
   const ws = workspaces[found.workspace];
@@ -3196,6 +3394,27 @@ export function gitActionWorkspace(
 }
 export function drawGitAction(w: Writer, v: View, workspaces: WorkspaceEntry[], id: viewerRef.Workspace): void {
   if (v.width === 0) return;
+  if (v.compact) {
+    const inner = v.lists();
+    const slot = inner.compactWorkspaceSlot(id);
+    if (!slot) return;
+    const ws = workspaces.find(row => row.id === id);
+    if (!ws || ws.unavailable) return;
+    const range = compactGitRange(inner, slot.entry, ws, true);
+    if (!range) return;
+    const style =
+      ws.git_push.phase === "idle"
+        ? new Style({ fg: "warm", bg: "selected", bold: true }).sgr()
+        : ws.git_push.phase === "failed"
+          ? new Style({ fg: "hot", bg: "selected", bold: true }).sgr()
+          : new Style({ fg: "accent", bg: "selected", bold: true }).sgr();
+    const col = (v.framed() ? lists_x : 0) + range.start + 1;
+    const rule = slot.entry.focused || slot.entry.group.current ? workspace_active_underline : workspace_underline;
+    w.write(`\x1b]8;;\x1b\\${w.cup(slot.y + 2, col)}${style}${rule}`);
+    writeClipped(w, range.label, range.width);
+    w.write("\x1b[0m");
+    return;
+  }
   const shown = workspaces.slice(
     v.workspace_offset,
     Math.min(workspaces.length, v.workspace_offset + v.workspaceCapacity()),

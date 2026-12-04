@@ -54,6 +54,26 @@ export const world: World = {
   },
   seed(s) {
     for (const ws of workspaces) s.write(join(s.dir, ws.name, "README.md"), `# ${ws.name}\n`);
+    const makeRepo = (name: string, ahead: number, trees: string[]) => {
+      const repo = join(s.dir, name);
+      const origin = join(s.dir, `.${name}-origin.git`);
+      s.run(["git", "init", "-q", "--bare", "-b", "main", origin], s.dir);
+      s.run(["git", "init", "-q", "-b", "main", repo], s.dir);
+      s.git(repo, "remote", "add", "origin", origin);
+      s.commit(repo, `${name}: initial`);
+      s.git(repo, "push", "-q", "-u", "origin", "main");
+      s.git(repo, "remote", "set-head", "origin", "main");
+      for (let i = 1; i <= ahead; i++) {
+        s.write(join(repo, `change-${i}.txt`), `commit ${i}\n`);
+        s.commit(repo, `${name}: local commit ${i}`);
+      }
+      if (trees.length > 0) s.write(join(repo, ".git/info/exclude"), "/.worktrees/\n");
+      for (const branch of trees)
+        s.git(repo, "worktree", "add", "-q", "-b", branch, join(repo, ".worktrees", branch), "origin/main");
+    };
+    makeRepo("dev", 3, ["fix-scroll", "compact-tree"]);
+    makeRepo("code-review", 2, []);
+    makeRepo("migration", 0, ["v2-schema"]);
     s.write(
       join(s.home, ".claude/.claude.json"),
       JSON.stringify({

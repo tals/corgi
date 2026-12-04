@@ -41,6 +41,10 @@ import {
   PortMenu,
   ScopeMenu,
   gitWorkspace,
+  gitActionWorkspace,
+  drawGitAction,
+  worktreeAt,
+  worktreeBadge,
   relativeTime,
   elapsed,
   panel,
@@ -56,6 +60,8 @@ import {
   nap_fg,
   hover_rgb,
   hover_bg,
+  workspace_card_bg,
+  workspace_active_bg,
   type Entry,
   type WorkspaceEntry,
   type Hit,
@@ -1000,7 +1006,7 @@ test("grouped list draws one-row headers with a margin guide and measures rows p
   ]);
 });
 
-test("compact sidebar draws one tree of one-line workspaces and agents under the title", () => {
+test("compact sidebar draws one tree of two-line workspaces and one-line agents under the title", () => {
   const entries = [
     entry({
       target: { group: viewerRef.workspace(0, 1) },
@@ -1030,31 +1036,37 @@ test("compact sidebar draws one tree of one-line workspaces and agents under the
   const top = view.middle() + 2;
   for (const [row, index] of [
     [0, 0],
-    [1, 1],
-    [2, 2],
-    [3, 3],
+    [1, 0],
+    [2, 1],
+    [3, 2],
+    [4, 3],
+    [5, 3],
   ])
     expect(view.hit(5, top + row)).toEqual(H("entry", index));
-  expect(view.hit(5, top + 4)).toEqual(H("none"));
+  expect(view.hit(5, top + 6)).toEqual(H("none"));
   // No split to drag, no workspace rows and no scope to pick.
   expect(view.splitHandle(5, view.middle() - 1)).toBe(false);
   expect(view.hit(5, 1)).toEqual(H("none"));
   expect(view.hit(view.scopeStart() + 1, view.middle())).toEqual(H("none"));
   const out = draw(view, entries, []);
   const lines = hostText(out).split("\n");
-  expect(lines.slice(0, top + 4).map(line => line.slice(0, 80).trimEnd())).toEqual([
+  expect(lines.slice(0, top + 6).map(line => line.slice(0, 80).trimEnd())).toEqual([
     "  workspaces     [ + ]  <  │",
     "  ━━━━━━━━━━━━━━━━━━━━━━━━━┥",
     "  agents           New  ▾  │",
     "                           │",
     " ▾ corgi             1▶ 1○ │",
+    " ┃                         │",
     " ├●  api refactor       ↳2 │",
     " ╰▶  release notes         │",
     " ▾ notes                   │",
+    "                           │",
   ]);
-  // The current workspace's line takes the selected tint; another's doesn't.
+  // The current workspace's lines take the active accent tint; inactive ones take the quieter card tint.
   const other = entries.map(e => ({ ...e, group: { ...e.group, current: false } }));
-  expect(count(out, selected_bg)).toBeGreaterThan(count(draw(view.withEntries(other), other, []), selected_bg));
+  const inactive = draw(view.withEntries(other), other, []);
+  expect(count(out, workspace_active_bg)).toBeGreaterThan(count(inactive, workspace_active_bg));
+  expect(count(inactive, workspace_card_bg)).toBeGreaterThan(0);
   // A full sidebar gives each agent two rows, so the compact one fits twice as many.
   const agents = Array.from({ length: 40 }, (_, i) =>
     entry({ target: viewerRef.pane(0, i + 1), name: `agent ${i}`, provider: "codex" }),
@@ -1064,6 +1076,136 @@ test("compact sidebar draws one tree of one-line workspaces and agents under the
   const tree = View.init(100, 30, true, 0, compact.length, 12, 0, true).withEntries(compact);
   expect(tree.capacity).toBe(tree.listRows());
   expect(tree.capacity).toBeGreaterThan(2 * full.capacity);
+});
+
+test("compact workspace second line shows git and worktree controls with their hit regions", () => {
+  const checkout = (path: string, primary: boolean) => ({
+    path,
+    head: "abc",
+    branch: primary ? "main" : "topic",
+    primary,
+    bare: false,
+    detached: false,
+    locked: null,
+    holder: null,
+    prunable: null,
+    available: true,
+    comparison: null,
+    changes: null,
+    created: null,
+    edited: null,
+    stale: false,
+  });
+  const ws1 = workspaceEntry({
+    id: viewerRef.workspace(0, 1),
+    name: "corgi",
+    cwd: "/corgi",
+    active: true,
+    git_ahead: 3,
+    resources: hot,
+    worktrees: {
+      common_dir: "/corgi/.git",
+      base: null,
+      entries: [checkout("/corgi", true), checkout("/corgi-a", false), checkout("/corgi-b", false)],
+      agents: [],
+      stale: false,
+    },
+  });
+  const ws2 = workspaceEntry({
+    id: viewerRef.workspace(0, 2),
+    name: "notes",
+    cwd: "/notes",
+    active: false,
+    git_ahead: 2,
+  });
+  const entries = [
+    entry({
+      target: { group: ws1.id },
+      name: "corgi",
+      compact: true,
+      group: { agents: 1, working: 1, attention: 0, folded: false, current: true },
+    }),
+    entry({ target: viewerRef.pane(0, 1), name: "quick", provider: "codex", state: "working", compact: true }),
+    entry({
+      target: { group: ws2.id },
+      name: "notes",
+      compact: true,
+      group: { agents: 0, working: 0, attention: 0, folded: true, current: false },
+    }),
+  ];
+  const workspaces = [ws1, ws2];
+  const view = View.init(100, 30, true, 0, entries.length, 12, 0, true).withEntries(entries);
+  view.resources = { enabled: true };
+  const top = view.middle() + 2;
+  const out = draw(view, entries, workspaces);
+  const lines = hostText(out).split("\n");
+  expect(lines.slice(top, top + 5).map(line => line.slice(0, 80).trimEnd())).toEqual([
+    " ▾ corgi                1▶ │",
+    " ┃ ↑3          2 worktrees │",
+    " ╰▶  quick                 │",
+    " ▸ notes                   │",
+    "   ↑2                      │",
+  ]);
+  const badge = worktreeBadge(view, workspaces, ws1.id)!;
+  expect({ x: badge.x, y: badge.y, w: badge.w, h: badge.h }).toEqual({ x: 15, y: top + 1, w: 11, h: 1 });
+  expect(worktreeAt(view, workspaces, badge.x, badge.y)?.id).toBe(ws1.id);
+  expect(worktreeAt(view, workspaces, badge.x + badge.w - 1, badge.y)?.id).toBe(ws1.id);
+  expect(worktreeAt(view, workspaces, badge.x - 1, badge.y)).toBeNull();
+  expect(worktreeAt(view, workspaces, badge.x, top)).toBeNull();
+  // Git badge sits at the left of line 2 under the name and expands right when hovered.
+  expect(gitActionWorkspace(view, workspaces, null, 3, top + 1)?.id).toBe(ws1.id);
+  expect(gitActionWorkspace(view, workspaces, null, 4, top + 1)?.id).toBe(ws1.id);
+  expect(gitActionWorkspace(view, workspaces, null, 5, top + 1)).toBeNull();
+  expect(gitActionWorkspace(view, workspaces, ws1.id, 9, top + 1)?.id).toBe(ws1.id);
+  expect(gitActionWorkspace(view, workspaces, null, 3, top)).toBeNull();
+  expect(gitActionWorkspace(view, workspaces, null, 3, top + 4)?.id).toBe(ws2.id);
+  const hoverWriter = new Writer();
+  hoverWriter.write(out);
+  drawGitAction(hoverWriter, view, workspaces, ws1.id);
+  expect(hostText(hoverWriter.buffered()).split("\n")[top + 1].slice(0, 80).trimEnd()).toBe(
+    " ┃ Push ↑3     2 worktrees │",
+  );
+  // Resource hover works on line 1 and blank cells of line 2, not over the git or worktree badges.
+  expect(compactResourceAt(view, entries, workspaces, 5, top)?.id).toBe(ws1.id);
+  expect(compactResourceAt(view, entries, workspaces, 10, top + 1)?.id).toBe(ws1.id);
+  expect(compactResourceAt(view, entries, workspaces, badge.x, badge.y)).toBeNull();
+  expect(compactResourceAt(view, entries, workspaces, 3, top + 1)).toBeNull();
+  // Scrolled into a workspace's agents, both lines of its sticky header stay pinned with active git & worktree controls.
+  const many = [
+    entries[0],
+    ...Array.from({ length: 12 }, (_, i) =>
+      entry({
+        target: viewerRef.pane(0, i + 1),
+        name: `agent ${i}`,
+        provider: "codex",
+        state: "working",
+        compact: true,
+      }),
+    ),
+  ];
+  const scrolled = View.init(100, 14, true, 2, many.length, 12, 0, true).withEntries(many);
+  expect(scrolled.offset).toBe(2);
+  expect(scrolled.pinned(2)).toEqual([0]);
+  expect(scrolled.hit(5, top)).toEqual(H("entry", 0));
+  expect(scrolled.hit(5, top + 1)).toEqual(H("entry", 0));
+  expect(scrolled.hit(5, top + 2)).toEqual(H("entry", 2));
+  const stickyBadge = worktreeBadge(scrolled, workspaces, ws1.id)!;
+  expect({ x: stickyBadge.x, y: stickyBadge.y, w: stickyBadge.w, h: stickyBadge.h }).toEqual({
+    x: 15,
+    y: top + 1,
+    w: 11,
+    h: 1,
+  });
+  expect(worktreeAt(scrolled, workspaces, stickyBadge.x, stickyBadge.y)?.id).toBe(ws1.id);
+  expect(gitActionWorkspace(scrolled, workspaces, null, 3, top + 1)?.id).toBe(ws1.id);
+  expect(scrolled.compactHeaderLine(0, top)).toBe(true);
+  expect(scrolled.compactHeaderLine(0, top + 1)).toBe(false);
+  expect(
+    hostText(draw(scrolled, many, workspaces))
+      .split("\n")
+      .slice(top, top + 3)
+      .map(line => line.slice(0, 80).trimEnd()),
+  ).toEqual([" ▾ corgi                1▶ │", " ┃ ↑3          2 worktrees │", " ├▶  agent 1               ┃"]);
 });
 
 test("a compact agent row shows its agent's mark before its name where the host shows images", () => {
@@ -1104,8 +1246,9 @@ test("a workspace's line in the compact tree opens its readings card", () => {
   ];
   const top = view.middle() + 2;
   expect(compactResourceAt(view, entries, workspaces, 5, top)?.name).toBe("corgi");
+  expect(compactResourceAt(view, entries, workspaces, 5, top + 1)?.name).toBe("corgi");
   // An agent's line has its own hover.
-  expect(compactResourceAt(view, entries, workspaces, 5, top + 1)).toBeNull();
+  expect(compactResourceAt(view, entries, workspaces, 5, top + 2)).toBeNull();
   view.resources = { enabled: false };
   expect(compactResourceAt(view, entries, workspaces, 5, top)).toBeNull();
 });
@@ -1165,18 +1308,30 @@ test("the compact tree's machine lines start at the edge, with their workspaces 
   expect(
     hostText(out)
       .split("\n")
-      .slice(top, top + 6)
+      .slice(top, top + 8)
       .map(line => line.slice(0, 80).trimEnd()),
   ).toEqual([
     " ▾ orion                   │",
     "   ▾ dev                1○ │",
+    "   ┃                       │",
     "   ╰○  quick               │",
     " ▾ atlas              ▂▄▆█ │",
     "   ▾ homelab               │",
+    "                           │",
     " ▸ draco                   │",
   ]);
-  // Each line is its own row to click.
-  for (let row = 0; row < 6; row++) expect(view.hit(5, top + row)).toEqual(H("entry", row));
+  // Each row maps to its owning entry.
+  for (const [row, index] of [
+    [0, 0],
+    [1, 1],
+    [2, 1],
+    [3, 2],
+    [4, 3],
+    [5, 4],
+    [6, 4],
+    [7, 5],
+  ])
+    expect(view.hit(5, top + row)).toEqual(H("entry", index));
   // A workspace's last agent closes its rail before the next machine.
   expect(has(out, "╰")).toBe(true); // The keyboard cursor on a machine's line takes the selected tint.
   const focused = entries.map((e, i) => ({ ...e, focused: i === entries.length - 1 }));
