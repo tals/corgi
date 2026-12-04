@@ -13,6 +13,8 @@ import * as recovery from "./recovery";
 import * as check from "./check";
 import * as cold from "./cold";
 import * as formats from "./formats";
+import { captureDaemonLog } from "../fixtures/event_log";
+import { recent } from "../log";
 import * as breadcrumbs from "../breadcrumbs";
 
 function saved() {
@@ -97,11 +99,16 @@ test("preflight does not append saved breadcrumbs before the real restore", asyn
     breadcrumbs.clear();
     const state = saved();
     state.transfer.payload.runtime.breadcrumbs = [{ at: 1, kind: "opened", pane: 1, session: 0, actors: [] }];
+    using capture = captureDaemonLog();
+    const start = recent.page(null, 0).next;
     const decoded = await cold.read(json.stringify(state), "/tmp/unused", process.execPath);
     expect(breadcrumbs.capture()).toEqual([]);
+    expect(recent.page(null, 0).next).toBe(start);
     using restored = new Runtime();
-    await checkpoint.restore(restored, decoded.value, false, "/tmp/unused", process.execPath, false);
+    await checkpoint.restore(restored, decoded.value, false, "/tmp/unused", process.execPath);
     expect(breadcrumbs.capture().map(entry => entry.kind)).toEqual(["opened", "restored_cold"]);
+    expect(recent.page(null, 0).next).toBe(start + 1);
+    expect(recent.page(null, 1).entries[0].kind).toBe("daemon.restored_cold");
   } finally {
     breadcrumbs.clear();
     breadcrumbs.restore(before);

@@ -202,6 +202,7 @@ export const operations = [
   "theme",
   "viewer.terminal",
   "bugreport",
+  "log.list",
   "hook",
   "startup",
   "startup.kill",
@@ -966,6 +967,13 @@ const requests = {
   },
   theme: { theme: ["theme", null] },
   "viewer.terminal": { terminal: "json" },
+  "log.list": {
+    activity_and_warnings: ["bool", false],
+    before: ["?u64", null],
+    limit: ["u32", 100],
+    query: ["string", ""],
+    offset: ["i32", 0],
+  },
   startup: {
     id: "string",
     pane: "u32",
@@ -1140,6 +1148,7 @@ export interface ReplyPayloads {
   /** Without history when following; updates arrive as `agent.history` events. */
   "agent.history": Ok & { history?: import("./launch/history").History };
   action: Ok & { viewer: number; queued: true };
+  "log.list": Ok & import("./event_log").Page & { path?: string };
   bugreport: Ok & {
     pid: number;
     uptime_ms: number;

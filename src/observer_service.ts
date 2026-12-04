@@ -1,3 +1,4 @@
+import * as agentEvents from "./agent_events";
 import * as startup from "./startup_service";
 import * as telemetry from "./telemetry";
 import { Worker as TranscriptWorker } from "./transcript";
@@ -344,6 +345,9 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
       },
       seen = watcher(workers, judge, pane.account()).read(view, pane.detection, known, now);
     const target = actor && pane.detection.screen_only ? actor.state : pane.attachment.provisional;
+    const shown = pane.agent(),
+      previous_state = shown.state,
+      completed = shown.observation.completed;
     if (seen.shown && speaks && (claim || job)) ding = pane.detection.show(target, seen.shown, watched);
     if (actor) {
       if (target !== actor.state) actor.screen(pane.attachment.provisional, ding, now);
@@ -368,6 +372,7 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
         } else workers.commentary.delete(actor);
       }
     }
+    agentEvents.observed(actor ?? pane, shown, previous_state, completed, "screen");
   }
   if (!claim) pane.resume_hint.observe(pane.agent());
   if (generation !== pane.attachment.generation || !Bun.deepEquals(before, pane.agent().comparison())) changed(server);
@@ -493,6 +498,8 @@ function applyUsage(server: Server, workers: Workers) {
           followed = true;
         }
       if (followed) {
+        if (actor.state.state !== "done")
+          agentEvents.record(actor, actor.state, agentEvents.state("done"), "transcript");
         actor.state.state = "done";
         actor.state.tool_active = false;
         actor.state.paused = false;

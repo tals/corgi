@@ -1,3 +1,4 @@
+import { getLogger } from "../log";
 import * as telemetry from "../telemetry";
 import * as native from "./resource_os";
 import * as gpu from "./gpu";
@@ -7,6 +8,7 @@ import * as clock from "../clock";
 import { Failure } from "../failure";
 import { nativeFiles } from "../build_assets";
 import type { Wire } from "../protocol";
+const log = getLogger("resources");
 export const history_capacity = 48,
   process_capacity = 64,
   /** Each history point covers this long. */
@@ -570,7 +572,7 @@ export class Tracker {
     this.complete = null;
   }
   private sampleFailed(error: unknown) {
-    if (this.failure.changed(error)) console.warn("resource sample failed:", error);
+    if (this.failure.changed(error)) log.warn("resource sample failed", { err: error });
     this.pending = batch();
     this.pending.view.sampled_at = clock.milliTimestamp();
     this.pending.view.interval_ms = this.interval_ms;

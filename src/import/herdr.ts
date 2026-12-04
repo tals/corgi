@@ -1,5 +1,5 @@
 //! Herdr read-only discovery and copy transactions.
-import * as breadcrumbs from "../breadcrumbs";
+import { getLogger } from "../log";
 import { createConnection } from "node:net";
 import { readdirSync, statSync, mkdirSync, writeFileSync, rmSync, readlinkSync, realpathSync } from "node:fs";
 import { join, isAbsolute, basename } from "node:path";
@@ -564,7 +564,11 @@ export class Manager {
         pane.terminal.adopt(job.fds[i], job.pids[i]);
         job.fds[i] = -1;
         runtime.panes.push(pane);
-        breadcrumbs.record("imported", { owner: pane });
+        getLogger("import").event({
+          kind: "pane.imported",
+          message: "imported",
+          subject: { kind: "pane", id: pane.id },
+        });
       }
       runtime.workspaces.items.push(...job.staged.workspaces.items);
       job.releaseBindings();

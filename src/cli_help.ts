@@ -98,6 +98,7 @@ export function commands(): string {
   return [
     i18n.t`Agent controls (--json prints the daemon's reply as JSON):`,
     i18n.t`  corgi list [--json]                 layout, panes, agents, viewers`,
+    i18n.t`  corgi log [--limit N] [--json] [QUERY...]   recent events across all workspaces`,
     "  corgi workspace list",
     "  corgi workspace new NAME [--cwd DIR]",
     "  corgi workspace edit ID [--name NAME] [--cwd DIR]",

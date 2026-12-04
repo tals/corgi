@@ -341,6 +341,10 @@ export function shellEscape(args: Array<string | Uint8Array>): string | null {
 export function socketPath(): string {
   return env("CORGI_SOCKET") ?? `/tmp/corgi-${process.getuid?.() ?? userInfo().uid}/control.sock`;
 }
+/** The file the daemon launcher opens for stdout and stderr. */
+export function serverLogPath(socket: string): string {
+  return resolve(dirname(socket), "server.log");
+}
 /** Where writing `file` belongs: a file linked from dotfiles stays a link,
  * through a chain of them, even when the last target doesn't exist yet. */
 export function linkTarget(file: string): string {

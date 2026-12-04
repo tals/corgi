@@ -27,7 +27,7 @@ import * as protocol from "./protocol";
 import * as session from "./session";
 import * as viewer from "./viewer_protocol";
 import * as clock from "./clock";
-import { SocketPath, listen as bindSocket, running } from "./os";
+import { SocketPath, listen as bindSocket, running, serverLogPath } from "./os";
 import * as json from "./json";
 import * as recovery from "./persist/recovery";
 import * as transfer from "./persist/transfer";
@@ -39,6 +39,7 @@ import * as observers from "./observer_service";
 import * as trackers from "./trackers";
 import * as updates from "./updates";
 import * as user_agent from "./user_agent";
+import { getLogger, recent } from "./log";
 import * as bug_report from "./bug_report";
 import * as errors from "./errors";
 import * as machine_moved from "./machine_moved";
@@ -55,6 +56,7 @@ import * as link from "./link";
 import * as socket_server from "./socket_server";
 import * as legacy_socket from "./legacy_socket";
 import * as start_lock from "./start_lock";
+const log = getLogger("server");
 export class Server {
   readonly instance = crypto.randomUUID();
   summaries: SummaryWorker | null = null;
@@ -174,7 +176,7 @@ export class Server {
           this.savedWorkspaces,
         );
       } catch (error) {
-        console.error("workspace save:", error);
+        log.error("workspace save failed", { err: error });
       }
     });
     return this.workspaceWrites;
@@ -257,7 +259,7 @@ export class Server {
           this.dirty = true;
           this.wakeViewers();
         });
-        pane.terminal.on("ioError", error => console.error("terminal:", error));
+        pane.terminal.on("ioError", error => log.error("terminal I/O failed", { err: error }));
       }
   }
   wakeSeq(id: number): bigint {
@@ -337,14 +339,14 @@ export class Server {
           try {
             selected = await preferences.load(Store.statePath(this.socket));
           } catch (error) {
-            console.error("workspace load:", error);
+            log.error("workspace load failed", { err: error });
           }
         } else
           try {
             selected = await this.runtime.workspaces.load(Store.statePath(this.socket));
             saved = selected !== null;
           } catch (error) {
-            console.error("workspace load:", error);
+            log.error("workspace load failed", { err: error });
           }
         // Only a starter made now waits for the first viewer's folder and name.
         this.default_folder_pending = !saved && !this.runtime.workspaces.items.length;
@@ -382,7 +384,7 @@ export class Server {
     }
   }
   private enqueue(work: () => Promise<void>): void {
-    this.jobs = this.jobs.then(work).catch(error => console.error("daemon job:", error));
+    this.jobs = this.jobs.then(work).catch(error => log.error("daemon job failed", { err: error }));
   }
   /** `older`: its connections speak JSON lines. */
   private accept(older = false): socket_server.Accept {
@@ -429,7 +431,7 @@ export class Server {
       const ended = new Promise<void>(resolve => (this.endOlderWindow = resolve));
       this.listened?.();
       this.swapped = Promise.race([updated(this.executable, () => this.stopped), ended])
-        .catch(error => console.error("warning: older updater window:", error))
+        .catch(error => log.warn("older updater window failed", { err: error }))
         .then(() => this.serve());
       return;
     }
@@ -452,7 +454,7 @@ export class Server {
       // Without an older listener to keep answering, the daemon can't run.
       if (!this.legacy) throw error;
       // It keeps answering HTTP; WebSockets can't connect.
-      console.error("error: socket:", error);
+      log.error("socket failed", { err: error });
     }
     this.releaseStartLock();
     resumeHooks(this.socket);
@@ -1127,6 +1129,16 @@ export class Server {
         }
         reply.send({ ok: true });
         return;
+      case "log.list": {
+        const { before, limit, query, offset, activity_and_warnings } = request.payload,
+          names = new Map(this.runtime.conversations.items.map(a => [a.id, a.state.displayName()]));
+        reply.send({
+          ok: true,
+          path: serverLogPath(this.socket),
+          ...recent.page(before === null ? null : Number(before), limit, query, offset, names, activity_and_warnings),
+        });
+        return;
+      }
       case "bugreport": {
         const now = clock.microTimestamp();
         reply.send({
@@ -1444,7 +1456,7 @@ export class Server {
       },
     });
     void pending
-      .catch(error => console.error("deferred reply:", error))
+      .catch(error => log.error("deferred reply failed", { err: error }))
       .finally(() => {
         this.deferred.delete(pending);
         release();
@@ -1469,7 +1481,7 @@ export class Server {
     } catch (error) {
       if (this.stopped) return;
       const failure = errors.name(error) ?? String(error);
-      if (failure !== this.updateFailure) console.error("checking for updates:", failure);
+      if (failure !== this.updateFailure) log.warn("update check failed", { err: error });
       this.updateFailure = failure;
     }
     if (!this.stopped) this.updateTimer = setTimeout(() => void this.checkForUpdates(), wait);
@@ -1503,7 +1515,7 @@ export class Server {
       this.pluginWatch = watch(dirname(plugin), { persistent: false }, check);
       this.pluginWatch.on("error", check);
     } catch (error) {
-      console.error("watching the Omarchy plugin:", error);
+      log.warn("could not watch the Omarchy plugin", { err: error });
     }
   }
   /** Uninstalls this Corgi after the plugin that installed it: viewers say
@@ -1511,7 +1523,7 @@ export class Server {
    * the rest, as its own uninstall would, keeping sessions and settings. */
   private async pluginRemoved(root: string, plugin: string): Promise<void> {
     if (this.stopped || this.uninstalling) return;
-    console.error(`The Omarchy plugin at ${plugin} was removed; uninstalling Corgi.`);
+    log.info("Omarchy plugin removed, uninstalling Corgi", { plugin });
     const script = join(root, "uninstall.sh"),
       bin = updates.launcherOf(root);
     await this.uninstalled(root);
@@ -1549,7 +1561,7 @@ export class Server {
     try {
       await recovery.save(this.runtime, this.socket);
     } catch (error) {
-      console.error("recovery save:", error);
+      log.error("recovery save failed", { err: error });
     }
     // Nothing new connects, and the path goes so pollers see it gone; replies
     // already on their way, such as the one to `shutdown`, still leave.
@@ -1610,7 +1622,7 @@ function resumeHooks(socket: string): void {
         .split("\n")
         .at(-1) ?? "";
   } catch {}
-  console.error(`warning(hooks): hooks skipped Corgi for a while; last: ${last}`);
+  getLogger("hooks").warn("hooks skipped Corgi for a while", { last });
 }
 /** XXX: Remove for next protocol bump. A listener on `socket` for an older updater. */
 function bindOlder(socket: string): number {

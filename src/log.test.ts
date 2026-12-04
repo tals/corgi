@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import * as log from "./log";
+import * as breadcrumbs from "./breadcrumbs";
+import { capacity } from "./event_log";
 import * as json from "./json";
 
 function capture() {
@@ -92,4 +94,54 @@ test("bad fields and output failures do not interrupt the caller", () => {
     throw Error("Closed stream");
   });
   expect(() => logger.error("Output failed")).not.toThrow();
+});
+
+test("one activity supplies the same timestamp to the disk, the searchable log and recovery", () => {
+  const prior = breadcrumbs.capture();
+  breadcrumbs.clear();
+  try {
+    log.configure("serve", {});
+    const logger = log.getLogger("runtime"),
+      before = log.recent.page(null, 0).next;
+    logger.event({ kind: "pane.opened", message: "opened", subject: { kind: "pane", id: 17, name: "private title" } });
+    const row = log.recent.page(null, 1).entries[0];
+    expect(log.recent.page(null, 0).next).toBe(before + 1);
+    expect(row).toMatchObject({
+      kind: "pane.opened",
+      scope: "runtime",
+      level: "info",
+      subject: { id: 17, name: "private title" },
+    });
+    expect(output).toHaveBeenCalledTimes(1);
+    const disk = String(output.mock.calls[0][0]);
+    expect(json.parse(disk.slice("info(runtime): ".length))).toMatchObject({
+      at: row.at,
+      kind: row.kind,
+      subject: { id: 17 },
+    });
+    expect(disk).not.toContain("private title");
+
+    for (let i = 0; i < capacity; i++) logger.info("summary requested", { input: "private input" });
+    expect(log.recent.page(null, capacity).entries.every(e => e.kind === "diagnostic")).toBe(true);
+    expect(breadcrumbs.capture()).toEqual([{ at: row.at, kind: "opened", pane: 17, session: 0, actors: [] }]);
+  } finally {
+    breadcrumbs.clear();
+    breadcrumbs.restore(prior);
+  }
+});
+
+test("the daemon keeps activity above a quiet disk and exports only compact diagnostics", () => {
+  log.configure("serve", { CORGI_LOG_LEVEL: "warn" });
+  const logger = log.getLogger("summary"),
+    before = log.recent.page(null, 0).next;
+  logger.event({ kind: "turn.finished", message: "finished a turn", fields: { outcome: "completed" } });
+  logger.info("skipped diagnostic");
+  logger.warn("summary failed", { input: "private input", output: "private output", err: Error("private stack") });
+  const page = log.recent.page(null, 2);
+  expect(page.next - before).toBe(2);
+  expect(page.entries.map(e => e.kind)).toEqual(["turn.finished", "diagnostic"]);
+  expect(page.entries[1]).toMatchObject({ level: "warn", scope: "summary", message: "summary failed" });
+  expect(JSON.stringify(page.entries)).not.toContain("private");
+  expect(output).toHaveBeenCalledTimes(1);
+  expect(String(output.mock.calls[0][0])).toContain("private output");
 });

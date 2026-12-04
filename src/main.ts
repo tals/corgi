@@ -106,7 +106,7 @@ export async function ensureServer(
     try {
       unlinkSync(path);
     } catch {}
-    const log = dirname(path) + "/server.log",
+    const log = os.serverLogPath(path),
       fd = openSync(log, "a", 0o600);
     let child: ReturnType<typeof spawn>;
     try {

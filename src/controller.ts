@@ -161,7 +161,7 @@ import * as modelPicker from "./model_picker";
 import type { Marks } from "./provider_mark";
 import * as modelSuggest from "./model_suggest";
 import * as promptModels from "./prompt_models";
-import { shellWords } from "./os";
+import { shellWords, socketPath } from "./os";
 import * as tasks from "./tasks";
 import { Opening } from "./opening";
 import { Machine, type Focus, type Stopped } from "./machine";
@@ -6736,7 +6736,7 @@ export class Controller {
   }
   private openSetup(): void {
     this.closeMenu();
-    const setup = SetupMenu.open();
+    const setup = SetupMenu.open(this.machine.remote ? undefined : socketPath());
     setup.agents = this.makeLauncher(true);
     setup.agents.managing = true;
     setup.agents.manager.back = "settings";
@@ -7625,7 +7625,7 @@ export class Controller {
         ? "launcher"
         : "discard";
     if (this.corgi_setup?.managing()) return this.corgi_setup.agents!.manager.typing() ? "setup" : "discard";
-    if (this.corgi_setup?.editing || this.corgi_setup?.modelSearch()) return "setup";
+    if (this.corgi_setup?.inputField()) return "setup";
     if (this.agent_picker) return "picker";
     if (this.editingName()) return "name";
     if (this.reviewKeys() && this.review.typing) return "review";
@@ -7653,11 +7653,7 @@ export class Controller {
     }
     if (this.corgi_setup) {
       const manager = this.corgi_setup.managing() ? this.corgi_setup.agents!.manager : null;
-      return manager
-        ? manager.typing()
-          ? manager.input().area
-          : null
-        : (this.corgi_setup.modelSearch()?.area ?? this.corgi_setup.editing?.area ?? null);
+      return manager ? (manager.typing() ? manager.input().area : null) : (this.corgi_setup.inputField()?.area ?? null);
     }
     if (this.agent_picker) return this.agent_picker.query.area;
     if (this.inline_rename) return this.inline_rename.field.area;

@@ -7,6 +7,7 @@ import * as checkpoint from "./checkpoint";
 import * as json from "../json";
 import * as transfer from "./transfer";
 import * as cold from "./cold";
+const log = getLogger("checkpoint");
 export { atomicWrite };
 export function path(socket: string): string {
   const root = process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? "/", ".local", "state");
@@ -36,7 +37,7 @@ export async function recordRepairs(socket: string, state: unknown, repairs: str
       json.stringify({ release: release(executable).version, report: { state: { ...describe(state), repairs } } }),
     );
   } catch (error) {
-    console.warn("recording a repaired session:", error);
+    log.warn("could not record repaired session", { err: error });
   }
 }
 /** The repaired session the daemon recorded, once: taking it removes it. */
@@ -64,7 +65,7 @@ export async function load(r: Runtime, socket: string, executable: string): Prom
     throw error;
   }
   const decoded = await cold.read(bytes, socket, executable);
-  for (const repair of decoded.repairs) getLogger("checkpoint").warn(repair);
+  for (const repair of decoded.repairs) log.warn(repair);
   const repairs = [...decoded.repairs, ...(await checkpoint.restore(r, decoded.value, false, socket, executable))];
   if (decoded.discarded) repairs.push("discarded incompatible auxiliary state; restored the terminal core");
   await recordRepairs(socket, decoded.value, repairs, executable);
@@ -73,7 +74,7 @@ export async function load(r: Runtime, socket: string, executable: string): Prom
     try {
       await save(r, socket);
     } catch (error) {
-      console.error(`recovery snapshot ${source} could not be rewritten after migration:`, error);
+      log.error("could not rewrite recovery snapshot after migration", { source, err: error });
     }
   }
   return true;

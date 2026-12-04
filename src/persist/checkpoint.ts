@@ -21,12 +21,14 @@ import * as background from "../activity/background_tasks";
 import * as binary from "../base64";
 import * as json from "../json";
 import * as worktrees from "../worktrees";
+import { getLogger } from "../log";
 import * as breadcrumbs from "../breadcrumbs";
 import * as agentEffort from "../agent_effort";
 import * as discovery from "../discovery";
 import { adapter } from "../providers";
 import { validateCheckpoint } from "./schema";
 import { testBuild } from "../build_assets";
+const log = getLogger("checkpoint");
 
 export const version = 6;
 /** A check the checkpoint failed. It is still named InvalidCheckpoint; `why`
@@ -159,7 +161,6 @@ export function restoreBinding(registry: Registry, value: any, live: boolean, ho
     const what = how.what ?? "a binding",
       repair = `${what} pointed at conversation ${[...missing].join(", ")}, which isn't saved`;
     if (how.strict) invalid(repair);
-    console.warn(`checkpoint: ${repair}; dropped`);
     how.repairs?.push(`${repair}; dropped`);
   }
   return binding;
@@ -563,8 +564,14 @@ export async function restore(
       p.terminal.prefill(p.resume_hint.command());
     }
   }
+  if (!recover) return repairs;
+  for (const repair of repairs) log.warn(repair);
   breadcrumbs.restore(state.breadcrumbs);
-  breadcrumbs.record(live ? "restored_live" : "restored_cold");
+  log.event(
+    live
+      ? { kind: "daemon.restored_live", message: "restored live handoff" }
+      : { kind: "daemon.restored_cold", message: "restored saved checkpoint" },
+  );
   // Daemons that never pruned saved every conversation they had seen.
   r.pruneConversations();
   return repairs;

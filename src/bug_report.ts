@@ -3,6 +3,7 @@
 //! the agents and what they're doing, and the settings that change how Corgi
 //! looks and thinks. Paths and logs print locally but stay out of the issue,
 //! and nothing leaves the machine until the user submits it.
+import { serverLogPath } from "./os";
 import * as nodeOs from "node:os";
 import {
   closeSync,
@@ -23,7 +24,8 @@ import * as errors from "./errors";
 import * as km from "./keymap";
 import * as palette from "./palette";
 import * as preferences from "./preferences";
-import type * as rpc_http from "./rpc_http";
+import * as eventLog from "./event_log";
+import * as rpc_http from "./rpc_http";
 import * as protocol from "./protocol";
 import * as settingsFile from "./settings";
 import * as shellPicker from "./shell_picker";
@@ -206,8 +208,8 @@ export async function collect(
     slow,
     terminal: own,
     overrides: overrides(process.env, settingsFile.read(settingsFile.path(socket))),
-    logs: { server: join(dirname(socket), "server.log"), crashes: crashes() },
-    warnings: warnings(tail(join(dirname(socket), "server.log"))),
+    logs: { server: serverLogPath(socket), crashes: crashes() },
+    warnings: warnings(tail(serverLogPath(socket))),
     hook_trouble:
       tail(join(dirname(socket), "hooks.log"), 1024)
         .trimEnd()
@@ -580,14 +582,25 @@ function crashes(): number {
  * repeats counted. */
 export function warnings(log: string, limit = 5): string[] {
   const counts = new Map<string, number>();
-  for (const line of log.split("\n"))
-    if (/^(warn|warning|error)(\([^)]*\))?:/.test(line)) {
-      const text = firstLine(line),
-        seen = counts.get(text) ?? 0;
-      // Moved to the end, so the newest come last.
-      counts.delete(text);
-      counts.set(text, seen + 1);
+  for (const line of log.split("\n")) {
+    const match = /^((?:warn|warning|error)(?:\([^)]*\))?:)\s*(.*)$/.exec(line);
+    if (!match) continue;
+    let message = match[2];
+    if (message.startsWith("{")) {
+      try {
+        const fields = JSON.parse(message);
+        if (typeof fields.message !== "string") continue;
+        message = fields.message;
+      } catch {
+        continue;
+      }
     }
+    const text = firstLine(match[1] + " " + message),
+      seen = counts.get(text) ?? 0;
+    // Moved to the end, so the newest come last.
+    counts.delete(text);
+    counts.set(text, seen + 1);
+  }
   return [...counts].slice(-limit).map(([text, n]) => (n > 1 ? `${text} (×${n})` : text));
 }
 
@@ -975,6 +988,7 @@ export function fullPath(): string {
 }
 /** What only the full report holds, gathered when it's written. */
 export interface Extras {
+  events: eventLog.Entry[] | null;
   /** Each agent's installs as discovery found them, and the one it took. */
   discovery: { name: string; chosen: string; candidates: ReturnType<typeof discovery.considered> }[];
   path: string;
@@ -990,6 +1004,16 @@ export interface Extras {
 export async function extras(r: Report, socket: string): Promise<Extras> {
   const home = process.env.HOME ?? "",
     scrub = (text: string) => (home ? text.split(home).join("~") : text);
+  const events = r.daemon
+    ? new rpc_http.Client(socket)
+        .post(protocol.envelope("log.list", { limit: eventLog.capacity, activity_and_warnings: true }), timeout_ms, 0)
+        .then(reply =>
+          reply && typeof reply === "object" && "entries" in reply && Array.isArray(reply.entries)
+            ? (reply.entries as eventLog.Entry[])
+            : null,
+        )
+        .catch(() => null)
+    : null;
   let hooks: string[] = [],
     updates: string[] = [],
     prefs = "",
@@ -1011,6 +1035,7 @@ export async function extras(r: Report, socket: string): Promise<Extras> {
     config = readText(preferences.configPath()) ?? "";
   } catch {}
   return {
+    events: await events,
     discovery: Provider.all.map(p => {
       const chosen = r.system.agents.find(a => a.name === adapter(p).name);
       return {
@@ -1073,6 +1098,15 @@ export function full(r: Report, s: Settings, x: Extras, now = new Date()): strin
   block("settings.json", x.settings.trim() ? x.settings.trimEnd().split("\n") : [], "(none)");
   block("config.json", x.config.trim() ? x.config.trimEnd().split("\n") : [], "(none)");
   block("viewer.json", x.preferences.trim() ? x.preferences.trimEnd().split("\n") : [], "(none)");
+  if (x.events !== null)
+    block(
+      "Event log (UTC)",
+      x.events.map(
+        e =>
+          `${new Date(e.at).toISOString()}  [${eventLog.origin(e)}] ${e.subject ? eventLog.reference(e.subject) + " " : ""}${e.message}`,
+      ),
+      "(none)",
+    );
   block("Warnings and errors", x.warnings, "(none)");
   return out.join("\n");
 }

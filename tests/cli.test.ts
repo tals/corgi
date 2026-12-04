@@ -125,6 +125,31 @@ class AgentCli extends Runtime {
     await this.cli(["tab", "close", one.tab]);
     this.assertEqual((await this.snapshot()).panes, []);
   }
+  async test_log_reads_events_across_workspaces() {
+    const ws = (await this.command("workspace.create", { name: "other", cwd: this.temp.name })).workspace,
+      one = await this.new(),
+      two = await this.new("tab", ws);
+    const page = await this.cli(["log", "pane.opened", "--limit", "2"], { caller: one.pane });
+    this.assertEqual(
+      page.entries.map((e: any) => [e.kind, e.message, e.source, e.subject.id]),
+      [
+        ["pane.opened", "opened", "daemon", one.pane],
+        ["pane.opened", "opened", "daemon", two.pane],
+      ],
+    );
+    this.assertEqual(page.path, join(this.temp.name, "server.log"));
+    this.assertEqual(page.entries, (await this.rpc({ op: "log.list", query: "pane.opened", limit: 2 })).entries);
+    const disk = readFileSync(join(this.temp.name, "server.log"), "utf8")
+      .split("\n")
+      .filter(line => line.startsWith("info(runtime): "))
+      .map(line => JSON.parse(line.slice("info(runtime): ".length)))
+      .filter(e => e.kind === "pane.opened" && [one.pane, two.pane].includes(e.subject.id));
+    this.assertEqual(
+      disk.map(e => [e.subject.id, e.at]),
+      page.entries.map((e: any) => [e.subject.id, e.at]),
+    );
+    this.assertIn(`opened  daemon  pane ${two.pane}`, await this.run_cli("log", "pane.opened", "--limit", "1"));
+  }
   async test_docs_show_the_current_shortcuts() {
     const table = (await run([EXE, "keys"])).stdout;
     this.assertIn("| New tab (agent picker) |", table);

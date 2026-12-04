@@ -1,3 +1,4 @@
+import { captureDaemonLog } from "../fixtures/event_log";
 import { test, expect, spyOn } from "bun:test";
 import {
   mkdtempSync,
@@ -73,19 +74,18 @@ test("successful migrated recovery keeps its backup when the final rewrite fails
   mkdirSync(dirname(source), { recursive: true, mode: 0o700 });
   writeFileSync(source, bytes, { mode: 0o600 });
   const restore = spyOn(checkpoint, "restore").mockImplementationOnce(async () => {
-      rmSync(source);
-      mkdirSync(source, { mode: 0o700 });
-      return [];
-    }),
-    error = spyOn(console, "error").mockImplementation(() => {});
+    rmSync(source);
+    mkdirSync(source, { mode: 0o700 });
+    return [];
+  });
+  using capture = captureDaemonLog("error");
   try {
     expect(await recovery.load(r, join(root, "control.sock"), process.execPath)).toBe(true);
     expect(restore).toHaveBeenCalledTimes(1);
     expect(readFileSync(source + ".v4", "utf8")).toBe(bytes);
-    expect(error).toHaveBeenCalledTimes(1);
+    expect(capture.output).toHaveBeenCalledTimes(1);
   } finally {
     restore.mockRestore();
-    error.mockRestore();
     r.destroy();
     rmSync(root, { recursive: true, force: true });
   }
@@ -124,7 +124,6 @@ test("a load that repairs the saved session leaves a report for the next viewer,
   const root = mkdtempSync(join(tmpdir(), "corgi-recovery-repair-")),
     socket = join(root, "control.sock");
   using env = scopedEnv({ XDG_STATE_HOME: root });
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
   using before = new Runtime();
   using after = new Runtime();
   try {
@@ -148,7 +147,6 @@ test("a load that repairs the saved session leaves a report for the next viewer,
     ]);
     expect(recovery.takeRepairs(socket)).toBeNull();
   } finally {
-    warn.mockRestore();
     rmSync(root, { recursive: true, force: true });
   }
 });

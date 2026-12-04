@@ -1,3 +1,4 @@
+import { getLogger } from "../../log";
 import * as effort from "../effort";
 import { appBundles, configHome, str, Hooks, Text } from "../common";
 import type { Adapter } from "../adapter";
@@ -203,10 +204,12 @@ export const adapter: Adapter = {
     async startup(account, handoff, cwd) {
       const file = settings(account),
         hooks = file.install();
-      if (hooks.outcome === "failed") console.error("hook setup:", hooks.error);
+      if (hooks.outcome === "failed") getLogger("codex.setup").warn("hook setup failed", { err: hooks.error });
       if (!handoff)
         void title(file.directory, cwd).then(
-          r => r.outcome === "failed" && console.error("Codex title setup:", r.error),
+          r =>
+            r.outcome === "failed" &&
+            getLogger("codex.setup").warn("conversation title setup failed", { err: r.error }),
         );
     },
   },

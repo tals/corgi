@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { SampleLog } from "./fixtures/event_log";
 import * as i18n from "./i18n";
 import { Menu, items, status, type Hit } from "./corgi_setup";
 import { Menu as LauncherMenu, preferred_width, preview } from "./agent_launcher";
@@ -1685,7 +1686,7 @@ test("expanded settings and the popup render the same account rows and usage bar
 test("Report a bug opens an issue at once, filled in once its details are in, and copies them", () => {
   const s = status(),
     prefs = new Preferences(),
-    menu = Menu.open();
+    menu = Menu.open("/tmp/report-test/control.sock");
   menu.item = "report_bug";
   // Already under way, so drawing doesn't ask the real daemon.
   (menu as unknown as { gathering: boolean }).gathering = true;
@@ -1694,7 +1695,19 @@ test("Report a bug opens an issue at once, filled in once its details are in, an
   expect(gathering).toContain("Gathering bug report info…");
   expect(gathering).not.toContain("Copy details");
   const early = hits(menu, 100, 30, s, prefs).filter(hit => "option" in hit);
-  expect(early).toHaveLength(1);
+  expect(new Set(early.map(hit => hit.option))).toEqual(new Set([0, 2, 3]));
+  expect(gathering).toContain("/tmp/report-test/server.log");
+  expect(
+    menu.click(
+      early.find(hit => hit.option === 2)!,
+      s,
+      prefs,
+    ),
+  ).toEqual({
+    kind: "copy",
+    text: "/tmp/report-test/server.log",
+    copied: "log_path",
+  });
   expect(menu.click(early[0], s, prefs)).toEqual({ kind: "open", url: "https://github.com/tals/corgi/issues/new" });
   menu.report = {
     corgi: "1.2.3 (abc1234), linux-x64",
@@ -1765,6 +1778,191 @@ test("Report a bug opens an issue at once, filled in once its details are in, an
   const attach = draw(menu, 100, 30, 0, s, prefs).join("\n");
   expect(attach).toContain("Please attach /tmp/full_bug_report.txt,");
   expect(attach).toContain("Corgi runs on.");
+});
+test("the report log follows events, holds its place in history and returns to the report", async () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status(),
+    log = new SampleLog(),
+    logPath = "/remote/runtime/" + "workspace-".repeat(8) + "/server.log";
+  prefs.corgi_intensity = 0;
+  menu.item = "report_bug";
+  (menu as unknown as { gathering: boolean }).gathering = true;
+  menu.enter(s, prefs);
+  const conn = {
+    call: async (
+      op: string,
+      q: { before: number | null; limit: number; query: string; offset: number; activity_and_warnings: boolean },
+    ) => {
+      expect(op).toBe("log.list");
+      return {
+        ok: true,
+        path: logPath,
+        ...log.page(q.before, q.limit, q.query, q.offset, undefined, q.activity_and_warnings),
+      };
+    },
+  } as Pick<Connection, "call">;
+  const render = (now: number) => draw(menu, 60, 24, now, s, prefs).join("\n");
+  expect(render(0)).toContain("Loading events…");
+  await menu.poll(conn, 60, 24, 1);
+  const empty = render(1).split("\n"),
+    pathRow = empty.findIndex(row => row.includes("server.log")),
+    pathHit = menu.hit(60, 24, empty[pathRow].indexOf("server.log"), pathRow, s, prefs)!,
+    copyPath = { kind: "copy", text: logPath, copied: "log_path" } as const;
+  expect(empty.join("\n")).toContain("No events yet");
+  expect(empty[pathRow + 1]).toContain("▸ Event log");
+  expect(empty[pathRow]).toContain("…");
+  expect(menu.click(pathHit, s, prefs)).toEqual(copyPath);
+  expect(menu.enter(s, prefs)).toEqual(copyPath);
+  for (let i = 0; i < 20; i++)
+    if (i % 10 === 0)
+      log.add({ kind: "turn.finished", message: "finished a turn", fields: { outcome: "completed" } }, "transcript", {
+        kind: "conversation",
+        id: i + 7,
+        provider: "claude",
+        name: `Review ${i}`,
+      });
+    else log.pane(i, "opened");
+  await menu.poll(conn, 60, 24, 1100);
+  const preview = render(1100).split("\n"),
+    heading = preview.findIndex(row => row.includes("▸ Event log")),
+    dog = preview.findLastIndex(row => row.includes("ᴥ")),
+    last = dog - 2,
+    visible = last - heading,
+    count = `…${20 - visible} more`;
+  expect(heading).toBeGreaterThan(preview.findIndex(row => row.includes("Gathering bug report info")));
+  expect(visible).toBeGreaterThan(4);
+  expect(preview[heading]).toContain(count);
+  expect(preview[heading + 1]).toContain(`pane ${20 - visible}`);
+  expect(preview[last]).toMatch(/│ +\d\d:\d\d:\d\d +opened +pane 19/);
+  expect(preview[dog - 1]).not.toContain(count);
+  expect(dog).toBe(24 - 4);
+  draw(menu, 60, 40, 1100, s, prefs);
+  await menu.poll(conn, 60, 40, 1100);
+  const tall = draw(menu, 60, 40, 1100, s, prefs).join("\n");
+  expect(tall).toContain("Review 0");
+  expect(tall).toContain("pane 19");
+  expect(tall).not.toMatch(/…\d+ more/);
+  render(1100);
+  await menu.poll(conn, 60, 24, 1100);
+  expect(render(1100)).toBe(preview.join("\n"));
+  const hit = menu.hit(60, 24, preview[heading].indexOf(count), heading, s, prefs);
+  expect(hit).toEqual({ option: 3 });
+  menu.click(hit!, s, prefs);
+  expect(render(1100)).toContain("▾ Event log");
+  await menu.poll(conn, 60, 24, 1101);
+  const expanded = render(1101);
+  expect(expanded).toMatch(/│ +\d\d:\d\d:\d\d\.\d{3}Z +opened +pane 19[^\n]*\n[^\n]*│ +\d{4}-\d\d-\d\d +daemon/);
+  expect(expanded).toMatch(/opened +pane 18[\s\S]*opened +pane 19/);
+  expect(expanded).not.toContain(count);
+  expect(menu.key(9)).toBe(true);
+  expect(menu.enter(s, prefs)).toEqual(copyPath);
+  expect(menu.sequence("\x1b[Z")).toBe(true);
+  menu.sequence("\x1b[5~");
+  await menu.poll(conn, 60, 24, 1200);
+  const older = render(1200);
+  expect(older).not.toContain("pane 19");
+  log.pane(20, "closed");
+  await menu.poll(conn, 60, 24, 2300);
+  expect(render(2300)).toBe(older);
+  menu.sequence("\x1b[F");
+  await menu.poll(conn, 60, 24, 2400);
+  expect(render(2400)).toMatch(/closed +pane 20/);
+  expect(render(2400)).toContain("/ search");
+  menu.sequence("\x1b[5~");
+  await menu.poll(conn, 60, 24, 2401);
+  const beforeSearch = render(2401);
+  menu.key(47);
+  for (const byte of Buffer.from("review CLAUDE")) menu.key(byte);
+  await menu.poll(conn, 60, 24, 2401);
+  const filtered = render(2401);
+  expect(filtered).toContain("2 of 21");
+  const filteredPath = filtered.split("\n").findIndex(row => row.includes("server.log"));
+  expect(
+    menu.click(
+      menu.hit(60, 24, filtered.split("\n")[filteredPath].indexOf("server.log"), filteredPath, s, prefs)!,
+      s,
+      prefs,
+    ),
+  ).toEqual(copyPath);
+  expect(render(2401)).toBe(filtered);
+  expect(menu.key(9)).toBe(true);
+  expect(menu.enter(s, prefs)).toEqual(copyPath);
+  expect(menu.key(9)).toBe(true);
+  expect(render(2401)).toContain("2 of 21");
+  expect(filtered).toMatch(/finished a turn +\* +Review 0/);
+  expect(filtered).toMatch(/finished a turn +\* +Review 10/);
+  expect(filtered).not.toContain("conversation 7");
+  const marks: string[] = [];
+  menu.marks = provider => {
+    marks.push(provider);
+    return true;
+  };
+  const wide = draw(menu, 130, 30, 2401, s, prefs).join("\n");
+  expect(wide).toMatch(/│ +\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}Z +finished a turn +transcript +Review 10/);
+  expect(wide).not.toContain("claude conversation");
+  expect(marks).toEqual(["claude", "claude"]);
+  menu.marks = null;
+  expect(filtered).not.toContain("pane 20");
+  menu.key(13);
+  expect(menu.inputField()).toBeNull();
+  menu.key(47);
+  for (const byte of Buffer.from("\nmissing")) menu.paste(byte);
+  await menu.poll(conn, 60, 24, 2402);
+  expect(render(2402)).toContain("No matches.");
+  expect(menu.inputField()?.raw()).toBe("review CLAUDE missing");
+  expect(menu.escape(s, prefs)).toBe(true);
+  await menu.poll(conn, 60, 24, 2403);
+  expect(render(2403)).toBe(beforeSearch);
+  expect(menu.escape(s, prefs)).toBe(true);
+  expect(render(2401)).toContain("Open an Issue on GitHub");
+  expect(menu.cursor).toBe(3);
+  expect(render(2410)).toContain("▸ Event log");
+  menu.key(47);
+  for (const byte of Buffer.from("Review")) menu.key(byte);
+  render(2411);
+  await menu.poll(conn, 60, 24, 2411);
+  expect(render(2411)).toContain("2 of 21");
+  menu.escape(s, prefs);
+  menu.escape(s, prefs);
+  log.add({ kind: "message.received", message: "received a user message" }, "hook", {
+    kind: "conversation",
+    id: 22,
+    provider: "claude",
+    name: "Investigate a very long conversation title",
+  });
+  render(3500);
+  await menu.poll(conn, 60, 24, 3500);
+  const latest = render(3500).split("\n"),
+    received = latest.find(row => row.includes("received a user message"))!,
+    opened = latest.find(row => row.includes("pane 19"))!;
+  expect(received).toMatch(/│ +\d\d:\d\d:\d\d +received a user message +\* +Invest[^\n]*…/);
+  expect(received.indexOf("*")).toBe(opened.indexOf("pane 19"));
+  menu.full_path = "/some/very/long/path/for/a/full/diagnostic/report.txt";
+  const tiny = draw(menu, 44, 12, 3500, s, prefs),
+    top = tiny.findIndex(row => row.includes("▸ Event log"));
+  expect(tiny[top + 1]).toMatch(/│ +\d\d:\d\d:\d\d +received[^…]*… +\* +Inv[^…]*…/);
+  expect(tiny[top]).toContain("…21 more");
+  expect(tiny[top + 3]).toContain("ᴥ");
+  menu.enter(s, prefs);
+  expect(draw(menu, 44, 12, 3501, s, prefs).join("\n")).toContain("▾ Event log");
+  const diagnostic = { at: Date.now(), kind: "diagnostic", subject: null, scope: "summary", source: "daemon" } as const;
+  log.append({ ...diagnostic, level: "warn", message: "usage read failed" });
+  log.append({ ...diagnostic, level: "info", message: "summary requested" });
+  await menu.poll(conn, 60, 24, 4600);
+  expect(render(4600)).toMatch(/usage read failed +summary/);
+  expect(render(4600)).not.toContain("summary requested");
+  menu.key(47);
+  for (const byte of Buffer.from("summary info")) menu.key(byte);
+  await menu.poll(conn, 60, 24, 4601);
+  expect(render(4601)).toMatch(/summary requested +summary/);
+  expect(render(4601)).not.toContain("usage read failed");
+  log.append({ ...diagnostic, level: "info", message: "requested a new conversation summary" });
+  await menu.poll(conn, 130, 30, 5700);
+  expect(draw(menu, 130, 30, 5700, s, prefs).join("\n")).toMatch(/requested a new conversation summary +info +summary/);
+  menu.noteCopied("log_path", 5700);
+  expect(render(5701)).toContain("✓ Copied");
+  expect(render(7200)).toContain("server.log");
 });
 test("a setup choice or provider the viewer doesn't know reads as auto and none", () => {
   expect([status({ choice: "future", provider: "future" }).choice, status({ provider: "future" }).provider]).toEqual([

@@ -1,3 +1,4 @@
+import { captureDaemonLog } from "./fixtures/event_log";
 import { test, expect, spyOn } from "bun:test";
 import { Runtime, Pane, Launch, type Create } from "./runtime";
 import * as session from "./session";
@@ -92,17 +93,16 @@ test("a resumed pane survives conversation capacity errors", async () => {
   hint.provider = "codex";
   hint.session = new Text("12345678-1234-1234-1234-123456789abc");
   const get = spyOn(r.conversations, "get").mockImplementation(() => {
-      throw Error("TooManyConversations");
-    }),
-    warn = spyOn(console, "warn").mockImplementation(() => {});
+    throw Error("TooManyConversations");
+  });
+  using capture = captureDaemonLog("warn");
   try {
     const id = await r.resumeAgent(opts, new Launch({ provider: "codex" }), hint, null);
     expect(r.pane(id)).not.toBeNull();
     expect(r.pane(id)?.ghost).not.toBeNull();
-    expect(warn).toHaveBeenCalled();
+    expect(capture.output).toHaveBeenCalled();
   } finally {
     get.mockRestore();
-    warn.mockRestore();
     r.destroy();
   }
 });
@@ -151,17 +151,16 @@ test("a fork survives conversation capacity and sidebar placement errors", async
     }),
     move = spyOn(ws.agent_order, "moveAfter").mockImplementation(() => {
       throw Error("TooManyAgents");
-    }),
-    warn = spyOn(console, "warn").mockImplementation(() => {});
+    });
+  using capture = captureDaemonLog("warn");
   try {
     const id = await r.forkAgent(opts, source, null);
     expect(r.pane(id)).not.toBeNull();
     expect(r.pane(id)?.ghost?.fork).toContain("--fork-session");
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect(capture.output).toHaveBeenCalledTimes(2);
   } finally {
     get.mockRestore();
     move.mockRestore();
-    warn.mockRestore();
     r.destroy();
   }
 });
