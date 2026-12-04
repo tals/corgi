@@ -1826,6 +1826,71 @@ test("the compact sidebar lists every workspace's agents in one tree, and its li
   }
 });
 
+test("hovering a compact workspace row opens its resource card and moving along the row keeps it open", async () => {
+  const { s } = steering();
+  s.width = 120;
+  s.height = 40;
+  s.prefs.sidebar_position = "left";
+  s.prefs.compact_sidebar = true;
+  s.prefs.resources.enabled = true;
+  s.runtime.resources.workspaces = [{ id: 1, known: true, cpu: 1, processes: [] }];
+  try {
+    const side: sidebar.View = s.sidebarView(s.sidebarEntries());
+    const row = side.middle() + 3;
+    const workspace = s.workspaceRef(1);
+    await s.input(bytes(`\x1b[<35;5;${row}M`));
+    s.frame();
+    expect(s.link_tooltip.target).toEqual({ resource: workspace });
+    s.link_tooltip.since -= 1000;
+    s.frame();
+    expect(s.resourceDetail()).toBe(workspace);
+
+    await s.input(bytes(`\x1b[<35;6;${row}M`));
+    s.frame();
+    expect(s.resourceDetail()).toBe(workspace);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test.each(["workspace", "agent"])("clicking a visible %s keeps the compact sidebar scrolled in place", async kind => {
+  const s = controller(),
+    snapshot = pair();
+  for (let id = 3; id <= 9; id++) {
+    snapshot.workspaces.push({
+      id,
+      name: `/workspace-${id}`,
+      cwd: `/workspace-${id}`,
+      model: { nodes: [{ pane: id + 1 }], tabs: [{ id, root: 0, title: "" }], revision: 0 },
+    });
+    snapshot.panes.push({ ...snapshot.panes[2], id: id + 1, workspace: id, tab: id });
+  }
+  s.input_state.attached = true;
+  s.width = 100;
+  s.height = 13;
+  s.prefs.agents = "workspace";
+  s.prefs.sidebar_position = "left";
+  s.prefs.compact_sidebar = true;
+  try {
+    s.receiveSnapshot(snapshot);
+    await s.input(bytes("\x1b[<65;6;8M".repeat(5)));
+    const entries: sidebar.Entry[] = s.sidebarEntries(),
+      side: sidebar.View = s.sidebarView(entries),
+      target = kind === "workspace" ? { group: s.workspaceRef(5) } : viewerRef.pane(s.machine.id, 6);
+    const index = entries.findIndex(e => sidebar.sameTarget(e.target, target));
+    const y = Array.from({ length: s.height }, (_, row) => row).find(row => {
+      const hit = side.hit(5, row);
+      return hit.tag === "entry" && hit.entry === index;
+    });
+    expect(side.offset).toBe(5);
+    expect(y).toBeDefined();
+    await s.input(bytes(`\x1b[<0;6;${y! + 1}M\x1b[<0;6;${y! + 1}m`));
+    expect(s.current().id).toBe(5);
+    expect(s.sidebarView(s.sidebarEntries()).offset).toBe(side.offset);
+  } finally {
+    viewer.close(s);
+  }
+});
 test("the compact tree puts each machine's line above its workspaces, and the line folds them", async () => {
   const s = controller(),
     other = new Machine({ request: transport(async () => ({})).request }, "work", true);

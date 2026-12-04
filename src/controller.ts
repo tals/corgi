@@ -1676,7 +1676,7 @@ export class Controller {
     return view;
   }
   private agentOffset(): { get(): number; set(value: number): void } {
-    if (this.host.prefs.agents === "workspace") return this.navigation.agentOffset(this.runtime.workspaces);
+    if (this.agentList() !== null) return this.navigation.agentOffset(this.runtime.workspaces);
     return {
       get: () => this.all_offset,
       set: (value: number) => {
@@ -1684,9 +1684,9 @@ export class Controller {
       },
     };
   }
-  /** The list the agent scroll belongs to: the current workspace's, or the "All" list (null). */
+  /** The workspace whose agents are shown, or null for a viewer-wide list. */
   private agentList(): number | null {
-    return this.host.prefs.agents === "workspace" ? this.current().id : null;
+    return !this.compactSidebar() && this.prefs.agents === "workspace" ? this.current().id : null;
   }
   /** Scrolls the agent list where the last viewer left it, when this one shows the same list. */
   restoreAgentScroll(): void {
@@ -2424,7 +2424,7 @@ export class Controller {
     return primary ? worktreeAgents.label(primary) : (ws?.name ?? "");
   }
   private sidebarEntries(): Entry[] {
-    const list = this.host.prefs.agents === "workspace" ? this.current().id : 0xffffffff;
+    const list = this.agentList() ?? 0xffffffff;
     let entries = this.sidebar_rows.update(list, this.agentEntries(), [], milliTimestamp());
     const spot = this.spotlight(),
       selected = spot?.path != null ? { workspace: spot.workspace, path: spot.path } : null;
