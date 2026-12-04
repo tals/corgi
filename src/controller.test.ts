@@ -1778,6 +1778,168 @@ function pair() {
     headless_sessions: [],
   };
 }
+test("the compact sidebar lists every workspace's agents in one tree, and its lines switch workspace", async () => {
+  const s = controller(),
+    snapshot: any = pair();
+  // Workspace 2 holds only a shell, so it has no agents of its own.
+  snapshot.panes[2].agent = { ...snapshot.panes[2].agent, provider: null };
+  s.prefs.agents = "workspace";
+  s.prefs.agent_sort = "activity";
+  try {
+    s.receiveSnapshot(snapshot);
+    await s.perform({ name: "compact-sidebar" });
+    expect(s.prefs.compact_sidebar).toBe(true);
+    const entries = s.agentEntries() as sidebar.Entry[];
+    const w = (id: number) => viewerRef.workspace(s.machine.id, id),
+      p = (id: number) => viewerRef.pane(s.machine.id, id);
+    // The scope and sort are kept for the full sidebar, but compact lists all, by workspace.
+    expect(entries.map(e => e.target)).toEqual([{ group: w(1) }, p(1), p(2), { group: w(2) }]);
+    expect(entries.every(e => e.compact)).toBe(true);
+    // A folded workspace hides its agents from the tree, but not from search.
+    s.machine.folded_groups.push(1);
+    expect((s.agentEntries() as sidebar.Entry[]).map(e => e.target)).toEqual([{ group: w(1) }, { group: w(2) }]);
+    expect((s.agentEntries(true) as sidebar.Entry[]).map(e => e.target)).toEqual([
+      { group: w(1) },
+      p(1),
+      p(2),
+      { group: w(2) },
+    ]);
+    s.machine.folded_groups.length = 0;
+    // On top, the band keeps its two lists while the setting stays on.
+    s.prefs.sidebar_position = "top";
+    expect(s.compactSidebar()).toBe(false);
+    expect((s.agentEntries() as sidebar.Entry[]).some(e => e.compact)).toBe(false);
+    // Back in a column, a cursor left in the hidden workspace list moves into the tree.
+    await s.perform({ name: "choose-workspace" });
+    expect(s.sidebar_focus!.section()).toBe("workspaces");
+    s.prefs.sidebar_position = "left";
+    (s as any).focusEntries();
+    expect(s.sidebar_focus!.cursor).toEqual({ entry: p(1) });
+    s.giveKeyboard("pane");
+    s.selectAgent({ group: w(2) });
+    expect(s.current().id).toBe(2);
+    await s.perform({ name: "compact-sidebar" });
+    expect(s.prefs.compact_sidebar).toBe(false);
+    expect((s.agentEntries() as sidebar.Entry[]).some(e => e.compact)).toBe(false);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("hovering a compact workspace row opens its resource card and moving along the row keeps it open", async () => {
+  const { s } = steering();
+  s.width = 120;
+  s.height = 40;
+  s.prefs.sidebar_position = "left";
+  s.prefs.compact_sidebar = true;
+  s.prefs.resources.enabled = true;
+  s.runtime.resources.workspaces = [{ id: 1, known: true, cpu: 1, processes: [] }];
+  try {
+    const side: sidebar.View = s.sidebarView(s.sidebarEntries());
+    const row = side.middle() + 3;
+    const workspace = s.workspaceRef(1);
+    await s.input(bytes(`\x1b[<35;5;${row}M`));
+    s.frame();
+    expect(s.link_tooltip.target).toEqual({ resource: workspace });
+    s.link_tooltip.since -= 1000;
+    s.frame();
+    expect(s.resourceDetail()).toBe(workspace);
+
+    await s.input(bytes(`\x1b[<35;6;${row}M`));
+    s.frame();
+    expect(s.resourceDetail()).toBe(workspace);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test.each(["workspace", "agent"])("clicking a visible %s keeps the compact sidebar scrolled in place", async kind => {
+  const s = controller(),
+    snapshot = pair();
+  for (let id = 3; id <= 9; id++) {
+    snapshot.workspaces.push({
+      id,
+      name: `/workspace-${id}`,
+      cwd: `/workspace-${id}`,
+      model: { nodes: [{ pane: id + 1 }], tabs: [{ id, root: 0, title: "" }], revision: 0 },
+    });
+    snapshot.panes.push({ ...snapshot.panes[2], id: id + 1, workspace: id, tab: id });
+  }
+  s.input_state.attached = true;
+  s.width = 100;
+  s.height = 13;
+  s.prefs.agents = "workspace";
+  s.prefs.sidebar_position = "left";
+  s.prefs.compact_sidebar = true;
+  try {
+    s.receiveSnapshot(snapshot);
+    await s.input(bytes("\x1b[<65;6;8M".repeat(5)));
+    const entries: sidebar.Entry[] = s.sidebarEntries(),
+      side: sidebar.View = s.sidebarView(entries),
+      target = kind === "workspace" ? { group: s.workspaceRef(5) } : viewerRef.pane(s.machine.id, 6);
+    const index = entries.findIndex(e => sidebar.sameTarget(e.target, target));
+    const y = Array.from({ length: s.height }, (_, row) => row).find(row => {
+      const hit = side.hit(5, row);
+      return hit.tag === "entry" && hit.entry === index;
+    });
+    expect(side.offset).toBe(5);
+    expect(y).toBeDefined();
+    await s.input(bytes(`\x1b[<0;6;${y! + 1}M\x1b[<0;6;${y! + 1}m`));
+    expect(s.current().id).toBe(5);
+    expect(s.sidebarView(s.sidebarEntries()).offset).toBe(side.offset);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("the compact tree puts each machine's line above its workspaces, and the line folds them", async () => {
+  const s = controller(),
+    other = new Machine({ request: transport(async () => ({})).request }, "work", true);
+  s.adopt(other);
+  try {
+    s.receiveSnapshot(pair());
+    s.receiveSnapshot(pair(), other);
+    await s.perform({ name: "compact-sidebar" });
+    const kinds = (unfolded = false) =>
+      (s.agentEntries(unfolded) as sidebar.Entry[]).map(e =>
+        sidebar.isMachine(e.target)
+          ? `machine ${e.target.machine}`
+          : sidebar.isGroup(e.target)
+            ? `ws ${e.name}`
+            : "agent",
+      );
+    expect(other.presence().online).toBe(true);
+    expect(kinds()).toEqual([
+      `machine ${s.machine.name}`,
+      "ws /a",
+      "agent",
+      "agent",
+      "ws /b",
+      "agent",
+      "machine work",
+      "ws /a",
+      "agent",
+      "agent",
+      "ws /b",
+      "agent",
+    ]);
+    // The machine's line names it, so its workspaces' lines don't.
+    expect(
+      (s.agentEntries() as sidebar.Entry[]).filter(e => sidebar.isGroup(e.target)).map(e => e.group.machine),
+    ).toEqual(["", "", "", ""]);
+    // Machine lines sit at the edge; the rest step in under them.
+    expect((s.agentEntries() as sidebar.Entry[]).map(e => e.indent)).toEqual([0, 2, 2, 2, 2, 2, 0, 2, 2, 2, 2, 2]);
+    s.selectAgent({ machine: "work" });
+    expect(other.collapsed).toBe(true);
+    expect(kinds().slice(-1)).toEqual(["machine work"]);
+    // Search still finds the folded machine's agents.
+    expect(kinds(true).slice(6)).toEqual(["machine work", "ws /a", "agent", "agent", "ws /b", "agent"]);
+  } finally {
+    viewer.close(s);
+    other.runtime.destroy();
+  }
+});
+
 test("an agent the daemon holds as starting shows dimmed in working until it lets go", () => {
   const s = controller(),
     snapshot: any = pair();
@@ -1868,6 +2030,26 @@ function steering() {
   s.sendInput = (term: any, data: any) => sent.push([term.id, Buffer.from(data).toString()]);
   return { s, sent };
 }
+
+test("in the compact tree, Left folds an agent's workspace onto its line and Right unfolds it again", async () => {
+  const { s } = steering();
+  try {
+    await s.perform({ name: "compact-sidebar" });
+    s.focusPane(1);
+    await s.perform({ name: "choose-agent" });
+    const w = (id: number) => viewerRef.workspace(s.machine.id, id),
+      p = (id: number) => viewerRef.pane(s.machine.id, id);
+    expect(s.sidebar_focus.cursor).toEqual({ entry: p(1) });
+    await s.input(bytes("\x1b[D"));
+    expect(s.machine.folded_groups).toEqual([1]);
+    expect(s.sidebar_focus.cursor).toEqual({ entry: { group: w(1) } });
+    await s.input(bytes("\x1b[C"));
+    expect(s.machine.folded_groups).toEqual([]);
+    expect(s.sidebar_focus.cursor).toEqual({ entry: p(1) });
+  } finally {
+    viewer.close(s);
+  }
+});
 
 test("prefixed arrows walk the panes into the sidebar, which opens the agent under its cursor", async () => {
   const { s, sent } = steering();
