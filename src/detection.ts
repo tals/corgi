@@ -131,7 +131,7 @@ export class Tracker implements PaneMemory {
       } else if (next === "idle" && this.screen_worked) {
         this.screen_worked = false;
         const interrupted = this.interrupt_key_at > 0 && now - this.interrupt_key_at <= 5000000;
-        return agent.endTurn("", interrupted ? "interrupted" : "completed", "screen", now);
+        return agent.endTurn("", interrupted ? "interrupted" : "completed", "screen", now) && !watched;
       } else if (next === "idle") agent.attention = agent.observation.unread() ? "finished" : "none";
     }
     agent.state = next;

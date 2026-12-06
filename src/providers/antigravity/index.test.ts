@@ -449,6 +449,16 @@ test("Antigravity pauses when a completed Stop still awaits background work and 
     expect(actor.state.paused).toBe(false);
     expect(actor.state.state).toBe("idle");
   }
+  // A watched pane suppresses the finished bell even on a full Stop.
+  send("PreInvocation", { initialNumSteps: 1100 }, 1100);
+  const stop = decode({
+    conversationId: session,
+    hookEventName: "Stop",
+    terminationReason: "NO_TOOL_CALL",
+    fullyIdle: true,
+  });
+  expect(registry.observeHook(actor, stop!, 1200n, true, 1200)).toBe(false);
+  expect(actor.state.state).toBe("idle");
 });
 
 test("Antigravity metadata ignores parent not_fully_idle, clears pause on killed, and reads child not_fully_idle", () => {
