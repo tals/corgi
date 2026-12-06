@@ -1449,9 +1449,13 @@ export class View {
     const rect = this.fieldRect(target, workspaces);
     return rect !== null && y === rect.y && x >= rect.x && x < rect.x + rect.width;
   }
-  /** The columns an agent row's name has, before its context figure and notes. */
+  /** The columns an agent row's name has before its status and other details. */
   nameRoom(e: Entry): number {
-    return sat(this.width - 2 - this.nameLead(e) - e.indent, rowRight(e, contextFigure(e, false, colors.bg)));
+    const compacting = e.compact && e.state === "working" && e.compacting;
+    const figure = compacting ? null : contextFigure(e, false, colors.bg);
+    const room = sat(this.width - 2 - this.nameLead(e) - e.indent, rowRight(e, figure));
+    const compaction = compacting ? compactCompactionWidth(room) : 0;
+    return sat(room, compaction > 0 ? compaction + 1 : 0);
   }
   /** The columns before an agent row's name, past its indent: the rail and
    * status dot, then the agent's mark on a compact row where the host shows images. */
@@ -2347,16 +2351,30 @@ export class View {
       : napping && e.attention !== "finished"
         ? "\x1b[22m" + nap_fg
         : "\x1b[22m" + fg("faint");
-    const figure = contextFigure(e, compacting, background);
-    const figure_width = figure ? displayWidth(figure.text) : 0;
+    const context = contextFigure(e, compacting && !e.compact, background);
     const notes = noteLabel(e);
     const badge = subagentBadge(e.subagents, e.children);
     const badge_width = displayWidth(badge);
     // A compact row has no activity line, so its subagents sit after the name.
     const inline_badge = e.compact && badge_width > 0;
-    const notes_right = nameRight(e, figure),
-      right = rowRight(e, figure);
+    const compact_compaction = e.compact && compacting;
+    const figure = compact_compaction ? null : context;
+    const details = rowRight(e, figure);
+    const compaction = compact_compaction ? compactCompactionWidth(sat(room, details)) : 0;
+    const figure_width = figure ? displayWidth(figure.text) : 0;
     const rename = viewerRef.isPane(e.target) ? v.renaming(e.target) : null;
+    const started = e.compacting_since > 0 ? e.compacting_since / 1000 : undefined;
+    const compaction_presentation =
+      compaction > 0 ? corgiAnimation.observe(animationKey(e), "herding", now_ms, started) : null;
+    const compaction_age = now_ms - (compaction_presentation?.herd_started_ms ?? now_ms);
+    const unpack =
+      compaction_presentation && rename === null && compaction_age < corgiAnimation.unpack_ms
+        ? corgiAnimation.unpack(compaction, Math.max(0, compaction_age), context, background)
+        : null;
+    const occupied = unpack?.width ?? compaction;
+    const compaction_space = occupied > 0 ? occupied + 1 : 0;
+    const notes_right = nameRight(e, figure) + compaction_space,
+      right = details + compaction_space;
     const name_style = waits
       ? "\x1b[1m" + fg("warm")
       : dot.unread || (grouped && e.focused)
@@ -2384,6 +2402,25 @@ export class View {
         const color = e.subagents.blocked > 0 ? fg("warm") : fg("accent");
         w.write(`${w.cup(y + 1, x + v.width - right)}${color}${badge}`);
       }
+      if (unpack) {
+        if (e.exit === null) v.animate?.(now_ms + 40);
+        for (const cell of unpack.cells)
+          w.write(`${w.cup(y + 1, x + v.width - 1 - cell.right)}${fgRgb(cell.color)}${cell.glyph}`);
+      } else if (compaction_presentation) {
+        w.write(w.cup(y + 1, x + v.width - 1 - compaction));
+        if (compaction >= corgiAnimation.herdWidth()) {
+          w.write(
+            compaction_presentation.writeHerding(
+              compaction,
+              now_ms - corgiAnimation.unpack_ms,
+              started === undefined ? undefined : { text: elapsed(compaction_age), tone: selected ? "muted" : "faint" },
+            ),
+          );
+        } else {
+          w.write(activity_color + corgiAnimation.spinner(true, now_ms));
+          if (compaction > 1) w.write(` ${fg("text")}${i18n.t`Compacting…`}`);
+        }
+      }
       w.write("\x1b[24;59m");
       v.drawBar(w, e, x, y, rows, ghost, grouped, gilded, row_bg);
       return;
@@ -2403,12 +2440,7 @@ export class View {
       `${w.cup(y + 2, x + 2)}${dotted ? "\x1b[24m" : ""}${activity_color}${activity}${w.cup(y + 2, x + 5)}${dotted ? line : ""}` +
         fg("text"),
     );
-    const presentation = corgiAnimation.observe(
-      animation_key,
-      mode,
-      now_ms,
-      e.compacting_since > 0 ? e.compacting_since / 1000 : undefined,
-    );
+    const presentation = corgiAnimation.observe(animation_key, mode, now_ms, started);
     if (v.corgi_intensity === 0 && !herding) presentation?.hide();
     // Unseen and focused naps stay bright; only the list's dreamer puffs.
     const sleep = new corgiAnimation.Sleep({
@@ -2722,6 +2754,15 @@ function noteLabel(e: Entry): string {
 function rowRight(e: Entry, figure: { text: string } | null): number {
   const badge = e.compact ? displayWidth(subagentBadge(e.subagents, e.children)) : 0;
   return nameRight(e, figure) + (badge > 0 ? badge + 1 : 0);
+}
+/** Leave room for the title and a gap before the compact row's animation. */
+function compactCompactionWidth(room: number): number {
+  if (room < 2) return 0;
+  const available = room - 5;
+  const herd = corgiAnimation.herdWidth();
+  if (available >= herd) return herd;
+  const label = 2 + displayWidth(i18n.t`Compacting…`);
+  return available >= label ? label : 1;
 }
 /** The columns the context figure and the notes take at the name line's right. */
 function nameRight(e: Entry, figure: { text: string } | null): number {

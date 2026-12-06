@@ -332,6 +332,12 @@ test("the corgi herds the word together, sits, and curls into the ellipsis", () 
   ).toBe(true);
   expect(a.writeHerd(22, 29)).toBe(p.fg("text") + "Compacting…" + " ".repeat(11));
 });
+test("the herd timer appears at the right once the corgi has passed it", () => {
+  const timer = { text: "2s", tone: "muted" } as const;
+  expect(a.writeHerd(22, 0, timer)).toBe(a.writeHerd(22, 0));
+  expect(a.writeHerd(22, 9, timer)).toBe(a.writeHerd(22, 9));
+  expect(a.writeHerd(22, 10, timer)).toBe(a.writeHerd(22, 10).slice(0, -2) + p.fg("muted") + "2s");
+});
 test("herding fits every width with letters in order and clear of the corgi", () => {
   for (const width of [18, 19, 22, 40, 80, 294]) {
     let packed = false,

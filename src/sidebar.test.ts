@@ -1277,6 +1277,45 @@ test("a compact agent row shows its agent's mark before its name where the host 
   expect(view.fieldRect(viewerRef.pane(0, 1), [])!.x).toBe(plain.x + 2);
 });
 
+test("compact rows unpack the context percentage into letters before herding", () => {
+  const e = entry({
+    target: viewerRef.pane(0, 42),
+    name: "A long conversation name",
+    state: "working",
+    compact: true,
+    compacting_since: 1_000_000,
+    context: new ContextView({ used: 90_000n, window: 100_000n, at: 1 }),
+  });
+  const entries = [e, entry({ target: viewerRef.pane(0, 43), name: "Next conversation", compact: true })];
+  const view = View.init(100, 30, true, 0, entries.length, null, 0, true).withWidth(40).withEntries(entries);
+  view.corgi_intensity = 0;
+  const top = view.middle() + 2;
+  const lines = (now: number, width = 40) => hostText(draw(view.withWidth(width), entries, [], now)).split("\n");
+  expect(lines(999)[top]).toMatch(/A long conversation name +90%/);
+
+  e.compacting = true;
+  expect(lines(1000)[top]).toBe(lines(999)[top]);
+  expect(lines(1400)[top]).toMatch(/A long conversation … C.*%/);
+  expect(lines(1710)[top]).toMatch(/A long conver… C.*m.*p/);
+  expect(lines(1710)[top]).not.toContain("%");
+
+  const herd_width = corgiAnimation.herdWidth();
+  const herd_at = 1000 + corgiAnimation.unpack_ms;
+  for (const step of [0, 12, 30]) {
+    const [row, next] = lines(herd_at + step * 110).slice(top, top + 2);
+    const frame = corgiAnimation.writeHerd(herd_width, step).replace(/\x1b\[[^m]*m/g, "");
+    expect(row).toContain(`A long conver… ${step === 30 ? frame.slice(0, -2) + "4s" : frame} │`);
+    expect(next).toContain("Next conversation");
+  }
+  expect(lines(93_000)[top]).toContain("A long conver… Compacting… 1m 32s │");
+  expect(lines(1700, 28)[top]).toMatch(/A long.*… C/);
+  expect(lines(herd_at, 28)[top]).toContain(`A long… ${corgiAnimation.spinner(true, herd_at)} Compacting… │`);
+  expect(lines(herd_at, 20)[top]).toContain(`A long con… ${corgiAnimation.spinner(true, herd_at)} │`);
+
+  e.compacting = false;
+  expect(lines(5501)[top]).toMatch(/A long conversation name +90%/);
+});
+
 test("a workspace's line in the compact tree opens its readings card", () => {
   const entries = [
     entry({
