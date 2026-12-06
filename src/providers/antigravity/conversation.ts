@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { Path, Text, toolActivity } from "../../agents";
 import { max_actors, type Actor, type Attachment, type Registry } from "../../conversations";
 import { identify } from "../../detection";
@@ -9,7 +9,7 @@ import { owns, type Hook } from "../common";
 import * as modelNames from "./model_names";
 import { directory } from "./config";
 import { info } from "./info";
-import { database } from "./summaries";
+import { database, openReader } from "./summaries";
 
 type PendingLaunch = { call: string; name: string; role: string; at: number };
 type PendingState = { queue: PendingLaunch[]; consumed: Set<string> };
@@ -114,7 +114,7 @@ function findPending(registry: Registry, root: Actor, now: number): { parent: Ac
 function indexedParent(account: string, session: string): IndexRow | null | undefined {
   let db: Database | undefined;
   try {
-    db = new Database(database(directory(account)), { readonly: true });
+    db = openReader(database(directory(account)));
     return db
       .query<IndexRow, [string]>(
         "SELECT parent_conversation_id,title,agent_name FROM conversation_summaries WHERE conversation_id=?",

@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { Database } from "bun:sqlite";
 import type { Tail } from "../../usage/worker";
 import type { List } from "../../activity/checklist";
 import type { Transcript } from "../adapter";
@@ -8,7 +7,7 @@ import { Counts } from "../../usage/tokens";
 import { Tokens } from "../../usage/live";
 import { Call, clip, shortPath } from "../../activity/tools";
 import { Text as Summary } from "../../activity/summary";
-import { database, indexStamp } from "./summaries";
+import { database, indexStamp, openReader } from "./summaries";
 import { directory } from "./config";
 import * as steps from "./steps";
 
@@ -178,7 +177,7 @@ export const transcript: Transcript = {
           try {
             const stamp = [changed, ...ids].join("/");
             if (titles.get(account)?.stamp === stamp) continue;
-            const db = new Database(file, { readonly: true });
+            const db = openReader(file);
             try {
               const title = db.query<{ title: string }, [string]>(
                 "SELECT title FROM conversation_summaries WHERE conversation_id = ?",
