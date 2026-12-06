@@ -1,10 +1,10 @@
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { Path } from "../../bounded_text";
 import type { Runtime } from "../../runtime";
 import type { Observer } from "../adapter";
 import { Child, Name, Role, Snapshot, type Lost } from "../snapshot";
 import { directory, validSession } from "./config";
-import { database, indexStamp, workspace } from "./summaries";
+import { database, indexStamp, openReader, workspace } from "./summaries";
 import { selectedAll } from "./presence";
 import { path } from "./transcript";
 
@@ -172,7 +172,7 @@ export class Worker implements Observer {
         out.lifecycle = false;
         out.transcript = new Path(path(root, session));
         try {
-          db ??= new Database(file, { readonly: true });
+          db ??= openReader(file);
           metadata(db, root, out);
         } catch {
           // The presence lock still identifies the session while agy creates or locks its index.

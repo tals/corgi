@@ -221,6 +221,7 @@ test("Antigravity history, child metadata and transcript search use the same con
   mkdirSync(root, { recursive: true });
   const db = new Database(database(root));
   try {
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0");
     db.exec(
       "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, workspace_uris TEXT, last_modified_time TEXT, parent_conversation_id TEXT, step_count INTEGER, agent_name TEXT, status TEXT, not_fully_idle INTEGER, killed INTEGER)",
     );

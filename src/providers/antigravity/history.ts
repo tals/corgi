@@ -1,13 +1,12 @@
-import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import type { SessionHistory } from "../adapter";
 import { copied, source, type Entry } from "../../launch/history";
 import { directory, validSession } from "./config";
-import { database, workspace } from "./summaries";
+import { database, openReader, workspace } from "./summaries";
 
 export function entries(root: string, account: string, stopping: () => boolean): Entry[] {
   if (!existsSync(database(root))) return [];
-  const db = new Database(database(root), { readonly: true });
+  const db = openReader(database(root));
   try {
     const rows = db.query<
       { conversation_id: string; title: string; preview: string; workspace_uris: string; updated: number },
