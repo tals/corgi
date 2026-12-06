@@ -199,8 +199,8 @@ export class Server {
   private flushBell(now: number): void {
     if (this.bell && this.bell_kind === "finished") {
       const unread =
-        this.runtime.conversations.items.some(actor => actor.state.observation.unread()) ||
-        this.runtime.panes.some(pane => pane.agent().observation.unread()) ||
+        this.runtime.conversations.items.some(actor => actor.state.observation.unread() && !actor.state.paused) ||
+        this.runtime.panes.some(pane => pane.agent().observation.unread() && !pane.agent().paused) ||
         this.runtime.sessions.some(session => !session.corgi && session.attention() === "finished");
       if (!unread) {
         this.bell = false;

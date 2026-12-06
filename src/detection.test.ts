@@ -276,6 +276,20 @@ test("Codex fallback tracks tools without a lifecycle state transition", () => {
   expect(agent.tool_active).toBe(false);
 });
 
+test("watched screen-only completions do not ring while prompts still do", () => {
+  const tracker = new Tracker(),
+    agent = new Agent({ provider: "antigravity", state: "initializing" }),
+    job = { pid: 123, provider: "antigravity" as const };
+  for (let i = 0; i < 2; i++) expect(look(tracker, agent, job, "", "Working (esc to interrupt)", true)).toBe(false);
+  expect(agent.state).toBe("working");
+  expect(look(tracker, agent, job, "", "Requesting permission for: Bash\nEsc to cancel", true)).toBe(false);
+  expect(look(tracker, agent, job, "", "Requesting permission for: Bash\nEsc to cancel", true)).toBe(true);
+  expect(agent).toMatchObject({ state: "blocked", attention: "none" });
+  for (let i = 0; i < 3; i++) expect(look(tracker, agent, job, "", "? for shortcuts", true)).toBe(false);
+  expect(agent).toMatchObject({ state: "idle", attention: "finished" });
+  expect(agent.observation.completed).toBe(1n);
+});
+
 test("a detached process is a background job and a terminal's foreground is not", async () => {
   const detached = Bun.spawn([process.execPath, "-e", "await Bun.sleep(60000)"], {
     detached: true,

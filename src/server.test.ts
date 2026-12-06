@@ -436,6 +436,13 @@ test("attention prioritizes input within a burst and releases the next completio
     (server as any).flushBell(5500);
     expect(server.bell_seq).toBe(2n);
     expect(server.bell).toBe(false);
+    const paused = server.runtime.conversations.get("antigravity", "paused-session");
+    paused.state.observation.completed = 1n;
+    paused.state.paused = true;
+    server.attention(true, "idle");
+    (server as any).flushBell(7500);
+    expect(server.bell_seq).toBe(2n);
+    expect(server.bell).toBe(false);
   } finally {
     dispose();
   }

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { Agent, Text, toolActivity, type Presence } from "./agents";
+import { Agent, Text, toolActivity, type Presence, type Provider } from "./agents";
 import { Hooks } from "./providers/common";
 import * as codex from "./providers/codex";
 import { Tail, completion } from "./transcript";
@@ -77,7 +77,7 @@ test("Claude Stop hooks cancelled by Esc end the turn as interrupted", () => {
 
 function observe(
   agent: Agent,
-  provider: "codex" | "claude",
+  provider: Provider,
   hook: any,
   seq: bigint,
   watched: boolean,
@@ -482,4 +482,22 @@ test("reopening a small hook sequence retains bigint ordering", () => {
   expect(observe(agent, "claude", { kind: "prompt", session: "a" }, 10n, false, 11)).toBeNull();
   expect(observe(agent, "claude", { kind: "prompt", session: "a" }, 11n, false, 12)).toBe(false);
   expect(agent.last_seq).toBe(11n);
+});
+
+test("watched hook completions suppress bells while blocked prompts still ring", () => {
+  const agent = new Agent();
+  expect(observe(agent, "antigravity", { kind: "prompt", session: "a", prompt: "step-1" }, 1n, true, 10)).toBe(false);
+  expect(observe(agent, "antigravity", { kind: "tool_start", session: "a", asking: true }, 2n, true, 20)).toBe(true);
+  expect(agent).toMatchObject({ state: "blocked", attention: "none" });
+  expect(observe(agent, "antigravity", { kind: "tool_start", session: "a", confirm: "screen" }, 3n, true, 30)).toBe(
+    false,
+  );
+  expect(agent.observePermissionPrompt(true, true, 31)).toBe(false);
+  expect(agent.observePermissionPrompt(true, true, 32)).toBe(true);
+  expect(agent).toMatchObject({ state: "blocked", attention: "none" });
+  expect(observe(agent, "antigravity", { kind: "stop", session: "a", outcome: "completed" }, 4n, true, 40)).toBe(false);
+  expect(agent).toMatchObject({ state: "idle", attention: "finished" });
+  expect(agent.observation.completed).toBe(1n);
+  expect(observe(agent, "antigravity", { kind: "prompt", session: "a", prompt: "step-2" }, 5n, false, 50)).toBe(false);
+  expect(observe(agent, "antigravity", { kind: "stop", session: "a", outcome: "completed" }, 6n, false, 60)).toBe(true);
 });

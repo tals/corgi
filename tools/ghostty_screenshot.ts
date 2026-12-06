@@ -359,8 +359,9 @@ async function start(o: Options, prepare?: Recipe["prepare"], serving = false): 
       } finally {
         if (nested !== undefined) process.env.CORGI_PANE = nested;
       }
-      // The daemon and its panes never open windows on the caller's desktop.
+      // The daemon and its panes never open windows or play sounds on the caller's desktop.
       sandbox.env.DISPLAY = NO_DISPLAY;
+      sandbox.env.CORGI_BELL = "off";
       delete sandbox.env.WAYLAND_DISPLAY;
       for (const name of SSH_SESSION) delete sandbox.env[name];
       sandbox.env.PATH = `${shims}:${sandbox.env.PATH}`;
@@ -379,6 +380,7 @@ async function start(o: Options, prepare?: Recipe["prepare"], serving = false): 
     const env: Record<string, string | undefined> = {
       ...(sandbox?.env ?? { ...process.env, PATH: `${shims}:${process.env.PATH}` }),
       DISPLAY: NO_DISPLAY,
+      CORGI_BELL: "off",
       WAYLAND_DISPLAY: undefined,
       ...Object.fromEntries(SSH_SESSION.map(name => [name, undefined])),
       CORGI_PANE: undefined,
