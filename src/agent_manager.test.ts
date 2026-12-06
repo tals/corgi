@@ -796,6 +796,29 @@ test("slash focuses search without inserting the shortcut", () => {
   expect(screen(v, m).lines[2]).toContain(" /  Search");
 });
 
+test("inventory launches offer cloning and visibility while edits belong to the inventory", () => {
+  const profile = "inventory-deep",
+    { m, v } = opened("profile:" + profile);
+  m.agents.push(agent({ profile, name: "deep", label: "deep" }));
+  const { lines, b } = screen(v, m, undefined, 130);
+  const row = lines.findIndex(line => line.includes("deep"));
+  expect(row).toBeGreaterThan(0);
+  expect(lines[row]).not.toContain("▾");
+  expect(lines[b.h - 3]).toContain("Clone");
+  expect(lines[b.h - 3]).toContain("Hide");
+  expect(lines[b.h - 3]).not.toMatch(/Edit|remove/);
+  expect(lines[b.h - 2]).toContain("Edit this launch in the account inventory.");
+  for (const key of [13, 101, 109, 127]) expect(v.key(key, m)).toBeNull();
+  expect(v.click(b, b.w - 8, row, m)).toBeNull();
+  expect(v.page).toBe("list");
+  expect(v.picker).toBeNull();
+  expect(v.removal).toBeNull();
+  v.key(99, m);
+  expect(v.agent_form.cloning).toBe(true);
+  v.agent_form.focus = { kind: "model" };
+  expect(v.key(13, m)?.kind).toBe("models");
+});
+
 test("list typing never starts search, and the visible action keys operate on its row", () => {
   const { m, v } = opened();
   for (const ch of "xyz") v.key(ch.charCodeAt(0), m);

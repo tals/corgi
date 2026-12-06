@@ -5517,10 +5517,9 @@ export class Controller {
    * launcher keeps showing it until the daemon has the last one. */
   private toggleLauncherYolo(row: LauncherRow): void {
     const launch = this.launcherModel();
-    if (!launch) return;
+    if (!launch || !launch.canToggleYolo(row)) return;
     const id = Row.profile(row),
       target = id ? null : Row.launch(row);
-    if (id ? !launch.profileOf(row) : !target || adapter(target.provider).bypass === false) return;
     const enabled = !launch.yoloOf(row),
       machine = this.machine,
       before = this.yolo_pending.get(row),

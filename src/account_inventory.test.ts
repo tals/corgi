@@ -76,6 +76,9 @@ test("an account can have an implicit launch, a named default, alternatives only
   });
   expect(menu.shown(row)).toBe(true);
   expect(menu.shown(base)).toBe(false);
+  expect(menu.canToggleYolo(row)).toBe(false);
+  expect(menu.cells(row)[1]).toBe("—");
+  expect(menu.canToggleYolo(base)).toBe(true);
   menu.workspace_hidden = [base];
   expect(menu.shown(row)).toBe(false);
   menu.workspace_hidden = [];

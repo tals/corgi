@@ -785,6 +785,7 @@
   "Edit": "Изменить",
   "Edit ${name}": "Изменить ${name}",
   "Edit agent": "Изменить агента",
+  "Edit this launch in the account inventory.": "Изменить этот вариант запуска можно в файле списка аккаунтов.",
   "Edit workspace": "Изменить пространство",
   "Edit ›": "Изменить ›",
   "Edit, delete": "Изменить, удалить",

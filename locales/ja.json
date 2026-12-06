@@ -513,6 +513,7 @@
   "Edit": "編集",
   "Edit ${name}": "${name}を編集",
   "Edit agent": "エージェントを編集",
+  "Edit this launch in the account inventory.": "この起動設定はアカウント一覧ファイルで編集できます。",
   "Edit workspace": "ワークスペースを編集",
   "Edit ›": "編集 ›",
   "Edit, delete": "編集・削除",

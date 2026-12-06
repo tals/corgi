@@ -40,7 +40,7 @@ export function sameRemoved(a: Removed, b: Removed): boolean {
     a.commands.every((l, i) => same(l, b.commands[i]))
   );
 }
-export const inventoryProfile = (id: string | null): boolean => id?.startsWith("inventory-") === true;
+export const inventoryProfile = (id: string | null | undefined): boolean => id?.startsWith("inventory-") === true;
 export const Row = {
   profile(row: string): string | null {
     return /^profile:[a-z0-9-]{1,64}$/.test(row) ? row.slice(8) : null;

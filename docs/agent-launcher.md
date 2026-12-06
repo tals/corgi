@@ -286,6 +286,7 @@ An omitted model lets the provider choose, and Corgi reads its model for the pre
 A launch named `_` or the account's own name supplies the default launch. Omit
 that entry to show only the other named launches. Omitting `launches` gives the
 account one ordinary row, while an empty object gives it none.
+Edit named launches in the inventory, or clone one in Manage agents for a copy you can edit in Corgi.
 
 Use `corgi launcher hide codex/private --workspace 2` to hide the account and
 its inventory launches there, or `corgi launcher hide deep --workspace 2` to hide

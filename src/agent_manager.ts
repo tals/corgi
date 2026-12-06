@@ -27,7 +27,7 @@ import { Slide } from "./card_transition";
 import type { Effort } from "./providers/effort";
 import * as agentModels from "./agent_models";
 import * as agentName from "./agent_name";
-import { Row } from "./launch/row";
+import { Row, inventoryProfile } from "./launch/row";
 import * as launcherOrder from "./launch/order";
 import { Model as AgentModel } from "./providers/model";
 import { Preview, writeExit, writeTint } from "./sidebar";
@@ -128,6 +128,7 @@ type Item =
   | { kind: "removed"; removed: Removed }
   | { kind: "add"; provider: Provider }
   | { kind: "custom" };
+const imported = (item: Item | null) => item?.kind === "agent" && inventoryProfile(item.agent.profile);
 /** One of Add agent's agents, or saved commands. */
 type Tile = Provider | "custom";
 const foundKey = (provider: Provider, account: string) => `found:${provider}:${account}`;
@@ -649,7 +650,7 @@ export class View {
     return item.kind === "command" && !model.commands[item.index].hidden;
   }
   private removable(item: Item, model: Model): boolean {
-    if (item.kind === "agent") return true;
+    if (item.kind === "agent") return !imported(item);
     return item.kind === "command" && model.commands[item.index].command.length > 0;
   }
   /** Whether a row in the launcher shows in this workspace; null for the rows that aren't. */
@@ -681,7 +682,7 @@ export class View {
   private act(item: Item, model: Model, now = milliTimestamp()): Action | null {
     switch (item.kind) {
       case "agent": {
-        if (!this.ready(model)) return null;
+        if (imported(item) || !this.ready(model)) return null;
         this.transition.start(1, now);
         const options = model.options(item.agent);
         this.agent_form.open(
@@ -770,7 +771,7 @@ export class View {
     return false;
   }
   private models(agent: Agent, model: Model, editing = false): Action | null {
-    if (!editing && !this.ready(model)) return null;
+    if (!editing && (inventoryProfile(agent.profile) || !this.ready(model))) return null;
     const options = editing ? this.agent_form.options() : model.options(agent),
       current_name = editing
         ? this.agent_form.model_name
@@ -1295,6 +1296,7 @@ export class View {
       right = find ? find.x - 2 : b.x + b.w - 2;
     let x = b.x + 3;
     return labels.flatMap(([kind, label]) => {
+      if (kind === "edit" && imported(item)) return [];
       const at = x;
       x += displayWidth(label) + 1;
       return x + reserved <= right ? [{ kind: kind as "edit" | "clone" | "toggle" | "up" | "down", label, x: at }] : [];
@@ -1633,10 +1635,11 @@ export class View {
             w.write(at(usage, y) + style);
             a.usage.write(w, grid, columns.key - usage - 2, style, on);
           }
-          if (on) w.write(at(columns.key, y) + keycap + " m " + style);
+          const editable = !imported(item);
+          if (on && editable) w.write(at(columns.key, y) + keycap + " m " + style);
           const value = model.options(a).model;
           // The dropdown's arrow leads its model, beside the key that opens it.
-          w.write(at(columns.model, y) + style + "▾ ");
+          w.write(at(columns.model, y) + style + (editable ? "▾ " : "  "));
           agentModels.writeModel(
             w,
             value ? modelLabel(model, a, value) : i18n.t`Auto (last chosen)`,
@@ -1665,7 +1668,8 @@ export class View {
     const last = buttons.at(-1),
       remove_x = last ? last.x + displayWidth(last.label) + 2 : b.x + 3;
     const removeKey = i18n.t` hold ⌫ `,
-      removeLabel = i18n.t` remove`;
+      removeLabel = i18n.t` remove`,
+      note = imported(chosen) ? i18n.t`Edit this launch in the account inventory.` : model.discovering;
     if (
       !this.removal &&
       chosen &&
@@ -1686,9 +1690,9 @@ export class View {
       );
       w.write(at(b.x + 3, b.y + b.h - 2) + new Style({ fg: "muted", bg: "surface" }).sgr());
       writeEllipsis(w, `${r.note}${r.phase === "held" ? i18n.t` · release to cancel` : ""}`, sat(b.w, 6));
-    } else if (model.discovering) {
+    } else if (note) {
       w.write(at(b.x + 3, b.y + b.h - 2) + faint);
-      writeEllipsis(w, model.discovering, sat(b.w, 6));
+      writeEllipsis(w, note, sat(b.w, 6));
     } else if (focused && this.buttons(b, model).length === 0) View.footer(w, b, this.hints(chosen, model));
     if (find) w.write(at(find.x, b.y + b.h - 3) + keycap + " f " + faint + find.label);
     return caret;

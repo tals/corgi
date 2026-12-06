@@ -264,6 +264,10 @@ export class Menu {
       ? this.preview.options[provider]
       : (this.accountOf(row)?.option ?? (profile ? option() : null));
   }
+  canToggleYolo(row: Row): boolean {
+    const launch = this.launchOf(row);
+    return launch !== null && !inventoryProfile(Row.profile(row)) && adapter(launch.provider).bypass !== false;
+  }
   /** Whether a provider's or an account's row starts its agent with YOLO. */
   yoloOf(row: Row): boolean {
     const profile = this.profileOf(row);
@@ -347,7 +351,7 @@ export class Menu {
       out = this.signsIn(row) !== null;
     return [
       this.label(row),
-      adapter(this.launchOf(row)!.provider).bypass === false ? "—" : this.yoloOf(row) ? "✓" : "·",
+      !this.canToggleYolo(row) ? "—" : this.yoloOf(row) ? "✓" : "·",
       model.name + effort.suffix(model.effort),
       out ? "—" : this.accountCell(row),
       out || o.signed_in === false || this.onDemand(row)
@@ -625,7 +629,7 @@ export class Menu {
     const row = this.hit(cols, rowsCount, side, x, y);
     return row !== null && this.launchOf(row) !== null ? row : null;
   }
-  /** The row whose YOLO toggle is under a pointer. */
+  /** The row under the YOLO cell. A read-only cell consumes the click too. */
   yoloHit(cols: number, rowsCount: number, side: SidebarView, x: number, y: number): Row | null {
     const row = this.agentHit(cols, rowsCount, side, x, y);
     if (row === null || adapter(this.launchOf(row)!.provider).bypass === false) return null;
@@ -1101,8 +1105,7 @@ export class Menu {
         { key: "a", label: m.signsIn(m.selected) ? i18n.t`sign in` : i18n.t`launch` },
         { key: "y", label: "YOLO" },
       ];
-    const launch = m.launchOf(m.selected);
-    if (launch && adapter(launch.provider).bypass === false) hints = hints.filter(h => h.key !== "y");
+    if (!m.canToggleYolo(m.selected)) hints = hints.filter(h => h.key !== "y");
     const planned = m.worktree.planned;
     const folder = planned
       ? launcherWorktree.folderLabel(planned.path, launcherWorktree.projectRoot(m.worktrees, m.cwd))
