@@ -70,7 +70,8 @@ the sidebar, panes and review panel. **prefix b** hides or shows the sidebar.
 
 **Corgi setup → Compact sidebar**, or `corgi action compact-sidebar`, puts every
 workspace and its agents in one tree, one line each, in place of the workspace
-and agent lists. Click a workspace's line to switch to it, or its ▾ to fold it.
+and agent lists. Click a workspace's bar (outside its Git and worktree controls)
+to fold or unfold it, or drag it to reorder workspaces.
 From the keyboard, Left folds an agent's workspace and Right unfolds a folded line.
 With remote machines, a shaded line names each machine above its workspaces;
 click it to fold them.

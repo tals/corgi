@@ -16,6 +16,7 @@ import { section } from "./agent_order";
 import { Writer, displayWidth, writeClipped, directoryLabel } from "./text";
 import {
   View,
+  Preview,
   entry,
   tally,
   badgeKind,
@@ -976,7 +977,7 @@ test("grouped list draws one-row headers with a margin guide and measures rows p
   const rows = lines.slice(top, top + 6).map(line => line.slice(0, 80).trimEnd());
   // The focused agent's rail turns heavy but stays continuous.
   expect(rows).toEqual([
-    " ▾ corgi ━━━━━━━━━━━ 1▶ 1○ │",
+    " ▾ corgi ━━━━━━━━━━━━━━ 1▶ │",
     " ┣●  api refactor          │",
     " ┃   Needs input           │",
     " ╰○  release notes         │",
@@ -1012,7 +1013,7 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
       target: { group: viewerRef.workspace(0, 1) },
       name: "corgi",
       compact: true,
-      group: { agents: 2, working: 1, attention: 0, folded: false, current: true },
+      group: { agents: 2, working: 1, attention: 1, unread: 1, folded: false, current: true },
     }),
     entry({
       target: viewerRef.pane(0, 1),
@@ -1055,13 +1056,16 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
     "  ━━━━━━━━━━━━━━━━━━━━━━━━━┥",
     "  agents: sorted ▾ New  ▾  │",
     "                           │",
-    " ▾ corgi             1▶ 1○ │",
+    " ▾ corgi          1▶ 1● 1● │",
     " ┃                         │",
     " ├●  api refactor       ↳2 │",
     " ╰▶  release notes         │",
     " ▾ notes                   │",
     "                           │",
   ]);
+  expect(has(out, "\x1b[1m" + fg("accent") + "1▶")).toBe(true);
+  expect(has(out, "\x1b[1m" + fg("warm") + " 1●")).toBe(true);
+  expect(has(out, "\x1b[1m" + fg("accent") + " 1●")).toBe(true);
   // The compact header menu offers Sorted and Manual alone.
   const b = ScopeMenu.bounds(view, 100, 30);
   expect(b.h).toBe(4);
@@ -1212,8 +1216,6 @@ test("compact workspace second line shows git and worktree controls with their h
   });
   expect(worktreeAt(scrolled, workspaces, stickyBadge.x, stickyBadge.y)?.id).toBe(ws1.id);
   expect(gitActionWorkspace(scrolled, workspaces, null, 3, top + 1)?.id).toBe(ws1.id);
-  expect(scrolled.compactHeaderLine(0, top)).toBe(true);
-  expect(scrolled.compactHeaderLine(0, top + 1)).toBe(false);
   expect(
     hostText(draw(scrolled, many, workspaces))
       .split("\n")
@@ -1340,23 +1342,19 @@ test("a workspace's line in the compact tree opens its readings card", () => {
   expect(compactResourceAt(view, entries, workspaces, 5, top)).toBeNull();
 });
 
-test("an indented compact row renames under its name and keeps its notes beside its subagents", () => {
-  const row = (indent: number) =>
-    entry({
-      target: viewerRef.pane(0, 1),
-      name: "quick",
-      provider: "codex",
-      compact: true,
-      indent,
-      notes: 2,
-      subagents: { running: 2, blocked: 0, waiting: false },
-    });
-  const view = (indent: number) => View.init(100, 30, true, 0, 1, 12, 0, true).withEntries([row(indent)]);
-  const flat = view(0).fieldRect(viewerRef.pane(0, 1), [])!,
-    indented = view(2).fieldRect(viewerRef.pane(0, 1), [])!;
-  expect(indented.x).toBe(flat.x + 2);
-  expect(view(2).nameRoom(row(2))).toBe(view(0).nameRoom(row(0)) - 2);
-  const line = hostText(draw(view(2), [row(2)], [])).split("\n")[view(2).middle() + 2];
+test("a compact row renames under its name and keeps its notes beside its subagents", () => {
+  const row = entry({
+    target: viewerRef.pane(0, 1),
+    name: "quick",
+    provider: "codex",
+    compact: true,
+    notes: 2,
+    subagents: { running: 2, blocked: 0, waiting: false },
+  });
+  const view = View.init(100, 30, true, 0, 1, 12, 0, true).withEntries([row]);
+  const rect = view.fieldRect(viewerRef.pane(0, 1), [])!;
+  expect(rect.x).toBe(lists_x + view.nameLead(row));
+  const line = hostText(draw(view, [row], [])).split("\n")[view.middle() + 2];
   expect(line).toContain("↳2");
   expect(line).toContain("2 notes");
 });
@@ -1375,23 +1373,20 @@ test("compact workspace headers align with machine headers, with padding between
       target: { group: viewerRef.workspace(0, 1) },
       name: "dev",
       compact: true,
-      indent: 2,
       group: { agents: 1, working: 0, attention: 0, folded: false, current: true },
     }),
     entry({
       target: { section: null, workspace: viewerRef.workspace(0, 1), checkout: "/dev/feature", run: 0 },
       name: "feature",
       compact: true,
-      indent: 2,
       group: { agents: 1, working: 0, attention: 0, folded: false, current: false, branch: true },
     }),
-    entry({ target: viewerRef.pane(0, 1), name: "quick", provider: "codex", compact: true, indent: 2 }),
+    entry({ target: viewerRef.pane(0, 1), name: "quick", provider: "codex", compact: true }),
     machine("atlas", 4, true),
     entry({
       target: { group: viewerRef.workspace(1, 1) },
       name: "homelab",
       compact: true,
-      indent: 2,
       group: { agents: 0, working: 0, attention: 0, folded: false, current: false },
     }),
     machine("draco", null, true, true),
@@ -1406,10 +1401,10 @@ test("compact workspace headers align with machine headers, with padding between
       .map(line => line.slice(0, 80).trimEnd()),
   ).toEqual([
     " ▾ orion                   │",
-    " ▾ dev                  1○ │",
-    "   ┃                       │",
+    " ▾ dev                     │",
+    " ┃                         │",
     "  ⌥  feature ┄┄┄┄┄┄┄┄┄┄┄┄┄ │",
-    "   ╰○  quick               │",
+    " ╰○  quick                 │",
     "                           │",
     " ▾ atlas              ▂▄▆█ │",
     " ▾ homelab                 │",
@@ -1454,7 +1449,7 @@ test("group headers name their machine, which takes at most half the room", () =
     .split("\n")
     .slice(top, top + 2)
     .map(line => line.slice(0, 80).trimEnd());
-  expect(rows).toEqual([" ▸ corgi  work ━━━━━━━━ 1○ │", " ▸ a long p…  a long… ━ 1○ │"]);
+  expect(rows).toEqual([" ▸ corgi  work ━━━━━━━━━━━ │", " ▸ a long pro…  a long … ━ │"]);
 });
 
 test("grouped scrolling fits more rows when headers are shorter", () => {
@@ -1533,7 +1528,7 @@ test("worktree groups branch off the workspace rail and pin their headers above 
   const whole = View.init(100, 30, true, 0, entries.length).withEntries(entries);
   expect(whole.pinned(0)).toEqual([]);
   expect(rows(whole, 9)).toEqual([
-    " ▾ corgi ━━━━━━━━━━━━━━ 3○ │",
+    " ▾ corgi ━━━━━━━━━━━━━━━━━ │",
     " ├○  direct                │",
     " │   Session ended         │",
     " ├▾ ⌥ one ───────────── 2○ │",
@@ -1541,7 +1536,7 @@ test("worktree groups branch off the workspace rail and pin their headers above 
     " │   Session ended         │",
     " ╰○  second                │",
     "     Session ended         │",
-    " ▸ blog ━━━━━━━━━━━━━━━ 1○ │",
+    " ▸ blog ━━━━━━━━━━━━━━━━━━ │",
   ]);
   // Scrolled to "second", corgi's and the worktree's headers stay on top;
   // the lower one underlines its row, and both hit as themselves.
@@ -1550,11 +1545,11 @@ test("worktree groups branch off the workspace rail and pin their headers above 
   expect(scrolled.pinned(4)).toEqual([0, 2]);
   expect(scrolled.pinned(2)).toEqual([0]);
   expect(rows(scrolled, 5)).toEqual([
-    " ▾ corgi ━━━━━━━━━━━━━━ 3○ │",
+    " ▾ corgi ━━━━━━━━━━━━━━━━━ │",
     " ├▾ ⌥ one ───────────── 2○ │",
     " ╰○  second                ┃",
     "     Session ended         ┃",
-    " ▸ blog ━━━━━━━━━━━━━━━ 1○ │",
+    " ▸ blog ━━━━━━━━━━━━━━━━━━ │",
   ]);
   const top = scrolled.middle() + 2;
   expect([0, 1, 2, 4].map(row => scrolled.hit(5, top + row))).toEqual([
@@ -2783,4 +2778,45 @@ test("a compact row's rename message stays over the agent below it", () => {
   const lines = hostText(draw(view, entries, [])).split("\n");
   expect(lines[top + 1]).toContain("Names are 64");
   expect(lines[top + 1]).not.toContain("api refactor");
+});
+
+test("compact workspace preview moves a workspace with its agents and preserves machine headers", () => {
+  const ws = (m: number, id: number, name: string) =>
+    entry({
+      target: { group: viewerRef.workspace(m, id) },
+      name,
+      compact: true,
+      group: { agents: 0, working: 0, attention: 0, folded: false, current: false },
+    });
+  const agent = (m: number, id: number, name: string) =>
+    entry({ target: viewerRef.pane(m, id), name, provider: "claude", compact: true });
+  const machine = (name: string, gap = false) =>
+    entry({
+      target: { machine: name },
+      name,
+      compact: true,
+      group: { agents: 0, working: 0, attention: 0, folded: false, current: false, gap },
+    });
+
+  // Single machine: dragging ws1 past ws2 brings its agents along.
+  const single = [ws(0, 1, "ws1"), agent(0, 1, "a1"), agent(0, 2, "a2"), ws(0, 2, "ws2"), agent(0, 3, "a3")];
+  expect(new Preview(0, 1).applyCompact(single).map(e => e.name)).toEqual(["ws2", "a3", "ws1", "a1", "a2"]);
+
+  // Multi-machine: moving a workspace across machines keeps machine headers accurate.
+  const multi = [
+    machine("orion"),
+    ws(0, 1, "a"),
+    agent(0, 1, "a1"),
+    ws(0, 2, "b"),
+    machine("work", true),
+    ws(1, 1, "c"),
+    agent(1, 2, "c1"),
+  ];
+  const moved = new Preview(0, 2).applyCompact(multi);
+  expect(moved.map(e => e.name)).toEqual(["orion", "b", "work", "c", "c1", "orion", "a", "a1"]);
+  expect(moved.filter(e => typeof e.target === "object" && "machine" in e.target).map(e => e.group.gap)).toEqual([
+    false,
+    true,
+    true,
+  ]);
 });

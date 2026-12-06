@@ -238,6 +238,7 @@ export interface Group {
   agents: number;
   working: number;
   attention: number;
+  unread?: number;
   folded: boolean;
   current: boolean;
   /** This heading has a blank row above it. */
@@ -300,8 +301,6 @@ export interface Entry<T = Target, Workspace = viewerRef.Workspace> {
   starred: boolean;
   /** One row instead of two: the compact sidebar's name line alone. */
   compact: boolean;
-  /** Columns the compact tree shifts an agent row or workspace rail right. */
-  indent: number;
 }
 export type Data = Omit<Entry, "target" | "worktree">;
 export function entry<const T = Target, Workspace = viewerRef.Workspace>(
@@ -337,7 +336,6 @@ export function entry<const T = Target, Workspace = viewerRef.Workspace>(
     starting: false,
     starred: false,
     compact: false,
-    indent: 0,
     ...fields,
   };
 }
@@ -482,23 +480,46 @@ export const sections: Record<SectionKind, { glyph: string; token: palette.Token
 };
 /** A group's agents: how many work, how many need input; the rest idle. */
 export type Tally = Pick<Group, "agents" | "working" | "attention">;
-/** Counts an agent under the glyph its row shows. */
-export function tally(into: Tally, state: State, attention: Attention, paused = false): void {
+/** Counts an agent under the glyph its row shows, returning its bucket. */
+export function tally(
+  into: Tally,
+  state: State,
+  attention: Attention,
+  paused = false,
+  unread = attention === "finished",
+): "working" | "attention" | "unread" | "idle" {
   into.agents += 1;
-  if (state === "done") return;
-  if (state === "blocked" || attention === "needs_input") into.attention += 1;
-  else if (state === "working" || (state === "idle" && paused)) into.working += 1;
+  if (state === "done") return "idle";
+  if (state === "blocked" || attention === "needs_input") {
+    into.attention += 1;
+    return "attention";
+  }
+  if (state === "working" || (state === "idle" && paused)) {
+    into.working += 1;
+    return "working";
+  }
+  return attention === "finished" || unread ? "unread" : "idle";
 }
-/** A tally as its rows' glyphs, each after its count: "1▶ 1● 2○". */
-export function histogram(t: Tally): [string, palette.Token, boolean][] {
-  const bars: [number, string, palette.Token, boolean][] = [
-    [t.working, "▶", "accent", true],
-    [t.attention, "●", "warm", true],
-    [t.agents - t.working - t.attention, "○", "muted", false],
-  ];
+function formatBars(bars: [number, string, palette.Token, boolean][]): [string, palette.Token, boolean][] {
   return bars
     .filter(([n]) => n > 0)
     .map(([n, glyph, token, bold], i) => [`${i > 0 ? " " : ""}${compactCount(n)}${glyph}`, token, bold]);
+}
+/** A tally as its rows' glyphs, each after its count: "1▶ 1● 2○". */
+export function histogram(t: Tally): [string, palette.Token, boolean][] {
+  return formatBars([
+    [t.working, "▶", "accent", true],
+    [t.attention, "●", "warm", true],
+    [t.agents - t.working - t.attention, "○", "muted", false],
+  ]);
+}
+/** A workspace header's counts: working, needing input, and unread, without idle or completed agents. */
+function workspaceHistogram(g: Group): [string, palette.Token, boolean][] {
+  return formatBars([
+    [g.working, "▶", "accent", true],
+    [g.attention, "●", "warm", true],
+    [g.unread ?? 0, "●", "accent", true],
+  ]);
 }
 
 export interface GitPush {
@@ -739,6 +760,52 @@ export class Preview {
     const item = out[p.source];
     out.splice(p.source, 1);
     out.splice(p.destination, 0, item);
+    return out;
+  }
+  /** Moves a compact workspace group (its header and children) to its previewed
+   * workspace slot, keeping each machine header above its workspaces. */
+  applyCompact(entries: readonly Entry[]): Entry[] {
+    const groups: { machine: Entry | null; rows: Entry[] }[] = [];
+    const lonely = new Map<number, Entry[]>();
+    let machine: Entry | null = null;
+    let pending: Entry | null = null;
+    for (const e of entries) {
+      if (isMachine(e.target)) {
+        if (pending) {
+          const list = lonely.get(groups.length) ?? [];
+          list.push(pending);
+          lonely.set(groups.length, list);
+        }
+        machine = e;
+        pending = e;
+      } else if (isGroup(e.target)) {
+        pending = null;
+        groups.push({ machine, rows: [e] });
+      } else if (groups.length > 0) {
+        groups[groups.length - 1].rows.push(e);
+      }
+    }
+    if (pending) {
+      const list = lonely.get(groups.length) ?? [];
+      list.push(pending);
+      lonely.set(groups.length, list);
+    }
+    if (this.source >= groups.length || this.destination >= groups.length) return entries.slice();
+    const moved = this.apply(groups);
+    const out: Entry[] = [];
+    let last_machine: string | null = null;
+    const pushMachine = (m: Entry) => {
+      out.push({ ...m, group: { ...m.group, gap: out.length > 0 } });
+      last_machine = isMachine(m.target) ? m.target.machine : null;
+    };
+    for (let i = 0; i <= moved.length; i++) {
+      for (const m of lonely.get(i) ?? []) pushMachine(m);
+      if (i === moved.length) break;
+      const g = moved[i];
+      const name = g.machine && isMachine(g.machine.target) ? g.machine.target.machine : null;
+      if (g.machine && name !== last_machine) pushMachine(g.machine);
+      out.push(...g.rows);
+    }
     return out;
   }
 }
@@ -1439,7 +1506,7 @@ export class View {
     const e = v.entries[index];
     const open = v.renaming(target);
     const width = renameColumns(open ? renameTextWidth(open) : displayWidth(agentName(e)), v.nameRoom(e));
-    return { x: v.nameLead(e) + e.indent, y, width, message_y: y + 1 < end ? y + 1 : y - 1 };
+    return { x: v.nameLead(e), y, width, message_y: y + 1 < end ? y + 1 : y - 1 };
   }
   /** Whether `x`, `y` lands where `target`'s rename field opens: the name
    * and a little past it, never the row's other lines, the workspace
@@ -1453,11 +1520,11 @@ export class View {
   nameRoom(e: Entry): number {
     const compacting = e.compact && e.state === "working" && e.compacting;
     const figure = compacting ? null : contextFigure(e, false, colors.bg);
-    const room = sat(this.width - 2 - this.nameLead(e) - e.indent, rowRight(e, figure));
+    const room = sat(this.width - 2 - this.nameLead(e), rowRight(e, figure));
     const compaction = compacting ? compactCompactionWidth(room) : 0;
     return sat(room, compaction > 0 ? compaction + 1 : 0);
   }
-  /** The columns before an agent row's name, past its indent: the rail and
+  /** The columns before an agent row's name: the rail and
    * status dot, then the agent's mark on a compact row where the host shows images. */
   nameLead(e: Entry): number {
     return 4 + (e.compact && this.supports_kitty_graphics ? tabIcons.cols : 0);
@@ -1612,16 +1679,6 @@ export class View {
         : this.entryTop(this.offset, found.entry) + e.slide;
     return at !== undefined && y === at + 1 ? { id: e.target.group, entry: e } : null;
   }
-  /** Whether screen row `y` is line 1 (the chevron/name line) of compact entry `index`. */
-  compactHeaderLine(index: number, y: number): boolean {
-    if (this.framed()) return this.lists().compactHeaderLine(index, y);
-    const e = this.entries[index];
-    if (!e || !e.compact || !isGroup(e.target)) return false;
-    const slot = this.pinnedSlots().find(slot => slot.index === index);
-    if (slot) return y >= this.middle() + 2 && y === slot.y;
-    if (index < this.offset) return false;
-    return y === this.entryTop(this.offset, index) + e.slide;
-  }
   /** Which rows draw over which: a moved row still hidden while its tint
    * glides in goes under rows stepping aside, and those under rows in place. */
   layer(e: Entry): number {
@@ -1656,11 +1713,31 @@ export class View {
     }
     return { index: end, y: top - 1 };
   }
-  /** `agentDrop` over the workspace slots in the upper list. */
+  /** The title/spacer above workspaces and the rule/bottom row below them;
+   * in the compact tree, the rows above the tree and the terminal's last row. */
+  workspaceDragEdge(x: number, y: number): -1 | 0 | 1 {
+    if (this.band) return x >= this.width ? 0 : this.column().workspaceDragEdge(x, y);
+    if (this.framed()) return this.lists().workspaceDragEdge(x - lists_x, y);
+    if (this.compact) {
+      if (this.width === 0 || x < 0 || x >= this.width - 1 || this.listRows() === 0 || this.count === 0) return 0;
+      if (y >= 0 && y < this.middle() + 2) return -1;
+      return y === this.rows - 1 ? 1 : 0;
+    }
+    if (this.width === 0 || x < 0 || x >= this.width - 1 || this.workspace_count === 0 || this.workspaceEnd() <= 2)
+      return 0;
+    if (y >= 0 && y < 2) return -1;
+    const bottom = this.workspaceEnd() >= this.rows ? this.rows - 1 : this.workspaceEnd();
+    return y === bottom ? 1 : 0;
+  }
+  /** `agentDrop` over the workspace slots in the upper list, or over the
+   * workspace groups in the compact tree. */
   workspaceDrop(x: number, y: number): { index: number; y: number } | null {
+    if (this.band) return x >= this.width ? null : this.column().workspaceDrop(x, y);
     if (this.framed()) return this.lists().workspaceDrop(x - lists_x, y);
     const v = this;
-    if (v.width === 0 || x >= v.width - 1 || y < 2 || y >= v.workspaceEnd() || v.workspace_count === 0) return null;
+    if (v.compact) return v.compactWorkspaceDrop(x, y);
+    if (v.width === 0 || x < 0 || x >= v.width - 1 || y < 2 || y >= v.workspaceEnd() || v.workspace_count === 0)
+      return null;
     let top = 2;
     const end = Math.min(v.workspace_count, v.workspace_offset + v.workspaceCapacity());
     for (let i = v.workspace_offset; i < end; i++) {
@@ -1669,6 +1746,54 @@ export class View {
       top += v.workspace_collapsed[i] ? 0 : v.workspaceRows();
     }
     return { index: end, y: top - 1 };
+  }
+  /** Drop slot among visible workspace groups in the compact tree, using each
+   * group's visible span (header plus its visible agents) for midpoints. */
+  private compactWorkspaceDrop(x: number, y: number): { index: number; y: number } | null {
+    const v = this;
+    if (v.width === 0 || x < 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.listEnd() || v.entries.length === 0)
+      return null;
+    const group_of = new Map<number, number>();
+    let total = 0;
+    for (let i = 0; i < v.entries.length; i++) if (isGroup(v.entries[i].target)) group_of.set(i, total++);
+    if (total === 0) return null;
+    const spans: { group: number; top: number; bottom: number }[] = [];
+    const addSpan = (group: number, top: number, bottom: number) => {
+      const clamped_top = Math.max(v.middle() + 2, top),
+        clamped_bottom = Math.min(v.listEnd(), bottom);
+      if (clamped_bottom <= clamped_top) return;
+      const last = spans[spans.length - 1];
+      if (last && last.group === group) last.bottom = Math.max(last.bottom, clamped_bottom);
+      else spans.push({ group, top: clamped_top, bottom: clamped_bottom });
+    };
+    for (const slot of v.pinnedSlots()) {
+      const group = group_of.get(slot.index);
+      if (group !== undefined) addSpan(group, slot.y, slot.y + slot.height);
+    }
+    let current_group: number | null = null;
+    for (let i = v.offset - 1; i >= 0; i--) {
+      if (isGroup(v.entries[i].target)) {
+        current_group = group_of.get(i)!;
+        break;
+      }
+      if (isMachine(v.entries[i].target)) break;
+    }
+    let top = v.entryTop(v.offset, v.offset);
+    const end = Math.min(v.count, v.offset + v.shown(v.listEnd()));
+    for (let i = v.offset; i < end; i++) {
+      const e = v.entries[i],
+        h = View.height(e);
+      if (isGroup(e.target)) current_group = group_of.get(i)!;
+      else if (isMachine(e.target)) current_group = null;
+      if (current_group !== null) addSpan(current_group, top, top + h);
+      top += h;
+    }
+    if (spans.length === 0) return null;
+    for (const span of spans) {
+      if (y < span.top + Math.floor((span.bottom - span.top + 1) / 2)) return { index: span.group, y: span.top - 1 };
+    }
+    const last = spans[spans.length - 1];
+    return { index: last.group + 1, y: last.bottom - 1 };
   }
   unreadRange(ws: WorkspaceEntry): { start: number; end: number } {
     if (this.framed()) {
@@ -2136,6 +2261,13 @@ export class View {
       return isHeading(next.target) || entries[i].worktree?.path !== next.worktree?.path;
     };
     const workspace_by_id = v.compact ? new Map(workspaces.map(ws => [ws.id, ws])) : null;
+    const dragged_group_entry = (() => {
+      if (!v.compact || v.dragged_workspace === null) return -1;
+      let seen = 0;
+      for (let i = 0; i < entries.length; i++)
+        if (isGroup(entries[i].target) && seen++ === v.dragged_workspace) return i;
+      return -1;
+    })();
     const hasChildren = (i: number) => {
       const next = entries[i + 1];
       return !!next && !isGroup(next.target) && !isMachine(next.target);
@@ -2157,7 +2289,7 @@ export class View {
       if (isSubhead(e.target)) return v.drawSubhead(out, e, y, stuck);
       const lead = isGroup(e.target) ? "" : e.worktree?.ghost ? " " : !nested(i) ? "" : lastInGroup(i) ? "╰" : "├";
       const ws = workspace_by_id && isGroup(e.target) ? workspace_by_id.get(e.target.group) : undefined;
-      v.drawHeader(out, e, y, lead, stuck, ws, hasChildren(i));
+      v.drawHeader(out, e, y, lead, stuck, ws, hasChildren(i), i === dragged_group_entry);
     };
     // Outside a lit checkout, rows fade most of the way into the panel.
     const dimmed = unlit(entries, v.spotlight);
@@ -2299,8 +2431,6 @@ export class View {
     const background = selected ? colors.selected : hovered ? hover_rgb : colors.bg;
     const row_bg = selected ? selected_bg : hovered ? hover_bg : bg("bg");
     const rows = View.height(e);
-    // The row's background spans the sidebar; its rail and text start past the indent.
-    const ix = x + e.indent;
     for (let row = 0; row < rows; row++) {
       if (y + row >= v.listEnd()) break;
       w.write(`${w.cup(y + row + 1, x + 1)}\x1b[0m${row_bg}`);
@@ -2313,18 +2443,18 @@ export class View {
       const rail = e.focused ? new Style({ fg: "accent" }).sgr() : new Style({ fg: "line" }).sgr();
       const branch = e.focused ? "┣" : last_in_group ? "╰" : "├";
       const through = e.focused || !last_in_group;
-      w.write(`${w.cup(y + 1, ix + 1)}${rail}${row_bg}${branch}`);
+      w.write(`${w.cup(y + 1, x + 1)}${rail}${row_bg}${branch}`);
       if (through && rows > 1 && y + 1 < v.listEnd()) w.write(`${w.cup(y + 2, x + 1)}${e.focused ? "┃" : "│"}`);
       w.write(`\x1b[0m${row_bg}`);
     }
     const dot = indicator(e, selected);
     // At work but waiting on the user: its name takes the needs-input color.
     const waits = e.section !== null && (e.state === "blocked" || e.attention === "needs_input");
-    w.write(`${w.cup(y + 1, ix + 2)}\x1b[22m${dot.color}${dot.icon}`);
+    w.write(`${w.cup(y + 1, x + 2)}\x1b[22m${dot.color}${dot.icon}`);
     const lead = v.nameLead(e);
-    const room = v.width - 2 - lead - e.indent;
+    const room = v.width - 2 - lead;
     const brand = lead > 4 && e.provider ? brandOf(e.provider) : null;
-    if (brand && v.brand_marks && y < v.listEnd()) v.brand_marks(brand, w.column + ix + 3, y);
+    if (brand && v.brand_marks && y < v.listEnd()) v.brand_marks(brand, w.column + x + 3, y);
     // Within a group, a dotted line under the text separates agents. Only
     // Kitty-graphics hosts get it; elsewhere the style could degrade to a
     // solid underline, so those terminals get no separator at all.
@@ -2382,9 +2512,9 @@ export class View {
         : "\x1b[22m" + fg("text");
     // Outside the starred section, a star before the name marks it, in gold.
     const star = rename === null && e.starred && e.section !== "starred" && sat(room, right) > 3;
-    w.write(`${w.cup(y + 1, ix + lead + 1)}${star ? "\x1b[1m" + fg("gold") + "★ " : ""}${name_style}`);
+    w.write(`${w.cup(y + 1, x + lead + 1)}${star ? "\x1b[1m" + fg("gold") + "★ " : ""}${name_style}`);
     if (rename !== null) {
-      v.drawField(w, rename, ix + lead, y, sat(room, right));
+      v.drawField(w, rename, x + lead, y, sat(room, right));
       w.write(row_bg);
     } else if (star) writeEllipsis(w, rowTitle(e), sat(room, right + 2));
     else writeEllipsis(w, agentName(e), sat(room, right));
@@ -2519,29 +2649,45 @@ export class View {
     stuck: boolean,
     ws?: WorkspaceEntry,
     has_children = false,
+    ghost = false,
   ): void {
     const v = this;
     const g = e.group;
     const compact_group = e.compact && isGroup(e.target);
     const selected = e.focused || (compact_group && g.current);
     // Compact workspace blocks take a subtle accent-tinted card shade, stronger when current.
-    const row_bg = compact_group
-      ? selected
-        ? workspace_active_bg
-        : workspace_card_bg
-      : selected
-        ? selected_bg
-        : bg("bg");
-    const card_rule = compact_group ? (selected ? workspace_active_underline : workspace_underline) : rule_underline;
+    // A dragged workspace takes the selected tint and strong underline, like a dragged agent row.
+    const row_bg = ghost
+      ? selected_bg
+      : compact_group
+        ? selected
+          ? workspace_active_bg
+          : workspace_card_bg
+        : selected
+          ? selected_bg
+          : bg("bg");
+    const card_rule = ghost
+      ? ghost_underline
+      : compact_group
+        ? selected
+          ? workspace_active_underline
+          : workspace_underline
+        : rule_underline;
     // Pinned, it underlines its bottom row where the list scrolls beneath (line 2 for compact groups).
     w.write(`${w.cup(y + 1, 1)}\x1b[0m${row_bg}${stuck && !compact_group ? card_rule : ""}`);
     w.splat(" ", v.width - 1);
-    if (lead.length > 0) w.write(w.cup(y + 1, 1 + e.indent) + fg("line") + lead);
-    const arrow_x = (compact_group ? 0 : e.indent) + lead.length;
-    const arrow_color = compact_group ? (selected ? workspace_active_chevron : workspace_chevron) : fg("muted");
+    if (lead.length > 0) w.write(w.cup(y + 1, 1) + fg("line") + lead);
+    const arrow_x = lead.length;
+    const arrow_color = ghost
+      ? fg("strong")
+      : compact_group
+        ? selected
+          ? workspace_active_chevron
+          : workspace_chevron
+        : fg("muted");
     w.write(w.cup(y + 1, arrow_x + 1) + arrow_color + (g.folded ? "▸" : "▾"));
-    // Its agents by state, as the worktree overview counts them.
-    const bars = histogram(g);
+    // Workspace headers show active and unread counts; worktree headers include idle agents as in the overview.
+    const bars = isGroup(e.target) ? workspaceHistogram(g) : histogram(g);
     const status_width = bars.reduce((n, [text]) => n + displayWidth(text), 0);
     const status_x = sat(v.width, status_width > 0 ? status_width + 2 : 1);
     if (status_width > 0) {
@@ -2577,19 +2723,19 @@ export class View {
     }
     if (compact_group) {
       w.write(`${w.cup(y + 2, 1)}\x1b[0m${row_bg}`);
-      if (has_children) {
-        w.splat(" ", e.indent);
-        w.write(`${selected ? workspace_active_chevron : workspace_rail}${selected ? "┃" : "│"}`);
-      }
+      if (has_children)
+        w.write(
+          `${ghost ? fg("strong") : selected ? workspace_active_chevron : workspace_rail}${ghost || selected ? "┃" : "│"}`,
+        );
       w.write(card_rule);
-      w.splat(" ", sat(v.width - 1, has_children ? e.indent + 1 : 0));
+      w.splat(" ", sat(v.width - 1, has_children ? 1 : 0));
       if (ws) {
-        const git_range = compactGitRange(v, e, ws, false);
+        const git_range = compactGitRange(v, ws, false);
         if (git_range) {
           w.write(`${w.cup(y + 2, git_range.start + 1)}${gitColor(ws.git_push.phase)}`);
           writeClipped(w, git_range.label, git_range.width);
         }
-        const wt_range = compactWorktreeRange(v, e, ws);
+        const wt_range = compactWorktreeRange(v, ws);
         if (wt_range) {
           w.write(`${w.cup(y + 2, wt_range.start + 1)}${fg("muted")}`);
           writeEllipsis(w, worktreeLabel(ws), wt_range.width);
@@ -3135,23 +3281,22 @@ export function worktreeLabel(ws: WorkspaceEntry): string {
 /** Horizontal span of a compact workspace's git badge on its second line, in `lists()` columns. */
 function compactGitRange(
   v: View,
-  e: Entry,
   ws: WorkspaceEntry,
   expanded: boolean,
 ): { start: number; width: number; label: string } | null {
   const label = gitLabel(ws, expanded).trimStart();
   if (!label) return null;
-  const start = e.indent + 2;
+  const start = 2;
   const room = sat(v.width - 2, start);
   const width = Math.min(displayWidth(label), room);
   return width > 0 ? { start, width, label } : null;
 }
 /** Horizontal span of a compact workspace's worktree label on its second line, in `lists()` columns. */
-function compactWorktreeRange(v: View, e: Entry, ws: WorkspaceEntry): { start: number; width: number } | null {
+function compactWorktreeRange(v: View, ws: WorkspaceEntry): { start: number; width: number } | null {
   const label = worktreeLabel(ws);
   if (!label) return null;
-  const git = compactGitRange(v, e, ws, false);
-  const left = git ? git.start + git.width + 1 : e.indent + 2;
+  const git = compactGitRange(v, ws, false);
+  const left = git ? git.start + git.width + 1 : 2;
   const end = v.width - 2;
   const room = sat(end, left);
   const width = Math.min(displayWidth(label), room);
@@ -3165,7 +3310,7 @@ export function worktreeBadge(v: View, workspaces: WorkspaceEntry[], id: viewerR
     if (!slot) return null;
     const ws = workspaces.find(row => row.id === id);
     if (!ws || ws.unavailable) return null;
-    const range = compactWorktreeRange(inner, slot.entry, ws);
+    const range = compactWorktreeRange(inner, ws);
     return range ? new Rect((v.framed() ? lists_x : 0) + range.start, slot.y + 1, range.width, 1) : null;
   }
   const index = workspaces.findIndex(ws => ws.id === id),
@@ -3182,7 +3327,7 @@ export function worktreeAt(v: View, workspaces: WorkspaceEntry[], x: number, y: 
     if (!found) return null;
     const ws = workspaces.find(row => row.id === found.id);
     if (!ws || ws.unavailable) return null;
-    const range = compactWorktreeRange(v, found.entry, ws);
+    const range = compactWorktreeRange(v, ws);
     return range && x >= range.start && x < range.start + range.width ? ws : null;
   }
   if (v.workspaceAt(y, 1) === null) return null;
@@ -3473,7 +3618,7 @@ export function gitActionWorkspace(
     if (!found) return null;
     const ws = workspaces.find(row => row.id === found.id);
     if (!ws || ws.unavailable) return null;
-    const range = compactGitRange(v, found.entry, ws, expanded === ws.id);
+    const range = compactGitRange(v, ws, expanded === ws.id);
     return range && x >= range.start && x < range.start + range.width ? ws : null;
   }
   if (v.workspaceAt(y, 0) === null) return null;
@@ -3493,7 +3638,7 @@ export function drawGitAction(w: Writer, v: View, workspaces: WorkspaceEntry[], 
     if (!slot) return;
     const ws = workspaces.find(row => row.id === id);
     if (!ws || ws.unavailable) return;
-    const range = compactGitRange(inner, slot.entry, ws, true);
+    const range = compactGitRange(inner, ws, true);
     if (!range) return;
     const style =
       ws.git_push.phase === "idle"

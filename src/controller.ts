@@ -2066,6 +2066,7 @@ export class Controller {
   private dropWorkspace(drag: WorkspaceDrag): void {
     if (!drag.drop) return;
     const source = drag.ids[drag.source];
+    if (drag.compact) this.sidebar_rows.place();
     if (this.machines.length > 1) {
       const rows = this.workspaceRows(true)
         .map(row => row.id)
@@ -2089,65 +2090,80 @@ export class Controller {
   }
   cancelWorkspaceDrag(): boolean {
     if (!this.workspace_drag) return false;
-    this.workspace_drag.cancelled = true;
-    this.workspace_drag.drop = null;
-    this.workspace_drag.preview = null;
+    this.workspace_drag.cancel();
     this.dirty = true;
     return true;
   }
-  /** Workspace gestures stay local even while the selected endpoint is stalled. */
-  workspaceDragInput(x: number, y: number, button: number, release: boolean): boolean {
-    const side = this.sidebarView([]),
-      ids = this.workspaceIds();
-    if (!this.workspace_drag) {
-      // A rename field open takes its own clicks.
-      if (!this.workspaceNavigation() || this.copy_mode || this.overlayOpen() || this.inline_rename) return false;
-      const rows = this.workspaceRows();
-      if (sidebar.portWorkspace(side, rows, x, y) || sidebar.gitActionWorkspace(side, rows, this.git_hover, x, y))
-        return false;
-      const hit = side.hit(x, y);
-      if (release || button !== 0 || hit.tag !== "workspace" || y !== side.workspaceY(hit.workspace)) return false;
-      const row = rows[hit.workspace];
-      // The unread mark jumps to the first unread agent, as any click does.
-      if (side.unreadHit(row, x, y)) return false;
-      // Only presses on the name line make the double-click that renames.
-      const workspace = this.rowOf(row.id)!.id;
-      this.clicks.pressed();
-      if (!side.onNameLine(row.id, rows, x, y)) this.clicks.reset();
-      else if (this.clicks.press(row.id, milliTimestamp(), y)) {
-        this.beginInlineRename(row.id);
-        return true;
-      }
-      const key = ids[hit.workspace];
-      this.selectRow(key);
-      const after = this.sidebarView([]),
-        updated = this.workspaceIds(),
-        at = updated.indexOf(key);
-      if (after.workspace_offset === side.workspace_offset && at >= 0)
-        this.workspace_drag = WorkspaceDrag.init(after, updated, at, x, y);
-      return true;
-    }
-    const drag = this.workspace_drag;
-    // A press that becomes a drag is no click: the next press starts a new series.
-    if (button === 32 && (x !== drag.start_x || y !== drag.start_y)) {
-      drag.dragging = true;
-      this.clicks.reset();
-    }
+  private dragWorkspaceIds(entries: Entry[], compact: boolean): viewerRef.Workspace[] {
+    return compact ? entries.flatMap(e => (sidebar.isGroup(e.target) ? [e.target.group] : [])) : this.workspaceIds();
+  }
+  private continueWorkspaceDrag(x: number, y: number, button: number, release: boolean): void {
+    const drag = this.workspace_drag!;
+    const entries = drag.compact ? this.sidebarEntries() : [];
+    const ids = this.dragWorkspaceIds(entries, drag.compact);
+    let side = this.sidebarView(entries);
     if (!release && (button === 64 || button === 65) && drag.valid(side, ids)) {
-      this.workspace_offset = Math.max(
-        0,
-        Math.min(side.workspaceMaxOffset(), side.workspace_offset + (button === 64 ? -1 : 1)),
-      );
+      if (drag.compact)
+        this.agentOffset().set(button === 64 ? sat(side.offset, 1) : Math.min(side.offset + 1, side.maxOffset()));
+      else
+        this.workspace_offset =
+          button === 64
+            ? sat(side.workspace_offset, 1)
+            : Math.min(side.workspace_offset + 1, side.workspaceMaxOffset());
+      side = this.sidebarView(entries);
       drag.dragging = true;
-      this.clicks.reset();
+      if (drag.compact) this.sidebar_header_push = null;
+      this.clicks.move();
     }
-    drag.update(this.sidebarView([]), this.workspaceIds(), x, y);
+    // A press that becomes a drag is no click: the next press starts a new series.
+    if (!release && button === 32 && (x !== drag.start_x || y !== drag.start_y)) {
+      drag.dragging = true;
+      if (drag.compact) this.sidebar_header_push = null;
+      this.clicks.move();
+    }
+    if (!release && button === 35) drag.cancel();
+    drag.update(side, ids, x, y, milliTimestamp());
     if (release && (button & 3) === 0) {
       this.workspace_drag = null;
       this.ui_mouse_down = false;
-      this.dropWorkspace(drag);
+      if (drag.dragging && !drag.cancelled) this.dropWorkspace(drag);
+      else if (drag.compact && !drag.cancelled) this.toggleGroup(drag.ids[drag.source]);
     }
     this.dirty = true;
+  }
+  /** Workspace gestures stay local even while the selected endpoint is stalled. */
+  workspaceDragInput(x: number, y: number, button: number, release: boolean): boolean {
+    if (this.workspace_drag) {
+      this.continueWorkspaceDrag(x, y, button, release);
+      return true;
+    }
+    const side = this.sidebarView([]),
+      ids = this.workspaceIds();
+    // A rename field open takes its own clicks.
+    if (!this.workspaceNavigation() || this.copy_mode || this.overlayOpen() || this.inline_rename) return false;
+    const rows = this.workspaceRows();
+    if (sidebar.portWorkspace(side, rows, x, y) || sidebar.gitActionWorkspace(side, rows, this.git_hover, x, y))
+      return false;
+    const hit = side.hit(x, y);
+    if (release || button !== 0 || hit.tag !== "workspace" || y !== side.workspaceY(hit.workspace)) return false;
+    const row = rows[hit.workspace];
+    // The unread mark jumps to the first unread agent, as any click does.
+    if (side.unreadHit(row, x, y)) return false;
+    // Only presses on the name line make the double-click that renames.
+    const workspace = this.rowOf(row.id)!.id;
+    this.clicks.pressed();
+    if (!side.onNameLine(row.id, rows, x, y)) this.clicks.reset();
+    else if (this.clicks.press(row.id, milliTimestamp(), y)) {
+      this.beginInlineRename(row.id);
+      return true;
+    }
+    const key = ids[hit.workspace];
+    this.selectRow(key);
+    const after = this.sidebarView([]),
+      updated = this.workspaceIds(),
+      at = updated.indexOf(key);
+    if (after.workspace_offset === side.workspace_offset && at >= 0)
+      this.workspace_drag = WorkspaceDrag.init(after, updated, at, x, y);
     return true;
   }
   /** The readings a row's machine sampled, its workspace under the row's id. */
@@ -2291,14 +2307,7 @@ export class Controller {
           const total = totals.find(w => w.id === ws.id);
           if (!total || total.agents === 0) continue;
           entries.push(
-            ...this.workspaceTree(
-              ws,
-              machine,
-              total,
-              this.machineLabels() ? machine.name : "",
-              unfolded,
-              conversations,
-            ),
+            ...this.workspaceTree(ws, machine, this.machineLabels() ? machine.name : "", unfolded, conversations),
           );
           continue;
         }
@@ -2348,22 +2357,38 @@ export class Controller {
   private workspaceTree(
     ws: Workspace,
     machine: Machine,
-    total: { agents: number; working: number; attention: number },
     label: string,
     unfolded: boolean,
     conversations: subagentTooltip.ConversationIndex,
     compact = false,
   ): Entry[] {
     const folded = machine.folded_groups.includes(ws.id),
-      here = machine === this.machine && ws.id === this.current().id;
+      here = machine === this.machine && ws.id === this.current().id,
+      counts = { agents: 0, working: 0, attention: 0, unread: 0 },
+      runtime = machine.runtime;
+    for (const p of runtime.panes) {
+      if (p.agent.provider === null || ws.model.tabForPane(p.id) === null) continue;
+      if (
+        sidebar.tally(counts, p.agent.state, p.agent.attention, p.agent.paused, unread(p.agent.observation)) ===
+        "unread"
+      )
+        counts.unread += 1;
+    }
+    for (const session of agentRows.sessions(runtime)) {
+      if (session.workspace !== ws.id) continue;
+      const paused = session.agent?.paused ?? false;
+      if (sidebar.tally(counts, session.state, session.attention, paused, unread(session.observation)) === "unread")
+        counts.unread += 1;
+    }
     const header = sidebar.entry({
       target: { group: this.workspaceRef(ws.id, machine) },
       name: ws.name,
       focused: folded && here && this.focusedAgent() !== null,
       group: {
-        agents: total.agents,
-        working: total.working,
-        attention: total.attention,
+        agents: counts.agents,
+        working: counts.working,
+        attention: counts.attention,
+        unread: counts.unread,
         folded,
         current: here,
         machine: label,
@@ -2444,10 +2469,9 @@ export class Controller {
         conversations = subagentTooltip.indexConversations(machine.runtime.conversations);
         indexes.set(machine, conversations);
       }
-      entries.push(...this.workspaceTree(ws, machine, row, "", unfolded, conversations, true));
+      entries.push(...this.workspaceTree(ws, machine, "", unfolded, conversations, true));
     }
-    const indent = labels ? 2 : 0;
-    return entries.map(e => ({ ...e, compact: true, indent: sidebar.isMachine(e.target) ? 0 : indent }));
+    return entries.map(e => ({ ...e, compact: true }));
   }
   /** A subhead's text for checkout `checkout` of workspace `id`: a worktree's
    * branch, or the workspace's own checkout's branch; in `all`, by workspace. */
@@ -3438,6 +3462,7 @@ export class Controller {
       this.signin_exit ||
       this.sidebar_rows.fading(now) ||
       this.agent_drag?.scrolling() ||
+      this.workspace_drag?.scrolling() ||
       this.input_state.tab_drag?.dragging;
     return smooth ? 30 : corgiAnimation.frameDelay();
   }
@@ -8582,6 +8607,7 @@ export class Controller {
       cl.watched = false;
       this.moonlander?.release();
       if (this.agent_drag) this.agent_drag.cancelled = true;
+      this.cancelWorkspaceDrag();
       this.pointer = null;
       this.dirty = true;
     } else if (input.kind === "mouse") await this.mouse(input.mouse, steps);
@@ -9322,29 +9348,7 @@ export class Controller {
       return;
     }
     if (this.workspace_drag) {
-      const drag = this.workspace_drag;
-      const ids = this.workspaceIds();
-      let side = this.sidebarView([]);
-      if (!release && (button === 64 || button === 65) && drag.valid(side, ids)) {
-        this.workspace_offset =
-          button === 64
-            ? sat(side.workspace_offset, 1)
-            : Math.min(side.workspace_offset + 1, side.workspaceMaxOffset());
-        side = this.sidebarView([]);
-        drag.dragging = true;
-        this.clicks.move();
-      }
-      if (!release && button === 32 && (x !== drag.start_x || y !== drag.start_y)) {
-        drag.dragging = true;
-        this.clicks.move();
-      }
-      drag.update(side, ids, x, y);
-      if (release && (button & 3) === 0) {
-        this.workspace_drag = null;
-        this.ui_mouse_down = false;
-        this.dropWorkspace(drag);
-      }
-      this.dirty = true;
+      this.continueWorkspaceDrag(x, y, button, release);
       return;
     }
     if (this.review_drag) {
@@ -9797,15 +9801,19 @@ export class Controller {
               this.selectAgent(target);
               break;
             }
-            // A compact tree's workspace line: its chevron folds it, a right
-            // click opens its menu, and a click anywhere else switches to it.
+            // A compact tree's workspace bar: a click outside its inner buttons
+            // folds or unfolds it, dragging reorders it, and a right click opens its menu.
             if (entries[index].compact && sidebar.isGroup(target)) {
               this.clicks.reset();
               const owner = this.rowOf(target.group);
               if (button === 2) {
                 if (owner && owner.machine === this.machine) this.openWorkspaceMenu(owner.id, x, y);
-              } else if (side.compactHeaderLine(index, y) && x <= sidebar.lists_x + 1) this.toggleGroup(target.group);
-              else this.selectAgent(target);
+              } else {
+                const ids = this.dragWorkspaceIds(entries, true),
+                  at = ids.indexOf(target.group);
+                if (at >= 0) this.workspace_drag = WorkspaceDrag.init(side, ids, at, x, y);
+                else this.toggleGroup(target.group);
+              }
               this.dirty = true;
               break;
             }
@@ -10305,6 +10313,19 @@ export class Controller {
       if (offset !== null) {
         this.agentOffset().set(offset);
         this.agent_drag.scrolled(this.sidebarView(entries), this.current().id, now);
+        this.dirty = true;
+      }
+    }
+    if (this.workspace_drag?.scrolling()) {
+      const drag = this.workspace_drag,
+        entries = drag.compact ? this.sidebarEntries() : [],
+        ids = this.dragWorkspaceIds(entries, drag.compact),
+        now = milliTimestamp(),
+        offset = drag.scroll(this.sidebarView(entries), ids, now);
+      if (offset !== null) {
+        if (drag.compact) this.agentOffset().set(offset);
+        else this.workspace_offset = offset;
+        drag.scrolled(this.sidebarView(entries), ids, now);
         this.dirty = true;
       }
     }
@@ -11635,10 +11656,7 @@ export class Controller {
       : [];
     if (this.agent_drag) this.agent_drag.valid(side, this.current().id);
     if (this.workspace_drag)
-      this.workspace_drag.valid(
-        side,
-        rows.map(w => w.id),
-      );
+      this.workspace_drag.valid(side, this.dragWorkspaceIds(entries, this.workspace_drag.compact));
     // The field goes with its row: off screen, out of the list, or under a menu or dialog.
     if (this.inline_rename) {
       const open = this.inline_rename,
@@ -11786,7 +11804,7 @@ export class Controller {
               ? this.input_state.divider.hit.axis
               : null,
         sidebar_offset: this.agent_picker ? this.agent_picker.offset : this.agentOffset().get(),
-        sidebar_header_push: this.agent_picker ? null : this.sidebar_header_push,
+        sidebar_header_push: this.agent_picker || this.workspace_drag?.dragging ? null : this.sidebar_header_push,
         agents: entries,
         conversations: this.runtime.conversations,
         system_model: this.runtime.system_model,

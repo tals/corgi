@@ -1827,6 +1827,74 @@ test("the compact sidebar lists every workspace's agents in one tree, and its li
   }
 });
 
+test("workspace headers count working, needs input, and unread without double-counting or showing idle", () => {
+  const s = controller(),
+    snapshot: any = pair();
+  // Add panes 4, 5, 6 to workspace 1: working (with prior unread), blocked (with prior unread),
+  // idle unread, idle read, and done (with unread observation).
+  for (const id of [4, 5, 6]) {
+    snapshot.workspaces[0].model.nodes.push({ pane: id });
+    snapshot.workspaces[0].model.tabs.push({ id, root: snapshot.workspaces[0].model.nodes.length - 1, title: "" });
+    snapshot.panes.push({
+      ...snapshot.panes[0],
+      id,
+      tab: id,
+      agent: { ...snapshot.panes[0].agent, name: `agent-${id}`, session: `s-${id}` },
+    });
+  }
+  snapshot.panes[0].agent = {
+    ...snapshot.panes[0].agent,
+    state: "working",
+    attention: "finished",
+    observation: { completed: 1, read: 0 },
+  };
+  snapshot.panes[1].agent = {
+    ...snapshot.panes[1].agent,
+    state: "blocked",
+    attention: "needs_input",
+    observation: { completed: 2, read: 0 },
+  };
+  snapshot.panes[3].agent = {
+    ...snapshot.panes[3].agent,
+    state: "idle",
+    attention: "finished",
+    observation: { completed: 1, read: 0 },
+  };
+  snapshot.panes[4].agent = {
+    ...snapshot.panes[4].agent,
+    state: "idle",
+    attention: "none",
+    observation: { completed: 1, read: 1 },
+  };
+  snapshot.panes[5].agent = {
+    ...snapshot.panes[5].agent,
+    state: "done",
+    attention: "none",
+    observation: { completed: 1, read: 0 },
+  };
+  // Workspace 2 has only a read idle agent.
+  snapshot.panes[2].agent = {
+    ...snapshot.panes[2].agent,
+    state: "idle",
+    attention: "none",
+    observation: { completed: 1, read: 1 },
+  };
+  s.prefs.compact_sidebar = true;
+  try {
+    s.receiveSnapshot(snapshot);
+    const headers = (s.agentEntries() as sidebar.Entry[]).filter(e => sidebar.isGroup(e.target));
+    expect(headers.map(h => h.group)).toEqual([
+      expect.objectContaining({ agents: 5, working: 1, attention: 1, unread: 1 }),
+      expect.objectContaining({ agents: 1, working: 0, attention: 0, unread: 0 }),
+    ]);
+    const frame = s.frame().replace(/\x1b\[[0-9;:?]*[a-zA-Z]/g, "");
+    expect(frame).toContain("1▶ 1● 1●");
+    expect(frame).not.toMatch(/[0-9]○/);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("compact sidebar supports sorted and manual modes with starred agents on top and no section header", async () => {
   const snapshot: any = pair();
   // Add panes 4 and 5 to workspace 1 so we have 2 starred (1, 2) and 2 unstarred (4, 5).
@@ -1955,7 +2023,10 @@ test.each(["workspace", "agent"])("clicking a visible %s keeps the compact sideb
     expect(side.offset).toBe(5);
     expect(y).toBeDefined();
     await s.input(bytes(`\x1b[<0;6;${y! + 1}M\x1b[<0;6;${y! + 1}m`));
-    expect(s.current().id).toBe(5);
+    if (kind === "workspace") {
+      expect(s.current().id).toBe(1);
+      expect(s.machine.folded_groups).toEqual([5]);
+    } else expect(s.current().id).toBe(5);
     expect(s.sidebarView(s.sidebarEntries()).offset).toBe(side.offset);
   } finally {
     viewer.close(s);
@@ -2003,7 +2074,6 @@ test("scrolling the compact sidebar pushes the outgoing workspace header up one 
     const clipped = view();
     const slot = clipped.compactWorkspaceSlot(a.group)!;
     expect(slot.y).toBe(top - 1);
-    expect(clipped.compactHeaderLine(0, top)).toBe(false);
     expect(clipped.compactMetaAt(5, top)?.id).toBe(a.group);
     const lines = screen.lines(s.frame(), s.width, s.height);
     expect(lines[top]).not.toContain("/a");
@@ -2022,7 +2092,7 @@ test("scrolling the compact sidebar pushes the outgoing workspace header up one 
   }
 });
 
-test("compact workspace second line supports worktree and git hover/click and keeps fold on line 1", async () => {
+test("compact workspace bar folds on click outside worktree and git controls", async () => {
   const sent: { op: string; params: Record<string, unknown> }[] = [];
   const s = controller(async (op, params) => {
     sent.push({ op, params: (params ?? {}) as Record<string, unknown> });
@@ -2078,13 +2148,24 @@ test("compact workspace second line supports worktree and git hover/click and ke
       ref = s.workspaceRef(1),
       badge = sidebar.worktreeBadge(side, rows, ref)!;
     expect(badge).not.toBeNull();
-    // Clicking the rail on line 2 does not fold; clicking the chevron on line 1 does.
+    // Clicking anywhere on the bar outside git/worktree (line 2 rail/gap or line 1 name/chevron) folds and restores.
     await s.input(bytes(`\x1b[<0;2;${badge.y + 1}M\x1b[<0;2;${badge.y + 1}m`));
+    expect(s.machine.folded_groups).toEqual([1]);
+    await s.input(bytes(`\x1b[<0;${badge.x};${badge.y + 1}M\x1b[<0;${badge.x};${badge.y + 1}m`));
     expect(s.machine.folded_groups).toEqual([]);
-    await s.input(bytes(`\x1b[<0;2;${badge.y}M\x1b[<0;2;${badge.y}m`));
+    await s.input(bytes(`\x1b[<0;8;${badge.y}M\x1b[<0;8;${badge.y}m`));
     expect(s.machine.folded_groups).toEqual([1]);
     await s.input(bytes(`\x1b[<0;2;${badge.y}M\x1b[<0;2;${badge.y}m`));
     expect(s.machine.folded_groups).toEqual([]);
+
+    // Clicking the worktree badge opens the worktree card without folding.
+    await s.input(bytes(`\x1b[<0;${badge.x + 1};${badge.y + 1}M\x1b[<0;${badge.x + 1};${badge.y + 1}m`));
+    expect(s.worktreeDetail()).toBe(ref);
+    expect(s.machine.folded_groups).toEqual([]);
+    await s.perform({ name: "worktree-close" });
+    expect(s.worktreeDetail()).toBeNull();
+    await s.input(bytes("\x1b[<35;60;35M"));
+    s.frame();
 
     // Hovering the worktree badge on the right opens the worktree card cleanly.
     await s.input(bytes(`\x1b[<35;${badge.x + 1};${badge.y + 1}M`));
@@ -2113,10 +2194,103 @@ test("compact workspace second line supports worktree and git hover/click and ke
     await s.input(bytes(`\x1b[<0;4;${badge.y + 1}M\x1b[<0;4;${badge.y + 1}m`));
     await Bun.sleep(10);
     expect(sent.some(call => call.op === "git.push" && call.params.workspace === 1)).toBe(true);
+    expect(s.machine.folded_groups).toEqual([]);
   } finally {
     viewer.close(s);
   }
 });
+
+test("dragging a compact workspace bar reorders workspaces without folding, and Esc cancels it", async () => {
+  const snapshot = pair(),
+    { s, sent } = recording(snapshot);
+  s.input_state.attached = true;
+  s.width = 120;
+  s.height = 40;
+  s.prefs.sidebar_position = "left";
+  s.prefs.compact_sidebar = true;
+  try {
+    const view = () => s.sidebarView(s.sidebarEntries());
+    const slot1 = view().compactWorkspaceSlot(s.workspaceRef(1))!,
+      slot2 = view().compactWorkspaceSlot(s.workspaceRef(2))!;
+    // Dragging ws 1 below ws 2 previews the reorder and sends workspace.move without folding.
+    await s.input(bytes(`\x1b[<0;6;${slot1.y + 1}M`));
+    expect(s.workspace_drag?.compact).toBe(true);
+    await s.input(bytes(`\x1b[<32;6;${slot2.y + 3}M`));
+    expect(s.workspace_drag?.dragging).toBe(true);
+    expect(s.workspace_drag?.preview).toBe(1);
+    const previewLines = screen.lines(s.frame(), s.width, s.height);
+    expect(previewLines[slot1.y]).toContain("/b");
+    await s.input(bytes(`\x1b[<0;6;${slot2.y + 3}m`));
+    expect(sent).toContainEqual({ "workspace.move": { target: 1, before: 1 } });
+    expect(s.machine.folded_groups).toEqual([]);
+
+    // Cancelling a drag with Esc neither reorders nor folds on release.
+    const countBefore = sent.length;
+    const afterSlot = view().compactWorkspaceSlot(s.workspaceRef(2))!;
+    await s.input(bytes(`\x1b[<0;6;${afterSlot.y + 1}M`));
+    await s.input(bytes(`\x1b[<32;6;${afterSlot.y + 4}M`));
+    await s.key(27);
+    expect(s.workspace_drag?.cancelled).toBe(true);
+    await s.input(bytes(`\x1b[<0;6;${afterSlot.y + 4}m`));
+    expect(sent.length).toBe(countBefore);
+    expect(s.machine.folded_groups).toEqual([]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test.each(["compact", "full"] as const)(
+  "workspace drag edge-scrolls in %s sidebar and reorders on drop",
+  async mode => {
+    const snapshot = pair();
+    for (let id = 3; id <= 8; id++) {
+      snapshot.workspaces.push({
+        id,
+        name: `/workspace-${id}`,
+        cwd: `/workspace-${id}`,
+        model: { nodes: [{ pane: id + 1 }], tabs: [{ id, root: 0, title: "" }], revision: 0 },
+      });
+      snapshot.panes.push({ ...snapshot.panes[2], id: id + 1, workspace: id, tab: id });
+    }
+    const { s, sent } = recording(snapshot);
+    s.input_state.attached = true;
+    s.width = 100;
+    s.height = 13;
+    s.prefs.sidebar_position = "left";
+    s.prefs.compact_sidebar = mode === "compact";
+    try {
+      setSystemTime(new Date(1000));
+      const side = s.sidebarView(s.sidebarEntries());
+      const startY = mode === "compact" ? side.compactWorkspaceSlot(s.workspaceRef(1))!.y : side.workspaceY(0);
+      const edgeY = mode === "compact" ? s.height - 1 : side.workspaceEnd();
+      await s.input(bytes(`\x1b[<0;6;${startY + 1}M`));
+      await s.input(bytes(`\x1b[<32;6;${edgeY + 1}M`));
+      expect(s.workspace_drag?.scrolling()).toBe(true);
+      expect(s.frameDelay()).toBe(30);
+
+      // Before the pause ends, nothing scrolls.
+      setSystemTime(new Date(1399));
+      await s.expireInput();
+      expect(mode === "compact" ? s.sidebarView(s.sidebarEntries()).offset : s.workspace_offset).toBe(0);
+
+      // After the 400ms pause, expireInput advances one step; 180ms later, another step.
+      setSystemTime(new Date(1400));
+      await s.expireInput();
+      expect(mode === "compact" ? s.sidebarView(s.sidebarEntries()).offset : s.workspace_offset).toBe(1);
+      setSystemTime(new Date(1580));
+      await s.expireInput();
+      expect(mode === "compact" ? s.sidebarView(s.sidebarEntries()).offset : s.workspace_offset).toBe(2);
+
+      // Dropping at the scrolled edge reorders workspace 1 past the visible workspaces.
+      await s.input(bytes(`\x1b[<0;6;${edgeY + 1}m`));
+      expect(s.workspace_drag).toBeNull();
+      expect(sent.some((cmd: any) => cmd["workspace.move"]?.target === 1)).toBe(true);
+    } finally {
+      setSystemTime();
+      viewer.close(s);
+    }
+  },
+);
 
 test("the compact tree puts each machine's line above its workspaces, and the line folds them", async () => {
   const s = controller(),
@@ -2160,18 +2334,18 @@ test("the compact tree puts each machine's line above its workspaces, and the li
     expect(
       (s.agentEntries() as sidebar.Entry[]).filter(e => sidebar.isMachine(e.target)).map(e => e.group.gap),
     ).toEqual([false, true]);
-    // Agent rows and workspace rails step in under the machine and workspace headers.
-    expect((s.agentEntries() as sidebar.Entry[]).map(e => e.indent)).toEqual([0, 2, 2, 2, 2, 2, 0, 2, 2, 2, 2, 2]);
     const ref = s.workspaceRef(2);
     const slot = s.sidebarView(s.sidebarEntries()).compactWorkspaceSlot(ref)!;
     const click = (column: number) =>
       s.input(bytes(`\x1b[<0;${column};${slot.y + 1}M\x1b[<0;${column};${slot.y + 1}m`));
     await click(sidebar.lists_x + 3);
-    expect(s.current().id).toBe(2);
-    expect(s.machine.folded_groups).toEqual([]);
-    await click(sidebar.lists_x + 1);
+    expect(s.current().id).toBe(1);
     expect(s.machine.folded_groups).toEqual([2]);
     await click(sidebar.lists_x + 1);
+    expect(s.machine.folded_groups).toEqual([]);
+    await click(sidebar.lists_x + 3);
+    expect(s.machine.folded_groups).toEqual([2]);
+    await click(sidebar.lists_x + 3);
     expect(s.machine.folded_groups).toEqual([]);
     s.selectAgent({ machine: "work" });
     expect(other.collapsed).toBe(true);

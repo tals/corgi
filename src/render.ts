@@ -810,7 +810,11 @@ function drawTabs(
 }
 /** The sidebar a frame of `u` draws, so hit tests find what it shows. */
 export function sidebarView(u: Ui, width: number, height: number): SidebarView {
-  const entries = u.dragged_agent ? u.dragged_agent.apply(u.agents) : u.agents;
+  const entries = u.dragged_agent
+    ? u.dragged_agent.apply(u.agents)
+    : u.sidebar_compact && u.dragged_workspace
+      ? u.dragged_workspace.applyCompact(u.agents)
+      : u.agents;
   let side = SidebarView.init(
     width,
     height,
@@ -829,7 +833,7 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
   side.drawer = u.sidebar_drawer;
   side.focus = u.sidebar_focus;
   side = side.withArchives(u.archived_workspaces.length, u.archived_expanded, u.archived_offset, u.archived_focused);
-  const workspaces = u.dragged_workspace ? u.dragged_workspace.apply(u.workspaces) : u.workspaces;
+  const workspaces = !u.sidebar_compact && u.dragged_workspace ? u.dragged_workspace.apply(u.workspaces) : u.workspaces;
   side = side
     .withWorkspaces(
       workspaces.length,
@@ -873,8 +877,12 @@ export function frame(
   const view = layout ?? new LayoutView(new Model(), new Selection());
   const model = view.model;
   const w = new Writer();
-  const entries = u.dragged_agent ? u.dragged_agent.apply(u.agents) : u.agents;
-  const workspaces = u.dragged_workspace ? u.dragged_workspace.apply(u.workspaces) : u.workspaces;
+  const entries = u.dragged_agent
+    ? u.dragged_agent.apply(u.agents)
+    : u.sidebar_compact && u.dragged_workspace
+      ? u.dragged_workspace.applyCompact(u.agents)
+      : u.agents;
+  const workspaces = !u.sidebar_compact && u.dragged_workspace ? u.dragged_workspace.apply(u.workspaces) : u.workspaces;
   const dragging = u.dragged_agent !== null || u.dragged_workspace !== null || u.docking?.dragging === true;
   const side = sidebarView(u, width, height);
   const signals: { quality: Quality; x: number; y: number }[] = [];
