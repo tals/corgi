@@ -1,11 +1,14 @@
 //! `corgi account`: lists the provider accounts Corgi knows, adds one,
 //! signs in to one, renames one, and removes one.
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isatty } from "node:tty";
 import { Provider, adapter } from "./providers";
 import * as agentName from "./agent_name";
 import * as accounts from "./accounts";
+import * as inventory from "./account_inventory";
+import * as os from "./os";
+import { Client } from "./rpc_http";
 import * as agentProfiles from "./agent_profiles";
 import * as integration from "./integration";
 import * as signin from "./signin";
@@ -16,6 +19,7 @@ import * as i18n from "./i18n";
 const managed = Provider.all.filter(p => adapter(p).accounts.signin !== null);
 export const help = `Usage: corgi account COMMAND
 
+  refresh [-i FILE|-]           reload the inventory; replace it from FILE or stdin with -i
   list                          the accounts Corgi knows and who signed in
   add [PROVIDER] [NAME]         make a new account and sign in to it; it's
                                 named from the login unless you name it
@@ -37,6 +41,7 @@ export function localizedHelp(): string {
     variables = list.format(managed.map(p => adapter(p).accounts.env));
   return i18n.t`Usage: corgi account COMMAND
 
+  refresh [-i FILE|-]           reload the inventory; replace it from FILE or stdin with -i
   list                          the accounts Corgi knows and who signed in
   add [PROVIDER] [NAME]         make a new account and sign in to it; it's
                                 named from the login unless you name it
@@ -134,6 +139,19 @@ function terminal() {
   if (!isatty(0) || !isatty(1)) throw Error("NotATerminal");
 }
 async function run(args: string[]): Promise<number> {
+  if (args[0] === "refresh") {
+    if (args.length !== 1 && !(args.length === 3 && args[1] === "-i")) throw Error("Usage");
+    const file = args[2],
+      input = file === undefined ? null : readFileSync(file === "-" ? 0 : file, "utf8");
+    try {
+      await new Client(os.socketPath()).call("account.refresh", { input });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
+      inventory.refresh(input);
+    }
+    return 0;
+  }
   const [op, ...rest] = args,
     at = rest.indexOf("--dir"),
     dir = at >= 0 ? rest.splice(at, 2)[1] : null;

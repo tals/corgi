@@ -41,14 +41,19 @@ export async function hook(provider: Provider, daemon: rpc_http.Client): Promise
     });
   } catch {}
 }
-export async function launch(provider: Provider, args: string[], daemon: rpc_http.Client): Promise<never> {
+export async function launch(
+  provider: Provider,
+  args: string[],
+  daemon: rpc_http.Client,
+  wrapper?: string[],
+): Promise<never> {
   if (process.env.CORGI_PANE === undefined) throw Error("LaunchInsideCorgi");
   const progress = new Reporter(provider, Number(process.env.CORGI_PANE), daemon.socket);
   let binary: string, path: string | null;
   try {
     // Like execvp: a bare name (Claude, or an override) is looked up on PATH.
     // Someone started it, so a stub may install it here, where they see it.
-    binary = await discovery.resolve(provider, null, { stubs: true });
+    binary = wrapper?.[0] ?? (await discovery.resolve(provider, null, { stubs: true }));
     path = binary.includes("/") ? binary : discovery.onPath(binary);
     progress.check();
     if (path === null) throw Error("ProviderNotFound");
@@ -72,7 +77,7 @@ export async function launch(provider: Provider, args: string[], daemon: rpc_htt
   } finally {
     progress.close();
   }
-  process.execve!(path, [binary, ...args], process.env as Record<string, string>);
+  process.execve!(path, [binary, ...(wrapper?.slice(1) ?? []), ...args], process.env as Record<string, string>);
   throw Error("ExecFailed");
 }
 /** Config directories the user uninstalled Corgi from, which startup leaves

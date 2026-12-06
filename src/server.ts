@@ -1,5 +1,6 @@
 import * as buildConfig from "./build_config";
 import * as signinService from "./signin_service";
+import * as inventory from "./account_inventory";
 import * as accountService from "./account_service";
 import * as startup from "./startup_service";
 import * as archiveInventory from "./archive_inventory";
@@ -940,6 +941,16 @@ export class Server {
         this.signins.close(request.payload.id);
         reply.ok({});
         return;
+      case "account.refresh": {
+        inventory.refresh(request.payload.input);
+        const service = launch.service(this);
+        service.launch_previews.refreshInventory();
+        void service.launch_history?.sync();
+        this.runtime.changed();
+        this.publish();
+        reply.ok({});
+        return;
+      }
       case "account.restore":
         reply.ok({ account: accountService.restore(this.runtime, request.payload.provider, request.payload.account) });
         return;

@@ -51,6 +51,7 @@ export interface Presence {
 /** A remote machine's saved agents, as its daemon last listed them. Its
  * launcher lists these; a local viewer reads its own. */
 export class Profiles {
+  inventory_revision = 0;
   list: Profile[] = [];
   data = launcherData.empty();
   loaded = false;

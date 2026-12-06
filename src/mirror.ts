@@ -767,6 +767,7 @@ export class Runtime {
   launcher_added: string[] = [];
   /** The accounts whose rows have their own YOLO on, and those the picker hides. */
   account_yolo: string[] = [];
+  account_inventory_revision = 0;
   account_hidden: string[] = [];
   agent_commands: CommandEntry[] = Array.from({ length: 6 }, () => commandEntry());
   /** The accounts Corgi knows besides each provider's default. */
@@ -870,6 +871,7 @@ export class Runtime {
     this.agent_hidden = byProvider(p => snapshot.agent_hidden?.[p] === true);
     this.launcher_added = strings(snapshot.launcher_added);
     this.account_yolo = strings(snapshot.account_yolo);
+    this.account_inventory_revision = Number(snapshot.account_inventory_revision ?? 0);
     this.account_hidden = strings(snapshot.account_hidden);
     this.agent_commands = Array.from({ length: 6 }, (_, i) => commandEntry(snapshot.agent_commands?.[i]));
     this.accounts = (Array.isArray(snapshot.accounts) ? snapshot.accounts : []).flatMap(account);

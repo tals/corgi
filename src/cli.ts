@@ -8,7 +8,7 @@ import type { CommandInput, MessageTarget } from "./protocol";
 import type { Agent as ConfiguredAgent } from "./launcher_config";
 import * as launcherOrder from "./launch/order";
 import * as effort from "./providers/effort";
-import { Row } from "./launch/row";
+import { Row, inventoryProfile } from "./launch/row";
 import { Entry as CommandEntry } from "./launch/command";
 import type { History } from "./launch/history";
 import * as memoryCommand from "./memory_command";
@@ -689,6 +689,8 @@ type LauncherAgent = {
   row: Row;
   launcher: boolean;
   options?: ConfiguredAgent["options"];
+  provider?: Provider | null;
+  account?: string;
   yolo?: boolean;
 };
 /** Whether each agent shows in one workspace's launcher. */
@@ -772,7 +774,14 @@ export function launcher(snapshot: any, workspace = 0, names: string[] = []): La
         agent: a.agent,
         label: a.label,
         launcher: a.launcher,
-        hidden: strings(w.launcher_hidden).includes(a.row),
+        hidden:
+          strings(w.launcher_hidden).includes(a.row) ||
+          !!(
+            a.provider &&
+            a.account !== undefined &&
+            inventoryProfile(Row.profile(a.row)) &&
+            strings(w.launcher_hidden).includes(Row.of(a.provider, a.account))
+          ),
         ...(a.options ? { options: a.options, yolo: a.yolo } : {}),
       })),
   }));

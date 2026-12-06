@@ -4734,6 +4734,10 @@ export class Controller {
   private readProfiles(again: boolean): void {
     const machine = this.machine,
       profiles = machine.profiles;
+    if (profiles.inventory_revision !== machine.runtime.account_inventory_revision) {
+      profiles.inventory_revision = machine.runtime.account_inventory_revision;
+      profiles.invalidate();
+    }
     if (!profiles.reading && this.launch_previews.completed) {
       this.launch_previews.completed = false;
       if (this.usesLearnedModelNames()) profiles.read = false;

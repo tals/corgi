@@ -246,3 +246,49 @@ A cached public identity is a hint, not proof that its credentials still work.
 Corgi's account cache stores metadata, not credentials; provider tools retain
 responsibility for login. See [settings and troubleshooting](reference.md#settings-and-troubleshooting)
 and [the harness guides](agents_overview.md) for further details.
+
+### Import an account inventory
+
+A tool can register all its accounts on this machine in one operation:
+
+```sh
+corgi account refresh -i accounts.json
+aprofile export --format corgi | corgi account refresh -i -
+```
+
+The second command illustrates an exporter that implements this format.
+The input is the complete replacement for the imported inventory. Corgi validates it
+before atomically installing it and refreshing the local daemon's launcher. Without a
+running daemon it installs the file for the next start. Plain `corgi account refresh`
+rereads `account-inventory.json` beside `accounts.json`. Accounts registered through
+the CLI or discovered through Omarchy retain their own registrations.
+
+```json
+{
+  "accounts": {
+    "private": {
+      "provider": "codex",
+      "dir": "/home/me/profiles/private",
+      "command": ["codex-private"],
+      "launches": {
+        "_": {},
+        "deep": { "model": "gpt-6.1-astra", "effort": "high" }
+      }
+    }
+  }
+}
+```
+
+The picker shows **private** and **deep**. Both use the same provider directory,
+usage and history. The optional command is an executable and any fixed arguments.
+It must forward Corgi's arguments and use the supplied account environment.
+An omitted model lets the provider choose, and Corgi reads its model for the preview.
+A launch named `_` or the account's own name supplies the default launch. Omit
+that entry to show only the other named launches. Omitting `launches` gives the
+account one ordinary row, while an empty object gives it none.
+
+Use `corgi launcher hide codex/private --workspace 2` to hide the account and
+its inventory launches there, or `corgi launcher hide deep --workspace 2` to hide
+just **deep**. `corgi account remove codex/private` forgets an external directory
+across refreshes. Manage agents can restore it. Run the import on each machine
+whose launcher should use it.

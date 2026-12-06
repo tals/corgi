@@ -164,7 +164,7 @@ export const adapter: Adapter = {
     restore: Codex.restore,
     renew: (c, r) => c instanceof Codex && c.renew(r),
   },
-  launcher: account => import("./launcher").then(m => m.open(account)),
+  launcher: (account, command) => import("./launcher").then(m => m.open(account, command)),
   history: account => import("./history").then(m => m.open(account)),
   search: () => import("./search").then(m => m.conversations),
   transcript: {

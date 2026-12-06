@@ -32,11 +32,13 @@ export class Control {
   constructor(
     public executable = "claude",
     readonly env: NodeJS.ProcessEnv = process.env,
+    readonly prefix: string[] = [],
   ) {}
   start() {
     if (this.child) return;
     this.buffer = "";
     const args = [
+      ...this.prefix,
       "--print",
       "--verbose",
       "--input-format",

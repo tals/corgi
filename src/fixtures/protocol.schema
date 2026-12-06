@@ -204,6 +204,8 @@ $.requests|session.list: {}
 $.requests|launcher.catalog.workspace: u32
 $.requests|launcher.catalog.cwd: string
 $.requests|launcher.catalog.preview: bool
+$.requests|account.refresh.input: optional
+$.requests|account.refresh.input?: string
 $.requests|account.restore.provider: enum claude codex pi omp opencode2
 $.requests|account.restore.account: string
 $.requests|account.remove.provider: enum claude codex pi omp opencode2
@@ -561,6 +563,7 @@ $.snapshot.agent_yolo{provider}: bool
 $.snapshot.agent_hidden{provider}: bool
 $.snapshot.launcher_added[]: string
 $.snapshot.account_yolo[]: string
+$.snapshot.account_inventory_revision: u64
 $.snapshot.account_hidden[]: string
 $.snapshot.agent_commands[6].command: custom bounded_text.BoundedText(2048)
 $.snapshot.agent_commands[6].original: custom bounded_text.BoundedText(2048)

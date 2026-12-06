@@ -20,6 +20,8 @@ export async function data(r: Runtime): Promise<launcherData.Data> {
                 folder: accounts.folder(provider, a.account),
                 suggest: accounts.suggest(provider, await accounts.identity(provider, a.account), a.account),
                 options: a.options,
+                ...(accounts.inventoryAccount(provider, a.account)?.launches ? { launches: true } : {}),
+                ...(accounts.inventoryAccount(provider, a.account)?.command ? { wrapped: true } : {}),
                 ...(a.model_name ? { model_name: a.model_name } : {}),
               }))(a.provider),
             ]

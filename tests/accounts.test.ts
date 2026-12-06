@@ -158,6 +158,74 @@ exec ${quote(ordinary)} "$@"`,
     );
   }
 
+  async test_inventory_refresh_replaces_live_launches_and_runs_the_wrapper() {
+    const dir = join(this.temp.name, "private"),
+      log = join(this.temp.name, "wrapper-invocation"),
+      workspace = await this.workspace();
+    signIn(dir, "me@private.example");
+    const wrapper = writeExecutable(
+      join(this.temp.name, "my wrapper"),
+      `#!/bin/sh
+test "$1" = "fixed argument" || exit 2
+shift
+case "$1" in auth|--print) exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@" ;; esac
+printf '%s\\n' "$CLAUDE_CONFIG_DIR" "$@" > ${quote(log)}
+exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
+    );
+    const file = join(this.temp.name, "inventory.json");
+    const definition = {
+      provider: "claude",
+      dir,
+      command: [wrapper, "fixed argument"],
+      launches: { _: {}, deep: { model: "opus" } },
+    };
+    writeFileSync(file, JSON.stringify({ accounts: { private: definition } }));
+    await this.run_cli("account", "refresh", "-i", file);
+    const catalog = async () => (await this.rpc({ op: "launcher.catalog", workspace, preview: false })).agents;
+    const initial = (await catalog()).filter((a: any) => a.account === realpathSync(dir));
+    this.assertEqual(
+      initial.filter((a: any) => a.launcher).map((a: any) => a.label),
+      ["private", "deep"],
+    );
+    const deep = initial.find((a: any) => a.label === "deep");
+    await this.command("agent.profile.create", { workspace, cwd: this.temp.name, id: deep.row.slice(8) });
+    await this.until(() => existsSync(log));
+    const args = readFileSync(log, "utf8").trim().split("\n");
+    this.assertEqual(args[0], realpathSync(dir));
+    this.assertTrue(args.includes("opus"), JSON.stringify(args));
+    writeFileSync(this.path + ".viewer.json", JSON.stringify({ onboarding_complete: true }));
+    const view = await Viewer.create(this, 160, 40);
+    await view.input("\x02A");
+    await this.until(async () => (await view.poll()).data.includes("deep"), 12);
+    const replace = async (input: string) => {
+      const child = Bun.spawn([EXE, "account", "refresh", "-i", "-"], {
+        env: this.env,
+        cwd: this.temp.name,
+        stdin: new Blob([input]),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return child.exited;
+    };
+    this.assertEqual(await replace('{"accounts":{"bad":{"provider":"claude"}}}'), 1);
+    this.assertTrue((await catalog()).some((a: any) => a.row === deep.row));
+    this.assertEqual(
+      await replace(JSON.stringify({ accounts: { private: { ...definition, launches: { quick: {} } } } })),
+      0,
+    );
+    this.assertEqual(
+      (await catalog()).filter((a: any) => a.account === realpathSync(dir) && a.launcher).map((a: any) => a.label),
+      ["quick"],
+    );
+    await this.until(async () => {
+      const rows = screen_text((await view.poll()).data, 160, 40);
+      return rows.some(r => r.includes("quick")) && !rows.some(r => r.includes("deep"));
+    }, 12);
+    await this.run_cli("account", "refresh");
+    this.assertEqual(await replace('{"accounts":{}}'), 0);
+    this.assertFalse((await catalog()).some((a: any) => a.row === deep.row));
+  }
+
   async test_the_account_command_adds_lists_and_forgets_a_folder() {
     const client = join(this.temp.name, "client");
     signIn(client, "me@client.com");

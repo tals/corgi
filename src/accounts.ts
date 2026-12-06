@@ -26,6 +26,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { Provider, adapter, byProvider } from "./providers";
 import type { Login } from "./providers/adapter";
 import { atomicWrite } from "./os";
+import * as inventory from "./account_inventory";
 import * as agentName from "./agent_name";
 import * as agentOptions from "./agent_options";
 
@@ -38,7 +39,7 @@ export type Known = { provider: Provider; dir: string; name: string; managed: bo
 type Saved = {
   accounts: (Known & { created?: string })[];
   forgotten: string[];
-  removed: { provider: Provider; dir: string; name: string }[];
+  removed: { provider: Provider; dir: string; name: string; inventory?: string }[];
   defaults: Partial<Record<Provider, string>>;
   launch: { provider: Provider; account: string; options: agentOptions.Options }[];
 };
@@ -146,7 +147,12 @@ function load(): Saved {
       for (const a of Array.isArray(raw?.removed) ? raw.removed : []) {
         const provider = Provider.parse(a?.provider);
         if (provider && typeof a.dir === "string" && isAbsolute(a.dir) && valid(a.name))
-          value.removed.push({ provider, dir: a.dir, name: a.name });
+          value.removed.push({
+            provider,
+            dir: a.dir,
+            name: a.name,
+            ...(typeof a.inventory === "string" ? { inventory: a.inventory } : {}),
+          });
       }
       for (const provider of Provider.all)
         if (valid(raw?.defaults?.[provider])) value.defaults[provider] = raw.defaults[provider];
@@ -189,12 +195,13 @@ function omarchy(provider: Provider): { dir: string; name: string }[] {
       out.push({ dir: a.home, name: [a.label, a.id].find(valid) ?? "account" });
   return out;
 }
-let found: { at: number; stamp: unknown; accounts: Known[] } | null = null;
+let found: { at: number; stamp: unknown; inventory: inventory.Account[]; accounts: Known[] } | null = null;
 /** Every account Corgi knows besides the defaults, for each provider in turn. */
 export function known(): Known[] {
   const value = load(),
+    entries = inventory.list(),
     now = Date.now();
-  if (found && found.stamp === value && now - found.at < 5000) return found.accounts;
+  if (found && found.inventory === entries && found.stamp === value && now - found.at < 5000) return found.accounts;
   const accounts: Known[] = [];
   for (const provider of Provider.all) {
     if (!adapter(provider).accounts.signin) continue;
@@ -209,9 +216,10 @@ export function known(): Known[] {
         accounts.push({ provider, dir: account, name: unique, managed: managed && owns({ provider, dir }, value) });
       };
     for (const a of value.accounts) if (a.provider === provider) add(a.dir, a.name, a.managed);
-    for (const a of omarchy(provider)) if (!value.forgotten.includes(canonical(a.dir))) add(a.dir, a.name, false);
+    for (const a of entries) if (a.provider === provider && !suppressed(a, value)) add(a.dir, a.name, false);
+    for (const a of omarchy(provider)) if (!forgotten(canonical(a.dir))) add(a.dir, a.name, false);
   }
-  found = { at: now, stamp: value, accounts };
+  found = { at: now, stamp: value, inventory: entries, accounts };
   return accounts;
 }
 export function find(provider: Provider, account: string): Known | null {
@@ -256,7 +264,20 @@ export async function signedInElsewhere(
 
 /** Whether the user removed `account`, which Corgi then leaves alone. */
 export function forgotten(account: string): boolean {
-  return account.length > 0 && load().forgotten.includes(account);
+  const value = load();
+  return (
+    account.length > 0 &&
+    (value.forgotten.includes(account) || inventory.list().some(a => a.dir === account && suppressed(a, value)))
+  );
+}
+function suppressed(a: inventory.Account, saved: Saved) {
+  return (
+    saved.forgotten.includes(a.dir) || saved.removed.some(r => r.provider === a.provider && r.inventory === a.name)
+  );
+}
+export function inventoryAccount(provider: Provider, dir: string) {
+  const a = inventory.find(provider, dir);
+  return a && !suppressed(a, load()) ? a : undefined;
 }
 /** Lists a folder an agent ran in, once someone signed in there, so its
  * hooks and history stay with Corgi after the agent is gone; not one the user
@@ -317,6 +338,8 @@ export function renameDefault(provider: Provider, name: string) {
 }
 /** Extra launch settings for an account, shared by every workspace and environment. */
 export function launchOptions(provider: Provider, account: string): agentOptions.Options {
+  const primary = inventoryAccount(provider, account)?.launches?.find(l => l.primary);
+  if (primary) return { ...primary.options, env: [] };
   const options = load().launch.find(a => a.provider === provider && a.account === account)?.options;
   return options ? { ...options, env: options.env.map(([key, value]) => [key, value]) } : agentOptions.empty();
 }
@@ -435,6 +458,16 @@ export function rename(account: Known, name: string): Known {
   });
   return { ...account, name };
 }
+function unforget(value: Saved, provider: Provider, dir: string) {
+  const entry = inventory.find(provider, dir);
+  const matching = value.removed.filter(
+    r => r.provider === provider && (r.dir === dir || (entry && r.inventory === entry.name)),
+  );
+  return {
+    removed: value.removed.filter(r => !matching.includes(r)),
+    forgotten: value.forgotten.filter(d => d !== dir && !matching.some(r => r.dir === d)),
+  };
+}
 function list(account: Known, created?: string) {
   const value = load();
   store({
@@ -443,8 +476,7 @@ function list(account: Known, created?: string) {
       ...value.accounts.filter(a => !(a.provider === account.provider && a.dir === account.dir)),
       { ...account, ...(created === undefined ? {} : { created }) },
     ],
-    forgotten: value.forgotten.filter(d => d !== account.dir),
-    removed: value.removed.filter(r => !(r.provider === account.provider && r.dir === account.dir)),
+    ...unforget(value, account.provider, account.dir),
   });
   return account;
 }
@@ -593,7 +625,8 @@ function copy(from: string, to: string) {
  * alone, and Corgi doesn't list it again until it's added back. */
 export async function remove(account: Known): Promise<boolean> {
   const dir = canonical(account.dir),
-    owned = owns(account);
+    owned = owns(account),
+    entry = inventory.find(account.provider, dir);
   if (owned) await rm(account.dir, { recursive: true });
   // Other accounts may have changed while the folder was being deleted.
   const value = load();
@@ -605,7 +638,16 @@ export async function remove(account: Known): Promise<boolean> {
     forgotten: owned || value.forgotten.includes(dir) ? value.forgotten : [...value.forgotten, dir],
     removed: [
       ...value.removed.filter(r => !(r.provider === account.provider && r.dir === dir)),
-      ...(owned ? [] : [{ provider: account.provider, dir, name: account.name }]),
+      ...(owned && !entry
+        ? []
+        : [
+            {
+              provider: account.provider,
+              dir,
+              name: account.name,
+              inventory: entry?.name,
+            },
+          ]),
     ],
     launch: value.launch.filter(a => a.provider !== account.provider || a.account !== account.dir),
   });
@@ -614,18 +656,19 @@ export async function remove(account: Known): Promise<boolean> {
 /** The accounts the user removed whose folders are still there, which
  * Manage agents offers to add back: those Corgi recorded, then those Omarchy
  * keeps. */
-let gone: { at: number; stamp: unknown; accounts: Known[] } | null = null;
+let gone: { at: number; stamp: unknown; inventory: inventory.Account[]; accounts: Known[] } | null = null;
 export function removed(): Known[] {
   const value = load(),
     now = Date.now();
-  if (gone && gone.stamp === value && now - gone.at < 5000) return gone.accounts;
+  const entries = inventory.list();
+  if (gone && gone.stamp === value && gone.inventory === entries && now - gone.at < 5000) return gone.accounts;
   const out: Known[] = [];
   for (const provider of Provider.all) {
     if (!adapter(provider).accounts.signin) continue;
     const add = (dir: string, name: string) => {
       const account = canonical(dir);
       if (
-        value.forgotten.includes(account) &&
+        forgotten(account) &&
         account !== home(provider) &&
         existsSync(account) &&
         !out.some(a => a.provider === provider && a.dir === account) &&
@@ -634,9 +677,10 @@ export function removed(): Known[] {
         out.push({ provider, dir: account, name, managed: false });
     };
     for (const r of value.removed) if (r.provider === provider) add(r.dir, r.name);
+    for (const a of entries) if (a.provider === provider && a.dir) add(a.dir, a.name);
     for (const a of omarchy(provider)) add(a.dir, a.name);
   }
-  gone = { at: now, stamp: value, accounts: out };
+  gone = { at: now, stamp: value, inventory: entries, accounts: out };
   return out;
 }
 /** Lists a removed account again, by the name it had when there's no other
@@ -647,6 +691,12 @@ export function restore(provider: Provider, dir: string): Known {
   const taken = new Set([...known().flatMap(a => (a.provider === provider ? [a.name] : [])), defaultName(provider)]);
   let name = gone.name;
   for (let i = 2; taken.has(name); i++) name = numbered(gone.name, i);
+  const entry = inventory.find(provider, dir);
+  if (entry) {
+    const value = load();
+    store({ ...value, ...unforget(value, provider, dir) });
+    return find(provider, dir) ?? gone;
+  }
   return list({ ...gone, name });
 }
 /** `name` numbered `n`, cut short so the whole stays a valid name. */

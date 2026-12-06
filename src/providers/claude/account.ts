@@ -89,7 +89,10 @@ export function defaultModel(value: any): string {
 }
 export class Client {
   /** `env` picks the account it reads. */
-  constructor(readonly env: NodeJS.ProcessEnv = process.env) {
+  constructor(
+    readonly env: NodeJS.ProcessEnv = process.env,
+    readonly command?: string[],
+  ) {
     this.config = env[vocabulary.config_env] ?? "";
   }
   private config: string;
@@ -126,7 +129,7 @@ export class Client {
     const executable = await this.resolve(cwd),
       { account: info } = await this.auth(executable, quit);
     if (info.signed_in !== true) return { info, models: [] };
-    this.session = new Control(executable, this.env);
+    this.session = new Control(executable, this.env, this.command?.slice(1));
     const initialized = await this.session.ready({ quit, deadline: Date.now() + 5000 });
     return { info, models: field(initialized, "models") };
   }
@@ -225,7 +228,7 @@ export class Client {
   private async resolve(cwd = process.cwd()) {
     const started = Date.now();
     try {
-      const executable = await discovery.resolve("claude", cwd);
+      const executable = this.command?.[0] ?? (await discovery.resolve("claude", cwd));
       if (!executable) throw Error("FileNotFound");
       if (this.resolve_failure.clear())
         log.info("Executable resolution recovered", { account: this.config, ms: Date.now() - started });
@@ -241,7 +244,7 @@ export class Client {
     let output: Output | null = null;
     const started = Date.now();
     try {
-      output = await subprocessRun([executable, "auth", "status", "--json"], {
+      output = await subprocessRun([executable, ...(this.command?.slice(1) ?? []), "auth", "status", "--json"], {
         cwd: "/tmp",
         env: this.env,
         timeout_ms: 5000,
@@ -273,7 +276,7 @@ export class Client {
   }
   /** Starts the control session; its initialize reply names the default model. */
   private async start(executable: string, stopping: any, quit: Quit | undefined, deadline: number) {
-    this.session = new Control(executable, this.env);
+    this.session = new Control(executable, this.env, this.command?.slice(1));
     const initialized = await this.session.ready({ stopping, quit, deadline });
     const model = defaultModel(initialized);
     if (model) this.default_model = new Text(model);

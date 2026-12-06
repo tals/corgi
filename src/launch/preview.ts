@@ -255,6 +255,11 @@ export class Worker {
     }
     void this.pump();
   }
+  refreshInventory() {
+    this.close(() => true);
+    for (const job of this.jobs) job.preview = this.list(job.preview, job.cwd);
+    this.reread();
+  }
   private finding = new Map<string, Promise<void>>();
   /** Rescan the requested workspace and invalidate every cached preview. */
   async rediscover(providers: readonly Provider[], cwd = process.cwd()) {
@@ -294,7 +299,7 @@ export class Worker {
     return launcher;
   } /** `p`'s launcher for `account`, taking one call at a time. */
   private async open(p: Provider, account: string): Promise<Launcher | null> {
-    const launcher = await adapter(p).launcher?.(account);
+    const launcher = await adapter(p).launcher?.(account, accounts.inventoryAccount(p, account)?.command);
     return launcher ? new OneAtATime(launcher) : null;
   }
 
@@ -420,7 +425,11 @@ export class Worker {
       setup = this.setups.get(cwd),
       configured = byProvider(p => (available[p] || on_demand[p]) && (setup?.[p] ?? previous.configured[p])),
       names = accounts.defaultNames(),
-      listed = accounts.known().filter(a => available[a.provider] || on_demand[a.provider]);
+      listed = accounts
+        .known()
+        .filter(
+          a => available[a.provider] || on_demand[a.provider] || accounts.inventoryAccount(a.provider, a.dir)?.command,
+        );
     if (
       Provider.all.every(
         p =>
@@ -573,7 +582,9 @@ export class Worker {
     return [
       ...Provider.all.filter(p => preview.installed[p]).map(provider => ({ provider, account: "" })),
       ...preview.accounts,
-    ].filter(l => !preview.on_demand[l.provider] && !skip(l));
+    ].filter(
+      l => (!preview.on_demand[l.provider] || accounts.inventoryAccount(l.provider, l.account)?.command) && !skip(l),
+    );
   }
   /** A removed row's option: who signed in, so Add agent can offer it back.
    * Nothing asks its servers: the provider's own files say, or for one whose

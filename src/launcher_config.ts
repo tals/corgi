@@ -2,7 +2,7 @@
 import * as accountLock from "./account_lock";
 import type { Runtime } from "./runtime";
 import { Provider, adapter } from "./providers";
-import { Row, hidden } from "./launch/row";
+import { Row, hidden, inventoryProfile } from "./launch/row";
 import * as accounts from "./accounts";
 import * as visibility from "./launch/visibility";
 import * as profiles from "./agent_profiles";
@@ -38,16 +38,23 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
         .map(a => ({ provider, account: a.dir, name: a.name })),
     ])
     .map(({ provider, account, name }): Agent => {
-      const opts = accounts.launchOptions(provider, account),
+      const entry = accounts.inventoryAccount(provider, account),
+        opts = accounts.launchOptions(provider, account),
         model_name = learnedModelName(provider, opts.model);
       return {
         agent: account ? `${provider}/${name}` : provider,
-        names: [name, ...(!account ? [`${provider}/default`] : [])].filter(Boolean),
+        names: [
+          name,
+          ...(!account ? [`${provider}/default`] : []),
+          ...(entry ? [entry.name, `${provider}/${entry.name}`] : []),
+        ].filter(Boolean),
         row: Row.of(provider, account),
         label: name || adapter(provider).label,
         launcher:
+          !entry?.launches &&
           !hidden(r, { provider, account }) &&
           (!preview ||
+            !!entry?.command ||
             (visibility.available(preview, provider) &&
               (account ? visibility.account(preview, { provider, account }, r.launcher_added) : defaults![provider]))),
         name,
@@ -61,13 +68,14 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
   return [
     ...native,
     ...savedProfiles.map((p): Agent => {
-      const model_name = learnedModelName(p.provider, p.options.model);
+      const entry = inventoryProfile(p.id) ? accounts.inventoryAccount(p.provider, p.account) : undefined,
+        model_name = learnedModelName(p.provider, p.options.model);
       return {
         agent: `profile/${p.id}`,
-        names: [p.name],
+        names: entry ? [`${p.provider}/${entry.name}/${p.name}`, ...(p.name === entry.name ? [] : [p.name])] : [p.name],
         row: Row.ofProfile(p.id),
         label: p.name,
-        launcher: !preview || visibility.saved(preview, p),
+        launcher: !preview || !!entry?.command || visibility.saved(preview, p),
         name: p.name,
         provider: p.provider,
         account: p.account,

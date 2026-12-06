@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Provider, adapter } from "./providers";
+import * as inventory from "./account_inventory";
 import * as accounts from "./accounts";
 import * as options from "./agent_options";
 import * as os from "./os";
 import * as agentName from "./agent_name";
-import { Row } from "./launch/row";
+import { Row, inventoryProfile } from "./launch/row";
 
 export type Profile = {
   id: string;
@@ -20,12 +21,28 @@ export type Profile = {
 };
 export const path = () => join(dirname(accounts.path()), "agents.json");
 export const validId = (id: string) => /^[a-z0-9-]{1,64}$/.test(id);
-export function list(): Profile[] {
+function local(): Profile[] {
   try {
     return parse(JSON.parse(readFileSync(path(), "utf8")));
   } catch {
     return [];
   }
+}
+export function list(): Profile[] {
+  const rows = local();
+  for (const a of inventory.list()) {
+    if (!a.launches || accounts.forgotten(a.dir)) continue;
+    for (const launch of a.launches)
+      rows.push({
+        id: launch.id,
+        provider: a.provider,
+        account: a.dir,
+        name: launch.name,
+        options: launch.options,
+        yolo: false,
+      });
+  }
+  return rows;
 }
 /** The saved agents in a daemon's `launcher.catalog`, which another
  * computer's launcher lists. */
@@ -73,6 +90,7 @@ function parse(raw: unknown): Profile[] {
 }
 export const find = (id: string) => list().find(p => p.id === id) ?? null;
 export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
+  if (profile.id && inventoryProfile(profile.id)) throw Error("EditAccountInventory");
   const settings = options.read(profile.options);
   agentName.check(profile.name);
   if (!settings || (profile.id && !validId(profile.id))) throw Error("InvalidAgentOptions");
@@ -87,7 +105,7 @@ export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
     options: settings,
     yolo: profile.yolo,
   };
-  const all = list(),
+  const all = local(),
     index = all.findIndex(p => p.id === value.id);
   if (index >= 0) all[index] = value;
   else all.push(value);
@@ -95,10 +113,11 @@ export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
   return value;
 }
 export function remove(id: string): void {
+  if (inventoryProfile(id)) throw Error("EditAccountInventory");
   os.atomicWrite(
     path(),
     JSON.stringify(
-      list().filter(p => p.id !== id),
+      local().filter(p => p.id !== id),
       null,
       2,
     ) + "\n",
@@ -109,5 +128,5 @@ export function remove(id: string): void {
 
 /** Accounts must outlive every saved configuration that references them. */
 export function assertAccountUnused(provider: Provider, account: string): void {
-  if (list().some(p => p.provider === provider && p.account === account)) throw Error("AccountHasProfiles");
+  if (local().some(p => p.provider === provider && p.account === account)) throw Error("AccountHasProfiles");
 }

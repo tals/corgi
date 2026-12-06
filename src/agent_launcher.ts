@@ -34,7 +34,7 @@ import * as dropdown from "./dropdown";
 import * as worktrees from "./worktrees";
 import type { View as SidebarView } from "./sidebar";
 import { Writer, displayWidth, ellipsis, writeEllipsis, sat } from "./text";
-import { Row, customs, type Launch } from "./launch/row";
+import { Row, customs, inventoryProfile, type Launch } from "./launch/row";
 import { writeMark, type Marks } from "./provider_mark";
 export { Row, type Launch };
 
@@ -283,6 +283,7 @@ export class Menu {
   /** A signed-out account to sign in to once its agent is installed. */
   signsIn(row: Row): AccountOption | null {
     if (this.onDemand(row)) return null;
+    if (this.wrapped(row)) return null;
     const a = this.accountOf(row);
     return a !== null && a.option.signed_in === false && adapter(a.provider).accounts.signin !== null ? a : null;
   }
@@ -324,7 +325,9 @@ export class Menu {
           ? modelLabel(o)
           : (o.pending ?? this.preview.pending)
             ? i18n.t`Reading…`
-            : i18n.t`Default`,
+            : this.wrapped(row)
+              ? i18n.t`Auto`
+              : i18n.t`Default`,
       ...(settings?.effort ? { effort: settings.effort } : {}),
     };
   }
@@ -356,7 +359,12 @@ export class Menu {
             : i18n.t`Unknown`,
     ];
   }
+  private wrapped(row: Row): boolean {
+    const launch = this.launchOf(row);
+    return !!launch && this.data.accounts.some(a => a.row === Row.of(launch.provider, launch.account) && a.wrapped);
+  }
   private onDemand(row: Row): boolean {
+    if (this.wrapped(row)) return false;
     const provider = this.launchOf(row)?.provider;
     return provider !== undefined && this.preview.on_demand[provider];
   }
@@ -399,6 +407,13 @@ export class Menu {
   }
   shown(row: Row): boolean {
     if (this.workspace_hidden.includes(row)) return false;
+    const profile = this.profileOf(row);
+    if (
+      profile &&
+      inventoryProfile(profile.id) &&
+      this.workspace_hidden.includes(Row.of(profile.provider, profile.account))
+    )
+      return false;
     const index = Row.custom(row);
     if (index !== null) return this.commands[index].command.length > 0 && !this.commands[index].hidden;
     if (row === "terminal") return true;
@@ -406,14 +421,16 @@ export class Menu {
   }
   /** Whether an agent is listed, independently of the current workspace's toggle. */
   private listed(row: Row): boolean {
+    if (this.data.accounts.some(a => a.row === row && a.launches)) return false;
     const o = this.optionOf(row);
     if (o === null) return false;
     const l = this.launchOf(row);
     if (!l || (this.profileOf(row)?.account && !this.accountOf(row))) return false;
     return (
-      visibility.available(this.preview, l.provider) &&
+      (this.wrapped(row) || visibility.available(this.preview, l.provider)) &&
       !this.hiddenOf(row) &&
-      (!!this.profileOf(row) ||
+      (this.wrapped(row) ||
+        !!this.profileOf(row) ||
         (l.account
           ? visibility.account(this.preview, l, this.added)
           : visibility.defaults(this.preview, this.added, this.profiles)[l.provider]))

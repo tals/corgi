@@ -13,14 +13,14 @@ import { identity } from "./info";
 import * as appServer from "./app_server";
 const log = getLogger("codex.account");
 /** What the launcher shows about `account`, "" for the default. */
-export function open(account = ""): Launcher {
+export function open(account = "", command?: string[]): Launcher {
   const failure = new Failure();
   let opened: appServer.AppServer | null = null;
   const server = async (cwd: string) => {
-    const executable = await discovery.resolve("codex", cwd);
+    const executable = command?.[0] ?? (await discovery.resolve("codex", cwd));
     if (opened?.executable !== executable) {
       opened?.close();
-      opened = new appServer.AppServer(5000, executable, account);
+      opened = new appServer.AppServer(5000, executable, account, command?.slice(1));
     }
     return opened;
   };
