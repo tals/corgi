@@ -1706,6 +1706,7 @@ export class Controller {
     } catch {}
   }
   private scopeLabel(): string {
+    if (this.compactSidebar()) return this.prefs.compactSort() === "sorted" ? i18n.t`sorted` : i18n.t`manual`;
     // With every workspace closed, no one workspace's agents are left to show.
     return this.prefs.agents === "workspace" && this.current().id ? this.current().name : "all";
   }
@@ -1714,8 +1715,15 @@ export class Controller {
   }
   private setAgentScope(choice: sidebar.ScopeChoice): void {
     this.closeMenu();
-    const change: Partial<Preferences> =
-      choice === "activity" || choice === "manual" ? { agent_sort: choice } : { agents: choice };
+    const change: Partial<Preferences> = this.compactSidebar()
+      ? choice === "sorted" || choice === "manual"
+        ? { compact_sort: choice }
+        : {}
+      : choice === "activity" || choice === "manual"
+        ? { agent_sort: choice }
+        : choice === "workspace" || choice === "all"
+          ? { agents: choice }
+          : {};
     Object.assign(this.prefs, change);
     // The list's rows are new; nothing should glide from the old ones.
     this.sidebar_rows.discard();
@@ -2336,6 +2344,7 @@ export class Controller {
     label: string,
     unfolded: boolean,
     conversations: subagentTooltip.ConversationIndex,
+    compact = false,
   ): Entry[] {
     const folded = machine.folded_groups.includes(ws.id),
       here = machine === this.machine && ws.id === this.current().id;
@@ -2353,7 +2362,26 @@ export class Controller {
       },
     });
     if (folded && !unfolded) return [header];
-    return [header, ...this.placedAgents(ws, machine, this.machineAgents(ws.id, machine, conversations))];
+    const rows = this.machineAgents(ws.id, machine, conversations);
+    return [header, ...this.placedAgents(ws, machine, compact ? this.compactAgents(ws, rows) : rows)];
+  }
+  /** A workspace's agents for the compact tree: starred first, then unstarred,
+   * each in recent order ("sorted") or dragged order ("manual"). */
+  private compactAgents(ws: Workspace, rows: ReturnType<Controller["machineAgents"]>) {
+    const starred = rows.filter(r => r.entry.starred),
+      unstarred = rows.filter(r => !r.entry.starred);
+    if (this.prefs.compactSort() === "sorted") {
+      const byRecent = (a: (typeof rows)[number], b: (typeof rows)[number], fallback: OrderTarget[]) =>
+        agentOrder.rank(ws.recent_order, a.entry.target) - agentOrder.rank(ws.recent_order, b.entry.target) ||
+        agentOrder.rank(fallback, a.entry.target) - agentOrder.rank(fallback, b.entry.target);
+      starred.sort((a, b) => byRecent(a, b, ws.pinned_agents));
+      unstarred.sort((a, b) => byRecent(a, b, ws.agent_order));
+    } else {
+      starred.sort(
+        (a, b) => agentOrder.rank(ws.pinned_agents, a.entry.target) - agentOrder.rank(ws.pinned_agents, b.entry.target),
+      );
+    }
+    return [...starred, ...unstarred];
   }
   /** A workspace's agents in their order, under labels for their worktrees. */
   private placedAgents(ws: Workspace, machine: Machine, rows: ReturnType<Controller["machineAgents"]>): Entry[] {
@@ -2407,7 +2435,7 @@ export class Controller {
         conversations = subagentTooltip.indexConversations(machine.runtime.conversations);
         indexes.set(machine, conversations);
       }
-      entries.push(...this.workspaceTree(ws, machine, row, "", unfolded, conversations));
+      entries.push(...this.workspaceTree(ws, machine, row, "", unfolded, conversations, true));
     }
     const indent = labels ? 2 : 0;
     return entries.map(e => ({ ...e, compact: true, indent: sidebar.isMachine(e.target) ? 0 : indent }));
@@ -4292,8 +4320,8 @@ export class Controller {
         if ("pane" in target && !this.pane(id)?.agent.provider) break;
         const starred = !ws.pinned_agents.some(t => agentOrder.equal(t, target));
         await this.edit({ "agent.pin": { workspace: ws.id, target, pinned: starred } });
-        if (starred && this.prefs.agentSort() === "activity") {
-          this.folded_sections.delete("starred");
+        if (starred && (this.compactSidebar() || this.prefs.agentSort() === "activity")) {
+          if (!this.compactSidebar()) this.folded_sections.delete("starred");
           this.sidebar_rows.discard();
           const entries = this.sidebarEntries(),
             index = agentNavigation.indexOf(entries, ref);
@@ -9275,7 +9303,9 @@ export class Controller {
               ? { "agent.move": place }
               : drag.action === "place"
                 ? { "agent.place": place }
-                : { "agent.pin": { ...place, pinned: true } },
+                : drag.action === "recent"
+                  ? { "agent.recent": place }
+                  : { "agent.pin": { ...place, pinned: true } },
             settle,
           );
           this.sidebar_rows.place();
@@ -9829,8 +9859,12 @@ export class Controller {
                     y,
                     owner,
                     this.current().id,
-                    // The compact tree is hand-sorted, whatever the full list's sort.
-                    this.compactSidebar() ? "manual" : this.prefs.agentSort(),
+                    // The compact tree keeps its own sort and separates starred from unstarred.
+                    this.compactSidebar()
+                      ? this.prefs.compactSort() === "sorted"
+                        ? "compact-sorted"
+                        : "compact-manual"
+                      : this.prefs.agentSort(),
                   );
               }
             }

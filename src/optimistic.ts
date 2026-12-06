@@ -1,6 +1,6 @@
 import * as docking from "./docking";
 import * as protocol from "./protocol";
-import { Order, Pins, live, type Target } from "./agent_order";
+import { Order, Pins, live, section, type Target } from "./agent_order";
 import { moveBefore } from "./workspace";
 import type { Runtime, Workspace } from "./mirror";
 
@@ -15,12 +15,20 @@ export function edit(command: protocol.CommandInput): Edit | null {
   const request = protocol.command(command as protocol.Command);
   switch (request.op) {
     case "agent.move":
-    case "agent.place": {
+    case "agent.place":
+    case "agent.recent": {
       const { workspace, target, before } = request.payload,
-        list = request.op === "agent.move" ? "agent_order" : "activity_order";
+        list =
+          request.op === "agent.move"
+            ? "agent_order"
+            : request.op === "agent.place"
+              ? "activity_order"
+              : "recent_order";
       return runtime => {
         const ws = find(runtime, workspace),
-          order = Order.restore(ws[list]);
+          seed =
+            list === "recent_order" && !ws.recent_order.length && ws.agent_order.length ? ws.agent_order : ws[list],
+          order = Order.restore(seed);
         order.move(agents(runtime, ws), target, before ?? null);
         ws[list] = order.items;
       };
@@ -31,18 +39,39 @@ export function edit(command: protocol.CommandInput): Edit | null {
         const ws = find(runtime, workspace),
           targets = agents(runtime, ws),
           pins = Pins.restore(ws.pinned_agents),
-          starred = pinned !== false;
+          starred = pinned !== false,
+          unpinned: Target[] = [];
         if (starred) pins.pin(targets, target, before ?? null);
-        else pins.unpin(targets, target);
+        else {
+          if (pins.has(target)) unpinned.push(target);
+          pins.unpin(targets, target);
+        }
         // The star is the conversation's, wherever else it's open.
         const mine = conversation(runtime, target);
         if (mine)
           for (const other of targets) {
             if (conversation(runtime, other) !== mine) continue;
             if (starred && !pins.has(other)) pins.pin(targets, other, null);
-            else if (!starred) pins.unpin(targets, other);
+            else if (!starred) {
+              if (pins.has(other)) unpinned.push(other);
+              pins.unpin(targets, other);
+            }
           }
         ws.pinned_agents = pins.items;
+        if (unpinned.length) {
+          const seed = !ws.recent_order.length && ws.agent_order.length ? ws.agent_order : ws.recent_order,
+            recent = Order.restore(seed);
+          for (const item of unpinned) {
+            const next =
+              recent.without(targets, item).items.find(t => {
+                if (pins.has(t)) return false;
+                const kind = targetSection(runtime, t);
+                return kind !== null && kind !== "working";
+              }) ?? null;
+            recent.move(targets, item, next);
+          }
+          ws.recent_order = recent.items;
+        }
       };
     }
     case "workspace.move": {
@@ -80,6 +109,14 @@ function conversation(runtime: Runtime, target: Target): string | null {
   const agent =
     "pane" in target ? runtime.pane(target.pane)?.agent : runtime.sessions.find(s => s.id === target.headless)?.agent;
   return agent?.provider && agent.session ? `${agent.provider} ${agent.session}` : null;
+}
+function targetSection(runtime: Runtime, target: Target) {
+  if ("pane" in target) {
+    const agent = runtime.pane(target.pane)?.agent;
+    return agent?.provider ? section(agent.state, agent.attention, agent.paused) : null;
+  }
+  const s = runtime.sessions.find(s => s.id === target.headless);
+  return s ? section(s.state, s.attention, s.agent?.paused === true) : null;
 }
 function find(runtime: Runtime, id: number): Workspace {
   const ws = runtime.workspaces.items.find(ws => ws.id === id);

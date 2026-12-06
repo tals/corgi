@@ -4,9 +4,11 @@ import { sameTarget } from "./agent_navigation";
 
 const scroll_delay_ms = 400;
 const scroll_step_ms = 180;
-/** Reorder the manual list, starred agents, or an activity section. */
-export type Action = "move" | "starred" | "place";
+/** Reorder the manual list, starred agents, an activity section, or the compact recent list. */
+export type Action = "move" | "starred" | "place" | "recent";
+export type Mode = Sort | "compact-manual" | "compact-sorted";
 /** An agent row dragged in the list. Hand-sorted, it moves within its workspace.
+ * In the compact tree, it stays within its workspace's starred or unstarred rows.
  * By activity, it stays in its section. Dragging never changes its star. */
 export class Drag {
   dragging = false;
@@ -21,7 +23,8 @@ export class Drag {
   ids: Target[];
   target: Target;
   /** The rows the agent can move among: its workspace's when sorted by hand,
-   * its section's by activity, past the worktree labels in either. */
+   * its implicit starred/unstarred group in the compact tree, or its section's
+   * by activity, past the worktree labels in each. */
   first: number;
   end: number;
   starred: boolean;
@@ -37,7 +40,7 @@ export class Drag {
     public start_y: number,
     public workspace: viewerRef.Workspace,
     public current: number,
-    public sort: Sort = "manual",
+    public sort: Mode = "manual",
   ) {
     this.cols = view.cols;
     this.rows = view.rows;
@@ -45,13 +48,24 @@ export class Drag {
     this.count = view.entries.length;
     this.ids = view.entries.map(e => e.target);
     this.target = this.ids[source];
-    // Hand-sorted, an agent stays with its workspace; worktree labels never stop it.
-    const bound = sort === "manual" ? (t: Target) => isGroup(t) || isMachine(t) : isSection;
-    this.first = source;
-    while (this.first > 0 && !bound(view.entries[this.first - 1].target)) this.first--;
-    this.end = source + 1;
-    while (this.end < view.entries.length && !bound(view.entries[this.end].target)) this.end++;
-    this.starred = view.entries[source].section === "starred";
+    // Hand-sorted and compact rows stay with their workspace; worktree labels never stop them.
+    const compact = sort === "compact-manual" || sort === "compact-sorted";
+    const bound = sort === "activity" ? isSection : (t: Target) => isGroup(t) || isMachine(t);
+    let first = source;
+    while (first > 0 && !bound(view.entries[first - 1].target)) first--;
+    let end = source + 1;
+    while (end < view.entries.length && !bound(view.entries[end].target)) end++;
+    this.starred = compact ? view.entries[source].starred : view.entries[source].section === "starred";
+    if (compact) {
+      let last_starred = -1;
+      for (let i = first; i < end; i++)
+        if (isAgent(view.entries[i].target) && view.entries[i].starred) last_starred = i;
+      this.first = this.starred ? first : last_starred >= 0 ? last_starred + 1 : first;
+      this.end = this.starred ? last_starred + 1 : end;
+    } else {
+      this.first = first;
+      this.end = end;
+    }
     let owner: viewerRef.Workspace | null = null;
     this.owners = view.entries.map(e => {
       if (isSection(e.target) || isGroup(e.target) || isMachine(e.target)) owner = null;
@@ -66,7 +80,7 @@ export class Drag {
     y: number,
     workspace: viewerRef.Workspace,
     current: number,
-    sort?: Sort,
+    sort?: Mode,
   ) {
     return new Drag(view, source, x, y, workspace, current, sort);
   }
@@ -82,6 +96,12 @@ export class Drag {
     if (!this.cancelled)
       for (let i = 0; i < view.entries.length; i++)
         if (!sameTarget(this.ids[i], view.entries[i].target) || view.entries[i].exit != null) this.cancelled = true;
+    if (
+      !this.cancelled &&
+      (this.sort === "compact-manual" || this.sort === "compact-sorted") &&
+      view.entries[this.source].starred !== this.starred
+    )
+      this.cancelled = true;
     if (this.cancelled) {
       this.drop = null;
       this.preview = null;
@@ -102,9 +122,11 @@ export class Drag {
     if (edge !== 0) y = Math.max(view.agents().middle() + 2, Math.min(y, view.listEnd() - 1));
     let drop = view.agentDrop(x, y);
     if (!drop) return;
-    if (this.sort === "manual") {
+    if (this.sort !== "activity") {
       if (drop.index < this.first || drop.index > this.end) return;
-      this.reorder(drop, "move");
+      const action: Action =
+        this.sort === "compact-sorted" ? "recent" : this.sort === "compact-manual" && this.starred ? "starred" : "move";
+      this.reorder(drop, action);
       return;
     }
     if (drop.index === this.first - 1 && isSection(this.ids[drop.index])) drop = { index: this.first, y: drop.y + 1 };

@@ -215,6 +215,7 @@ export function capture(r: Runtime, live: boolean) {
           })
         : [],
       activity_order: w.activity_order.slice(),
+      recent_order: w.recent_order.slice(),
       last_agent: w.last_agent,
       launcher_hidden: w.launcher_hidden,
       launcher_order: w.launcher_order,
@@ -377,6 +378,7 @@ export async function restore(
     }
     // A checkpoint from before the sections starts them in the dragged order.
     item.restoreActivity(Order.restore(w.activity_order ?? w.agent_order ?? []));
+    item.recent_order = Order.restore(w.recent_order ?? w.agent_order ?? []);
     item.last_agent = w.last_agent ?? null;
     item.launcher_hidden = w.launcher_hidden ?? [];
     item.launcher_order = w.launcher_order ?? [];

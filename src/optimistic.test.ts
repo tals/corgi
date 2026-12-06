@@ -73,6 +73,35 @@ test("a moved workspace and a starred agent's place show before the daemon answe
     runtime.destroy();
   }
 });
+test("a compact recent reorder shows before the daemon answers and seeds from agent_order", () => {
+  const runtime = new mirror.Runtime();
+  try {
+    runtime.receive(null as any, snapshot([1, 2, 3]));
+    assume(runtime, { "agent.recent": { workspace: 1, target: { headless: 3 }, before: { headless: 1 } } });
+    expect(runtime.workspaces.items[0].recent_order).toEqual([{ headless: 3 }, { headless: 1 }, { headless: 2 }]);
+    runtime.receive(null as any, snapshot([1, 2, 3]));
+    expect(runtime.workspaces.items[0].recent_order).toEqual([{ headless: 3 }, { headless: 1 }, { headless: 2 }]);
+  } finally {
+    runtime.destroy();
+  }
+});
+test("unstarring optimistically places the agent right after leading running unstarred agents in recent_order", () => {
+  const runtime = new mirror.Runtime();
+  try {
+    const base: any = snapshot([1, 2, 3]);
+    base.headless_sessions[0].state = "working";
+    base.headless_sessions[1].state = "idle";
+    base.headless_sessions[2].state = "idle";
+    base.workspaces[0].pinned_agents = [{ headless: 3 }];
+    base.workspaces[0].recent_order = [{ headless: 1 }, { headless: 2 }, { headless: 3 }];
+    runtime.receive(null as any, base);
+    assume(runtime, { "agent.pin": { workspace: 1, target: { headless: 3 }, pinned: false } });
+    expect(runtime.workspaces.items[0].pinned_agents).toEqual([]);
+    expect(runtime.workspaces.items[0].recent_order).toEqual([{ headless: 1 }, { headless: 3 }, { headless: 2 }]);
+  } finally {
+    runtime.destroy();
+  }
+});
 test("starring an agent stars the others in its conversation, as the daemon does", () => {
   const runtime = new mirror.Runtime(),
     session = (id: number, conversation: string) => ({

@@ -1826,6 +1826,75 @@ test("the compact sidebar lists every workspace's agents in one tree, and its li
   }
 });
 
+test("compact sidebar supports sorted and manual modes with starred agents on top and no section header", async () => {
+  const snapshot: any = pair();
+  // Add panes 4 and 5 to workspace 1 so we have 2 starred (1, 2) and 2 unstarred (4, 5).
+  for (const id of [4, 5]) {
+    snapshot.workspaces[0].model.nodes.push({ pane: id });
+    snapshot.workspaces[0].model.tabs.push({ id, root: snapshot.workspaces[0].model.nodes.length - 1, title: "" });
+    snapshot.panes.push({
+      ...snapshot.panes[0],
+      id,
+      tab: id,
+      agent: { ...snapshot.panes[0].agent, name: `agent-${id}`, session: `s-${id}` },
+    });
+  }
+  snapshot.workspaces[0].pinned_agents = [{ pane: 1 }, { pane: 2 }];
+  snapshot.workspaces[0].agent_order = [{ pane: 4 }, { pane: 5 }, { pane: 1 }, { pane: 2 }];
+  snapshot.workspaces[0].recent_order = [{ pane: 5 }, { pane: 2 }, { pane: 4 }, { pane: 1 }];
+  const { s, sent } = recording(snapshot);
+  s.width = 100;
+  s.height = 30;
+  try {
+    await s.perform({ name: "compact-sidebar" });
+    const w = (id: number) => viewerRef.workspace(s.machine.id, id),
+      p = (id: number) => viewerRef.pane(s.machine.id, id);
+    // Default is sorted: starred on top by recent_order (2, 1), then unstarred by recent_order (5, 4), no section headers.
+    expect(s.prefs.compactSort()).toBe("sorted");
+    let entries = s.agentEntries() as sidebar.Entry[];
+    expect(entries.some(e => sidebar.isSection(e.target))).toBe(false);
+    expect(entries.map(e => e.target)).toEqual([{ group: w(1) }, p(2), p(1), p(5), p(4), { group: w(2) }, p(3)]);
+    // Dragging within starred in sorted mode sends agent.recent, and cannot cross into unstarred.
+    const side = s.sidebarView(entries);
+    expect(side.scopeQualifier()).toBe("sorted");
+    const rowY = (index: number) => {
+      for (let y = 0; y < s.height; y++) {
+        const hit = side.hit(5, y);
+        if (hit.tag === "entry" && hit.entry === index) return y + 1;
+      }
+      throw Error(`row ${index} not visible`);
+    };
+    // Drag p(1) (index 2) above p(2) (index 1).
+    await s.input(bytes(`\x1b[<0;6;${rowY(2)}M\x1b[<32;6;${rowY(1)}M\x1b[<0;6;${rowY(1)}m`));
+    await s.settle();
+    expect(sent.at(-1)).toEqual({ "agent.recent": { workspace: 1, target: { pane: 1 }, before: { pane: 2 } } });
+    // Switch to manual via the header dropdown.
+    const scopeX = side.scopeStart() + 1,
+      scopeY = side.middle() + 1;
+    await s.input(bytes(`\x1b[<0;${scopeX};${scopeY}M\x1b[<0;${scopeX};${scopeY}m`));
+    expect(s.scope_menu).not.toBeNull();
+    const bounds = sidebar.ScopeMenu.bounds(side, s.width, s.height);
+    await s.input(bytes(`\x1b[<0;${bounds.x + 3};${bounds.y + 3}M\x1b[<0;${bounds.x + 3};${bounds.y + 3}m`));
+    expect(s.prefs.compactSort()).toBe("manual");
+    entries = s.agentEntries() as sidebar.Entry[];
+    expect(s.sidebarView(entries).scopeQualifier()).toBe("manual");
+    // Manual still puts starred on top (pinned_agents: 1, 2) and unstarred below (agent_order: 4, 5), no section headers.
+    expect(entries.some(e => sidebar.isSection(e.target))).toBe(false);
+    expect(entries.map(e => e.target)).toEqual([{ group: w(1) }, p(1), p(2), p(4), p(5), { group: w(2) }, p(3)]);
+    // Dragging within starred in manual mode sends agent.pin; within unstarred sends agent.move.
+    await s.input(bytes(`\x1b[<0;6;${rowY(2)}M\x1b[<32;6;${rowY(1)}M\x1b[<0;6;${rowY(1)}m`));
+    await s.settle();
+    expect(sent.at(-1)).toEqual({
+      "agent.pin": { workspace: 1, target: { pane: 2 }, before: { pane: 1 }, pinned: true },
+    });
+    await s.input(bytes(`\x1b[<0;6;${rowY(4)}M\x1b[<32;6;${rowY(3)}M\x1b[<0;6;${rowY(3)}m`));
+    await s.settle();
+    expect(sent.at(-1)).toEqual({ "agent.move": { workspace: 1, target: { pane: 5 }, before: { pane: 4 } } });
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("hovering a compact workspace row opens its resource card and moving along the row keeps it open", async () => {
   const { s } = steering();
   s.width = 120;

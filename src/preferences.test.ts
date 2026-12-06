@@ -292,6 +292,15 @@ test("agent sorting follows the default until explicitly saved", async () => {
       expect(await json(where.viewer)).toHaveProperty("agent_sort", agent_sort);
       expect(read(where).agentSort()).toBe(agent_sort);
     }
+    expect(read(where).compactSort()).toBe("sorted");
+    expect(await json(where.viewer)).not.toHaveProperty("compact_sort");
+    for (const compact_sort of ["manual", "sorted"] as const) {
+      update({ compact_sort }, where);
+      expect(await json(where.viewer)).toHaveProperty("compact_sort", compact_sort);
+      expect(read(where).compactSort()).toBe(compact_sort);
+    }
+    await put(where.viewer, { ...(await json(where.viewer)), compact_sort: "bogus" });
+    expect(read(where).compactSort()).toBe("sorted");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

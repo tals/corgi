@@ -1044,16 +1044,16 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
   ])
     expect(view.hit(5, top + row)).toEqual(H("entry", index));
   expect(view.hit(5, top + 6)).toEqual(H("none"));
-  // No split to drag, no workspace rows and no scope to pick.
+  // No split to drag and no workspace rows; the agents header picks sorted or manual.
   expect(view.splitHandle(5, view.middle() - 1)).toBe(false);
   expect(view.hit(5, 1)).toEqual(H("none"));
-  expect(view.hit(view.scopeStart() + 1, view.middle())).toEqual(H("none"));
+  expect(view.hit(view.scopeStart() + 1, view.middle())).toEqual(H("agent_scope"));
   const out = draw(view, entries, []);
   const lines = hostText(out).split("\n");
   expect(lines.slice(0, top + 6).map(line => line.slice(0, 80).trimEnd())).toEqual([
     "  workspaces     [ + ]  <  │",
     "  ━━━━━━━━━━━━━━━━━━━━━━━━━┥",
-    "  agents           New  ▾  │",
+    "  agents: sorted ▾ New  ▾  │",
     "                           │",
     " ▾ corgi             1▶ 1○ │",
     " ┃                         │",
@@ -1062,6 +1062,20 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
     " ▾ notes                   │",
     "                           │",
   ]);
+  // The compact header menu offers Sorted and Manual alone.
+  const b = ScopeMenu.bounds(view, 100, 30);
+  expect(b.h).toBe(4);
+  expect(ScopeMenu.hit(view, 100, 30, b.x + 2, b.y + 1)).toBe("sorted");
+  expect(ScopeMenu.hit(view, 100, 30, b.x + 2, b.y + 2)).toBe("manual");
+  expect(ScopeMenu.hit(view, 100, 30, b.x + 2, b.y + 3)).toBeNull();
+  const mw = new Writer();
+  new ScopeMenu().draw(mw, view, 100, 30, [], "workspace", "manual", "sorted");
+  const menu = hostText(mw.buffered());
+  expect(menu).toContain("✓ Sorted");
+  expect(menu).toContain("by recent");
+  expect(menu).toContain("Manual");
+  expect(menu).toContain("as dragged");
+  expect(menu).not.toContain("By activity");
   // The current workspace's lines take the active accent tint; inactive ones take the quieter card tint.
   const other = entries.map(e => ({ ...e, group: { ...e.group, current: false } }));
   const inactive = draw(view.withEntries(other), other, []);

@@ -44,6 +44,14 @@ $.requests|session.command.command|agent.place.before: optional
 $.requests|session.command.command|agent.place.before?: one of
 $.requests|session.command.command|agent.place.before?|pane: u32
 $.requests|session.command.command|agent.place.before?|headless: u32
+$.requests|session.command.command|agent.recent.workspace: u32
+$.requests|session.command.command|agent.recent.target: one of
+$.requests|session.command.command|agent.recent.target|pane: u32
+$.requests|session.command.command|agent.recent.target|headless: u32
+$.requests|session.command.command|agent.recent.before: optional
+$.requests|session.command.command|agent.recent.before?: one of
+$.requests|session.command.command|agent.recent.before?|pane: u32
+$.requests|session.command.command|agent.recent.before?|headless: u32
 $.requests|session.command.command|agent.message.target: one of
 $.requests|session.command.command|agent.message.target|pane: u32
 $.requests|session.command.command|agent.message.target|headless: u32
@@ -818,6 +826,9 @@ $.snapshot.workspaces[].starred_sessions[].session: string
 $.snapshot.workspaces[].activity_order[]: one of
 $.snapshot.workspaces[].activity_order[]|pane: u32
 $.snapshot.workspaces[].activity_order[]|headless: u32
+$.snapshot.workspaces[].recent_order[]: one of
+$.snapshot.workspaces[].recent_order[]|pane: u32
+$.snapshot.workspaces[].recent_order[]|headless: u32
 $.snapshot.workspaces[].starting_agents[]: one of
 $.snapshot.workspaces[].starting_agents[]|pane: u32
 $.snapshot.workspaces[].starting_agents[]|headless: u32

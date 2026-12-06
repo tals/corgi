@@ -31,6 +31,9 @@ export class Workspace {
   /** The order inside each activity section: the user's, with an agent
    * that enters a section put first. */
   activity_order = new Order();
+  /** The order by recent user interaction: the user's, with an agent
+   * reopened from hibernation or sent a message put first. */
+  recent_order = new Order();
   /** Agents brought back with a place in `activity_order`, by key, until first seen. */
   restored = new Set<string>();
   /** The last section by `pane:N` or `headless:N`; null for a plain shell. */

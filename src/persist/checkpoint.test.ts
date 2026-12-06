@@ -414,6 +414,7 @@ test("sidebar order survives live and recovery checkpoints and defaults for old 
   r.workspaces.items[0].pinned_agents = Pins.restore([{ pane: 2 }]);
   r.workspaces.items[0].starred_sessions.set("claude", "saved-star", true);
   r.workspaces.items[0].activity_order = Order.restore([...order].reverse());
+  r.workspaces.items[0].recent_order = Order.restore([{ pane: 1 }, { headless: 1 }, { pane: 2 }]);
   try {
     for (const live of [true, false]) {
       using next = new Runtime();
@@ -423,9 +424,10 @@ test("sidebar order survives live and recovery checkpoints and defaults for old 
       expect(ws.pinned_agents.slice()).toEqual([{ pane: 2 }]);
       expect(ws.starred_sessions.slice()).toEqual([{ provider: "claude", session: "saved-star" }]);
       expect(ws.activity_order.slice()).toEqual([...order].reverse());
+      expect(ws.recent_order.slice()).toEqual([{ pane: 1 }, { headless: 1 }, { pane: 2 }]);
     }
     const state = cp.capture(r, true);
-    for (const key of ["agent_order", "pinned_agents", "starred_sessions", "activity_order"])
+    for (const key of ["agent_order", "pinned_agents", "starred_sessions", "activity_order", "recent_order"])
       Reflect.deleteProperty(state.workspaces[0], key);
     using next = new Runtime();
     await restore(next, state, true);
@@ -434,12 +436,15 @@ test("sidebar order survives live and recovery checkpoints and defaults for old 
     expect(ws.pinned_agents.slice()).toEqual([]);
     expect(ws.starred_sessions.slice()).toEqual([]);
     expect(ws.activity_order.len).toBe(0);
+    expect(ws.recent_order.len).toBe(0);
     // State from before the sections starts them in the dragged order.
     const sorted = cp.capture(r, true);
     Reflect.deleteProperty(sorted.workspaces[0], "activity_order");
+    Reflect.deleteProperty(sorted.workspaces[0], "recent_order");
     using seeded = new Runtime();
     await restore(seeded, sorted, true);
     expect(seeded.workspaces.get(id)!.activity_order.slice()).toEqual(order);
+    expect(seeded.workspaces.get(id)!.recent_order.slice()).toEqual(order);
   } finally {
     r.destroy();
   }

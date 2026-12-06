@@ -224,6 +224,7 @@ export interface Search {
 export type Scope = "workspace" | "all";
 /** How the agent list orders agents: in activity sections, or as dragged. */
 export type Sort = "activity" | "manual";
+export type CompactSort = "sorted" | "manual";
 /** One of the sidebar's two lists. */
 export type Section = "workspaces" | "agents";
 export type Grip = "width" | "split" | "height";
@@ -1039,6 +1040,7 @@ export class View {
     v.screen = rows;
     v.split = split;
     v.compact = compact;
+    if (compact) v.scope_label = i18n.t`sorted`;
     v.width = View.widthFor(cols, open, rows);
     if (band > 0 && v.width > 0) {
       v.band = { rows: band };
@@ -2594,13 +2596,10 @@ export class View {
   }
   scopeArrow(): string {
     if (this.framed()) return this.lists().scopeArrow();
-    // The compact tree always lists every workspace, so it has no scope to pick.
-    if (this.compact) return "";
     return this.width >= 22 ? " ▾" : "▾";
   }
   scopeQualifier(): string {
     if (this.framed()) return this.lists().scopeQualifier();
-    if (this.compact) return "";
     const room = sat(
       sat(this.width, displayWidth(newAgentLabel(this.width)) + 3),
       this.scopeStart() - 1 + displayWidth(this.scopeArrow()),
@@ -3184,9 +3183,13 @@ function portLine(
 }
 
 /** A row of the agent list's menu: which agents it lists, or how it orders them. */
-export type ScopeChoice = Scope | Sort;
+export type ScopeChoice = Scope | Sort | CompactSort;
 /** The menu's rows, top to bottom: the choices, a blank row and the sort heading. */
 const scope_rows: (ScopeChoice | "gap" | "sort")[] = ["workspace", "all", "gap", "sort", "activity", "manual"];
+const compact_scope_rows: CompactSort[] = ["sorted", "manual"];
+function scopeMenuRows(side: View): readonly (ScopeChoice | "gap" | "sort")[] {
+  return side.compact ? compact_scope_rows : scope_rows;
+}
 /** Hover popover under the agents header for choosing which agents are
  * listed and how they're ordered. */
 export class ScopeMenu {
@@ -3201,15 +3204,16 @@ export class ScopeMenu {
       x = side.agentsX() + 1 + lists_x;
     const wide = Math.max(sat(agents.width, 2 + lists_x), 26),
       width = Math.min(sat(cols, x), side.band ? Math.min(wide, scope_top_width) : wide);
-    const height = Math.min(scope_rows.length + 2, sat(rows, 1));
+    const height = Math.min(scopeMenuRows(side).length + 2, sat(rows, 1));
     const y = Math.min(agents.middle() + 1, sat(sat(rows, 1), height));
     return new Rect(x, y, width, height);
   }
   static hit(side: View, cols: number, rows: number, x: number, y: number): ScopeChoice | null {
-    const b = ScopeMenu.bounds(side, cols, rows);
-    if (b.h < scope_rows.length + 2) return null;
-    const index = dropdown.hit(b, scope_rows.length, x, y),
-      row = index === null ? null : scope_rows[index];
+    const items = scopeMenuRows(side),
+      b = ScopeMenu.bounds(side, cols, rows);
+    if (b.h < items.length + 2) return null;
+    const index = dropdown.hit(b, items.length, x, y),
+      row = index === null ? null : items[index];
     return row === null || row === "gap" || row === "sort" ? null : row;
   }
   draw(
@@ -3220,9 +3224,11 @@ export class ScopeMenu {
     workspaces: WorkspaceEntry[],
     scope: Scope,
     sort: Sort,
+    compact_sort: CompactSort = "sorted",
   ): void {
-    const b = ScopeMenu.bounds(side, cols, rows);
-    if (b.h < scope_rows.length + 2 || b.w < 16) return;
+    const items = scopeMenuRows(side),
+      b = ScopeMenu.bounds(side, cols, rows);
+    if (b.h < items.length + 2 || b.w < 16) return;
     let total = 0;
     let current = 0;
     for (const ws of workspaces) {
@@ -3232,14 +3238,14 @@ export class ScopeMenu {
     dropdown.draw(
       w,
       b,
-      scope_rows.map(option =>
+      items.map(option =>
         option === "gap" || option === "sort"
           ? { text: option === "sort" ? i18n.t`Sort` : "", note: "", heading: true, current: false, hovered: false }
           : {
               text: scope_labels[option],
               note: option === "workspace" ? compactCount(current) : option === "all" ? compactCount(total) : "",
               ...scope_notes[option],
-              current: option === scope || option === sort,
+              current: side.compact ? option === compact_sort : option === scope || option === sort,
               hovered: this.hovered === option,
             },
       ),
@@ -3258,6 +3264,11 @@ const scope_notes: Partial<Record<ScopeChoice, { note: string; runs?: dropdown.R
       [sections.idle.glyph, sections.idle.token],
     ],
   },
+  sorted: {
+    get note() {
+      return i18n.t`by recent`;
+    },
+  },
   manual: {
     get note() {
       return i18n.t`as dragged`;
@@ -3273,6 +3284,9 @@ const scope_labels: Record<ScopeChoice, string> = {
   },
   get activity() {
     return i18n.t`By activity`;
+  },
+  get sorted() {
+    return i18n.t`Sorted`;
   },
   get manual() {
     return i18n.t`Manual`;

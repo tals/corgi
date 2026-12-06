@@ -24,7 +24,7 @@ import { supportedPreset, parsePrefix, defaultPrefix, type Preset, type Prefix }
 import * as palette from "./palette";
 import { Provider } from "./providers";
 import * as effort from "./providers/effort";
-import type { Scope, Sort } from "./sidebar";
+import type { CompactSort, Scope, Sort } from "./sidebar";
 import * as worktreeFolder from "./worktree_folder";
 import * as keybindings from "./keybindings";
 import * as ghosttyIntegration from "./ghostty_integration";
@@ -56,6 +56,8 @@ export class Preferences {
   agents: Scope = "workspace";
   /** An explicit agent order; unset follows the default without saving it. */
   agent_sort: Sort | undefined = undefined;
+  /** Compact sidebar order; unset follows the default ("sorted") without saving it. */
+  compact_sort: CompactSort | undefined = undefined;
   /** The last dragged sidebar width seeds new viewers; open ones keep their own. */
   sidebar_width = 28;
   /** The last dragged agents header row, seeding new viewers like the width;
@@ -94,6 +96,9 @@ export class Preferences {
 
   agentSort(): Sort {
     return this.agent_sort ?? "manual";
+  }
+  compactSort(): CompactSort {
+    return this.compact_sort ?? "sorted";
   }
   bindings(): readonly Binding[] {
     let cached = binding_cache.get(this);
@@ -531,6 +536,7 @@ function readState(d: Record<string, any>, v: Preferences): void {
     Number.isInteger(value) && (value as number) >= min && (value as number) <= 65535;
   if (d.agents === "workspace" || d.agents === "all") v.agents = d.agents;
   if (d.agent_sort === "activity" || d.agent_sort === "manual") v.agent_sort = d.agent_sort;
+  if (d.compact_sort === "sorted" || d.compact_sort === "manual") v.compact_sort = d.compact_sort;
   // Only an explicit false runs onboarding: a garbled value comes from a hand edit after setup.
   if ("onboarding_complete" in d) v.onboarding_complete = d.onboarding_complete !== false;
   if (whole(d.sidebar_width, 0)) v.sidebar_width = Math.max(d.sidebar_width, 20);
