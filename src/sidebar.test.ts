@@ -1222,6 +1222,40 @@ test("compact workspace second line shows git and worktree controls with their h
   ).toEqual([" ▾ corgi                1▶ │", " ┃ ↑3          2 worktrees │", " ├▶  agent 1               ┃"]);
 });
 
+test("compact scrolling keeps the workspace header above its agents through the end of the list", () => {
+  const corgi = viewerRef.workspace(0, 1);
+  const worktree = { workspace: corgi, path: "/repo/feature", ghost: false };
+  const agents = (from: number, count: number, checkout: Entry["worktree"] = null) =>
+    Array.from({ length: count }, (_, i) =>
+      entry({ target: viewerRef.pane(0, from + i), name: `agent ${from + i}`, compact: true, worktree: checkout }),
+    );
+  const entries = [
+    entry({ target: { group: corgi }, name: "Corgi", compact: true }),
+    ...agents(1, 2),
+    entry({
+      target: { section: null, workspace: corgi, checkout: worktree.path, run: 0 },
+      name: "feature",
+      compact: true,
+      worktree,
+    }),
+    ...agents(3, 3, worktree),
+    entry({ target: { group: viewerRef.workspace(0, 2) }, name: "first_place", compact: true }),
+    ...agents(6, 5),
+  ];
+  const at = (offset: number) => View.init(100, 16, true, offset, entries.length, null, 0, true).withEntries(entries);
+  const top = at(0).middle() + 2;
+  for (const offset of [1, 2, 3, 4]) {
+    const view = at(offset);
+    expect(view.offset).toBe(offset);
+    expect(view.hit(5, top)).toEqual(H("entry", 0));
+    expect(hostText(draw(view, entries, []), 100, 16).split("\n")[top]).toContain("Corgi");
+  }
+  const bottom = at(99);
+  const lines = hostText(draw(bottom, entries, []), 100, 16).split("\n");
+  expect(lines[top]).toContain("Corgi");
+  expect(lines[bottom.listEnd() - 1]).toContain("agent 10");
+});
+
 test("a compact agent row shows its agent's mark before its name where the host shows images", () => {
   const entries = [
     entry({ target: viewerRef.pane(0, 1), name: "release notes", provider: "claude", compact: true }),

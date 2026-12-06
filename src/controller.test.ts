@@ -9,6 +9,7 @@ import * as handoffUpload from "./handoff_upload";
 import { transport } from "./fixtures/transport";
 import * as worktrees from "./fixtures/worktrees";
 import { scopedEnv } from "./fixtures/env";
+import * as screen from "./fixtures/screen";
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { agentMessage, cardEffect, forkName, breadcrumbs } from "./controller";
 import * as webLinks from "./web_links";
@@ -1942,7 +1943,7 @@ test.each(["workspace", "agent"])("clicking a visible %s keeps the compact sideb
   s.prefs.compact_sidebar = true;
   try {
     s.receiveSnapshot(snapshot);
-    await s.input(bytes("\x1b[<65;6;8M".repeat(5)));
+    await s.input(bytes("\x1b[<65;6;8M".repeat(9)));
     const entries: sidebar.Entry[] = s.sidebarEntries(),
       side: sidebar.View = s.sidebarView(entries),
       target = kind === "workspace" ? { group: s.workspaceRef(5) } : viewerRef.pane(s.machine.id, 6);
@@ -1956,6 +1957,66 @@ test.each(["workspace", "agent"])("clicking a visible %s keeps the compact sideb
     await s.input(bytes(`\x1b[<0;6;${y! + 1}M\x1b[<0;6;${y! + 1}m`));
     expect(s.current().id).toBe(5);
     expect(s.sidebarView(s.sidebarEntries()).offset).toBe(side.offset);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("scrolling the compact sidebar pushes the outgoing workspace header up one row at a time", async () => {
+  const s = controller(),
+    snapshot = pair();
+  for (let id = 4; id <= 13; id++) {
+    snapshot.panes.push({ ...snapshot.panes[2], id, workspace: 2, tab: id });
+    const model = snapshot.workspaces[1].model;
+    model.tabs.push({ id, root: model.nodes.length, title: "" });
+    model.nodes.push({ pane: id });
+  }
+  s.input_state.attached = true;
+  s.width = 100;
+  s.height = 13;
+  s.prefs.sidebar_position = "left";
+  s.prefs.compact_sidebar = true;
+  try {
+    s.receiveSnapshot(snapshot);
+    const view = () => s.sidebarView(s.sidebarEntries()) as sidebar.View;
+    const top = view().middle() + 2;
+    const wheel = (up = false) => s.input(bytes(`\x1b[<${up ? 64 : 65};6;${top + 4}M`));
+    const visible = (row: number) => {
+      const side = view();
+      const found = side.hit(5, top + row);
+      return found.tag === "entry" ? side.entries[found.entry].target : null;
+    };
+    const a = { group: s.workspaceRef(1) },
+      b = { group: s.workspaceRef(2) };
+    await wheel();
+    await wheel();
+    expect(visible(0)).toEqual(a);
+    expect(visible(2)).toBe(viewerRef.pane(s.machine.id, 2));
+    expect(visible(3)).toEqual(b);
+
+    await wheel();
+    expect(visible(1)).toEqual(a);
+    expect(visible(2)).toEqual(b);
+    await wheel();
+    expect(visible(0)).toEqual(a);
+    expect(visible(1)).toEqual(b);
+    const clipped = view();
+    const slot = clipped.compactWorkspaceSlot(a.group)!;
+    expect(slot.y).toBe(top - 1);
+    expect(clipped.compactHeaderLine(0, top)).toBe(false);
+    expect(clipped.compactMetaAt(5, top)?.id).toBe(a.group);
+    const lines = screen.lines(s.frame(), s.width, s.height);
+    expect(lines[top]).not.toContain("/a");
+    expect(lines[top + 1]).toContain("/b");
+
+    await wheel();
+    expect(visible(0)).toEqual(b);
+    await wheel(true);
+    expect(visible(1)).toEqual(b);
+    await wheel(true);
+    expect(visible(2)).toEqual(b);
+    await wheel(true);
+    expect(visible(2)).toBe(viewerRef.pane(s.machine.id, 2));
   } finally {
     viewer.close(s);
   }

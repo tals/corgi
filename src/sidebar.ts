@@ -722,6 +722,9 @@ export interface FieldRect {
   message_y: number;
 }
 
+/** The visible rows of a header being pushed out by the incoming group. */
+export type HeaderPush = { incoming: Target; rows: number };
+
 /** Render the prospective order without changing shared state or the stable
  * row geometry used by the captured gesture's hit testing. */
 export class Preview {
@@ -767,6 +770,7 @@ export class View {
   width = 0;
   count = 0;
   offset = 0;
+  private header_push: HeaderPush | null = null;
   capacity = 1;
   /** When set, rows are measured per entry: group headers take one row. */
   entries: Entry[] = [];
@@ -1072,7 +1076,10 @@ export class View {
   }
   /** The row below entry `index` from the current scroll at `offset`. */
   private entryEnd(offset: number, index: number): number {
-    return this.middle() + 2 + this.pinnedRows(offset) + this.rowsBefore(index + 1) - this.rowsBefore(offset);
+    return this.entryTop(offset, index + 1);
+  }
+  private entryTop(offset: number, index: number): number {
+    return this.middle() + 2 + this.leadingRows(offset) + this.rowsBefore(index) - this.rowsBefore(offset);
   }
   /** Entries drawn from `offset`: those that fit, then any cut off at `drawEnd`. */
   shown(end: number): number {
@@ -1170,8 +1177,8 @@ export class View {
   }
   /** The headers of the groups the entry at `from` belongs to, which stay
    * pinned above it: its workspace's in the grouped list, then its
-   * worktree's. Ghost groups scroll with the list. Near the list's end they
-   * give up rows, outermost first, so the last entries fill it. */
+   * worktree's. Ghost groups scroll with the list. In the full sidebar,
+   * pinned headers give up rows near the end so the last entries fill it. */
   pinned(from: number): number[] {
     const first = this.entries[from];
     if (!first || isOuter(first.target)) return [];
@@ -1187,6 +1194,7 @@ export class View {
       index.worktree[from] >= 0
     )
       out.push(index.worktree[from]);
+    if (this.compact) return out;
     const room = this.listRows() - (this.rowsBefore(this.entries.length) - this.rowsBefore(from));
     if (room >= 0) {
       let total = out.reduce((n, i) => n + View.pinnedHeight(this.entries[i]), 0);
@@ -1198,10 +1206,55 @@ export class View {
   private pinnedRows(from: number): number {
     return this.pinned(from).reduce((n, i) => n + View.pinnedHeight(this.entries[i]), 0);
   }
+  private leadingRows(from: number): number {
+    return from === this.offset && this.header_push ? this.header_push.rows : this.pinnedRows(from);
+  }
+  private outgoing(from: number): number[] {
+    const group = this.index.group[from];
+    const next = this.entries[from];
+    if (!this.compact || !next || !isOuter(next.target) || group < 0 || !isGroup(this.entries[group].target)) return [];
+    return group === from - 1 ? [group] : this.pinned(from - 1);
+  }
+  private pushRows(from: number): number {
+    const headers = this.outgoing(from);
+    const rows = headers.reduce((n, i) => n + View.pinnedHeight(this.entries[i]), 0);
+    // With adjacent workspace headers, the first step already moves the first header up.
+    return rows - Number(headers[0] === from - 1);
+  }
+  private pinnedSlots(): { index: number; y: number; height: number }[] {
+    const headers = this.header_push ? this.outgoing(this.offset) : this.pinned(this.offset);
+    let end = this.entryTop(this.offset, this.offset);
+    const slots = [];
+    for (const index of headers.reverse()) {
+      const height = View.pinnedHeight(this.entries[index]);
+      end -= height;
+      if (end + height > this.middle() + 2) slots.push({ index, y: end, height });
+    }
+    return slots.reverse();
+  }
+  /** Wheel steps include the rows where a new group pushes out the previous header. */
+  scrollBy(delta: number): { offset: number; push: HeaderPush | null } {
+    const last = this.maxOffset();
+    if (!this.compact || this.entries.length === 0) return { offset: clamp(this.offset + delta, 0, last), push: null };
+    let { offset } = this;
+    let rows = this.header_push?.rows ?? 0;
+    for (let remaining = Math.abs(delta); remaining > 0; remaining--) {
+      if (delta > 0) {
+        if (rows > 0) rows--;
+        else if (offset < last) rows = this.pushRows(++offset);
+        else break;
+      } else if (rows < this.pushRows(offset)) rows++;
+      else if (offset > 0) {
+        offset--;
+        rows = 0;
+      } else break;
+    }
+    return { offset, push: rows ? { incoming: this.entries[offset].target, rows } : null };
+  }
   /** Entries that fit in the list starting at `from`, below its pinned headers. */
   fits(from: number): number {
     if (this.band) return this.agents().fits(from);
-    let used = this.pinnedRows(from);
+    let used = this.leadingRows(from);
     let n = 0;
     for (const e of this.entries.slice(Math.min(from, this.entries.length))) {
       used += View.height(e);
@@ -1272,12 +1325,15 @@ export class View {
     const start = Math.floor(((track - len) * this.rowsBefore(this.offset) + Math.floor(last / 2)) / last);
     return { start: Math.min(start, track - len), len };
   }
-  withEntries(entries: Entry[]): View {
+  withEntries(entries: Entry[], push = this.header_push): View {
     const result = this.clone();
     result.entries = entries;
     result.index = View.index(entries);
     result.count = entries.length;
     result.offset = Math.min(this.offset, result.maxOffset());
+    const incoming = entries[result.offset]?.target;
+    const rows = push && sameTarget(push.incoming, incoming) ? Math.min(push.rows, result.pushRows(result.offset)) : 0;
+    result.header_push = rows && push ? { incoming: push.incoming, rows } : null;
     result.capacity = result.fits(result.offset);
     return result;
   }
@@ -1378,7 +1434,7 @@ export class View {
     const index = v.entries.findIndex(e => viewerRef.isPane(e.target) && e.target === target);
     if (index < 0 || index < v.offset) return null;
     const end = v.drawEnd(v.badge("below"));
-    const y = v.middle() + 2 + v.pinnedRows(v.offset) + v.rowsBefore(index) - v.rowsBefore(v.offset);
+    const y = v.entryTop(v.offset, index);
     if (y >= end) return null;
     const e = v.entries[index];
     const open = v.renaming(target);
@@ -1494,20 +1550,19 @@ export class View {
     }
     const end = v.drawEnd(below);
     if (y < v.middle() + 2 || y >= end) return hit("none");
-    let top = v.middle() + 2;
-    for (const index of v.pinned(v.offset)) {
-      top += View.pinnedHeight(v.entries[index]);
-      if (y < top) return { tag: "entry", entry: index };
-    }
+    for (const slot of v.pinnedSlots())
+      if (y >= slot.y && y < slot.y + slot.height) return { tag: "entry", entry: slot.index };
     // Where rows are drawn, the one on top: a row stepping aside isn't where it lands yet.
     const shown = Math.min(v.count, v.offset + v.shown(end));
+    const list_top = v.entryTop(v.offset, v.offset);
+    let top = list_top;
     let found: number | null = null,
       layer = -1;
     for (let index = v.offset; index < shown; index++) {
       const e = v.entries.length > 0 ? v.entries[index] : null,
         h = e ? View.height(e) : v.agentRows(),
         at = top + (e?.slide ?? 0);
-      if (y >= at && y < at + h && (e ? v.layer(e) : 2) >= layer) {
+      if (y >= list_top && y >= at && y < at + h && (e ? v.layer(e) : 2) >= layer) {
         found = index;
         layer = e ? v.layer(e) : 2;
       }
@@ -1521,12 +1576,10 @@ export class View {
     if (this.framed()) return this.lists().compactWorkspaceSlot(id);
     if (!this.compact || this.width === 0) return null;
     const end = this.drawEnd(this.badge("below"));
-    let top = this.middle() + 2;
-    for (const i of this.pinned(this.offset)) {
-      const e = this.entries[i];
+    for (const { index, y } of this.pinnedSlots()) {
+      const e = this.entries[index];
       if (e.compact && isGroup(e.target) && e.target.group === id && e.exit === null)
-        return top + 1 < end ? { entry: e, y: top } : null;
-      top += View.pinnedHeight(e);
+        return y + 1 < end ? { entry: e, y } : null;
     }
     const index = this.entries.findIndex(
       e => e.compact && isGroup(e.target) && e.target.group === id && e.exit === null,
@@ -1534,8 +1587,8 @@ export class View {
     if (index < 0 || index < this.offset) return null;
     if (index >= this.offset + this.shown(end)) return null;
     const e = this.entries[index];
-    const y = top + this.rowsBefore(index) - this.rowsBefore(this.offset) + e.slide;
-    return y + 1 >= top && y + 1 < end ? { entry: e, y } : null;
+    const y = this.entryTop(this.offset, index) + e.slide;
+    return y + 1 >= this.entryTop(this.offset, this.offset) && y + 1 < end ? { entry: e, y } : null;
   }
   /** The compact workspace entry whose visible second line (git/worktree) is at
    * `(x, y)` in list coordinates (pinned or in-list), or null. */
@@ -1543,36 +1596,26 @@ export class View {
     if (this.framed()) return this.lists().compactMetaAt(x - lists_x, y);
     if (!this.compact || this.width === 0 || x < 0 || x >= this.width - 1) return null;
     const end = this.drawEnd(this.badge("below"));
-    let top = this.middle() + 2;
-    if (y < top || y >= end) return null;
-    for (const i of this.pinned(this.offset)) {
-      const e = this.entries[i];
-      const h = View.pinnedHeight(e);
-      if (y < top + h)
-        return e.compact && isGroup(e.target) && e.exit === null && y === top + 1
-          ? { id: e.target.group, entry: e }
-          : null;
-      top += h;
-    }
+    if (y < this.middle() + 2 || y >= end) return null;
     const found = this.hit(x, y);
     if (found.tag !== "entry" || found.entry >= this.entries.length) return null;
     const e = this.entries[found.entry];
     if (!e.compact || !isGroup(e.target) || e.exit !== null) return null;
-    const at = top + this.rowsBefore(found.entry) - this.rowsBefore(this.offset) + e.slide;
-    return y === at + 1 ? { id: e.target.group, entry: e } : null;
+    const at =
+      found.entry < this.offset
+        ? this.pinnedSlots().find(slot => slot.index === found.entry)?.y
+        : this.entryTop(this.offset, found.entry) + e.slide;
+    return at !== undefined && y === at + 1 ? { id: e.target.group, entry: e } : null;
   }
   /** Whether screen row `y` is line 1 (the chevron/name line) of compact entry `index`. */
   compactHeaderLine(index: number, y: number): boolean {
     if (this.framed()) return this.lists().compactHeaderLine(index, y);
     const e = this.entries[index];
     if (!e || !e.compact || !isGroup(e.target)) return false;
-    let top = this.middle() + 2;
-    for (const i of this.pinned(this.offset)) {
-      if (i === index) return y === top;
-      top += View.pinnedHeight(this.entries[i]);
-    }
+    const slot = this.pinnedSlots().find(slot => slot.index === index);
+    if (slot) return y >= this.middle() + 2 && y === slot.y;
     if (index < this.offset) return false;
-    return y === top + this.rowsBefore(index) - this.rowsBefore(this.offset) + e.slide;
+    return y === this.entryTop(this.offset, index) + e.slide;
   }
   /** Which rows draw over which: a moved row still hidden while its tint
    * glides in goes under rows stepping aside, and those under rows in place. */
@@ -1598,7 +1641,7 @@ export class View {
     const v = this;
     if (v.width === 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.listEnd() || v.entries.length === 0)
       return null;
-    let top = v.middle() + 2 + v.pinnedRows(v.offset);
+    let top = v.entryTop(v.offset, v.offset);
     const end = Math.min(v.count, v.offset + v.capacity);
     for (let i = v.offset; i < end; i++) {
       const h = View.height(v.entries[i]);
@@ -2111,16 +2154,21 @@ export class View {
       const ws = workspace_by_id && isGroup(e.target) ? workspace_by_id.get(e.target.group) : undefined;
       v.drawHeader(out, e, y, lead, stuck, ws, hasChildren(i));
     };
-    let next_y = v.middle() + 2;
     // Outside a lit checkout, rows fade most of the way into the panel.
     const dimmed = unlit(entries, v.spotlight);
-    const pinned = v.pinned(v.offset);
-    pinned.forEach((i, n) => {
-      const out = dimmed[i] ? new Writer(w.column) : w;
-      heading(out, i, next_y, n === pinned.length - 1);
-      if (out !== w) writeExit(w, out.buffered(), spotlight_dim);
-      next_y += View.pinnedHeight(entries[i]);
+    const pinned = v.pinnedSlots();
+    const top = v.middle() + 2;
+    pinned.forEach(({ index, y }, n) => {
+      const cut = y < top;
+      const out = cut || dimmed[index] ? new Writer(w.column) : w;
+      heading(out, index, y, n === pinned.length - 1);
+      if (out !== w) {
+        const bytes = cut ? clipRows(out.buffered(), v.listEnd(), top) : out.buffered();
+        if (dimmed[index]) writeExit(w, bytes, spotlight_dim);
+        else w.write(bytes);
+      }
     });
+    let next_y = v.entryTop(v.offset, v.offset);
     const list_top = next_y;
     const end = v.drawEnd(v.badge("below"));
     const visible = entries.slice(v.offset, Math.min(entries.length, v.offset + v.shown(end)));

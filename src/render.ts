@@ -299,6 +299,7 @@ export interface Ui {
   /** The axis of a divider or sidebar edge being dragged. */
   resizing: Axis | null;
   sidebar_offset: number;
+  sidebar_header_push: sidebar.HeaderPush | null;
   agents: Entry[];
   conversations: subagentTooltip.Conversation[];
   system_model: string;
@@ -399,6 +400,7 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     dragged_agent: null,
     resizing: null,
     sidebar_offset: 0,
+    sidebar_header_push: null,
     agents: [],
     conversations: [],
     system_model: "",
@@ -835,7 +837,7 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
       workspaces.map(row => row.machine),
       workspaces.map(row => row.collapsed),
     )
-    .withEntries(entries)
+    .withEntries(entries, u.sidebar_header_push)
     .withRename(u.inline_rename);
   side.corgi_badge = u.corgi_badge;
   side.supports_kitty_graphics = u.supports_kitty_graphics;

@@ -487,6 +487,7 @@ export class Controller {
   }
   /** The "All" list's scroll; each workspace keeps its own list's. */
   all_offset = 0;
+  private sidebar_header_push: sidebar.HeaderPush | null = null;
   /** A tab this viewer launched or restored; its agent scrolls into view once listed. */
   launched = 0;
   private selected_pane: number | null = null;
@@ -1666,7 +1667,7 @@ export class Controller {
         list.map(row => row.machine),
         list.map(row => row.collapsed),
       )
-      .withEntries(entries)
+      .withEntries(entries, this.agent_picker ? null : this.sidebar_header_push)
       .withRename(this.inline_rename);
     view.scope_label = this.scopeLabel();
     view.workspace_scope = this.machineScope();
@@ -1680,9 +1681,15 @@ export class Controller {
     return {
       get: () => this.all_offset,
       set: (value: number) => {
+        if (value !== this.all_offset) this.sidebar_header_push = null;
         this.all_offset = value;
       },
     };
+  }
+  private scrollAgents(side: sidebar.View, delta: number): void {
+    const { offset, push } = side.scrollBy(delta);
+    this.agentOffset().set(offset);
+    this.sidebar_header_push = push;
   }
   /** The workspace whose agents are shown, or null for a viewer-wide list. */
   private agentList(): number | null {
@@ -1747,6 +1754,7 @@ export class Controller {
   /** Draws the sidebar compact or full, as `on` says, without saving it. */
   private showCompact(on: boolean): void {
     this.prefs.compact_sidebar = on;
+    this.sidebar_header_push = null;
     // The compact tree has no workspace list for the keyboard.
     if (this.compactSidebar() && this.sidebar_focus !== null && !("entry" in this.sidebar_focus.cursor))
       this.giveKeyboard("pane");
@@ -9091,9 +9099,7 @@ export class Controller {
         this.ui_mouse_down = true;
       } else if (!release && (button === 64 || button === 65)) {
         this.worktree_card.pinned = true;
-        this.agentOffset().set(
-          button === 64 ? sat(agent_side.offset, 1) : Math.min(agent_side.offset + 1, agent_side.maxOffset()),
-        );
+        this.scrollAgents(agent_side, button === 64 ? -1 : 1);
       }
       if (release) this.ui_mouse_down = false;
       this.dirty = true;
@@ -9751,10 +9757,7 @@ export class Controller {
       }
       if (!release && (button === 64 || button === 65)) {
         const header = side.archivedHeader();
-        if (side.sectionAt(x, y) === "agents")
-          this.agentOffset().set(
-            button === 64 ? sat(side.offset, steps) : Math.min(side.offset + steps, side.maxOffset()),
-          );
+        if (side.sectionAt(x, y) === "agents") this.scrollAgents(side, button === 64 ? -steps : steps);
         else if (header !== null && this.archived_expanded && y >= header && y < side.middle() - 1)
           this.archived_offset =
             button === 64
@@ -11783,6 +11786,7 @@ export class Controller {
               ? this.input_state.divider.hit.axis
               : null,
         sidebar_offset: this.agent_picker ? this.agent_picker.offset : this.agentOffset().get(),
+        sidebar_header_push: this.agent_picker ? null : this.sidebar_header_push,
         agents: entries,
         conversations: this.runtime.conversations,
         system_model: this.runtime.system_model,
