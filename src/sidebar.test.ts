@@ -1322,16 +1322,16 @@ test("an indented compact row renames under its name and keeps its notes beside 
   expect(line).toContain("2 notes");
 });
 
-test("the compact tree's machine lines start at the edge, with their workspaces indented under them", () => {
-  const machine = (name: string, quality: 0 | 1 | 2 | 3 | 4 | null, folded = false) =>
+test("compact workspace headers align with machine headers, with padding between machine groups", () => {
+  const machine = (name: string, quality: 0 | 1 | 2 | 3 | 4 | null, gap: boolean, folded = false) =>
     entry({
       target: { machine: name },
       name,
       compact: true,
-      group: { agents: 0, working: 0, attention: 0, folded, current: false, link: { quality, status: null } },
+      group: { agents: 0, working: 0, attention: 0, folded, current: false, gap, link: { quality, status: null } },
     });
   const entries = [
-    machine("orion", null),
+    machine("orion", null, false),
     entry({
       target: { group: viewerRef.workspace(0, 1) },
       name: "dev",
@@ -1339,8 +1339,15 @@ test("the compact tree's machine lines start at the edge, with their workspaces 
       indent: 2,
       group: { agents: 1, working: 0, attention: 0, folded: false, current: true },
     }),
+    entry({
+      target: { section: null, workspace: viewerRef.workspace(0, 1), checkout: "/dev/feature", run: 0 },
+      name: "feature",
+      compact: true,
+      indent: 2,
+      group: { agents: 1, working: 0, attention: 0, folded: false, current: false, branch: true },
+    }),
     entry({ target: viewerRef.pane(0, 1), name: "quick", provider: "codex", compact: true, indent: 2 }),
-    machine("atlas", 4),
+    machine("atlas", 4, true),
     entry({
       target: { group: viewerRef.workspace(1, 1) },
       name: "homelab",
@@ -1348,7 +1355,7 @@ test("the compact tree's machine lines start at the edge, with their workspaces 
       indent: 2,
       group: { agents: 0, working: 0, attention: 0, folded: false, current: false },
     }),
-    machine("draco", null, true),
+    machine("draco", null, true, true),
   ];
   const view = View.init(100, 30, true, 0, entries.length, null, 0, true).withEntries(entries);
   const top = view.middle() + 2;
@@ -1356,15 +1363,18 @@ test("the compact tree's machine lines start at the edge, with their workspaces 
   expect(
     hostText(out)
       .split("\n")
-      .slice(top, top + 8)
+      .slice(top, top + 11)
       .map(line => line.slice(0, 80).trimEnd()),
   ).toEqual([
     " ▾ orion                   │",
-    "   ▾ dev                1○ │",
+    " ▾ dev                  1○ │",
     "   ┃                       │",
+    "  ⌥  feature ┄┄┄┄┄┄┄┄┄┄┄┄┄ │",
     "   ╰○  quick               │",
+    "                           │",
     " ▾ atlas              ▂▄▆█ │",
-    "   ▾ homelab               │",
+    " ▾ homelab                 │",
+    "                           │",
     "                           │",
     " ▸ draco                   │",
   ]);
@@ -1375,11 +1385,14 @@ test("the compact tree's machine lines start at the edge, with their workspaces 
     [2, 1],
     [3, 2],
     [4, 3],
-    [5, 4],
     [6, 4],
     [7, 5],
+    [8, 5],
+    [10, 6],
   ])
     expect(view.hit(5, top + row)).toEqual(H("entry", index));
+  expect(view.hit(5, top + 5)).toEqual(H("none"));
+  expect(view.hit(5, top + 9)).toEqual(H("none"));
   // A workspace's last agent closes its rail before the next machine.
   expect(has(out, "╰")).toBe(true); // The keyboard cursor on a machine's line takes the selected tint.
   const focused = entries.map((e, i) => ({ ...e, focused: i === entries.length - 1 }));

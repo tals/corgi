@@ -2428,6 +2428,7 @@ export class Controller {
               attention: 0,
               folded: machine.collapsed,
               current: false,
+              gap: entries.length > 0,
               link: { quality: row.link_quality, status: row.connection_status },
             },
           }),
@@ -9803,8 +9804,7 @@ export class Controller {
               const owner = this.rowOf(target.group);
               if (button === 2) {
                 if (owner && owner.machine === this.machine) this.openWorkspaceMenu(owner.id, x, y);
-              } else if (side.compactHeaderLine(index, y) && x <= sidebar.lists_x + 1 + entries[index].indent)
-                this.toggleGroup(target.group);
+              } else if (side.compactHeaderLine(index, y) && x <= sidebar.lists_x + 1) this.toggleGroup(target.group);
               else this.selectAgent(target);
               this.dirty = true;
               break;

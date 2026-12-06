@@ -2121,6 +2121,10 @@ test("compact workspace second line supports worktree and git hover/click and ke
 test("the compact tree puts each machine's line above its workspaces, and the line folds them", async () => {
   const s = controller(),
     other = new Machine({ request: transport(async () => ({})).request }, "work", true);
+  s.input_state.attached = true;
+  s.width = 120;
+  s.height = 40;
+  s.prefs.sidebar_position = "left";
   s.adopt(other);
   try {
     s.receiveSnapshot(pair());
@@ -2153,8 +2157,22 @@ test("the compact tree puts each machine's line above its workspaces, and the li
     expect(
       (s.agentEntries() as sidebar.Entry[]).filter(e => sidebar.isGroup(e.target)).map(e => e.group.machine),
     ).toEqual(["", "", "", ""]);
-    // Machine lines sit at the edge; the rest step in under them.
+    expect(
+      (s.agentEntries() as sidebar.Entry[]).filter(e => sidebar.isMachine(e.target)).map(e => e.group.gap),
+    ).toEqual([false, true]);
+    // Agent rows and workspace rails step in under the machine and workspace headers.
     expect((s.agentEntries() as sidebar.Entry[]).map(e => e.indent)).toEqual([0, 2, 2, 2, 2, 2, 0, 2, 2, 2, 2, 2]);
+    const ref = s.workspaceRef(2);
+    const slot = s.sidebarView(s.sidebarEntries()).compactWorkspaceSlot(ref)!;
+    const click = (column: number) =>
+      s.input(bytes(`\x1b[<0;${column};${slot.y + 1}M\x1b[<0;${column};${slot.y + 1}m`));
+    await click(sidebar.lists_x + 3);
+    expect(s.current().id).toBe(2);
+    expect(s.machine.folded_groups).toEqual([]);
+    await click(sidebar.lists_x + 1);
+    expect(s.machine.folded_groups).toEqual([2]);
+    await click(sidebar.lists_x + 1);
+    expect(s.machine.folded_groups).toEqual([]);
     s.selectAgent({ machine: "work" });
     expect(other.collapsed).toBe(true);
     expect(kinds().slice(-1)).toEqual(["machine work"]);

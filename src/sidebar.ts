@@ -240,7 +240,7 @@ export interface Group {
   attention: number;
   folded: boolean;
   current: boolean;
-  /** An activity section's header has a blank row above it. */
+  /** This heading has a blank row above it. */
   gap?: boolean;
   /** A subhead names a branch, under ⌥, rather than a workspace. */
   branch?: boolean;
@@ -300,7 +300,7 @@ export interface Entry<T = Target, Workspace = viewerRef.Workspace> {
   starred: boolean;
   /** One row instead of two: the compact sidebar's name line alone. */
   compact: boolean;
-  /** Columns the compact tree shifts a row right, under its machine's line. */
+  /** Columns the compact tree shifts an agent row or workspace rail right. */
   indent: number;
 }
 export type Data = Omit<Entry, "target" | "worktree">;
@@ -1561,8 +1561,9 @@ export class View {
     for (let index = v.offset; index < shown; index++) {
       const e = v.entries.length > 0 ? v.entries[index] : null,
         h = e ? View.height(e) : v.agentRows(),
-        at = top + (e?.slide ?? 0);
-      if (y >= list_top && y >= at && y < at + h && (e ? v.layer(e) : 2) >= layer) {
+        at = top + (e?.slide ?? 0),
+        start = at + Number(e?.group.gap === true && isMachine(e.target));
+      if (y >= list_top && y >= start && y < at + h && (e ? v.layer(e) : 2) >= layer) {
         found = index;
         layer = e ? v.layer(e) : 2;
       }
@@ -1875,7 +1876,7 @@ export class View {
     // The keyboard cursor takes the selected tint, as a workspace's line does.
     w.write(w.cup(y + 1, 1) + (focused ? selected_bg : hovered ? machine_header_hover : machine_header));
     w.splat(" ", sat(v.width, 1));
-    // In the compact tree it starts at the left edge, its name over its workspaces' chevrons.
+    // In the compact tree it starts at the same edge as its workspaces.
     const chevron = `${fg("muted")}${collapsed ? "▸" : "▾"}${tree ? " " : "  "}${fg(hovered || focused ? "strong" : "text")}`;
     w.write(w.cup(y + 1, tree ? 1 : 2) + chevron);
     const { quality, status } = link;
@@ -2499,17 +2500,12 @@ export class View {
       : selected
         ? selected_bg
         : bg("bg");
-    const card_x = compact_group ? e.indent : 0;
     const card_rule = compact_group ? (selected ? workspace_active_underline : workspace_underline) : rule_underline;
     // Pinned, it underlines its bottom row where the list scrolls beneath (line 2 for compact groups).
-    if (card_x > 0) {
-      w.write(`${w.cup(y + 1, 1)}\x1b[0m${bg("bg")}`);
-      w.splat(" ", card_x);
-    }
-    w.write(`${w.cup(y + 1, card_x + 1)}\x1b[0m${row_bg}${stuck && !compact_group ? card_rule : ""}`);
-    w.splat(" ", sat(v.width - 1, card_x));
+    w.write(`${w.cup(y + 1, 1)}\x1b[0m${row_bg}${stuck && !compact_group ? card_rule : ""}`);
+    w.splat(" ", v.width - 1);
     if (lead.length > 0) w.write(w.cup(y + 1, 1 + e.indent) + fg("line") + lead);
-    const arrow_x = e.indent + lead.length;
+    const arrow_x = (compact_group ? 0 : e.indent) + lead.length;
     const arrow_color = compact_group ? (selected ? workspace_active_chevron : workspace_chevron) : fg("muted");
     w.write(w.cup(y + 1, arrow_x + 1) + arrow_color + (g.folded ? "▸" : "▾"));
     // Its agents by state, as the worktree overview counts them.
@@ -2548,19 +2544,13 @@ export class View {
       w.write((lead.length > 0 ? "─" : "━").repeat(Math.max(0, status_x - 1 - (name_end + 1))));
     }
     if (compact_group) {
-      if (card_x > 0) {
-        w.write(`${w.cup(y + 2, 1)}\x1b[0m${bg("bg")}`);
-        w.splat(" ", card_x);
-      }
-      w.write(`${w.cup(y + 2, card_x + 1)}\x1b[0m${row_bg}`);
+      w.write(`${w.cup(y + 2, 1)}\x1b[0m${row_bg}`);
       if (has_children) {
+        w.splat(" ", e.indent);
         w.write(`${selected ? workspace_active_chevron : workspace_rail}${selected ? "┃" : "│"}`);
-        w.write(card_rule);
-        w.splat(" ", sat(v.width - 1, card_x + 1));
-      } else {
-        w.write(card_rule);
-        w.splat(" ", sat(v.width - 1, card_x));
       }
+      w.write(card_rule);
+      w.splat(" ", sat(v.width - 1, has_children ? e.indent + 1 : 0));
       if (ws) {
         const git_range = compactGitRange(v, e, ws, false);
         if (git_range) {
