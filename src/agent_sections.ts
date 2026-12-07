@@ -33,6 +33,10 @@ export class Since {
   /** Drops of a held agent the daemon hasn't answered, newest last. The
    * newest holds it in place of its anchor until answered. */
   private drops = new Map<string, Anchor[]>();
+  /** A preview can observe activity and place held rows without changing the live order. */
+  clone(): Since {
+    return Object.assign(new Since(), structuredClone(this));
+  }
   /** An agent first seen dates from `start`, the daemon's word for when its state began. */
   observe(key: string, kind: Section, start: number, now: number): number {
     const last = this.seen.get(key);

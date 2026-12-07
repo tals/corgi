@@ -162,6 +162,36 @@ test("in all, starred rows reorder only among their own workspace's stars", () =
   idle.update(view, 2, 5, yOf(view, 5));
   expect(idle.drop).toBeNull();
 });
+test("compact All agents uses manual drag order within each workspace", () => {
+  const agent = (id: number, state: Entry["state"]) => ({
+    ...row(viewerRef.pane(0, id), null),
+    state,
+    compact: true,
+  });
+  const workspace = viewerRef.workspace(0, 1);
+  const entries = [
+    row({ group: workspace }, null),
+    agent(1, "working"),
+    agent(2, "idle"),
+    agent(3, "idle"),
+    row({ group: viewerRef.workspace(0, 2) }, null),
+    agent(4, "idle"),
+  ];
+  const view = View.init(100, 30, true, 0, entries.length, null, 0, true).withEntries(entries);
+  const drag = Drag.init(view, 3, 5, yOf(view, 3), workspace, 1, "compact_all");
+  drag.dragging = true;
+  drag.update(view, 1, 5, yOf(view, 2));
+  expect(drag.before()).toBe(2);
+  expect(drag.action).toBe("move");
+  expect([drag.first, drag.end]).toEqual([1, 4]);
+  drag.update(view, 1, 5, yOf(view, 1));
+  expect(drag.before()).toBe(1);
+  entries[2].state = "working";
+  expect(drag.valid(view, 1)).toBe(true);
+  drag.update(view, 1, 5, yOf(view, 5));
+  expect(drag.drop).toBeNull();
+});
+
 test("in compact mode, starred and unstarred rows reorder only within their own implicit section", () => {
   const compactRow = (target: Target, starred = false) =>
     sidebarEntry({
@@ -184,36 +214,32 @@ test("in compact mode, starred and unstarred rows reorder only within their own 
       compactRow(viewerRef.pane(0, 5), false),
     ],
     view = View.init(100, 30, true, 0, entries.length, null, 0, true).withEntries(entries);
-  for (const mode of ["compact-manual", "compact-sorted"] as const) {
-    const starredAction = mode === "compact-sorted" ? "recent" : "starred",
-      unstarredAction = mode === "compact-sorted" ? "recent" : "move";
-    // Starred row moves within starred (indices 1..3), never past the subhead into unstarred.
-    const star = Drag.init(view, 1, 5, yOf(view, 1), viewerRef.workspace(0, 1), 1, mode);
-    star.dragging = true;
-    star.update(view, 1, 5, yOf(view, 3));
-    expect(star.action).toBe(starredAction);
-    expect(star.before()).toBeNull();
-    star.update(view, 1, 5, yOf(view, 4));
-    expect(star.drop).toBeNull();
-    const star2 = Drag.init(view, 2, 5, yOf(view, 2), viewerRef.workspace(0, 1), 1, mode);
-    star2.dragging = true;
-    star2.update(view, 1, 5, yOf(view, 1));
-    expect(star2.action).toBe(starredAction);
-    expect(star2.before()).toBe(1);
-    // Unstarred row moves within unstarred (indices 3..6), never above starred or into ws 2.
-    const plain = Drag.init(view, 5, 5, yOf(view, 5), viewerRef.workspace(0, 1), 1, mode);
-    plain.dragging = true;
-    plain.update(view, 1, 5, yOf(view, 4));
-    expect(plain.action).toBe(unstarredAction);
-    expect(plain.before()).toBe(4);
-    plain.update(view, 1, 5, yOf(view, 3));
-    expect(plain.action).toBe(unstarredAction);
-    expect(plain.before()).toBe(4);
-    plain.update(view, 1, 5, yOf(view, 2));
-    expect(plain.drop).toBeNull();
-    plain.update(view, 1, 5, yOf(view, 7));
-    expect(plain.drop).toBeNull();
-  }
+  // Starred row moves within starred (indices 1..3), never past the subhead into unstarred.
+  const star = Drag.init(view, 1, 5, yOf(view, 1), viewerRef.workspace(0, 1), 1, "compact");
+  star.dragging = true;
+  star.update(view, 1, 5, yOf(view, 3));
+  expect(star.action).toBe("recent");
+  expect(star.before()).toBeNull();
+  star.update(view, 1, 5, yOf(view, 4));
+  expect(star.drop).toBeNull();
+  const star2 = Drag.init(view, 2, 5, yOf(view, 2), viewerRef.workspace(0, 1), 1, "compact");
+  star2.dragging = true;
+  star2.update(view, 1, 5, yOf(view, 1));
+  expect(star2.action).toBe("recent");
+  expect(star2.before()).toBe(1);
+  // Unstarred row moves within unstarred (indices 3..6), never above starred or into ws 2.
+  const plain = Drag.init(view, 5, 5, yOf(view, 5), viewerRef.workspace(0, 1), 1, "compact");
+  plain.dragging = true;
+  plain.update(view, 1, 5, yOf(view, 4));
+  expect(plain.action).toBe("recent");
+  expect(plain.before()).toBe(4);
+  plain.update(view, 1, 5, yOf(view, 3));
+  expect(plain.action).toBe("recent");
+  expect(plain.before()).toBe(4);
+  plain.update(view, 1, 5, yOf(view, 2));
+  expect(plain.drop).toBeNull();
+  plain.update(view, 1, 5, yOf(view, 7));
+  expect(plain.drop).toBeNull();
 });
 
 function scrolling(offset = 5, rows = 30, count = 20) {

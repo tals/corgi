@@ -13,7 +13,7 @@ import * as screen from "./fixtures/screen";
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { agentMessage, cardEffect, forkName, breadcrumbs } from "./controller";
 import * as webLinks from "./web_links";
-import { Controller } from "./fixtures/input";
+import { SplitController as Controller } from "./fixtures/input";
 import * as sim from "./providers/sim";
 import { Provider, byProvider } from "./providers";
 import * as preferences from "./preferences";
@@ -1613,7 +1613,7 @@ test("a new viewer scrolls the agent list where the last one left the same list"
     s.saveAgentScroll();
     expect(update).toHaveBeenLastCalledWith({ agent_scroll: { workspace: 2, offset: 5 } });
     // The "All" list keeps its own scroll.
-    s.prefs.agents = "all";
+    s.prefs.dual_view = "manual";
     s.restoreAgentScroll();
     expect(s.agentOffset().get()).toBe(0);
     s.saveAgentScroll();
@@ -1784,8 +1784,7 @@ test("the compact sidebar lists every workspace's agents in one tree, and its li
     snapshot: any = pair();
   // Workspace 2 holds only a shell, so it has no agents of its own.
   snapshot.panes[2].agent = { ...snapshot.panes[2].agent, provider: null };
-  s.prefs.agents = "workspace";
-  s.prefs.agent_sort = "activity";
+  s.prefs.dual_view = "sorted";
   try {
     s.receiveSnapshot(snapshot);
     await s.perform({ name: "compact-sidebar" });
@@ -1806,14 +1805,22 @@ test("the compact sidebar lists every workspace's agents in one tree, and its li
       { group: w(2) },
     ]);
     s.machine.folded_groups.length = 0;
-    // On top, the band keeps its two lists while the setting stays on.
+    // The same tree follows the sidebar between top and left.
     s.prefs.sidebar_position = "top";
-    expect(s.compactSidebar()).toBe(false);
-    expect((s.agentEntries() as sidebar.Entry[]).some(e => e.compact)).toBe(false);
-    // Back in a column, a cursor left in the hidden workspace list moves into the tree.
+    expect(s.sidebarView(entries).band).not.toBeNull();
+    expect(s.agentEntries().map((e: sidebar.Entry) => e.target)).toEqual(entries.map(e => e.target));
+    // A short terminal uses the left column even when the preferred dock is on top.
+    const height = s.height;
+    s.height = 16;
+    expect(s.sidebarView(entries).band).toBeNull();
+    expect(s.agentEntries().map((e: sidebar.Entry) => e.target)).toEqual(entries.map(e => e.target));
+    s.height = height;
+    // Switching from Dual View to Unified moves its workspace cursor into the tree.
+    s.prefs.compact_sidebar = false;
     await s.perform({ name: "choose-workspace" });
     expect(s.sidebar_focus!.section()).toBe("workspaces");
     s.prefs.sidebar_position = "left";
+    s.prefs.compact_sidebar = true;
     (s as any).focusEntries();
     expect(s.sidebar_focus!.cursor).toEqual({ entry: p(1) });
     s.giveKeyboard("pane");
@@ -1895,7 +1902,7 @@ test("workspace headers count working, needs input, and unread without double-co
   }
 });
 
-test("compact sidebar supports sorted and manual modes with starred agents on top and no section header", async () => {
+test("compact sidebar sorts by recency with starred agents first, without a section header", async () => {
   const snapshot: any = pair();
   // Add panes 4 and 5 to workspace 1 so we have 2 starred (1, 2) and 2 unstarred (4, 5).
   for (const id of [4, 5]) {
@@ -1919,13 +1926,13 @@ test("compact sidebar supports sorted and manual modes with starred agents on to
     const w = (id: number) => viewerRef.workspace(s.machine.id, id),
       p = (id: number) => viewerRef.pane(s.machine.id, id);
     // Default is sorted: starred on top by recent_order (2, 1), then unstarred by recent_order (5, 4), no section headers.
-    expect(s.prefs.compactSort()).toBe("sorted");
+    expect(s.prefs.compact_sidebar).toBe(true);
     let entries = s.agentEntries() as sidebar.Entry[];
     expect(entries.some(e => sidebar.isSection(e.target))).toBe(false);
     expect(entries.map(e => e.target)).toEqual([{ group: w(1) }, p(2), p(1), p(5), p(4), { group: w(2) }, p(3)]);
     // Dragging within starred in sorted mode sends agent.recent, and cannot cross into unstarred.
     const side = s.sidebarView(entries);
-    expect(side.scopeQualifier()).toBe("sorted");
+    expect(side.scopeQualifier()).toBe("Unified");
     const rowY = (index: number) => {
       for (let y = 0; y < s.height; y++) {
         const hit = side.hit(5, y);
@@ -1937,29 +1944,109 @@ test("compact sidebar supports sorted and manual modes with starred agents on to
     await s.input(bytes(`\x1b[<0;6;${rowY(2)}M\x1b[<32;6;${rowY(1)}M\x1b[<0;6;${rowY(1)}m`));
     await s.settle();
     expect(sent.at(-1)).toEqual({ "agent.recent": { workspace: 1, target: { pane: 1 }, before: { pane: 2 } } });
-    // Switch to manual via the header dropdown.
-    const scopeX = side.scopeStart() + 1,
-      scopeY = side.middle() + 1;
-    await s.input(bytes(`\x1b[<0;${scopeX};${scopeY}M\x1b[<0;${scopeX};${scopeY}m`));
-    expect(s.scope_menu).not.toBeNull();
-    const bounds = sidebar.ScopeMenu.bounds(side, s.width, s.height);
-    await s.input(bytes(`\x1b[<0;${bounds.x + 3};${bounds.y + 3}M\x1b[<0;${bounds.x + 3};${bounds.y + 3}m`));
-    expect(s.prefs.compactSort()).toBe("manual");
-    entries = s.agentEntries() as sidebar.Entry[];
-    expect(s.sidebarView(entries).scopeQualifier()).toBe("manual");
-    // Manual still puts starred on top (pinned_agents: 1, 2) and unstarred below (agent_order: 4, 5), no section headers.
-    expect(entries.some(e => sidebar.isSection(e.target))).toBe(false);
-    expect(entries.map(e => e.target)).toEqual([{ group: w(1) }, p(1), p(2), p(4), p(5), { group: w(2) }, p(3)]);
-    // Dragging within starred in manual mode sends agent.pin; within unstarred sends agent.move.
-    await s.input(bytes(`\x1b[<0;6;${rowY(2)}M\x1b[<32;6;${rowY(1)}M\x1b[<0;6;${rowY(1)}m`));
-    await s.settle();
-    expect(sent.at(-1)).toEqual({
-      "agent.pin": { workspace: 1, target: { pane: 2 }, before: { pane: 1 }, pinned: true },
-    });
-    await s.input(bytes(`\x1b[<0;6;${rowY(4)}M\x1b[<32;6;${rowY(3)}M\x1b[<0;6;${rowY(3)}m`));
-    await s.settle();
-    expect(sent.at(-1)).toEqual({ "agent.move": { workspace: 1, target: { pane: 5 }, before: { pane: 4 } } });
   } finally {
+    viewer.close(s);
+  }
+});
+
+test("compact All agents shares manual order and pins the workspace and worktree above one-line agents", async () => {
+  const snapshot = pair();
+  snapshot.panes[0].agent.state = "done";
+  snapshot.panes[2].agent.state = "working";
+  const { s } = recording({
+    ...snapshot,
+    headless_sessions: Array.from({ length: 16 }, (_, i) => ({
+      id: i + 1,
+      workspace: 2,
+      provider: "codex",
+      state: "idle",
+      attention: "none",
+    })),
+  });
+  try {
+    const ws = s.runtime.workspaces.items[0];
+    ws.pinned_agents = [{ pane: 1 }];
+    ws.agent_order = [{ pane: 2 }, { pane: 1 }];
+    ws.worktrees = worktrees.app(
+      [1, 2].map(pane => ({
+        target: { pane },
+        path: "/src/app-topic",
+        source: "write",
+        stale: false,
+      })),
+    );
+    const manual: sidebar.Entry[] = s.agentEntries(false, "manual");
+    s.folded_sections.add("working");
+    s.prefs.compact_sidebar = true;
+    s.prefs.compact_grouping = "all";
+    const entries: sidebar.Entry[] = s.agentEntries();
+    expect(entries.map(e => e.target)).toEqual(manual.map(e => e.target));
+    expect(entries.slice(0, 5).map(e => e.name)).toEqual(["/a", "topic", "agent 2", "agent 1", "/b"]);
+    expect(entries[3].starred).toBe(true);
+    expect(entries.every(e => sidebar.View.height(e) === 1)).toBe(true);
+    s.height = 14;
+    s.agentOffset().set(3);
+    const view = s.sidebarView(entries);
+    const top = view.middle() + 2;
+    expect(view.pinned(view.offset)).toEqual([0, 1]);
+    expect([0, 1, 2].map(dy => view.hit(5, top + dy))).toEqual([0, 1, 3].map(entry => ({ tag: "entry", entry })));
+    expect(view.pinned(5)).toEqual([4]);
+    await s.input(bytes(`\x1b[<0;6;${top + 1}M\x1b[<0;6;${top + 1}m`));
+    expect(s.machine.folded_groups).toContain(ws.id);
+    expect(s.agentEntries().some((e: sidebar.Entry) => e.name === "agent 1")).toBe(false);
+    expect(s.agentEntries(true).some((e: sidebar.Entry) => e.name === "agent 1")).toBe(true);
+    expect(s.folded_sections.has("working")).toBe(true);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("the layout menu previews behind a fixed anchor and saves only on click or Enter", async () => {
+  const { s } = recording(pair());
+  s.prefs.compact_sidebar = true;
+  s.width = 100;
+  s.height = 30;
+  const save = spyOn(preferences, "update").mockImplementation(() => {});
+  const side = () => s.sidebarView(s.agentEntries()) as sidebar.View;
+  const click = (x: number, y: number) => s.input(bytes(`\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`));
+  const move = (x: number, y: number) => s.input(bytes(`\x1b[<35;${x + 1};${y + 1}M`));
+  const lines = () => screen.lines(s.frame(), s.width, s.height);
+  try {
+    const compact = side(),
+      bounds = sidebar.ScopeMenu.bounds(compact, s.width, s.height);
+    await click(compact.scopeStart(), compact.middle());
+    await move(bounds.x + 3, bounds.y + 5);
+    expect(lines()[14]).toContain("agents:");
+    expect(lines().join("\n")).toContain("idle");
+    expect(lines()[bounds.y + 2]).toContain("✓ By Workspace");
+    expect(s.prefs.compact_sidebar).toBe(true);
+    await move(bounds.x + 3, bounds.y + 6);
+    expect(lines()[14]).toContain("agents:");
+    expect(lines()[bounds.y + 6]).toContain("Manual");
+    await move(80, 1);
+    expect(lines()[compact.middle()]).toContain("Unified");
+    expect(save).not.toHaveBeenCalled();
+    await s.input(bytes("\x1b[B"));
+    expect(s.scope_menu.hovered).toBe("compact_all");
+    await s.input(bytes("\x1b[27u"));
+    expect(s.scope_menu).toBeNull();
+    expect(lines()[compact.middle()]).toContain("Unified");
+    expect(save).not.toHaveBeenCalled();
+    await click(compact.scopeStart(), compact.middle());
+    await click(bounds.x + 3, bounds.y + 6);
+    expect(save).toHaveBeenLastCalledWith({ compact_sidebar: false, dual_view: "manual" });
+    const split = side(),
+      split_bounds = sidebar.ScopeMenu.bounds(split, s.width, s.height);
+    await click(split.scopeStart(), split.middle());
+    await move(split_bounds.x + 3, split_bounds.y + 2);
+    expect(lines()[compact.middle()]).toContain("Unified");
+    expect(lines()[split_bounds.y + 6]).toContain("✓ Manual");
+    await s.input(bytes("\r"));
+    expect(save).toHaveBeenLastCalledWith({ compact_sidebar: true, compact_grouping: "workspace" });
+    expect(s.prefs.compact_sidebar).toBe(true);
+    expect(s.scope_menu).toBeNull();
+  } finally {
+    save.mockRestore();
     viewer.close(s);
   }
 });
@@ -2006,7 +2093,6 @@ test.each(["workspace", "agent"])("clicking a visible %s keeps the compact sideb
   s.input_state.attached = true;
   s.width = 100;
   s.height = 13;
-  s.prefs.agents = "workspace";
   s.prefs.sidebar_position = "left";
   s.prefs.compact_sidebar = true;
   try {
@@ -2362,7 +2448,7 @@ test("an agent the daemon holds as starting shows dimmed in working until it let
   const s = controller(),
     snapshot: any = pair();
   snapshot.workspaces[0].starting_agents = [{ pane: 1 }];
-  s.prefs.agent_sort = "activity";
+  s.prefs.dual_view = "sorted";
   s.folded_sections.clear();
   try {
     s.receiveSnapshot(snapshot);
@@ -2388,7 +2474,7 @@ test("dropping an opened ready agent keeps its new position", async () => {
   const { s, sent } = recording(snapshot),
     ready = () => (s.agentEntries() as sidebar.Entry[]).filter(e => e.section === "ready").map(e => e.target),
     mouse = (button: number, y: number, release = false) => `\x1b[<${button};6;${y + 1}${release ? "m" : "M"}`;
-  s.prefs.agent_sort = "activity";
+  s.prefs.dual_view = "sorted";
   s.width = 100;
   s.height = 30;
   try {
@@ -2472,7 +2558,7 @@ test("in the compact tree, Left folds an agent's workspace onto its line and Rig
 test("prefixed arrows walk the panes into the sidebar, which opens the agent under its cursor", async () => {
   const { s, sent } = steering();
   try {
-    s.prefs.agent_sort = "activity";
+    s.prefs.dual_view = "sorted";
     s.focusPane(2);
     await s.input(bytes("\x02\x1b[D"));
     expect(s.focused().id).toBe(1);
@@ -2543,7 +2629,7 @@ test("j and k move the workspace drawer's cursor like the arrows", async () => {
 test("search finds agents in folded sections and opening one unfolds its section", () => {
   const { s } = steering();
   try {
-    s.prefs.agent_sort = "activity";
+    s.prefs.dual_view = "sorted";
     s.focusPane(1);
     s.folded_sections.add("idle");
     expect((s.agentEntries() as sidebar.Entry[]).some(e => sidebar.isAgent(e.target))).toBe(false);
@@ -2565,10 +2651,10 @@ test.each(["pane", "headless"])("selecting a %s in manual sorting preserves acti
       ...pair(),
       headless_sessions: [{ id: 7, workspace: 1, provider: "codex", state: "idle", attention: "none" }],
     });
-    s.prefs.agent_sort = "manual";
+    s.prefs.dual_view = "manual";
     s.folded_sections.add("idle");
     s.selectAgent(kind === "pane" ? viewerRef.pane(s.machine.id, 2) : viewerRef.headless(s.machine.id, 7));
-    s.prefs.agent_sort = "activity";
+    s.prefs.dual_view = "sorted";
     expect(s.folded_sections.has("idle")).toBe(true);
     expect((s.agentEntries() as sidebar.Entry[]).some(e => sidebar.isAgent(e.target))).toBe(false);
   } finally {
@@ -2776,14 +2862,14 @@ test("a folded sidebar takes focus only as a drawer, which a prefixed command pu
 test("the sidebar's cursor ghosts an agent no pane shows, where entering it puts it", async () => {
   const { s } = steering();
   try {
-    s.prefs.agent_sort = "activity";
-    s.prefs.agents = "all";
+    s.prefs.dual_view = "manual";
     s.focusPane(1);
     await s.input(bytes("\x02\x1b[D\x1b[B"));
     // Pane 2 is on screen, so nothing is ghosted.
     expect(s.sidebar_focus.cursor).toEqual({ entry: viewerRef.pane(s.machine.id, 2) });
     expect(s.sidebarGhost()).toBeNull();
-    await s.input(bytes("\x1b[B"));
+    // Cross the next workspace header to its agent.
+    await s.input(bytes("\x1b[B\x1b[B"));
     expect(s.sidebar_focus.cursor).toEqual({ entry: viewerRef.pane(s.machine.id, 3) });
     const ghost = s.sidebarGhost();
     expect(ghost.pane.id).toBe(3);
@@ -2796,7 +2882,7 @@ test("the sidebar's cursor ghosts an agent no pane shows, where entering it puts
     s.focusPane(1);
     s.pane(3).dormant = true;
     s.sidebar_open = false;
-    // Up passes the section's header, then wraps.
+    // Up passes the workspace header, then wraps.
     await s.input(bytes("\x02a\x1b[A\x1b[A"));
     expect(s.sidebar_focus.cursor).toEqual({ entry: viewerRef.pane(s.machine.id, 3) });
     expect(s.sidebarGhost().area.x).toBe(0);
@@ -6931,6 +7017,7 @@ test("a single press selects or switches at once, and only a second press on the
 
 test("a drag between two presses is no double-click, and still reorders", async () => {
   const { s, sent, rect } = renaming();
+  s.prefs.dual_view = "manual";
   try {
     setSystemTime(new Date(1000));
     const first = rect({ agent: 1 }),
@@ -7748,7 +7835,7 @@ test("all agents lists each online machine's under its name, and its rows switch
   };
   s.receiveSnapshot(agents("/a"));
   s.receiveSnapshot(agents("/w", "/x"), other);
-  s.host.prefs.agents = "all";
+  s.host.prefs.dual_view = "manual";
   const chosen: [string, unknown][] = [];
   s.onMachine = (machine: Machine, focus: unknown) => void chosen.push([machine.name, focus]);
   try {
@@ -8899,7 +8986,7 @@ test("a delayed command refreshes its owning machine after the viewer switches",
   }
 });
 
-test("activity sections keep same-numbered agents on different machines distinct", () => {
+test("Manual keeps same-numbered agents on different machines distinct", () => {
   const s = controller();
   const other = workMachine();
   s.adopt(other);
@@ -8910,8 +8997,7 @@ test("activity sections keep same-numbered agents on different machines distinct
   };
   s.receiveSnapshot(snapshot("/local"));
   s.receiveSnapshot(snapshot("/remote"), other);
-  s.prefs.agents = "all";
-  s.prefs.agent_sort = "activity";
+  s.prefs.dual_view = "manual";
   const chosen: unknown[] = [];
   s.onMachine = (machine: Machine, focus: unknown) => chosen.push([machine.name, focus]);
   try {

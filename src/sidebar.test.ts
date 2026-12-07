@@ -873,45 +873,32 @@ test("agents header names its scope and opens the scope menu left of New", () =>
   }
 });
 
-test("scope menu offers only the current workspace and all agents", () => {
-  const workspaces = [
-    workspaceEntry({
-      id: viewerRef.workspace(1, 4),
-      name: "corgi",
-      cwd: "/tmp",
-      active: true,
-      agents: 3,
-      working: 2,
-      attention: 1,
-    }),
-    workspaceEntry({ id: viewerRef.workspace(1, 7), name: "blog", cwd: "/tmp", active: false, agents: 1 }),
-    workspaceEntry({ id: viewerRef.workspace(1, 9), name: "notes", cwd: "/tmp", active: false }),
-  ];
+test("the Dual View choices show the scope each order uses", () => {
   const view = View.init(100, 30, true, 0, 0).withWorkspaces(3, 0);
   const b = ScopeMenu.bounds(view, 100, 30);
   expect(b.h).toBe(8);
-  expect(ScopeMenu.hit(view, 100, 30, 5, b.y + 1)).toBe("workspace");
-  expect(ScopeMenu.hit(view, 100, 30, 5, b.y + 2)).toBe("all");
-  // The blank row and the sort heading are no choices.
-  expect(ScopeMenu.hit(view, 100, 30, 5, b.y + 3)).toBeNull();
-  expect(ScopeMenu.hit(view, 100, 30, 5, b.y + 4)).toBeNull();
-  expect(ScopeMenu.hit(view, 100, 30, 5, b.y + 5)).toBe("activity");
-  expect(ScopeMenu.hit(view, 100, 30, 5, b.y + 6)).toBe("manual");
-  expect(ScopeMenu.hit(view, 100, 30, 5, b.y + 7)).toBeNull();
+  expect(Array.from({ length: b.h }, (_, y) => ScopeMenu.hit(view, 100, 30, 5, b.y + y))).toEqual([
+    null,
+    null,
+    "compact",
+    "compact_all",
+    null,
+    "activity",
+    "manual",
+    null,
+  ]);
   expect(ScopeMenu.hit(view, 100, 30, b.x, b.y + 1)).toBeNull();
   const w = new Writer();
-  new ScopeMenu().draw(w, view, 100, 30, workspaces, "all", "manual");
+  new ScopeMenu().draw(w, view, 100, 30, "manual");
   const text = hostText(w.s);
   const lines = text.split("\n");
-  expect(lines[b.y + 1].trimEnd()).toBe("  │   This workspace     3 │");
-  expect(lines[b.y + 2].trimEnd()).toBe("  │ ✓ All                4 │");
-  expect(lines[b.y + 3].trimEnd()).toBe("  │                        │");
-  expect(lines[b.y + 4].trimEnd()).toBe("  │   Sort                 │");
-  // Each sort says what it does: activity by its sections' glyphs.
-  expect(lines[b.y + 5].trimEnd()).toBe("  │   By activity    ▶ ● ○ │");
-  expect(lines[b.y + 6].trimEnd()).toBe("  │ ✓ Manual    as dragged │");
-  expect(lines[b.y + 7].trimEnd()).toBe("  ╰────────────────────────╯");
-  for (const ws of workspaces) expect(text).not.toContain(ws.name);
+  expect(lines[b.y + 1]).toContain("├─ Unified View ─");
+  expect(lines[b.y + 2]).toMatch(/By Workspace +by ▶ ● ○/);
+  expect(lines[b.y + 3]).toMatch(/All agents +as dragged/);
+  expect(lines[b.y + 4]).toContain("├─ ⊟ Dual View ─");
+  expect(lines[b.y + 5]).toMatch(/Sorted +This workspace · by ▶ ● ○/);
+  expect(lines[b.y + 6]).toMatch(/✓ Manual +All agents · as dragged/);
+  expect(lines[b.y + 7]).toContain("╰─");
 });
 
 test("translated narrow headers keep scope and new-agent controls separately reachable", () => {
@@ -1045,7 +1032,7 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
   ])
     expect(view.hit(5, top + row)).toEqual(H("entry", index));
   expect(view.hit(5, top + 6)).toEqual(H("none"));
-  // No split to drag and no workspace rows; the agents header picks sorted or manual.
+  // No split to drag and no workspace rows; the agents header opens the layout menu.
   expect(view.splitHandle(5, view.middle() - 1)).toBe(false);
   expect(view.hit(5, 1)).toEqual(H("none"));
   expect(view.hit(view.scopeStart() + 1, view.middle())).toEqual(H("agent_scope"));
@@ -1054,7 +1041,7 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
   expect(lines.slice(0, top + 6).map(line => line.slice(0, 80).trimEnd())).toEqual([
     "  workspaces     [ + ]  <  │",
     "  ━━━━━━━━━━━━━━━━━━━━━━━━━┥",
-    "  agents: sorted ▾ New  ▾  │",
+    "  agents: Unified▾ New  ▾  │",
     "                           │",
     " ▾ corgi          1▶ 1● 1● │",
     " ┃                         │",
@@ -1066,20 +1053,26 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
   expect(has(out, "\x1b[1m" + fg("accent") + "1▶")).toBe(true);
   expect(has(out, "\x1b[1m" + fg("warm") + " 1●")).toBe(true);
   expect(has(out, "\x1b[1m" + fg("accent") + " 1●")).toBe(true);
-  // The compact header menu offers Sorted and Manual alone.
   const b = ScopeMenu.bounds(view, 100, 30);
-  expect(b.h).toBe(4);
-  expect(ScopeMenu.hit(view, 100, 30, b.x + 2, b.y + 1)).toBe("sorted");
-  expect(ScopeMenu.hit(view, 100, 30, b.x + 2, b.y + 2)).toBe("manual");
-  expect(ScopeMenu.hit(view, 100, 30, b.x + 2, b.y + 3)).toBeNull();
+  expect(b.h).toBe(8);
+  expect(Array.from({ length: b.h }, (_, y) => ScopeMenu.hit(view, 100, 30, 5, b.y + y))).toEqual([
+    null,
+    null,
+    "compact",
+    "compact_all",
+    null,
+    "activity",
+    "manual",
+    null,
+  ]);
   const mw = new Writer();
-  new ScopeMenu().draw(mw, view, 100, 30, [], "workspace", "manual", "sorted");
-  const menu = hostText(mw.buffered());
-  expect(menu).toContain("✓ Sorted");
-  expect(menu).toContain("by recent");
-  expect(menu).toContain("Manual");
-  expect(menu).toContain("as dragged");
-  expect(menu).not.toContain("By activity");
+  new ScopeMenu().draw(mw, view, 100, 30, "compact");
+  const menu = hostText(mw.buffered()).split("\n");
+  expect(menu[b.y + 2]).toContain("✓ By Workspace");
+  expect(menu[b.y + 3]).toContain("All agents");
+  expect(menu[b.y + 4]).toContain("├─ ⊟ Dual View ─");
+  expect(menu[b.y + 5]).toContain("Sorted");
+  expect(menu[b.y + 6]).toContain("Manual");
   // The current workspace's lines take the active accent tint; inactive ones take the quieter card tint.
   const other = entries.map(e => ({ ...e, group: { ...e.group, current: false } }));
   const inactive = draw(view.withEntries(other), other, []);

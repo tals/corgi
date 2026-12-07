@@ -12,3 +12,11 @@ export class Controller extends View {
     await super.expireInput(current, dropped);
   }
 }
+
+/** Input scenarios that address the separate workspaces and agents lists by row. */
+export class SplitController extends Controller {
+  constructor(...args: ConstructorParameters<typeof View>) {
+    super(...args);
+    this.prefs.compact_sidebar = false;
+  }
+}

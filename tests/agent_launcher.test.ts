@@ -1345,6 +1345,7 @@ for await (const chunk of Bun.stdin.stream()) writeSync(fd, chunk);
       config = this.configFile();
     mkdirSync(join(this.env.XDG_STATE_HOME!, "corgi"), { recursive: true });
     // An older build's viewer.json: the viewer moves its settings to config.json.
+    rmSync(config, { force: true });
     writeFileSync(
       file,
       JSON.stringify({

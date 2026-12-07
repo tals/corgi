@@ -22,7 +22,6 @@ import {
   type Entry,
   type WorkspaceEntry,
   type Search,
-  type Scope,
   type Section,
   type RenameState,
 } from "./sidebar";
@@ -273,6 +272,7 @@ export interface Ui {
   tab_menu: TabMenu | null;
   port_menu: PortMenu | null;
   scope_menu: ScopeMenu | null;
+  sidebar_preview: Pick<Ui, "agents" | "sidebar_compact" | "sidebar_offset" | "scope_label"> | null;
   scope_label: string;
   workspace_scope: string;
   agent_search: Search | null;
@@ -379,6 +379,7 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     tab_menu: null,
     port_menu: null,
     scope_menu: null,
+    sidebar_preview: null,
     scope_label: "",
     workspace_scope: "",
     agent_search: null,
@@ -1212,11 +1213,17 @@ export function frame(
   side.spotlight = u.worktree_spotlight;
   const sidebar_marks: { brand: Brand; x: number; y: number }[] = [];
   const dim_sidebar = none !== null && u.archived_workspaces.length === 0;
-  if (!dim_sidebar && u.pictures && u.cell_pixels)
+  if (!dim_sidebar && !u.sidebar_preview && u.pictures && u.cell_pixels)
     side.brand_marks = (brand, x, y) => {
       sidebar_marks.push({ brand, x, y });
     };
-  if (dim_sidebar) {
+  if (u.sidebar_preview) {
+    const preview = u.sidebar_preview;
+    const ghost = sidebarView({ ...u, ...preview, sidebar_header_push: null }, width, height);
+    const dimmed = new Writer();
+    ghost.draw(dimmed, preview.agents, workspaces, u.archived_workspaces);
+    sidebar.writeExit(w, dimmed.buffered(), 0.35);
+  } else if (dim_sidebar) {
     const dimmed = new Writer();
     side.draw(dimmed, entries, workspaces, u.archived_workspaces);
     sidebar.writeExit(w, dimmed.buffered(), noWorkspace.dim);
@@ -1257,7 +1264,7 @@ export function frame(
         : null;
     const chip_width = waiting?.rect.x ?? width;
     if (text || !u.prompt_cue)
-      cover(writeChip(w, text, chip_width, height, u.pointer, u.sidebar_focus ? side.width : 0));
+      cover(writeChip(w, text, chip_width, height, u.pointer, u.sidebar_focus ? side.beside() : 0));
     else cover(writeChip(w, u.prompt_cue.text, chip_width, height, u.pointer, 0, cue_mark[u.prompt_cue.tone]));
     if (waiting) {
       startupCard.drawBanner(w, waiting);
@@ -1427,16 +1434,7 @@ export function frame(
     cover(new Rect(box.x, box.y, box.width, box.height));
   }
   if (u.scope_menu) {
-    u.scope_menu.draw(
-      w,
-      side,
-      width,
-      height,
-      u.workspaces,
-      u.prefs.agents as Scope,
-      u.prefs.agentSort(),
-      u.prefs.compactSort(),
-    );
+    u.scope_menu.draw(w, side, width, height, u.prefs.agentListMode(side.compact));
     cover(ScopeMenu.bounds(side, width, height));
   }
   const managed = u.corgi_setup?.managing()

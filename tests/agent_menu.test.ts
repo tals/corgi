@@ -232,31 +232,36 @@ class AgentMenu extends Viewers {
     await this.until(async () => (await this.screen(pane)).includes("Ask Codex"));
     const viewer = await this.newViewer();
     const screen = (data: string) => screen_text(data, 100, 30);
-    await this.until(async () => screen((await viewer.poll()).data)[16].includes("Codex"));
+    const row = await this.until(async () => {
+      const index = screen((await viewer.poll()).data).findIndex(
+        (line, y) => y > 14 && line.slice(0, 27).includes("Codex"),
+      );
+      return Math.max(0, index);
+    });
     // A draft in the box is a passing state, so a double-click still opens
     // the field; the save then fails and the field stays with its text,
     // saying why on the line under the row.
     await this.command("pane.input", { target: pane, data: "draft" });
     await this.until(async () => (await this.screen(pane)).includes("› draft"));
-    await doubleClick(viewer, 6, 16);
+    await doubleClick(viewer, 6, row);
     await this.until(async () => (await viewer.poll()).renaming);
     await viewer.input("\x03kept name\r");
     this.assertTrue(viewer.state.renaming);
-    this.assertIn("kept name", screen(viewer.state.data)[16]);
-    this.assertIn("Codex is busy", screen(viewer.state.data)[17]);
+    this.assertIn("kept name", screen(viewer.state.data)[row]);
+    this.assertIn("Codex is busy", screen(viewer.state.data)[row + 1]);
     this.assertFalse(existsSync(log));
     // A press on the pane closes the field without saving; the name is
     // kept for the next rename of this agent.
     await viewer.input(mouse(0, 60, 10));
     await viewer.input(mouse(0, 60, 10, true));
     this.assertFalse(viewer.state.renaming);
-    this.assertIn("Codex", screen(viewer.state.data)[16]);
+    this.assertIn("Codex", screen(viewer.state.data)[row]);
     await this.command("pane.input", { target: pane, data: "\x7f".repeat(5) });
     await this.until(async () => (await this.screen(pane)).includes("Ask Codex"));
     this.assertFalse(existsSync(log));
-    await doubleClick(viewer, 6, 16);
+    await doubleClick(viewer, 6, row);
     await this.until(async () => (await viewer.poll()).renaming);
-    this.assertIn("kept name", screen(viewer.state.data)[16]);
+    this.assertIn("kept name", screen(viewer.state.data)[row]);
     await viewer.input("\r");
     const submitted = await this.until(() => existsSync(log) && readFileSync(log, "utf8"));
     this.assertEqual(submitted, "/rename kept name\n");
@@ -265,7 +270,7 @@ class AgentMenu extends Viewers {
     );
     await this.until(async () => {
       const state = await viewer.poll();
-      return !state.renaming && screen(state.data)[16].includes("kept name");
+      return !state.renaming && screen(state.data)[row].includes("kept name");
     });
   }
 
@@ -275,11 +280,15 @@ class AgentMenu extends Viewers {
     // record offers a rename.
     await this.mark_agent(pane, "Agent-0");
     const viewer = await this.newViewer();
+    const row = screen_text(viewer.state.data, 100, 30).findIndex(
+      (line, y) => y > 14 && line.slice(0, 27).includes("Agent-0"),
+    );
+    this.assertTrue(row >= 0);
     // A double-click on its row opens no field either: the probe refuses.
-    await doubleClick(viewer, 6, 16);
+    await doubleClick(viewer, 6, row);
     await this.settle();
     this.assertFalse((await viewer.poll()).renaming);
-    await viewer.input(mouse(2, 6, 16));
+    await viewer.input(mouse(2, 6, row));
     const struck = `\x1b[0;9;38;2;${PALETTE.faint};48;2;${PALETTE.surface}m`;
     this.assertIn(struck + "Rename", viewer.state.data);
     this.assertIn(struck + "Fork", viewer.state.data);
@@ -292,6 +301,7 @@ class AgentMenu extends Viewers {
   }
 
   async test_right_click_stars_and_unstars_without_changing_manual_order() {
+    this.writeConfig({ dual_view: "manual" });
     const first = await this.new(),
       second = await this.new();
     await this.mark_agent(first, "Agent-0");

@@ -97,7 +97,8 @@ if (resumed && !cfg.title?.command) {
     });
     await this.until(async () => (await state(source))?.cwd === destination);
     const viewer = await this.newViewer();
-    await viewer.input(mouse(2, 6, 16));
+    // The activity section header precedes the agent.
+    await viewer.input(mouse(2, 6, 17));
     this.assertTrue(screen_text(viewer.state.data, 100, 30).some(row => row.includes("Fork")));
 
     const { pane } = await this.command("agent.fork", { target: source, name: "Copy" });

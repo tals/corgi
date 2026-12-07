@@ -1,12 +1,20 @@
 import type * as viewerRef from "./viewer_ref";
-import { isAgent, isGroup, isMachine, isSection, isSubhead, type Sort, type View, type Target } from "./sidebar";
+import {
+  isAgent,
+  isGroup,
+  isMachine,
+  isSection,
+  isSubhead,
+  type AgentListMode,
+  type View,
+  type Target,
+} from "./sidebar";
 import { sameTarget } from "./agent_navigation";
 
 const scroll_delay_ms = 400;
 const scroll_step_ms = 180;
 /** Reorder the manual list, starred agents, an activity section, or the compact recent list. */
 export type Action = "move" | "starred" | "place" | "recent";
-export type Mode = Sort | "compact-manual" | "compact-sorted";
 /** An agent row dragged in the list. Hand-sorted, it moves within its workspace.
  * In the compact tree, it stays within its workspace's starred or unstarred rows.
  * By activity, it stays in its section. Dragging never changes its star. */
@@ -40,7 +48,7 @@ export class Drag {
     public start_y: number,
     public workspace: viewerRef.Workspace,
     public current: number,
-    public sort: Mode = "manual",
+    public sort: AgentListMode = "manual",
   ) {
     this.cols = view.cols;
     this.rows = view.rows;
@@ -49,7 +57,7 @@ export class Drag {
     this.ids = view.entries.map(e => e.target);
     this.target = this.ids[source];
     // Hand-sorted and compact rows stay with their workspace; worktree labels never stop them.
-    const compact = sort === "compact-manual" || sort === "compact-sorted";
+    const compact = sort === "compact";
     const bound = sort === "activity" ? isSection : (t: Target) => isGroup(t) || isMachine(t);
     let first = source;
     while (first > 0 && !bound(view.entries[first - 1].target)) first--;
@@ -80,7 +88,7 @@ export class Drag {
     y: number,
     workspace: viewerRef.Workspace,
     current: number,
-    sort?: Mode,
+    sort?: AgentListMode,
   ) {
     return new Drag(view, source, x, y, workspace, current, sort);
   }
@@ -96,11 +104,7 @@ export class Drag {
     if (!this.cancelled)
       for (let i = 0; i < view.entries.length; i++)
         if (!sameTarget(this.ids[i], view.entries[i].target) || view.entries[i].exit != null) this.cancelled = true;
-    if (
-      !this.cancelled &&
-      (this.sort === "compact-manual" || this.sort === "compact-sorted") &&
-      view.entries[this.source].starred !== this.starred
-    )
+    if (!this.cancelled && this.sort === "compact" && view.entries[this.source].starred !== this.starred)
       this.cancelled = true;
     if (this.cancelled) {
       this.drop = null;
@@ -124,9 +128,7 @@ export class Drag {
     if (!drop) return;
     if (this.sort !== "activity") {
       if (drop.index < this.first || drop.index > this.end) return;
-      const action: Action =
-        this.sort === "compact-sorted" ? "recent" : this.sort === "compact-manual" && this.starred ? "starred" : "move";
-      this.reorder(drop, action);
+      this.reorder(drop, this.sort === "compact" ? "recent" : "move");
       return;
     }
     if (drop.index === this.first - 1 && isSection(this.ids[drop.index])) drop = { index: this.first, y: drop.y + 1 };

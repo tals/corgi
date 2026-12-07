@@ -8,10 +8,15 @@ import { EXE, mouse, registerCase } from "./support";
 // The dragged agent row's strong bar.
 const ghost = `\x1b[0;38;2;${PALETTE.strong};48;2;${PALETTE.selected}m▌\x1b[0m`;
 
-// The list sorted by hand, the integration suites' default.
+// Manual includes a sticky workspace heading above the agents.
 class AgentReorder extends Viewers {
   initial_order: { pane: number }[] = [];
-  async agents(count = 3) {
+  async agents(count = 3, split = 13) {
+    this.writeConfig({ dual_view: "manual" });
+    writeFileSync(
+      join(this.env.XDG_STATE_HOME!, "corgi/viewer.json"),
+      JSON.stringify({ onboarding_complete: true, sidebar_split: split }),
+    );
     const ids: number[] = [];
     for (let i = 0; i < count; i++) {
       const pane = await this.new();
@@ -159,15 +164,15 @@ class AgentReorder extends Viewers {
   }
 
   async test_scroll_while_dragging_reaches_offscreen_agents() {
-    const ids = await this.agents(7);
+    const ids = await this.agents(7, 8);
     // At 20 rows four agents fit, above the bottom row.
     const viewer = await this.newViewer(100, 20);
     await viewer.focus(ids[0]);
     await viewer.input(mouse(0, 6, 11) + mouse(32, 6, 18));
     for (let i = 0; i < 5; i++) await viewer.input(mouse(65, 6, 18));
-    this.assertIn("Agent-0", screen_text(viewer.state.data, 100, 20)[17].slice(0, 27));
+    await viewer.input(mouse(32, 6, 19));
     this.assertEqual(this.labels(viewer, 20), ["Agent-4", "Agent-5", "Agent-6", "Agent-0"]);
-    await viewer.input(mouse(0, 6, 18, true));
+    await viewer.input(mouse(0, 6, 19, true));
     this.assertEqual(
       await this.order(),
       [...ids.slice(1), ids[0]].map(pane => ({ pane })),
@@ -176,7 +181,7 @@ class AgentReorder extends Viewers {
   }
 
   async test_drag_edges_scroll_gradually_and_drop_into_the_scrolled_list() {
-    const ids = await this.agents(7),
+    const ids = await this.agents(7, 8),
       viewer = await this.newViewer(100, 20);
     await viewer.focus(ids[0]);
     await viewer.input(mouse(0, 6, 11) + mouse(32, 6, 18));
@@ -184,13 +189,15 @@ class AgentReorder extends Viewers {
     this.assertEqual(this.labels(viewer, 20), ["Agent-1", "Agent-2", "Agent-3", "Agent-0", "Agent-4"]);
     await viewer.input(mouse(32, 6, 19));
     await viewer.advance(0.4);
-    this.assertEqual(this.labels(viewer, 20), ["Agent-2", "Agent-3", "Agent-4", "Agent-0", "Agent-5"]);
+    // The first scroll pins the workspace header over its original row.
+    this.assertEqual(this.labels(viewer, 20), ["Agent-1", "Agent-2", "Agent-3", "Agent-0", "Agent-4"]);
     await viewer.advance(0.18);
-    this.assertEqual(this.labels(viewer, 20), ["Agent-3", "Agent-4", "Agent-5", "Agent-0", "Agent-6"]);
-    // Returning to the last visible slot stops the clock.
+    this.assertEqual(this.labels(viewer, 20), ["Agent-2", "Agent-3", "Agent-4", "Agent-0", "Agent-5"]);
+    // Returning to a visible slot stops the edge timer.
     await viewer.input(mouse(32, 6, 18));
+    const held = this.labels(viewer, 20);
     await viewer.advance(1);
-    this.assertEqual(this.labels(viewer, 20), ["Agent-3", "Agent-4", "Agent-5", "Agent-0", "Agent-6"]);
+    this.assertEqual(this.labels(viewer, 20), held);
     await viewer.input(mouse(32, 6, 19));
     await viewer.advance(0.4);
     this.assertEqual(this.labels(viewer, 20), ["Agent-4", "Agent-5", "Agent-6", "Agent-0"]);
@@ -202,15 +209,18 @@ class AgentReorder extends Viewers {
     );
     this.assertEqual(this.labels(viewer, 20), ["Agent-4", "Agent-5", "Agent-6", "Agent-0"]);
     // The first slot stays still too; the gap above it scrolls upward.
-    await viewer.input(mouse(0, 6, 17) + mouse(32, 6, 11));
+    const dragged = screen_text(viewer.state.data, 100, 20).findIndex(
+      (line, y) => y > 9 && line.slice(0, 27).includes("Agent-0"),
+    );
+    await viewer.input(mouse(0, 6, dragged) + mouse(32, 6, 11));
     await viewer.advance(1);
     this.assertEqual(this.labels(viewer, 20), ["Agent-0", "Agent-4", "Agent-5", "Agent-6"]);
-    await viewer.input(mouse(32, 6, 10));
+    await viewer.input(mouse(32, 6, 9));
     await viewer.advance(0.4);
-    this.assertEqual(this.labels(viewer, 20), ["Agent-0", "Agent-3", "Agent-4", "Agent-5", "Agent-6"]);
-    await viewer.advance(0.18);
-    await viewer.advance(0.18);
-    await viewer.input(mouse(0, 6, 10, true));
+    this.assertTrue(this.labels(viewer, 20).includes("Agent-3"));
+    for (let tick = 0; tick < 4; tick++) await viewer.advance(0.18);
+    // The first agent starts below the pinned workspace heading.
+    await viewer.input(mouse(32, 6, 11) + mouse(0, 6, 11, true));
     this.assertEqual(await this.order(), this.initial_order);
     this.assertEqual(this.labels(viewer, 20), ["Agent-0", "Agent-1", "Agent-2", "Agent-3", "Agent-4"]);
     await viewer.input(mouse(0, 6, 11) + mouse(32, 6, 19));
@@ -255,7 +265,7 @@ class AgentReorder extends Viewers {
   }
 
   async test_grouped_drag_stays_within_workspace_and_rpc_rejects_other_workspaces() {
-    const [a, b] = await this.agents(2);
+    const [a, b] = await this.agents(2, 14);
     const home = (await this.session()).workspaces[0].id;
     const other = (await this.command("workspace.create", { name: "Elsewhere", cwd: this.temp.name })).workspace;
     const outsider = (await this.command("pane.create", { workspace: other, cwd: this.temp.name, command: "sleep 60" }))
@@ -263,8 +273,6 @@ class AgentReorder extends Viewers {
     await this.mark_agent(outsider, "Agent-2");
     const viewer = await this.newViewer();
     await viewer.focus(a);
-    await viewer.input(mouse(0, 10, 14) + mouse(0, 10, 14, true));
-    await viewer.input(mouse(0, 8, 17) + mouse(0, 8, 17, true));
     this.assertIn("agents: all", screen_text(viewer.state.data, 100, 30)[14]);
     await viewer.input(mouse(0, 6, 17) + mouse(32, 6, 23) + mouse(0, 6, 23, true));
     this.assertEqual(await this.order(), this.initial_order);
@@ -288,13 +296,6 @@ registerCase("AgentReorder", AgentReorder);
 // two rows per agent, the newest first. Once one is starred, the starred
 // section's header is there.
 class AgentStars extends AgentReorder {
-  async setUp() {
-    await super.setUp();
-    writeFileSync(
-      join(this.env.XDG_STATE_HOME!, "corgi/viewer.json"),
-      JSON.stringify({ onboarding_complete: true, agent_sort: "activity" }),
-    );
-  }
   async agents(count = 3) {
     const ids: number[] = [];
     for (let i = 0; i < count; i++) {
@@ -445,11 +446,9 @@ class AgentStars extends AgentReorder {
     await this.mark_agent(outsider, "Agent-2");
     const viewer = await this.newViewer();
     await viewer.focus(a);
-    await viewer.input(mouse(0, 10, 14) + mouse(0, 10, 14, true));
-    await viewer.input(mouse(0, 8, 17) + mouse(0, 8, 17, true));
-    this.assertIn("agents: all", screen_text(viewer.state.data, 100, 30)[14]);
-    // Each workspace's subhead names it.
-    this.assertTrue(this.row(viewer, "Elsewhere") > 0);
+    this.assertEqual(this.row(viewer, "Agent-2"), -1);
+    await viewer.focus(outsider);
+    this.assertIn("agents: Elsew", screen_text(viewer.state.data, 100, 30)[14]);
     const y = this.row(viewer, "Agent-2");
     await viewer.input(mouse(2, 6, y) + mouse(2, 6, y, true));
     await viewer.input("s");

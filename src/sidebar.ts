@@ -220,11 +220,12 @@ export interface Search {
   /** The selected part of `text`, by the same indexes. */
   selection: [number, number] | null;
 }
-/** Viewer-local agent list filter. `workspace` follows the selected workspace. */
-export type Scope = "workspace" | "all";
 /** How the agent list orders agents: in activity sections, or as dragged. */
 export type Sort = "activity" | "manual";
-export type CompactSort = "sorted" | "manual";
+export type AgentListMode = "compact" | "compact_all" | Sort;
+export function isCompact(mode: AgentListMode): boolean {
+  return mode === "compact" || mode === "compact_all";
+}
 /** One of the sidebar's two lists. */
 export type Section = "workspaces" | "agents";
 export type Grip = "width" | "split" | "height";
@@ -232,7 +233,7 @@ type Band = { rows: number };
 const band_min = 10;
 const band_default = 24;
 const band_pane_rows = 12;
-const scope_top_width = 40;
+const scope_menu_width = 42;
 /** Header totals for a group entry; `current` marks the selected workspace. */
 export interface Group {
   agents: number;
@@ -906,8 +907,12 @@ export class View {
   single(): Section | null {
     return this.drawer ?? this.part;
   }
+  /** A top sidebar in Dual View has a separate column for each list. */
+  private get splitBand(): boolean {
+    return this.band !== null && !this.compact;
+  }
   agents(): View {
-    if (!this.band) return this;
+    if (!this.splitBand) return this;
     const v = this.column();
     v.part = "agents";
     v.inner = false;
@@ -921,10 +926,10 @@ export class View {
     return v;
   }
   agentsX(): number {
-    return this.band ? this.width : 0;
+    return this.splitBand ? this.width : 0;
   }
   sectionAt(x: number, y: number): Section {
-    if (this.band) return x >= this.width ? "agents" : "workspaces";
+    if (this.band) return this.compact || x >= this.width ? "agents" : "workspaces";
     return y < this.middle() ? "workspaces" : "agents";
   }
   contains(x: number, y: number): boolean {
@@ -934,7 +939,7 @@ export class View {
   grip(x: number, y: number): Grip | null {
     if (!this.contains(x, y)) return null;
     if (this.band && y === this.band.rows - 1) return "height";
-    if (x === this.width - 1) return "width";
+    if (x === this.width - 1 && (!this.band || this.splitBand)) return "width";
     return this.splitHandle(x, y) ? "split" : null;
   }
   beside(): number {
@@ -1111,12 +1116,13 @@ export class View {
     v.screen = rows;
     v.split = split;
     v.compact = compact;
-    if (compact) v.scope_label = i18n.t`sorted`;
+    if (compact) v.scope_label = i18n.t`Unified`;
     v.width = View.widthFor(cols, open, rows);
     if (band > 0 && v.width > 0) {
       v.band = { rows: band };
       v.rows = band - 1;
-      v.part = "workspaces";
+      if (compact) v.width = cols;
+      else v.part = "workspaces";
     }
     v.count = count;
     v.capacity = 1;
@@ -1129,12 +1135,12 @@ export class View {
   /** The list runs to the bottom row unless the search hint or a box's
    * edge takes it; a drawer is always boxed. */
   listEnd(): number {
-    if (this.band) return this.agents().listEnd();
+    if (this.splitBand) return this.agents().listEnd();
     const boxed = this.drawer !== null || this.box()?.bottom === this.rows - 1;
     return this.search !== null || boxed ? sat(this.rows, 1) : this.rows;
   }
   listRows(): number {
-    if (this.band) return this.agents().listRows();
+    if (this.splitBand) return this.agents().listRows();
     return sat(this.listEnd(), this.middle() + 2);
   }
   /** Rows end here for drawing: above the bottom badge while it shows. */
@@ -1244,8 +1250,8 @@ export class View {
   }
   /** The headers of the groups the entry at `from` belongs to, which stay
    * pinned above it: its workspace's in the grouped list, then its
-   * worktree's. Ghost groups scroll with the list. In the full sidebar,
-   * pinned headers give up rows near the end so the last entries fill it. */
+   * worktree's. Ghost groups scroll with the list. Single-line headers
+   * give up rows near the end so the last entries fill it. */
   pinned(from: number): number[] {
     const first = this.entries[from];
     if (!first || isOuter(first.target)) return [];
@@ -1261,7 +1267,7 @@ export class View {
       index.worktree[from] >= 0
     )
       out.push(index.worktree[from]);
-    if (this.compact) return out;
+    if (this.entries[index.group[from]]?.compact) return out;
     const room = this.listRows() - (this.rowsBefore(this.entries.length) - this.rowsBefore(from));
     if (room >= 0) {
       let total = out.reduce((n, i) => n + View.pinnedHeight(this.entries[i]), 0);
@@ -1279,7 +1285,8 @@ export class View {
   private outgoing(from: number): number[] {
     const group = this.index.group[from];
     const next = this.entries[from];
-    if (!this.compact || !next || !isOuter(next.target) || group < 0 || !isGroup(this.entries[group].target)) return [];
+    const header = this.entries[group];
+    if (!next || !isOuter(next.target) || !header?.compact || !isGroup(header.target)) return [];
     return group === from - 1 ? [group] : this.pinned(from - 1);
   }
   private pushRows(from: number): number {
@@ -1320,7 +1327,7 @@ export class View {
   }
   /** Entries that fit in the list starting at `from`, below its pinned headers. */
   fits(from: number): number {
-    if (this.band) return this.agents().fits(from);
+    if (this.splitBand) return this.agents().fits(from);
     let used = this.leadingRows(from);
     let n = 0;
     for (const e of this.entries.slice(Math.min(from, this.entries.length))) {
@@ -1331,7 +1338,7 @@ export class View {
     return Math.max(1, n);
   }
   maxOffset(): number {
-    if (this.band) return this.agents().maxOffset();
+    if (this.splitBand) return this.agents().maxOffset();
     if (this.entries.length === 0) return sat(this.count, this.capacity);
     let used = 0;
     let start = this.entries.length;
@@ -1420,7 +1427,7 @@ export class View {
   }
   /** The smallest scroll change that shows entry `index`. */
   reveal(index: number): number {
-    if (this.band) return this.agents().reveal(index);
+    if (this.splitBand) return this.agents().reveal(index);
     if (index < this.offset) return index;
     let offset = this.offset;
     while (offset < index && index >= offset + (this.entries.length > 0 ? this.fits(offset) : this.capacity))
@@ -1429,7 +1436,7 @@ export class View {
   }
   withWidth(preferred: number): View {
     const result = this.clone();
-    result.width = View.fitWidth(this.cols, result.width, preferred);
+    if (!this.band || this.splitBand) result.width = View.fitWidth(this.cols, result.width, preferred);
     return result;
   }
   withSearch(search: Search | null): View {
@@ -1438,17 +1445,17 @@ export class View {
     // Search opens the same sidebar on compact terminals too, while
     // preserving at least twenty columns for the terminal pane.
     const width = View.widthFor(this.cols, false, this.rows, search !== null);
-    if (width > 0) result.width = width;
+    if (width > 0 && !this.band) result.width = width;
     return result;
   }
   searchOffset(): number {
-    if (this.band) return this.agents().searchOffset();
+    if (this.splitBand) return this.agents().searchOffset();
     const search = this.search;
     if (!search) return 0;
     return sat(search.cursor, sat(this.width, 5));
   }
   searchCursor(w: Writer): void {
-    if (this.band) return w.withColumns(this.width, () => this.agents().searchCursor(w));
+    if (this.splitBand) return w.withColumns(this.width, () => this.agents().searchCursor(w));
     const search = this.search;
     if (!search) return;
     if (this.width === 0) return;
@@ -1475,7 +1482,7 @@ export class View {
    * name, or the text typed into it, rather than filling the room before
    * the row's right side. Null while the row is not on screen. */
   fieldRect(target: RenameTarget, workspaces: WorkspaceEntry[]): FieldRect | null {
-    if (this.band && !viewerRef.isWorkspace(target)) {
+    if (this.splitBand && !viewerRef.isWorkspace(target)) {
       const rect = this.agents().fieldRect(target, workspaces);
       return rect && { ...rect, x: rect.x + this.width };
     }
@@ -1574,7 +1581,7 @@ export class View {
     return this.width > 0 && this.drawer === null ? this.width : this.cols >= 64 ? 3 : 0;
   }
   hit(x: number, y: number): Hit {
-    if (this.band) return x >= this.width ? this.agents().hit(x - this.width, y) : this.column().hit(x, y);
+    if (this.splitBand) return x >= this.width ? this.agents().hit(x - this.width, y) : this.column().hit(x, y);
     if (this.framed()) return this.lists().hit(x - lists_x, y);
     const v = this;
     if (v.width === 0) return v.cols >= 64 && x < 3 && y === 0 ? hit("toggle") : hit("none");
@@ -1689,7 +1696,7 @@ export class View {
   /** The header and spacer above the rows, and the terminal's last row.
    * Never scroll over workspaces or beside the list. */
   agentDragEdge(x: number, y: number): -1 | 0 | 1 {
-    if (this.band) return this.agents().agentDragEdge(x - this.width, y);
+    if (this.splitBand) return this.agents().agentDragEdge(x - this.width, y);
     if (this.framed()) return this.lists().agentDragEdge(x - lists_x, y);
     if (this.width === 0 || x < 0 || x >= this.width - 1 || this.listRows() === 0 || this.count === 0) return 0;
     if (y >= this.middle() && y < this.middle() + 2) return -1;
@@ -1698,7 +1705,7 @@ export class View {
   /** Use the same row heights and viewport as hit testing. The marker sits
    * just above the destination row, including the gap after the last row. */
   agentDrop(x: number, y: number): { index: number; y: number } | null {
-    if (this.band) return x < this.width ? null : this.agents().agentDrop(x - this.width, y);
+    if (this.splitBand) return x < this.width ? null : this.agents().agentDrop(x - this.width, y);
     if (this.framed()) return this.lists().agentDrop(x - lists_x, y);
     const v = this;
     if (v.width === 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.listEnd() || v.entries.length === 0)
@@ -1716,7 +1723,7 @@ export class View {
   /** The title/spacer above workspaces and the rule/bottom row below them;
    * in the compact tree, the rows above the tree and the terminal's last row. */
   workspaceDragEdge(x: number, y: number): -1 | 0 | 1 {
-    if (this.band) return x >= this.width ? 0 : this.column().workspaceDragEdge(x, y);
+    if (this.splitBand) return x >= this.width ? 0 : this.column().workspaceDragEdge(x, y);
     if (this.framed()) return this.lists().workspaceDragEdge(x - lists_x, y);
     if (this.compact) {
       if (this.width === 0 || x < 0 || x >= this.width - 1 || this.listRows() === 0 || this.count === 0) return 0;
@@ -1732,7 +1739,7 @@ export class View {
   /** `agentDrop` over the workspace slots in the upper list, or over the
    * workspace groups in the compact tree. */
   workspaceDrop(x: number, y: number): { index: number; y: number } | null {
-    if (this.band) return x >= this.width ? null : this.column().workspaceDrop(x, y);
+    if (this.splitBand) return x >= this.width ? null : this.column().workspaceDrop(x, y);
     if (this.framed()) return this.lists().workspaceDrop(x - lists_x, y);
     const v = this;
     if (v.compact) return v.compactWorkspaceDrop(x, y);
@@ -1855,7 +1862,7 @@ export class View {
       // First, so the focused list's box draws its bottom edge over it.
       v.drawBandRule(w);
       v.column().drawFrame(w, entries, workspaces, now_ms, archived);
-      w.withColumns(v.width, () => v.agents().drawFrame(w, entries, workspaces, now_ms, archived));
+      if (v.splitBand) w.withColumns(v.width, () => v.agents().drawFrame(w, entries, workspaces, now_ms, archived));
       return;
     }
     if (v.framed()) {
@@ -1919,9 +1926,10 @@ export class View {
     v.drawAgents(w, entries, workspaces, now_ms);
   }
   private drawBandRule(w: Writer): void {
-    const corner = this.width - 1;
-    w.write(`${w.cup(this.rows + 1, 1)}${panel}${fg("line")}${"━".repeat(corner)}┷`);
-    w.write("━".repeat(sat(this.cols - 1, corner + 1)) + "┙\x1b[0m");
+    const corner = this.agentsX();
+    w.write(w.cup(this.rows + 1, 1) + panel + fg("line"));
+    if (corner > 0) w.write("━".repeat(corner - 1) + "┷");
+    w.write("━".repeat(this.cols - corner - 1) + "┙\x1b[0m");
   }
   /** The focused list's box: the lists' view draws its right edge and the
    * rule; this closes it on the left and, off the rule, on top and bottom. */
@@ -2511,7 +2519,7 @@ export class View {
         ? "\x1b[1m" + fg("strong")
         : "\x1b[22m" + fg("text");
     // Outside the starred section, a star before the name marks it, in gold.
-    const star = rename === null && e.starred && e.section !== "starred" && sat(room, right) > 3;
+    const star = rename === null && showStar(e) && sat(room, right) > 3;
     w.write(`${w.cup(y + 1, x + lead + 1)}${star ? "\x1b[1m" + fg("gold") + "★ " : ""}${name_style}`);
     if (rename !== null) {
       v.drawField(w, rename, x + lead, y, sat(room, right));
@@ -2812,7 +2820,7 @@ export class View {
   }
   scopeArrow(): string {
     if (this.framed()) return this.lists().scopeArrow();
-    return this.width >= 22 ? " ▾" : "▾";
+    return this.width >= 22 && (!this.compact || this.width >= 28) ? " ▾" : "▾";
   }
   scopeQualifier(): string {
     if (this.framed()) return this.lists().scopeQualifier();
@@ -2887,9 +2895,12 @@ function renameTextWidth(state: RenameState): number {
   const field = state.field;
   return field.len > 0 ? displayWidth(field.raw()) : displayWidth(directoryLabel(state.fallback, null, 160));
 }
-/** An agent row's name line: its title, starred outside the starred section. */
+/** A row needs its own star when no starred heading labels it. */
+function showStar(e: Entry): boolean {
+  return e.starred && (e.compact || e.section !== "starred");
+}
 function agentName(e: Entry): string {
-  return (e.starred && e.section !== "starred" ? "★ " : "") + rowTitle(e);
+  return (showStar(e) ? "★ " : "") + rowTitle(e);
 }
 /** Unsent review notes on the name line, as "2 notes". */
 function noteLabel(e: Entry): string {
@@ -2969,9 +2980,9 @@ export function compactResourceAt(
 ): WorkspaceEntry | null {
   if (worktreeAt(v, workspaces, x, y) !== null || gitActionWorkspace(v, workspaces, null, x, y) !== null) return null;
   const found = v.hit(x, y);
-  if (found.tag !== "entry" || found.entry >= entries.length) return null;
-  const target = entries[found.entry].target;
-  if (!isGroup(target)) return null;
+  const e = found.tag === "entry" ? entries[found.entry] : null;
+  if (!e?.compact || !isGroup(e.target)) return null;
+  const target = e.target;
   const ws = workspaces.find(w => w.id === target.group);
   if (!ws || ws.unavailable || !resourceCardFits(v)) return null;
   for (let reading = 0; reading < 3; reading++) if (shownReading(v.resources, ws.resources, reading)) return ws;
@@ -3407,110 +3418,100 @@ function portLine(
 }
 
 /** A row of the agent list's menu: which agents it lists, or how it orders them. */
-export type ScopeChoice = Scope | Sort | CompactSort;
-/** The menu's rows, top to bottom: the choices, a blank row and the sort heading. */
-const scope_rows: (ScopeChoice | "gap" | "sort")[] = ["workspace", "all", "gap", "sort", "activity", "manual"];
-const compact_scope_rows: CompactSort[] = ["sorted", "manual"];
-function scopeMenuRows(side: View): readonly (ScopeChoice | "gap" | "sort")[] {
-  return side.compact ? compact_scope_rows : scope_rows;
+type MenuRow = AgentListMode | "compact_heading" | "split";
+const layout_rows: MenuRow[] = ["compact_heading", "compact", "compact_all", "split", "activity", "manual"];
+function selectable(row: MenuRow): row is AgentListMode {
+  return row !== "compact_heading" && row !== "split";
 }
 /** Hover popover under the agents header for choosing which agents are
  * listed and how they're ordered. */
 export class ScopeMenu {
   pinned = false;
-  hovered: ScopeChoice | null = null;
+  hovered: AgentListMode | null = null;
   constructor(fields: Partial<ScopeMenu> = {}) {
     Object.assign(this, fields);
   }
   /** Under the agents header, or moved up as far as it must to fit. */
   static bounds(side: View, cols: number, rows: number): Rect {
     const agents = side.agents(),
-      x = side.agentsX() + 1 + lists_x;
-    const wide = Math.max(sat(agents.width, 2 + lists_x), 26),
-      width = Math.min(sat(cols, x), side.band ? Math.min(wide, scope_top_width) : wide);
-    const height = Math.min(scopeMenuRows(side).length + 2, sat(rows, 1));
+      wide = Math.max(sat(agents.width, 2 + lists_x), scope_menu_width),
+      width = Math.min(cols, side.band ? scope_menu_width : wide),
+      x = Math.min(side.agentsX() + 1 + lists_x, cols - width);
+    const height = Math.min(layout_rows.length + 2, sat(rows, 1));
     const y = Math.min(agents.middle() + 1, sat(sat(rows, 1), height));
     return new Rect(x, y, width, height);
   }
-  static hit(side: View, cols: number, rows: number, x: number, y: number): ScopeChoice | null {
-    const items = scopeMenuRows(side),
+  static hit(side: View, cols: number, rows: number, x: number, y: number): AgentListMode | null {
+    const items = layout_rows,
       b = ScopeMenu.bounds(side, cols, rows);
     if (b.h < items.length + 2) return null;
     const index = dropdown.hit(b, items.length, x, y),
       row = index === null ? null : items[index];
-    return row === null || row === "gap" || row === "sort" ? null : row;
+    return row !== null && selectable(row) ? row : null;
   }
-  draw(
-    w: Writer,
-    side: View,
-    cols: number,
-    rows: number,
-    workspaces: WorkspaceEntry[],
-    scope: Scope,
-    sort: Sort,
-    compact_sort: CompactSort = "sorted",
-  ): void {
-    const items = scopeMenuRows(side),
+  move(current: AgentListMode, step: number): void {
+    const choices = layout_rows.filter(selectable);
+    const index = choices.indexOf(this.hovered ?? current);
+    this.hovered = choices[mod(index + step, choices.length)];
+    this.pinned = true;
+  }
+  draw(w: Writer, side: View, cols: number, rows: number, mode: AgentListMode): void {
+    const items = layout_rows,
       b = ScopeMenu.bounds(side, cols, rows);
     if (b.h < items.length + 2 || b.w < 16) return;
-    let total = 0;
-    let current = 0;
-    for (const ws of workspaces) {
-      total += ws.agents;
-      if (ws.active) current = ws.agents;
-    }
     dropdown.draw(
       w,
       b,
-      items.map(option =>
-        option === "gap" || option === "sort"
-          ? { text: option === "sort" ? i18n.t`Sort` : "", note: "", heading: true, current: false, hovered: false }
-          : {
-              text: scope_labels[option],
-              note: option === "workspace" ? compactCount(current) : option === "all" ? compactCount(total) : "",
-              ...scope_notes[option],
-              current: side.compact ? option === compact_sort : option === scope || option === sort,
-              hovered: this.hovered === option,
-            },
-      ),
+      scopeOptions(mode).map(row => ({
+        ...row,
+        divider: row.choice === null,
+        hovered: row.choice !== null && this.hovered === row.choice,
+      })),
     );
   }
 }
-/** What each sort does, at a glance: activity's sections by their glyphs. */
-const scope_notes: Partial<Record<ScopeChoice, { note: string; runs?: dropdown.Run[] }>> = {
-  activity: {
-    note: "▶ ● ○",
-    runs: [
-      [sections.working.glyph, sections.working.token],
-      [" ", "faint"],
-      [sections.ready.glyph, sections.ready.token],
-      [" ", "faint"],
-      [sections.idle.glyph, sections.idle.token],
-    ],
-  },
-  sorted: {
-    get note() {
-      return i18n.t`by recent`;
-    },
-  },
-  manual: {
-    get note() {
-      return i18n.t`as dragged`;
-    },
-  },
-};
-const scope_labels: Record<ScopeChoice, string> = {
-  get workspace() {
-    return i18n.t`This workspace`;
-  },
-  get all() {
-    return i18n.t`All`;
-  },
+/** The same layout and scope choices appear in the agents dropdown and UI Style. */
+export function scopeOptions(mode: AgentListMode) {
+  return layout_rows.map(choice => {
+    if (!selectable(choice)) {
+      const text = choice === "compact_heading" ? i18n.t`Unified View` : `⊟ ${i18n.t`Dual View`}`;
+      return { choice: null, text, note: "", current: false };
+    }
+    return { choice, text: scope_labels[choice], ...scopeNote(choice), current: choice === mode };
+  });
+}
+function scopeNote(option: AgentListMode): Pick<dropdown.Choice, "note" | "runs"> {
+  switch (option) {
+    case "compact":
+    case "activity": {
+      const activity = "\0";
+      const [before, after] = i18n.t`by ${activity}`.split(activity);
+      const runs: dropdown.Run[] = [
+        [option === "activity" ? i18n.t`This workspace` + " · " + before : before, "faint"],
+        [sections.working.glyph, sections.working.token],
+        [" ", "faint"],
+        [sections.ready.glyph, sections.ready.token],
+        [" ", "faint"],
+        [sections.idle.glyph, sections.idle.token],
+        [after, "faint"],
+      ];
+      return { note: runs.map(([part]) => part).join(""), runs };
+    }
+    case "compact_all":
+      return { note: i18n.t`as dragged` };
+    case "manual":
+      return { note: i18n.t`All agents` + " · " + i18n.t`as dragged` };
+  }
+}
+const scope_labels: Record<AgentListMode, string> = {
   get activity() {
-    return i18n.t`By activity`;
-  },
-  get sorted() {
     return i18n.t`Sorted`;
+  },
+  get compact() {
+    return i18n.t`By Workspace`;
+  },
+  get compact_all() {
+    return i18n.t`All agents`;
   },
   get manual() {
     return i18n.t`Manual`;

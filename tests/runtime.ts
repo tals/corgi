@@ -181,9 +181,9 @@ export class Runtime extends TestCase {
     Object.assign(this.env, this.extraEnv);
     const preferences = join(this.env.XDG_STATE_HOME!, "corgi/viewer.json");
     mkdirSync(join(preferences, ".."), { recursive: true });
-    // Suites read the agent list by its rows; most expect it as sorted by hand.
-    // Those about activity sections ask for them.
-    writeFileSync(preferences, JSON.stringify({ onboarding_complete: true, agent_sort: "manual" }));
+    // Mouse scenarios address rows of the split layout.
+    this.writeConfig({ compact_sidebar: false });
+    writeFileSync(preferences, JSON.stringify({ onboarding_complete: true }));
     this.client = null;
     this.viewers = [];
     this.proc = null;
@@ -522,7 +522,7 @@ export class Runtime extends TestCase {
       const data = (await this.get_type("frame")).data,
         screen = screen_text(data);
       if (color && !data.includes(`\x1b[38;2;${color}m${icon}`)) continue;
-      for (let y = 13; y < 21; y += 2) {
+      for (let y = 13; y < screen.length - 2; y++) {
         // Column 0 is kept for the focused list's box; column 1 holds the focused agent's bar.
         if (!screen[y].slice(2, 27).startsWith(`${icon} `)) continue;
         const actual = screen[y + 1].slice(2, 5).trim();

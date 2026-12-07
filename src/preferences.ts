@@ -24,7 +24,7 @@ import { supportedPreset, parsePrefix, defaultPrefix, type Preset, type Prefix }
 import * as palette from "./palette";
 import { Provider } from "./providers";
 import * as effort from "./providers/effort";
-import type { CompactSort, Scope, Sort } from "./sidebar";
+import type { AgentListMode, Sort } from "./sidebar";
 import * as worktreeFolder from "./worktree_folder";
 import * as keybindings from "./keybindings";
 import * as ghosttyIntegration from "./ghostty_integration";
@@ -52,12 +52,6 @@ export type PromptModel = {
   effort: effort.Effort | null;
 };
 export class Preferences {
-  /** The agent scope persists across viewer restarts. */
-  agents: Scope = "workspace";
-  /** An explicit agent order; unset follows the default without saving it. */
-  agent_sort: Sort | undefined = undefined;
-  /** Compact sidebar order; unset follows the default ("sorted") without saving it. */
-  compact_sort: CompactSort | undefined = undefined;
   /** The last dragged sidebar width seeds new viewers; open ones keep their own. */
   sidebar_width = 28;
   /** The last dragged agents header row, seeding new viewers like the width;
@@ -77,8 +71,11 @@ export class Preferences {
   /** Unset follows this viewer's locale; CORGI_LANG overrides an explicit choice. */
   language: locale.Locale | undefined = undefined;
   resources: Resources = { enabled: true };
-  /** One-line workspace and agent rows in a single tree, without the workspaces box. */
-  compact_sidebar = false;
+  /** A single sidebar list with one-line agent rows. */
+  compact_sidebar = true;
+  compact_grouping: "workspace" | "all" = "workspace";
+  /** An explicit Dual View choice. Unset follows the default without saving it. */
+  dual_view: "sorted" | "manual" | undefined = undefined;
   /** Decorative sidebar corgi brightness, from off (0) to full (100). */
   corgi_intensity = 50;
   /** The theme picked in setup or onboarding; unset, the terminal picks
@@ -95,10 +92,11 @@ export class Preferences {
   prompt_model: PromptModel | "auto" | undefined = undefined;
 
   agentSort(): Sort {
-    return this.agent_sort ?? "manual";
+    return this.dual_view === "manual" ? "manual" : "activity";
   }
-  compactSort(): CompactSort {
-    return this.compact_sort ?? "sorted";
+  agentListMode(compact: boolean): AgentListMode {
+    if (!compact) return this.agentSort();
+    return this.compact_grouping === "workspace" ? "compact" : "compact_all";
   }
   bindings(): readonly Binding[] {
     let cached = binding_cache.get(this);
@@ -136,6 +134,8 @@ const settings: readonly string[] = [
   "corgi_intensity",
   "resources",
   "compact_sidebar",
+  "compact_grouping",
+  "dual_view",
   "worktree_folder",
   "sidebar_position",
 ];
@@ -534,9 +534,6 @@ type Skipped = { field: string; reason: string };
 function readState(d: Record<string, any>, v: Preferences): void {
   const whole = (value: unknown, min: number): value is number =>
     Number.isInteger(value) && (value as number) >= min && (value as number) <= 65535;
-  if (d.agents === "workspace" || d.agents === "all") v.agents = d.agents;
-  if (d.agent_sort === "activity" || d.agent_sort === "manual") v.agent_sort = d.agent_sort;
-  if (d.compact_sort === "sorted" || d.compact_sort === "manual") v.compact_sort = d.compact_sort;
   // Only an explicit false runs onboarding: a garbled value comes from a hand edit after setup.
   if ("onboarding_complete" in d) v.onboarding_complete = d.onboarding_complete !== false;
   if (whole(d.sidebar_width, 0)) v.sidebar_width = Math.max(d.sidebar_width, 20);
@@ -563,6 +560,7 @@ function readState(d: Record<string, any>, v: Preferences): void {
 const enums = {
   preset: ["corgi", "tmux", "herdr", "cmux"],
   sidebar_position: sidebar_positions,
+  dual_view: ["sorted", "manual"],
 } as const;
 /** config.json's fields, each read alone: one this build can't use keeps its
  * default and names itself, without costing the others. */
@@ -620,6 +618,12 @@ function readSettings(d: Record<string, any>, v: Preferences): Skipped[] {
   if ("compact_sidebar" in d) {
     if (typeof d.compact_sidebar !== "boolean") unexpected("compact_sidebar");
     else v.compact_sidebar = d.compact_sidebar;
+  }
+  if ("compact_grouping" in d) {
+    if (d.compact_grouping === "activity") v.compact_grouping = "all";
+    else if (d.compact_grouping === "workspace" || d.compact_grouping === "all")
+      v.compact_grouping = d.compact_grouping;
+    else unexpected("compact_grouping");
   }
   v.preset = supportedPreset(v.preset);
   if ("keys" in d) {

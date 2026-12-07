@@ -143,6 +143,7 @@ test("a connecting machine's glimmer asks for a frame at its next step", () => {
     endpoints: [local, remote],
     view,
   } = world("local", "work");
+  view.prefs.compact_sidebar = false;
   local.status = "online";
   view.width = 100;
   view.height = 30;
@@ -663,6 +664,7 @@ test("workspaces can be interleaved across disconnected machines and keep their 
     endpoints: [local, remote],
     view,
   } = world("local", "work");
+  view.prefs.compact_sidebar = false;
   local.updated = remote.updated = 1;
   local.workspaces.push(sidebar.workspaceEntry({ id: 2, name: "second local", cwd: "/second", active: false }));
   view.width = 100;

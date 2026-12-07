@@ -131,7 +131,7 @@ export const world: World = {
       'Six workspaces in one tree, each agent on one line; "notes" has no agents.',
       ...table([
         ["Click", "a workspace's name to switch to it, or its ▾ to fold it."],
-        ["Setup", "Corgi setup → Compact sidebar turns it off and on."],
+        ["Layout", "Choose Unified View or Dual View from the agents dropdown."],
         ["CLI", "corgi action compact-sidebar toggles it."],
       ]),
     ];
