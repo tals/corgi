@@ -84,7 +84,14 @@ With remote machines, a shaded line names each machine above its workspaces;
 click it to fold them.
 An agent's line shows its status glyph. In terminals that show images, it also
 shows the agent's logo. Hover an agent's line for its activity. Hover a
-workspace's line for its resource readings.
+workspace's line for its resource readings. Each discovered server link has its own
+row at the bottom of the expanded workspace bar. Click the link or press Enter
+to open its URL. Click the tab number and name on the right, or press Right on
+the row, to focus the pane running the server. A warm **!** replaces **↗** when recent server output contains a
+stack trace. Hover the row for the reason and full URL. A folded workspace
+shows how many links need attention, such as **2!**. The mark clears as fresh
+output pushes the trace out of the last 24 lines. Servers that write to the
+same pane can share a warning. Servers with separate log files are checked independently.
 Archived workspaces appear in **Dual View**.
 With the sidebar on top, **Unified View** uses one full-width list above the tabs.
 **Dual View** puts workspaces and agents side by side. The same layout choice applies on the left and on top.

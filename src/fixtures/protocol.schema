@@ -683,6 +683,7 @@ $.snapshot.ports.workspaces[].id: u32
 $.snapshot.ports.workspaces[].background: usize
 $.snapshot.ports.workspaces[].endpoints[].label: string
 $.snapshot.ports.workspaces[].endpoints[].label_pending: bool
+$.snapshot.ports.workspaces[].endpoints[].needs_attention: bool
 $.snapshot.ports.workspaces[].endpoints[].pid: i32
 $.snapshot.ports.workspaces[].endpoints[].pane: u32
 $.snapshot.ports.workspaces[].endpoints[].name: string

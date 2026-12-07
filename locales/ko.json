@@ -953,6 +953,7 @@
   "Split down": "아래로 분할",
   "Split layout approximated": "분할 배치를 유사하게 복원함",
   "Split right": "오른쪽으로 분할",
+  "Stack trace in server output": "서버 출력에 스택 추적이 있습니다",
   "Staged the update from ${version}; automatic updates are off. Run corgi update to apply it.": "${version}에서 업데이트할 준비가 되었습니다. 자동 업데이트가 꺼져 있으니 corgi update로 적용하세요.",
   "Staging in ${path}": "${path}에서 설치 준비 중",
   "Star": "즐겨찾기",

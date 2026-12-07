@@ -169,9 +169,14 @@ export interface Asleep {
   asleep: string;
   provider: Provider;
 }
-export type Target = viewerRef.Agent | Heading | Asleep;
+export interface LinkTarget {
+  workspace: viewerRef.Workspace;
+  url: string;
+}
+export type Target = viewerRef.Agent | Heading | Asleep | LinkTarget;
+export const isLink = (t: Target): t is LinkTarget => typeof t !== "string" && "url" in t;
 export const isAgent = (t: Target): t is viewerRef.Agent => typeof t === "string";
-export const isHeading = (t: Target): t is Heading => typeof t !== "string" && !("asleep" in t);
+export const isHeading = (t: Target): t is Heading => typeof t !== "string" && !("asleep" in t) && !("url" in t);
 export const isSection = (t: Target): t is { section: SectionKind } =>
   isHeading(t) && "section" in t && !("workspace" in t);
 export const isSubhead = (
@@ -300,6 +305,8 @@ export interface Entry<T = Target, Workspace = viewerRef.Workspace> {
   /** A new agent waiting for its first prompt, held in working. */
   starting: boolean;
   starred: boolean;
+  /** The server pane behind a compact link, labelled as its tab appears in the tab bar. */
+  link_pane?: { pane: viewerRef.Pane; label: string };
   /** One row instead of two: the compact sidebar's name line alone. */
   compact: boolean;
 }
@@ -515,11 +522,12 @@ export function histogram(t: Tally): [string, palette.Token, boolean][] {
   ]);
 }
 /** A workspace header's counts: working, needing input, and unread, without idle or completed agents. */
-function workspaceHistogram(g: Group): [string, palette.Token, boolean][] {
+function workspaceHistogram(g: Group, flagged_links: number): [string, palette.Token, boolean][] {
   return formatBars([
     [g.working, "▶", "accent", true],
     [g.attention, "●", "warm", true],
     [g.unread ?? 0, "●", "accent", true],
+    [flagged_links, "!", "warm", true],
   ]);
 }
 
@@ -580,8 +588,10 @@ export function resourcesFor<Id>(snapshot: any, id: Id): Work<Id> {
   return work({ ...(found ?? {}), id });
 }
 export interface Endpoint {
+  pane?: number;
   label?: string;
   label_pending?: boolean;
+  needs_attention?: boolean;
   [key: string]: any;
 }
 export interface PortsSnapshot<Id = number> {
@@ -603,7 +613,10 @@ export function linkTarget<Id>(ws: WorkspaceEntry<Id>, url: string): string | nu
 /** `url` as the status line shows it, with where it opens when a forward moved it. */
 export function linkStatus<Id>(ws: WorkspaceEntry<Id>, url: string): string {
   const opens = linkTarget(ws, url);
-  return opens && opens !== url ? `${url}  →  ${opens}` : url;
+  const destination = opens && opens !== url ? `${url}  →  ${opens}` : url;
+  return workspaceLinks(ws).some(link => link.url === url && link.needs_attention)
+    ? `${i18n.t`Stack trace in server output`} · ${destination}`
+    : destination;
 }
 export interface ConnectionStatus {
   metrics?: string;
@@ -720,6 +733,7 @@ export type Hit =
   | { tag: "agent_new" }
   | { tag: "agent_options" }
   | { tag: "entry"; entry: number }
+  | { tag: "link_pane"; pane: viewerRef.Pane }
   /** A badge counting agents scrolled out of sight, and the scroll that shows the nearest. */
   | { tag: "active"; offset: number }
   | { tag: "workspace_new" }
@@ -1647,7 +1661,13 @@ export class View {
       }
       top += h;
     }
-    return found === null ? hit("none") : { tag: "entry", entry: found };
+    if (found === null) return hit("none");
+    const entry = v.entries[found];
+    if (entry?.link_pane && !entry.exit) {
+      const badge = v.linkPaneBadge(entry.link_pane.label);
+      if (x >= badge.start && x < v.width - 2) return { tag: "link_pane", pane: entry.link_pane.pane };
+    }
+    return { tag: "entry", entry: found };
   }
   /** Top row `y` (line 1) of a visible compact workspace entry (pinned or in-list)
    * whose second line is on screen, or null when off screen or clipped. */
@@ -2297,7 +2317,8 @@ export class View {
       if (isSubhead(e.target)) return v.drawSubhead(out, e, y, stuck);
       const lead = isGroup(e.target) ? "" : e.worktree?.ghost ? " " : !nested(i) ? "" : lastInGroup(i) ? "╰" : "├";
       const ws = workspace_by_id && isGroup(e.target) ? workspace_by_id.get(e.target.group) : undefined;
-      v.drawHeader(out, e, y, lead, stuck, ws, hasChildren(i), i === dragged_group_entry);
+      const links_follow = entries[i + 1] && isLink(entries[i + 1].target);
+      v.drawHeader(out, e, y, lead, stuck, ws, hasChildren(i), i === dragged_group_entry, !links_follow || stuck);
     };
     // Outside a lit checkout, rows fade most of the way into the panel.
     const dimmed = unlit(entries, v.spotlight);
@@ -2377,6 +2398,23 @@ export class View {
           rowGlide.opacity(moved.ms),
           v.cell!,
         );
+      }
+      if (isLink(e.target)) {
+        const ws = workspace_by_id?.get(e.target.workspace);
+        if (ws) {
+          const next = entries[absolute + 1];
+          v.drawWorkspaceLink(
+            row_writer,
+            y,
+            e,
+            e.target.url,
+            ws,
+            v.hovered === absolute,
+            !next || !isLink(next.target),
+          );
+        }
+        finish();
+        return;
       }
       if (isHeading(e.target)) {
         heading(row_writer, absolute, y, false);
@@ -2646,6 +2684,38 @@ export class View {
     const below = y + 1 < this.drawEnd(this.badge("below"));
     this.drawMessage(w, rename.message, below ? y + 1 : y - 1, below ? row_bg : bg("bg"));
   }
+  private linkPaneBadge(label: string) {
+    const text = ellipsis(label, Math.floor(sat(this.width, 6) / 2));
+    return { start: this.width - 2 - displayWidth(text), text };
+  }
+  private drawWorkspaceLink(
+    w: Writer,
+    y: number,
+    e: Entry,
+    url: string,
+    ws: WorkspaceEntry,
+    hovered: boolean,
+    last: boolean,
+  ) {
+    const background = e.focused || hovered ? selected_bg : ws.active ? workspace_active_bg : workspace_card_bg;
+    const rail = ws.active ? workspace_active_chevron + "┃" : workspace_rail + "│";
+    const rule = last ? (ws.active ? workspace_active_underline : workspace_underline) : "";
+    w.write(w.cup(y + 1, 1) + "\x1b[0m" + background + rail + rule);
+    w.splat(" ", sat(this.width, 2));
+    const opens = linkTarget(ws, url);
+    w.write(w.cup(y + 1, 3));
+    if (opens) w.write(`\x1b]8;;${opens}\x1b\\`);
+    const attention = e.attention === "needs_input";
+    w.write((attention ? fg("warm") + "!" : fg("accent") + "↗") + " " + fg(attention ? "warm" : "text"));
+    const badge = e.link_pane && this.linkPaneBadge(e.link_pane.label);
+    const room = badge ? sat(badge.start, 5) : sat(this.width, 6);
+    // Keep the port visible when the loopback hostname would crowd it out.
+    const label = badge && displayWidth(e.name) > room ? e.name.replace(/^localhost:(?=\d+$)/, ":") : e.name;
+    writeEllipsis(w, label, room);
+    if (opens) w.write("\x1b]8;;\x1b\\");
+    if (badge) w.write(w.cup(y + 1, badge.start + 1) + bg("surface") + fg("text") + badge.text);
+    w.write("\x1b[0m");
+  }
   /** A workspace or worktree group's header. A worktree's under a workspace
    * branches off the workspace's rail with `lead`; a ghost's leaves that
    * column to the outline. `stuck` marks the lowest pinned header. */
@@ -2658,6 +2728,7 @@ export class View {
     ws?: WorkspaceEntry,
     has_children = false,
     ghost = false,
+    underline_card = true,
   ): void {
     const v = this;
     const g = e.group;
@@ -2695,7 +2766,9 @@ export class View {
         : fg("muted");
     w.write(w.cup(y + 1, arrow_x + 1) + arrow_color + (g.folded ? "▸" : "▾"));
     // Workspace headers show active and unread counts; worktree headers include idle agents as in the overview.
-    const bars = isGroup(e.target) ? workspaceHistogram(g) : histogram(g);
+    const flagged_links =
+      compact_group && g.folded && ws ? workspaceLinks(ws).filter(link => link.needs_attention).length : 0;
+    const bars = isGroup(e.target) ? workspaceHistogram(g, flagged_links) : histogram(g);
     const status_width = bars.reduce((n, [text]) => n + displayWidth(text), 0);
     const status_x = sat(v.width, status_width > 0 ? status_width + 2 : 1);
     if (status_width > 0) {
@@ -2735,7 +2808,7 @@ export class View {
         w.write(
           `${ghost ? fg("strong") : selected ? workspace_active_chevron : workspace_rail}${ghost || selected ? "┃" : "│"}`,
         );
-      w.write(card_rule);
+      if (underline_card) w.write(card_rule);
       w.splat(" ", sat(v.width - 1, has_children ? 1 : 0));
       if (ws) {
         const git_range = compactGitRange(v, ws, false);
@@ -3056,15 +3129,15 @@ export function drawResources(w: Writer, work: Work, v: View, hovered: boolean, 
 }
 
 export function agentAt(v: View, entries: Entry[], x: number, y: number): Entry | null {
-  const index = agentIndexAt(v, entries, x, y);
-  return index === null ? null : entries[index];
+  const index = hoverIndexAt(v, entries, x, y);
+  return index !== null && isAgent(entries[index].target) ? entries[index] : null;
 }
-/** `agentAt` as an index into `entries`. */
-export function agentIndexAt(v: View, entries: Entry[], x: number, y: number): number | null {
+/** The agent or link row that takes the hover tint. */
+export function hoverIndexAt(v: View, entries: Entry[], x: number, y: number): number | null {
   const found = v.hit(x, y);
   if (found.tag !== "entry" || found.entry >= entries.length) return null;
   const e = entries[found.entry];
-  return e.exit === null && isAgent(e.target) ? found.entry : null;
+  return e.exit === null && (isAgent(e.target) || isLink(e.target)) ? found.entry : null;
 }
 
 // Fade both the card background and its foreground/underline colors into the
@@ -3201,44 +3274,47 @@ export function linkRange(v: View, ws: WorkspaceEntry, workspaces: WorkspaceEntr
   const width = count > 0 ? Math.min(displayWidth(label), sat(end, 4)) : 0;
   return { start: end - width, end };
 }
-/** Resolve names through the same deduplicated URL selection used by clicks. */
-export function workspaceUrlName<Id>(ws: WorkspaceEntry<Id>, index: number): string {
-  const target = workspaceUrl(ws, index);
-  if (target === null) return "";
+/** Coalesce duplicate binds in discovery order, keeping the first available name
+ * and any trace reported for the URL. */
+export function workspaceLinks<Id>(ws: WorkspaceEntry<Id>) {
+  const links = new Map<
+    string,
+    { url: string; port: number; pane: number | null; name: string; pending: boolean; needs_attention: boolean }
+  >();
   for (const endpoint of portEndpoints(ws.ports, ws.id)) {
-    const candidate = endpointUrl(ws, endpoint);
-    if (candidate === null) continue;
-    if (target === candidate && (endpoint.label ?? "").length > 0) return endpoint.label!;
+    const url = endpointUrl(ws, endpoint);
+    if (url === null) continue;
+    const link = links.get(url) ?? {
+      url,
+      port: endpoint.port,
+      pane: null,
+      name: "",
+      pending: false,
+      needs_attention: false,
+    };
+    if (endpoint.pane != null && (link.pane === null || (endpoint.needs_attention && !link.needs_attention)))
+      link.pane = endpoint.pane;
+    link.name ||= endpoint.label ?? "";
+    link.pending ||= endpoint.label_pending === true;
+    link.needs_attention ||= endpoint.needs_attention === true;
+    links.set(url, link);
   }
-  return "";
+  return [...links.values()];
+}
+export function workspaceUrlName<Id>(ws: WorkspaceEntry<Id>, index: number): string {
+  return workspaceLinks(ws)[index]?.name ?? "";
 }
 function workspaceUrlPending<Id>(ws: WorkspaceEntry<Id>, index: number): boolean {
-  if (workspaceUrlName(ws, index).length > 0) return false;
-  const target = workspaceUrl(ws, index);
-  if (target === null) return false;
-  for (const endpoint of portEndpoints(ws.ports, ws.id)) {
-    const candidate = endpointUrl(ws, endpoint);
-    if (candidate === null) continue;
-    if (target === candidate && endpoint.label_pending) return true;
-  }
-  return false;
-}
-function portPending<Id>(ws: WorkspaceEntry<Id>): boolean {
-  for (let i = 0; i < urlCount(ws); i++) if (workspaceUrlPending(ws, i)) return true;
-  return false;
+  const link = workspaceLinks(ws)[index];
+  return !!link && !link.name && link.pending;
 }
 /** The link button's name, empty when it has none, or null while inference is
  * still naming it. */
 export function portName<Id>(ws: WorkspaceEntry<Id>): string | null {
-  let name = workspaceUrlName(ws, 0);
-  // A common name is useful for duplicate app endpoints; distinct apps keep
-  // the generic chooser label and their individual names inside the menu.
-  for (let i = 1; i < Math.max(1, urlCount(ws)); i++)
-    if (name !== workspaceUrlName(ws, i)) {
-      name = "";
-      break;
-    }
-  return name.length === 0 && portPending(ws) ? null : name;
+  const links = workspaceLinks(ws);
+  const first = links[0]?.name ?? "";
+  const name = links.every(link => link.name === first) ? first : "";
+  return !name && links.some(link => !link.name && link.pending) ? null : name;
 }
 export function portLabel<Id>(ws: WorkspaceEntry<Id>): string {
   const count = urlCount(ws);
@@ -3350,38 +3426,35 @@ export function worktreeAt(v: View, workspaces: WorkspaceEntry[], x: number, y: 
   return width && x >= v.width - 2 - width && x < v.width - 2 ? ws : null;
 }
 export function portLink(v: View, workspaces: WorkspaceEntry[], x: number, y: number): string | null {
-  const ws = portWorkspace(v, workspaces, x, y);
-  if (ws === null) return null;
-  return urlCount(ws) === 1 ? workspaceUrl(ws, 0) : null;
+  return portAt(v, workspaces, x, y)?.url ?? null;
 }
-// Only confirmed browser URLs participate; duplicate binds collapse to one link.
 export function workspaceUrl<Id>(ws: WorkspaceEntry<Id>, wanted: number): string | null {
-  const endpoints = portEndpoints(ws.ports, ws.id);
-  let count = 0;
-  for (let i = 0; i < endpoints.length; i++) {
-    const target = endpointUrl(ws, endpoints[i]);
-    if (target === null) continue;
-    let duplicate = false;
-    for (const previous of endpoints.slice(0, i)) {
-      const other = endpointUrl(ws, previous);
-      if (other !== null && target === other) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (duplicate) continue;
-    if (count === wanted) return target;
-    count += 1;
-  }
-  return null;
+  return workspaceLinks(ws)[wanted]?.url ?? null;
 }
 export function urlCount<Id>(ws: WorkspaceEntry<Id>): number {
-  let count = 0;
-  while (workspaceUrl(ws, count) !== null) count += 1;
-  return count;
+  return workspaceLinks(ws).length;
 }
 export function portWorkspace(v: View, workspaces: WorkspaceEntry[], x: number, y: number): WorkspaceEntry | null {
-  if (v.framed()) return portWorkspace(v.lists(), workspaces, x - lists_x, y);
+  return portAt(v, workspaces, x, y)?.workspace ?? null;
+}
+/** A compact link row opens its own URL. The split sidebar's shared button
+ * opens a chooser when the workspace serves several URLs. */
+export function portAt(
+  v: View,
+  workspaces: WorkspaceEntry[],
+  x: number,
+  y: number,
+): { workspace: WorkspaceEntry; url: string | null } | null {
+  if (v.framed()) return portAt(v.lists(), workspaces, x - lists_x, y);
+  if (v.compact) {
+    if (x < 0 || v.width === 0) return null;
+    const hit = v.hit(x, y);
+    const entry = hit.tag === "entry" ? v.entries[hit.entry] : null;
+    if (!entry || entry.exit || !isLink(entry.target)) return null;
+    const target = entry.target;
+    const workspace = workspaces.find(ws => ws.id === target.workspace && !ws.unavailable);
+    return workspace ? { workspace, url: target.url } : null;
+  }
   if (v.width === 0 || x < 1) return null;
   const index = v.workspaceAt(y, 0);
   if (index === null || index >= workspaces.length) return null;
@@ -3389,7 +3462,7 @@ export function portWorkspace(v: View, workspaces: WorkspaceEntry[], x: number, 
   if (ws.unavailable) return null;
   const link = linkRange(v, ws, workspaces);
   if (x < link.start || x >= link.end) return null;
-  return ws;
+  return { workspace: ws, url: urlCount(ws) === 1 ? workspaceUrl(ws, 0) : null };
 }
 function portLine(
   w: Writer | null,

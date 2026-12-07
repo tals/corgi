@@ -953,6 +953,7 @@
   "Split down": "向下分屏",
   "Split layout approximated": "已近似还原分屏布局",
   "Split right": "向右分屏",
+  "Stack trace in server output": "服务器输出中有堆栈跟踪",
   "Staged the update from ${version}; automatic updates are off. Run corgi update to apply it.": "已准备好从 ${version} 更新；自动更新已关闭。运行 corgi update 即可应用。",
   "Staging in ${path}": "正在 ${path} 中准备安装",
   "Star": "收藏",

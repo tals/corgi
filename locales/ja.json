@@ -953,6 +953,7 @@
   "Split down": "下に分割",
   "Split layout approximated": "分割レイアウトを近い形で再現",
   "Split right": "右に分割",
+  "Stack trace in server output": "サーバー出力にスタックトレースがあります",
   "Staged the update from ${version}; automatic updates are off. Run corgi update to apply it.": "${version}からの更新を準備しました。自動更新はオフです。corgi updateで適用できます。",
   "Staging in ${path}": "${path}で準備中",
   "Star": "スター",

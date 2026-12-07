@@ -2,6 +2,7 @@ import type * as viewerRef from "./viewer_ref";
 import {
   isAgent,
   isGroup,
+  isLink,
   isMachine,
   isSection,
   isSubhead,
@@ -58,7 +59,7 @@ export class Drag {
     this.target = this.ids[source];
     // Hand-sorted and compact rows stay with their workspace; worktree labels never stop them.
     const compact = sort === "compact";
-    const bound = sort === "activity" ? isSection : (t: Target) => isGroup(t) || isMachine(t);
+    const bound = sort === "activity" ? isSection : (t: Target) => isGroup(t) || isMachine(t) || isLink(t);
     let first = source;
     while (first > 0 && !bound(view.entries[first - 1].target)) first--;
     let end = source + 1;

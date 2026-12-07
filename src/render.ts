@@ -446,6 +446,9 @@ export function tabBrand(p: Pane): Brand | null {
 }
 /** A brand mark a tab shows at column `x` of the top row. */
 type TabMark = { brand: Brand; x: number };
+export function tabNumber(index: number, preset: keymap.Preset): number {
+  return index + (preset === "tmux" ? 0 : 1);
+}
 /** A tab is a half cell of bar, its number, the badge's half cell, then its
  * label and a space. Untitled tabs keep one width, so they don't move when an
  * agent renames itself; a renamed tab fits its whole title. */
@@ -772,7 +775,7 @@ function drawTabs(
     const len = tabExtent(view, i, start, space - x);
     if (len === 0) break;
     const active = i === view.selection.active;
-    const number = `${i + (preset === "tmux" ? 0 : 1)}`;
+    const number = String(tabNumber(i, preset));
     const focus = view.selection.tabs[i]?.focus;
     const p = tab.title.length === 0 ? panes.find(p => p.id === focus) : undefined;
     // The label is cut to leave a space at its end, unless the bar already cuts the tab.
@@ -1020,9 +1023,10 @@ export function frame(
           break;
         }
       } else {
+        const port = sidebar.portAt(side, u.workspaces, pointer.x, pointer.y);
         link_pointer =
           sidebar.worktreeAt(side, u.workspaces, pointer.x, pointer.y) !== null ||
-          sidebar.portWorkspace(side, u.workspaces, pointer.x, pointer.y) !== null ||
+          port !== null ||
           corgiBadge.hit(u.corgi_badge, side.width, pointer.x, pointer.y);
         const found = side.hit(pointer.x, pointer.y);
         switch (found.tag) {
@@ -1032,6 +1036,7 @@ export function frame(
           case "agent_scope":
           case "agent_new":
           case "agent_options":
+          case "link_pane":
           case "active":
           case "archives":
           case "archived_workspace":
@@ -1051,9 +1056,7 @@ export function frame(
           const add_x = side.tabX() + addTabX(view, width - side.tabX() - side.panel);
           link_pointer = link_pointer || (pointer.x >= add_x && pointer.x < add_x + 3);
         }
-        const port = sidebar.portWorkspace(side, u.workspaces, pointer.x, pointer.y),
-          port_url = sidebar.portLink(side, u.workspaces, pointer.x, pointer.y);
-        hovered_uri = port && port_url ? sidebar.linkStatus(port, port_url) : null;
+        hovered_uri = port?.url ? sidebar.linkStatus(port.workspace, port.url) : null;
         // The sidebar's last column drags its width, ahead of any control there.
         const grip = side.grip(pointer.x, pointer.y);
         if (grip) resize_hover = grip === "width" ? "horizontal" : "vertical";
@@ -1206,7 +1209,7 @@ export function frame(
   if (u.docking) for (const rect of drawDocking(w, u.docking, panes, side.area())) cover(rect);
   // The host may leave its last mouse report at the window edge.
   if (u.pointer && u.pointer.x > 0 && !dragging && !on_card && noOverlay(u)) {
-    side.hovered = sidebar.agentIndexAt(side, entries, u.pointer.x, u.pointer.y);
+    side.hovered = sidebar.hoverIndexAt(side, entries, u.pointer.x, u.pointer.y);
     if (!on_link_card && !on_peek && !on_git && !u.connection_card?.rect.contains(u.pointer.x, u.pointer.y))
       side.machine_hover = sidebar.machineHeaderAt(side, u.pointer.x, u.pointer.y)?.rect.y ?? null;
   }

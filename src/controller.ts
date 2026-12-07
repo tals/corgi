@@ -1365,7 +1365,7 @@ export class Controller {
         line >= 0 && !sidebarFocus.steps(opened[line]) ? opened.slice(line + 1).find(sidebarFocus.steps) : null;
       if (next) focus.cursor = { entry: next.target };
     } else {
-      if (!sidebar.isAgent(target)) return false;
+      if (!sidebar.isAgent(target) && !sidebar.isLink(target)) return false;
       const owner = entries
         .slice(0, at)
         .reverse()
@@ -1408,13 +1408,25 @@ export class Controller {
     if ("archived" in cursor) return this.perform({ name: "toggle-archived-workspaces" });
     if ("workspace" in cursor) return this.selectRow(cursor.workspace);
     const target = cursor.entry;
-    const index = agentNavigation.indexOf(this.sidebarEntries(), target);
+    const entries = this.sidebarEntries();
+    const index = agentNavigation.indexOf(entries, target);
     if (index === null) return;
+    const link_pane = entries[index].link_pane;
+    if (arrow && link_pane) {
+      this.leaveSidebar();
+      return this.selectPane(link_pane.pane);
+    }
     if (sidebar.isAgent(target)) {
       this.leaveSidebar();
       return this.selectAgent(target);
     }
     if (arrow) return this.leaveSidebar();
+    if (sidebar.isLink(target)) {
+      const ws = this.portWorkspaceEntry(target.workspace),
+        machine = this.portMachine(ws);
+      if (machine && !ws.unavailable) this.openLink(target.url, machine);
+      return;
+    }
     if ("group" in target || "section" in target || "machine" in target) return this.selectAgent(target);
     await this.perform({ name: "worktree-agent", value: index });
   }
@@ -2389,7 +2401,7 @@ export class Controller {
     label: string,
     unfolded: boolean,
     conversations: subagentTooltip.ConversationIndex,
-    compact = false,
+    compact?: WorkspaceEntry,
   ): Entry[] {
     const folded = machine.folded_groups.includes(ws.id),
       here = machine === this.machine && ws.id === this.current().id,
@@ -2425,7 +2437,31 @@ export class Controller {
     });
     if (folded && !unfolded) return [header];
     const rows = this.machineAgents(ws.id, machine, conversations);
-    return [header, ...this.placedAgents(ws, machine, compact ? this.compactAgents(ws, rows) : rows)];
+    const links =
+      compact && !compact.unavailable
+        ? sidebar.workspaceLinks(compact).map(link =>
+            sidebar.entry({
+              target: { workspace: compact.id, url: link.url },
+              link_pane: this.linkPane(ws, machine, link.pane),
+              name: link.name ? `${link.name} · :${link.port}` : link.url.replace(/^https?:\/\//, ""),
+              attention: link.needs_attention ? "needs_input" : "none",
+            }),
+          )
+        : [];
+    return [header, ...links, ...this.placedAgents(ws, machine, compact ? this.compactAgents(ws, rows) : rows)];
+  }
+  private linkPane(ws: Workspace, machine: Machine, pane: number | null): Entry["link_pane"] {
+    if (pane === null) return;
+    const index = ws.model.tabForPane(pane);
+    if (index === null) return;
+    let title = ws.model.tabs[index].title;
+    if (!title) {
+      const focus = machine.navigation.selection(machine.runtime.workspaces, ws).tabs[index].focus;
+      const focused = machine.runtime.pane(focus);
+      if (focused) title = render.untitledTab(focused);
+    }
+    const number = render.tabNumber(index, this.prefs.preset);
+    return { pane: viewerRef.pane(machine.id, pane), label: title ? `${number} ${title}` : String(number) };
   }
   /** A workspace's agents for the compact tree: starred first, then unstarred,
    * each in recent order. */
@@ -2492,7 +2528,7 @@ export class Controller {
         conversations = subagentTooltip.indexConversations(machine.runtime.conversations);
         indexes.set(machine, conversations);
       }
-      entries.push(...this.workspaceTree(ws, machine, "", unfolded, conversations, true));
+      entries.push(...this.workspaceTree(ws, machine, "", unfolded, conversations, row));
     }
     return entries.map(e => ({ ...e, compact: true }));
   }
@@ -9103,6 +9139,13 @@ export class Controller {
         entries = this.sidebarEntries(),
         found = this.sidebarView(entries).hit(x, y);
       this.dirty = true;
+      if (found.tag === "link_pane") {
+        if (button === 0) {
+          this.leaveSidebar();
+          this.selectPane(found.pane);
+        }
+        return;
+      }
       if (found.tag === "workspace") focus.cursor = { workspace: this.workspaceRows()[found.workspace].id };
       else if (found.tag === "archives") focus.cursor = { archived: true };
       else if (found.tag === "archived_workspace")
@@ -9785,15 +9828,12 @@ export class Controller {
         return;
       }
       if (!release && button === 0 && !resource_workspace_press) {
-        const ws = sidebar.portWorkspace(side, rows, x, y);
-        if (ws) {
-          const click = portClick({ x, y, machine: this.portMachine(ws) });
-          if (sidebar.urlCount(ws) > 1) click.menu = ws.id;
-          else if (click.machine) {
-            const url = sidebar.workspaceUrl(ws, 0);
-            if (url === null) return;
-            click.url = url;
-          } else return;
+        const port = sidebar.portAt(side, rows, x, y);
+        if (port) {
+          const click = portClick({ x, y, machine: this.portMachine(port.workspace) });
+          if (port.url === null) click.menu = port.workspace.id;
+          else if (click.machine) click.url = port.url;
+          else return;
           cl.port_click = click;
           return;
         }
@@ -9817,6 +9857,9 @@ export class Controller {
         if (corgiBadge.hit(this.host.corgi_badge, side.width, x, y)) return this.openSetup();
         const found = side.hit(x, y);
         switch (found.tag) {
+          case "link_pane":
+            if (button === 0) this.selectPane(found.pane);
+            break;
           case "archives":
             await this.perform({ name: "toggle-archived-workspaces" });
             break;
@@ -9834,6 +9877,7 @@ export class Controller {
             const index = found.entry;
             if (entries[index].exit !== null) break;
             const target = entries[index].target;
+            if (sidebar.isLink(target)) break;
             if (sidebar.isMachine(target)) {
               this.clicks.reset();
               this.selectAgent(target);
@@ -11521,16 +11565,20 @@ export class Controller {
   }
   /** The sidebar link under the pointer, on a row or in its open menu, with the row's machine. */
   private portLinkAt(x: number, y: number): { machine: Machine; url: string } | null {
-    const rows = this.workspaceRows(),
-      menu = this.port_menu;
-    const ws = menu
-      ? rows.find(row => row.id === menu.workspace)
-      : sidebar.portWorkspace(this.sidebarView([]), rows, x, y);
-    if (!ws) return null;
-    const index = menu ? menu.hit(ws, this.width, this.height, x, y) : sidebar.urlCount(ws) === 1 ? 0 : null,
-      url = index === null ? null : sidebar.workspaceUrl(ws, index),
-      machine = this.rowOf(ws.id)?.machine;
-    return url !== null && machine ? { machine, url } : null;
+    const menu = this.port_menu;
+    if (!menu && !this.sidebarFrame().contains(x, y)) return null;
+    const rows = this.workspaceRows();
+    if (menu) {
+      const ws = rows.find(row => row.id === menu.workspace);
+      const index = ws ? menu.hit(ws, this.width, this.height, x, y) : null;
+      const url = ws && index !== null ? sidebar.workspaceUrl(ws, index) : null;
+      const machine = ws && this.rowOf(ws.id)?.machine;
+      return url && machine ? { machine, url } : null;
+    }
+    const side = this.sidebarView(this.compactSidebar() ? this.sidebarEntries() : [], rows);
+    const port = sidebar.portAt(side, rows, x, y);
+    const machine = port && this.rowOf(port.workspace.id)?.machine;
+    return port?.url && machine ? { machine, url: port.url } : null;
   }
   /** The machine a sidebar row's links open on, when this viewer can open
    * them: this computer's, or a remote one's it forwards from. */

@@ -5575,6 +5575,128 @@ test("a sidebar link to an SSH machine's loopback server reserves its port, and 
   }
 });
 
+test("compact links follow their workspace bar, coalesce duplicate binds and open their individual remote URLs", async () => {
+  const { s, done } = linking("https://example.com/", true);
+  const hovered: (string | null)[] = [];
+  s.machine.forwards = {
+    hover: (uri: string | null) => hovered.push(uri),
+    opens: (uri: string) => uri,
+    local: () => null,
+  };
+  s.prefs.compact_sidebar = true;
+  const owner = s.machine.runtime.workspaces.items[1].id,
+    workspace = s.workspaceRef(owner);
+  const endpoint = { label: "", scheme: "http", http_status: 200, bind_address: "127.0.0.1", interfaces: [] };
+  const urls = ["http://localhost:3000", "http://localhost:4000"];
+  s.machine.runtime.ports = {
+    workspaces: [
+      {
+        id: owner,
+        endpoints: [
+          { ...endpoint, port: 3000, label: "Docs" },
+          { ...endpoint, port: 4000 },
+          { ...endpoint, port: 4000, needs_attention: true },
+          { ...endpoint, port: 9000, scheme: "unknown", http_status: null },
+        ],
+      },
+    ],
+  };
+  try {
+    const entries: sidebar.Entry[] = s.sidebarEntries(),
+      rows = s.workspaceRows(),
+      view = s.sidebarView(entries, rows);
+    const group = entries.findIndex(e => sidebar.isGroup(e.target) && e.target.group === workspace);
+    const links = entries.filter(e => sidebar.isLink(e.target));
+    expect(entries.slice(group + 1, group + 3)).toEqual(links);
+    expect(links.map(e => [e.target, e.name, e.attention])).toEqual([
+      [{ workspace, url: urls[0] }, "Docs · :3000", "none"],
+      [{ workspace, url: urls[1] }, "localhost:4000", "needs_input"],
+    ]);
+    const slot = view.compactWorkspaceSlot(workspace)!;
+    expect(sidebar.portLink(view, rows, 4, slot.y + 2)).toBe(urls[0]);
+    expect(sidebar.portLink(view, rows, 4, slot.y + 3)).toBe(urls[1]);
+    const row = slot.y + 4;
+    for (const sequence of [`35;5;${row}M`, `0;5;${row}M`, `0;5;${row}m`]) await mouseInput(s, "\x1b[<" + sequence);
+    expect(hovered).toContain(urls[1]);
+    expect(s.effects).toEqual([{ open_url: urls[1], machine: s.machine.id }]);
+    expect(s.port_menu).toBeNull();
+    s.clearEffects();
+    s.enterSidebar("agents");
+    s.sidebar_focus.cursor = { entry: links[0].target };
+    await s.openSidebarRow(false);
+    expect(s.effects).toEqual([{ open_url: urls[0], machine: s.machine.id }]);
+    expect(s.foldCompact(false)).toBe(true);
+    const folded = s.agentEntries() as sidebar.Entry[];
+    expect(folded.some(e => sidebar.isLink(e.target))).toBe(false);
+    const out = new Writer();
+    s.sidebarView(folded, rows).draw(out, folded, rows);
+    expect(screen.lines(out.buffered(), s.width, s.height).some(line => line.includes("1!"))).toBe(true);
+  } finally {
+    done();
+  }
+});
+
+test("the tab indicator on the right of a compact link takes the viewer to its server's split pane", async () => {
+  const snapshot = pair(),
+    model = snapshot.workspaces[0].model;
+  model.tabs.unshift({ id: 9, root: model.nodes.length, title: "notes" });
+  model.nodes.push({ pane: 4 });
+  snapshot.panes.push({ ...snapshot.panes[0], id: 4, tab: 9 });
+  const { s } = recording(snapshot);
+  s.prefs.compact_sidebar = true;
+  s.width = 100;
+  s.height = 30;
+  const url = "http://localhost:8080",
+    pane = viewerRef.pane(s.machine.id, 2);
+  const endpoint = { port: 8080, scheme: "http", http_status: 200, bind_address: "127.0.0.1", interfaces: [] };
+  s.runtime.ports = {
+    workspaces: [
+      {
+        id: 1,
+        endpoints: [
+          { ...endpoint, pane: 1 },
+          { ...endpoint, pane: 2, needs_attention: true },
+        ],
+      },
+    ],
+  };
+  const link = () => (s.agentEntries() as sidebar.Entry[]).find(e => sidebar.isLink(e.target))!;
+  try {
+    s.switchWorkspace(2);
+    // The untitled tab currently names pane 1. The link's server runs in pane 2.
+    expect(link().link_pane).toEqual({ pane, label: "2 agent 1" });
+    s.runtime.workspaces.items[0].model.tabs[1].rename("api");
+    s.prefs.preset = "tmux";
+    expect(link().link_pane).toEqual({ pane, label: "1 api" });
+    s.prefs.preset = "corgi";
+    const entries = s.sidebarEntries(),
+      rows = s.workspaceRows(),
+      view = s.sidebarView(entries, rows);
+    const out = new Writer();
+    view.draw(out, entries, rows);
+    const lines = screen.lines(out.buffered(), s.width, s.height);
+    const y = lines.findIndex(line => line.includes("2 api"));
+    expect(y).toBeGreaterThan(0);
+    const x = lines[y].indexOf("2 api");
+    expect(x).toBeGreaterThan(lines[y].indexOf("8080") + 3);
+    for (let col = x; col < x + 5; col++) {
+      expect(view.hit(col, y)).toEqual({ tag: "link_pane", pane });
+      expect(sidebar.portLink(view, rows, col, y)).toBeNull();
+    }
+    expect(sidebar.portLink(view, rows, 4, y)).toBe(url);
+    await mouseInput(s, `\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`);
+    expect([s.current().id, s.nav().active, s.focused().id]).toEqual([1, 1, 2]);
+    expect(s.effects.some((effect: object) => "open_url" in effect)).toBe(false);
+    s.focusPane(1);
+    s.enterSidebar("agents");
+    s.sidebar_focus.cursor = { entry: link().target };
+    await s.steerSidebar("right");
+    expect(s.focused().id).toBe(2);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("a link's scheme is matched whatever its case", async () => {
   expect(webLinks.openable("HTTPS://example.com/")).toBe(true);
   expect(webLinks.openable("Http://example.com/")).toBe(true);
