@@ -2070,8 +2070,11 @@ export class Controller {
     return this.runtime.workspaces.items.filter(ws => ws.archived && ws.id !== this.current().id);
   }
   /** Archived workspaces stay out of agent lists and jumps until one is opened. */
-  private archivedAway(id: number): boolean {
-    return id !== this.current().id && this.runtime.workspaces.items.some(ws => ws.id === id && ws.archived);
+  private archivedAway(id: number, machine = this.machine): boolean {
+    return (
+      (machine !== this.machine || id !== this.current().id) &&
+      machine.runtime.workspaces.items.some(ws => ws.id === id && ws.archived)
+    );
   }
   archivedWorkspaceEntries(): sidebar.ArchivedWorkspace[] {
     return this.archivedWorkspaces().map(ws => ({
@@ -3623,29 +3626,37 @@ export class Controller {
         return i18n.t` Could not change pane or workspace state`;
     }
   }
+  /** Jumps to an agent, on any connected machine, that needs input, else to
+   * one that finished unseen: the pane that has waited longest, or with none
+   * a headless session, this machine's first. */
   private attention(): void {
+    const machines = [this.machine, ...this.otherMachines()];
     for (const priority of ["needs_input", "finished"]) {
-      let best: Pane | null = null;
-      for (const p of this.runtime.panes)
-        if (
-          p.agent.attention === priority &&
-          !this.archivedAway(this.runtime.workspaces.owner(p.id)?.id ?? 0) &&
-          (best === null || p.agent.changed_at < best.agent.changed_at)
-        )
-          best = p;
+      let best: { machine: Machine; pane: Pane } | null = null;
+      for (const machine of machines)
+        for (const p of machine.runtime.panes)
+          if (
+            p.agent.attention === priority &&
+            !this.archivedAway(machine.runtime.workspaces.owner(p.id)?.id ?? 0, machine) &&
+            (best === null || p.agent.changed_at < best.pane.agent.changed_at)
+          )
+            best = { machine, pane: p };
       if (best) {
-        this.focusPane(best.id);
+        this.selectPane(viewerRef.pane(best.machine.id, best.pane.id));
         this.dirty = true;
         return;
       }
+      for (const machine of machines)
+        for (const session of machine.runtime.sessions)
+          if (session.attention === priority && !this.archivedAway(session.workspace, machine)) {
+            if (machine !== this.machine) this.onMachine(machine, { headless: session.id });
+            else {
+              if (session.workspace !== this.current().id) this.switchWorkspace(session.workspace);
+              this.noticeHeadlessSession(session);
+            }
+            return;
+          }
     }
-    for (const priority of ["needs_input", "finished"])
-      for (const session of this.runtime.sessions)
-        if (session.attention === priority && !this.archivedAway(session.workspace)) {
-          if (session.workspace !== this.current().id) this.switchWorkspace(session.workspace);
-          this.noticeHeadlessSession(session);
-          return;
-        }
     this.notice(i18n.t` Nothing needs your attention`);
   }
   async perform(act: Action): Promise<void> {
