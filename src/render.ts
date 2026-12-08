@@ -6,7 +6,7 @@ import * as i18n from "./i18n";
 //! Mirrors render.zig.
 import * as trickUi from "./trick_ui";
 import * as agentRows from "./agent_rows";
-import type { View as TrickView } from "./tricks";
+import type { View as TrickView, Title as TrickTitle } from "./tricks";
 import * as palette from "./palette";
 import * as docking from "./docking";
 import * as dockingGrip from "./docking_grip";
@@ -217,6 +217,8 @@ function drawDocking(w: Writer, state: Docking, panes: Pane[], area: Rect): Rect
 export interface Ui {
   docking: Docking | null;
   tricks: TrickView[];
+  /** The home daemon's title items, in its order; none while it is offline. */
+  title_tricks: TrickView[];
   agent_tricks: ((target: viewerRef.Agent) => TrickView[]) | null;
   /** The shown workspace's ID on its daemon, which tricks select its panes by. */
   workspace_id: number;
@@ -343,6 +345,7 @@ export interface Ui {
 export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }): Ui {
   return {
     tricks: [],
+    title_tricks: [],
     agent_tricks: null,
     workspace_id: 0,
     trick_controls: null,
@@ -897,6 +900,7 @@ export function frame(
   if (controls) controls.hits.length = 0;
   if (controls) controls.popover = null;
   side.trick_controls = controls;
+  side.title_items = u.title_tricks.filter((view): view is TrickTitle => view.kind === "title");
   // With every workspace closed, all but the way to create one steps back.
   const none = layout && !u.workspace_loading ? u.no_workspace : null;
   const on_none =
@@ -905,6 +909,8 @@ export function frame(
     on_none === "create" ||
     (none !== null && u.pointer !== null && noPopup(u) && side.hit(u.pointer.x, u.pointer.y).tag === "workspace_new");
   const create_lit = none !== null && (none.focused || on_create);
+  // Over a dimmed sidebar the items keep their place but take no input.
+  side.title_inert = none !== null;
   if (none) {
     const tabs = new Writer();
     drawTabs(tabs, view, panes, u.prefs.preset, side.tabX(), tab_space, thumb, marks);
