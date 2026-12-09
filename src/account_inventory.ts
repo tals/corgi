@@ -27,10 +27,19 @@ export type Document = { accounts: Record<string, Definition> };
 export function setLabel(key: string, definition: Definition, name: string) {
   const before = definition.label ?? key;
   if (before === name) return;
-  if (before !== "_" && definition.launches && Object.hasOwn(definition.launches, before))
+  const launches = definition.launches;
+  if (launches) {
+    // An explicit rename keeps the default and gives a colliding alternative the next free name.
+    const taken = new Set(Object.keys(launches));
+    taken.delete(before);
+    const alternative = name === "_" ? "_" : agentName.available(name, taken);
     definition.launches = Object.fromEntries(
-      Object.entries(definition.launches).map(([label, options]) => [label === before ? "_" : label, options]),
+      Object.entries(launches).map(([label, options]) => {
+        if (label === before) return ["_", options];
+        return [label === name ? alternative : label, options];
+      }),
     );
+  }
   definition.label = name;
 }
 export const path = () => files.path();

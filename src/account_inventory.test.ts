@@ -138,6 +138,29 @@ test("a shared account file stays readable to each downgraded runtime until the 
   expect(accounts.defaultName("claude")).toBe("edited");
   expect(accounts.defaultName("codex")).toBe("newer");
 });
+test.each(["_", "private", null])("an older release can rename an account to a launch name (default %s)", primary => {
+  install({ ...(primary ? { [primary]: { model: "fast" } } : {}), deep: { model: "opus" }, "deep-2": {} });
+  const before = inventory.list()[0];
+  files.prepareRollback("older");
+  const legacy = JSON.parse(readFileSync(accounts.path(), "utf8"));
+  legacy.accounts[0].name = "deep";
+  legacy.accounts.push({ provider: "claude", name: "other", dir: join(root, "other"), managed: false });
+  writeFileSync(accounts.path(), JSON.stringify(legacy));
+  files.finishRollback("older");
+  accounts.reset();
+  expect(inventory.list().map(a => a.name)).toEqual(["deep", "other"]);
+  const restored = inventory.find("codex", dir)!;
+  expect(restored.key).toBe(before.key);
+  expect(restored.command).toEqual(before.command);
+  expect(restored.launches!.map(l => [l.name, l.primary, l.options.model])).toEqual([
+    ...(primary ? [["deep", true, "fast"]] : []),
+    ["deep-3", false, "opus"],
+    ["deep-2", false, undefined],
+  ]);
+  expect(restored.launches!.filter(l => l.name !== "deep-3").map(l => l.id)).toEqual(
+    before.launches!.filter(l => l.name !== "deep").map(l => l.id),
+  );
+});
 test("an observed provider without guided sign-in keeps its saved history directory through migration", () => {
   mkdirSync(join(root, "corgi"));
   writeFileSync(

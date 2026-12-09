@@ -1,6 +1,6 @@
 //! Display names are text, independent of account folders and agent IDs.
 import * as i18n from "./i18n";
-import { byteLength } from "./text";
+import { byteLength, byteSlice } from "./text";
 
 export const limit = 160;
 export const message = () => i18n.t`Use a nonblank name up to 160 bytes, without control characters.`;
@@ -13,4 +13,13 @@ export function valid(value: unknown): value is string {
 }
 export function check(value: string, empty = false): void {
   if (!(empty && value === "") && !valid(value)) throw Error("InvalidAgentName");
+}
+/** Append a number on collision, keeping the result within the name's byte limit. */
+export function available(name: string, taken: ReadonlySet<string>): string {
+  let candidate = name;
+  for (let i = 2; taken.has(candidate); i++) {
+    const suffix = `-${i}`;
+    candidate = byteSlice(name, limit - suffix.length).trimEnd() + suffix;
+  }
+  return candidate;
 }

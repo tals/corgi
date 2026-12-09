@@ -150,8 +150,7 @@ export function known(): Known[] {
       add = (dir: string, name: string, managed: boolean) => {
         const account = normalize(provider, dir);
         if (!account || accounts.some(a => a.provider === provider && a.dir === account)) return;
-        let unique = name;
-        for (let i = 2; taken.has(unique); i++) unique = numbered(name, i);
+        const unique = agentName.available(name, taken);
         taken.add(unique);
         accounts.push({ provider, dir: account, name: unique, managed: managed && owns({ provider, dir }, value) });
       };
@@ -620,21 +619,13 @@ export function restore(provider: Provider, dir: string): Known {
     // A numbered account name must not turn an alternative launch into the default.
     for (const launch of Object.keys(definition.launches ?? {}))
       if (launch !== "_" && launch !== before) taken.add(launch);
-    let name = wanted;
-    for (let i = 2; taken.has(name); i++) name = numbered(wanted, i);
+    const name = agentName.available(wanted, taken);
     inventory.setLabel(key, definition, name);
     if (!entry) files.put(pair, key, definition);
     Object.assign(pair.state, unforget(pair.state, provider, dir));
     return { ...gone, name };
   });
   return find(provider, dir) ?? restored;
-}
-/** `name` numbered `n`, cut short so the whole stays a valid name. */
-function numbered(name: string, n: number): string {
-  const suffix = `-${n}`,
-    chars = [...name];
-  while (chars.length > 1 && Buffer.byteLength(chars.join("") + suffix) > agentName.limit) chars.pop();
-  return chars.join("").trimEnd() + suffix;
 }
 /** Fills an account's folder with links to the setup the default account
  * shares; its login and conversations stay its own. A folder the default

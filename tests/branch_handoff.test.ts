@@ -32,7 +32,11 @@ ${reject ? "printf 'InvalidHandoffCore\\n' >&4; exit 1" : `exec ${support.quote(
   async test_reload_publishes_legacy_accounts_only_after_the_candidate_is_ready() {
     const dir = join(this.temp.name, "profile"),
       file = join(this.env.XDG_STATE_HOME!, "corgi/accounts.json"),
-      doc = { accounts: { work: { provider: "codex", dir, command: ["codex-work"] } } };
+      doc = {
+        accounts: {
+          work: { provider: "codex", dir, command: ["codex-work"], launches: { _: {}, deep: { model: "opus" } } },
+        },
+      };
     mkdirSync(dir);
     await this.rpc({ op: "account.refresh", input: JSON.stringify(doc) });
     const before = readFileSync(file, "utf8");
@@ -90,9 +94,9 @@ exec ${support.quote(EXE)} "$@"
         max_age: 0,
       })) as { summary?: { returned: number }; err?: string };
       this.assertEqual(result.summary?.returned, 1, result.err);
-      await support.run([old, "account", "rename", "work", "renamed"], { env: this.env, cwd: this.temp.name });
+      await support.run([old, "account", "rename", "work", "deep"], { env: this.env, cwd: this.temp.name });
     } else {
-      legacy.accounts[0].name = "renamed";
+      legacy.accounts[0].name = "deep";
       writeFileSync(file, JSON.stringify(legacy));
     }
     const back = join(this.temp.name, "return-to-inventory");
@@ -106,7 +110,7 @@ exec ${support.quote(EXE)} "$@"
     );
     await this.rpc({ op: "server.reload", executable: back });
     this.assertEqual(JSON.parse(readFileSync(file, "utf8")), {
-      accounts: { work: { ...doc.accounts.work, label: "renamed" } },
+      accounts: { work: { ...doc.accounts.work, label: "deep", launches: { _: {}, "deep-2": { model: "opus" } } } },
     });
   }
   async pane() {
