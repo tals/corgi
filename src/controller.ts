@@ -2606,7 +2606,7 @@ export class Controller {
       entries: Entry[] = [],
       indexes = new Map<Machine, subagentTooltip.ConversationIndex>();
     let last: Machine | null = null;
-    for (const row of this.workspaceRows(false, true)) {
+    for (const row of this.workspaceRows(false, unfolded || !labels)) {
       const owner = this.rowOf(row.id);
       if (!owner) continue;
       const { machine, id } = owner;

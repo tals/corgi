@@ -8,6 +8,7 @@ import { Endpoint, type Status } from "./machine_connection";
 import { Probe } from "./terminal_info";
 import { Host } from "./host";
 import * as sidebar from "./sidebar";
+import * as sidebarFocus from "./sidebar_focus";
 import * as corgiBadge from "./corgi_badge";
 import { Writer } from "./text";
 import { Terminal } from "./pane/terminal";
@@ -799,4 +800,58 @@ test("new machines expose controls and error badges before their first successfu
   expect(x).toBeGreaterThan(0);
   expect(sidebar.machineDiagnosticAt(side, rows, x, y)).toBe(true);
   expect(sidebar.machineDiagnosticAt(side, rows, 3, y)).toBe(false);
+});
+
+test("folding an interleaved machine in compact view emits its heading once and keeps later workspaces reachable", () => {
+  const {
+    endpoints: [local, remote],
+    view,
+  } = world("local", "work");
+  local.status = remote.status = "online";
+  view.prefs.compact_sidebar = true;
+  const empty = { nodes: [], tabs: [], revision: 0 };
+  view.receiveSnapshot(
+    {
+      workspaces: [
+        { id: 1, name: "local project", cwd: "/local-1", model: empty },
+        { id: 2, name: "local second", cwd: "/local-2", model: empty },
+      ],
+      panes: [],
+    },
+    local.machine,
+  );
+  view.receiveSnapshot(
+    {
+      workspaces: [
+        { id: 1, name: "work project", cwd: "/remote-1", model: empty },
+        { id: 2, name: "remote second", cwd: "/remote-2", model: empty },
+      ],
+      panes: [],
+    },
+    remote.machine,
+  );
+  const remoteA = view.workspaceRef(1, remote.machine),
+    localA = view.workspaceRef(1, local.machine),
+    remoteB = view.workspaceRef(2, remote.machine),
+    localB = view.workspaceRef(2, local.machine);
+  view.prefs.workspace_order = [remoteA, localA, remoteB, localB].map(id =>
+    JSON.stringify([view.rowOf(id)!.machine.order_scope, view.rowOf(id)!.id]),
+  );
+
+  view.toggleMachine(remote.machine);
+  const entries = view.agentEntries();
+  const machineHeadings = entries.filter(e => sidebar.isMachine(e.target)).map(e => e.name);
+  expect(machineHeadings).toEqual(["work", "local"]);
+  expect(entries.filter(e => sidebar.isGroup(e.target)).map(e => e.name)).toEqual(["local project", "local second"]);
+
+  // Keyboard navigation steps through the folded remote heading and both local workspaces without jumping back.
+  const focus = new sidebarFocus.State({ entry: { machine: "work" } });
+  const visited: unknown[] = [focus.cursor];
+  for (let i = 0; i < 2; i++) {
+    focus.move([], entries, true);
+    visited.push(focus.cursor);
+  }
+  expect(visited).toEqual([{ entry: { machine: "work" } }, { entry: { group: localA } }, { entry: { group: localB } }]);
+  local.machine.runtime.destroy();
+  remote.machine.runtime.destroy();
 });
