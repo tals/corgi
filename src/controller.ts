@@ -1388,7 +1388,7 @@ export class Controller {
           : -1;
       if (sidebar.isGroup(target)) {
         const view = this.sidebarView(opened);
-        if (next >= 0 && view.reveal(next) === view.offset) focus.cursor = { entry: opened[next].target };
+        if (next >= 0 && view.entryVisible(next)) focus.cursor = { entry: opened[next].target };
         return true;
       }
       if (next >= 0) focus.cursor = { entry: opened[next].target };
@@ -1421,13 +1421,7 @@ export class Controller {
       return;
     }
     const index = agentNavigation.indexOf(entries, cursor.entry);
-    if (index !== null) {
-      const shown = this.sidebarView(entries).revealInColumn(index);
-      if (shown.column === 1) {
-        this.right_agent_offset = shown.offset;
-        this.right_header_push = null;
-      } else this.agentOffset().set(shown.offset);
-    }
+    if (index !== null) this.revealEntry(entries, index);
   }
   /** Opens the cursor's row as a click would. → opens only a row that leads
    * to a pane; on a header it goes back to the focused pane. */
@@ -1776,6 +1770,16 @@ export class Controller {
       },
     };
   }
+  private setColumnOffset(column: 0 | 1, offset: number): void {
+    if (column === 1) {
+      this.right_agent_offset = offset;
+      this.right_header_push = null;
+    } else this.agentOffset().set(offset);
+  }
+  private revealEntry(entries: Entry[], index: number, mode: "entry" | "group" | "section" = "entry"): void {
+    const shown = this.sidebarView(entries).revealInColumn(index, mode);
+    this.setColumnOffset(shown.column, shown.offset);
+  }
   private scrollAgents(side: sidebar.View, delta: number): void {
     const target = side.hasColumns() ? side.agentColumnView(0) : side;
     const { offset, push } = target.scrollBy(delta);
@@ -1994,7 +1998,9 @@ export class Controller {
     const index = folded.indexOf(id);
     if (index >= 0) {
       // Keep the visible offset if the folded list clamped the stored one.
-      this.agentOffset().set(this.sidebarView(this.sidebarEntries()).offset);
+      const before = this.sidebarView(this.sidebarEntries());
+      this.agentOffset().set(before.offset);
+      if (before.columns) this.right_agent_offset = before.columns.right_offset;
       folded[index] = folded[folded.length - 1];
       folded.pop();
     } else if (folded.length < max_workspaces) folded.push(id);
@@ -2011,7 +2017,7 @@ export class Controller {
     if (unfolded) {
       const entries = this.sidebarEntries();
       const index = agentNavigation.indexOf(entries, { section: kind });
-      if (index !== null) this.agentOffset().set(this.sidebarView(entries).revealSection(index));
+      if (index !== null) this.revealEntry(entries, index, "section");
     }
     this.dirty = true;
   }
@@ -2026,10 +2032,7 @@ export class Controller {
     // Folding from a pinned header leaves the header in its own row.
     const entries = this.sidebarEntries();
     const index = worktreeAgents.index(entries, selection);
-    if (index >= 0) {
-      const view = this.sidebarView(entries);
-      this.agentOffset().set(unfolded ? view.revealGroup(index) : view.reveal(index));
-    }
+    if (index >= 0) this.revealEntry(entries, index, unfolded ? "group" : "entry");
     this.dirty = true;
   }
   /** Only the frame uses the hovered list. Hit regions, scroll and saved choices stay with the open menu. */
@@ -2257,9 +2260,14 @@ export class Controller {
     const ids = this.dragWorkspaceIds(entries, drag.compact);
     let side = this.sidebarView(entries);
     if (!release && (button === 64 || button === 65) && drag.valid(side, ids)) {
-      if (drag.compact)
-        this.agentOffset().set(button === 64 ? sat(side.offset, 1) : Math.min(side.offset + 1, side.maxOffset()));
-      else
+      if (drag.compact) {
+        const col: 0 | 1 = side.hasColumns() ? side.agentColumnAt(x) : 0;
+        const target = side.hasColumns() ? side.agentColumnView(col) : side;
+        this.setColumnOffset(
+          col,
+          button === 64 ? sat(target.offset, 1) : Math.min(target.offset + 1, target.maxOffset()),
+        );
+      } else
         this.workspace_offset =
           button === 64
             ? sat(side.workspace_offset, 1)
@@ -2703,7 +2711,7 @@ export class Controller {
     }
     const key = worktreeAgents.key(selected);
     if (index >= 0 && this.worktree_agents.previewed !== key) {
-      this.agentOffset().set(this.sidebarView(entries).reveal(index));
+      this.revealEntry(entries, index);
       this.worktree_agents.previewed = key;
     }
     return entries;
@@ -2795,7 +2803,7 @@ export class Controller {
     this.rememberAgent();
     const entries = this.sidebarEntries();
     const index = agentNavigation.indexOf(entries, target);
-    if (index !== null) this.agentOffset().set(this.sidebarView(entries).reveal(index));
+    if (index !== null) this.revealEntry(entries, index);
     this.dirty = true;
   }
   /** A launched agent shows up in the list only once it starts, so reveal it
@@ -2808,7 +2816,7 @@ export class Controller {
     }
     const index = agentNavigation.indexOf(entries, viewerRef.pane(this.machine.id, this.launched));
     if (index === null) return;
-    this.agentOffset().set(this.sidebarView(entries).reveal(index));
+    this.revealEntry(entries, index);
     this.launched = 0;
   }
   /** The workspace an agent's pane or session is in. */
@@ -3800,7 +3808,7 @@ export class Controller {
       const entries = this.sidebarEntries();
       const index = agentNavigation.indexOf(entries, target);
       if (!p || index === null) return false;
-      this.agentOffset().set(this.sidebarView(entries).reveal(index));
+      this.revealEntry(entries, index);
       text = this.renameText(p);
       fallback = providerName(p.agent);
     }
@@ -4537,10 +4545,11 @@ export class Controller {
         const mode = this.agentListMode();
         if (starred && (mode === "compact" || mode === "activity")) {
           if (mode === "activity") this.folded_sections.delete("starred");
+          this.top_columns.unfreeze();
           this.sidebar_rows.discard();
           const entries = this.sidebarEntries(),
             index = agentNavigation.indexOf(entries, ref);
-          if (index !== null) this.agentOffset().set(this.sidebarView(entries).reveal(index));
+          if (index !== null) this.revealEntry(entries, index);
         }
         break;
       }
@@ -9505,7 +9514,12 @@ export class Controller {
       const live = this.sidebarEntries();
       let side = this.sidebarView(live);
       if (!release && (button === 64 || button === 65) && drag.valid(side, this.current().id)) {
-        this.agentOffset().set(button === 64 ? sat(side.offset, 1) : Math.min(side.offset + 1, side.maxOffset()));
+        const col: 0 | 1 = side.hasColumns() ? side.agentColumnAt(x) : 0;
+        const target = side.hasColumns() ? side.agentColumnView(col) : side;
+        this.setColumnOffset(
+          col,
+          button === 64 ? sat(target.offset, 1) : Math.min(target.offset + 1, target.maxOffset()),
+        );
         side = this.sidebarView(live);
         drag.dragging = true;
         this.clicks.move();
@@ -10066,7 +10080,11 @@ export class Controller {
               const updated = this.sidebarEntries();
               const view = this.sidebarView(updated);
               const at = agentNavigation.indexOf(updated, target);
-              if (at !== null && view.offset === side.offset) {
+              if (
+                at !== null &&
+                view.offset === side.offset &&
+                (!view.columns || view.columns.right_offset === side.columns?.right_offset)
+              ) {
                 const owner = this.agentWorkspace(target);
                 if (owner !== null)
                   this.agent_drag = AgentDrag.init(view, at, x, y, owner, this.current().id, this.agentListMode());
@@ -10091,10 +10109,7 @@ export class Controller {
             this.openScopeMenu(true);
             break;
           case "active":
-            if (found.column === 1) {
-              this.right_agent_offset = found.offset;
-              this.right_header_push = null;
-            } else this.agentOffset().set(found.offset);
+            this.setColumnOffset(found.column ?? 0, found.offset);
             break;
           case "workspace": {
             const index = found.workspace;
@@ -10133,7 +10148,14 @@ export class Controller {
                   this.selectAgent(target);
                   const updated = this.sidebarEntries();
                   const i = updated.findIndex(entry => sidebar.sameTarget(entry.target, target));
-                  if (i >= 0) this.agentOffset().set(Math.min(i, this.sidebarView(updated).maxOffset()));
+                  if (i >= 0) {
+                    const view = this.sidebarView(updated);
+                    if (view.hasColumns()) {
+                      const col = view.entryColumn(i);
+                      const pos = (col === 0 ? view.columns!.left : view.columns!.right).indexOf(i);
+                      if (pos >= 0) this.setColumnOffset(col, Math.min(pos, view.agentColumnView(col).maxOffset()));
+                    } else this.agentOffset().set(Math.min(i, view.maxOffset()));
+                  }
                 }
               } else {
                 const ids = this.workspaceIds();
@@ -10507,7 +10529,7 @@ export class Controller {
         now = milliTimestamp(),
         offset = this.agent_drag.scroll(this.sidebarView(entries), this.current().id, now);
       if (offset !== null) {
-        this.agentOffset().set(offset);
+        this.setColumnOffset(this.agent_drag.scroll_column, offset);
         this.agent_drag.scrolled(this.sidebarView(entries), this.current().id, now);
         this.dirty = true;
       }
@@ -10519,7 +10541,7 @@ export class Controller {
         now = milliTimestamp(),
         offset = drag.scroll(this.sidebarView(entries), ids, now);
       if (offset !== null) {
-        if (drag.compact) this.agentOffset().set(offset);
+        if (drag.compact) this.setColumnOffset(drag.scroll_column, offset);
         else this.workspace_offset = offset;
         drag.scrolled(this.sidebarView(entries), ids, now);
         this.dirty = true;
@@ -11020,7 +11042,7 @@ export class Controller {
         e.worktree.path === selection.path,
     );
     if (focus && index >= 0) this.selectAgent(entries[index].target);
-    if (index >= 0) this.agentOffset().set(this.sidebarView(entries).reveal(index));
+    if (index >= 0) this.revealEntry(entries, index);
     this.dirty = true;
   }
   /** The section an agent's row shows in, from its entry in a workspace's list. */

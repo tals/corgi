@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import * as viewerRef from "./viewer_ref";
+import { Drag as AgentDrag } from "./agent_drag";
+import { Drag as WorkspaceDrag } from "./workspace_drag";
 import { View, entry, workspaceEntry, type Entry } from "./sidebar";
 import { State as SidebarRows } from "./sidebar_rows";
 import { Writer } from "./text";
@@ -229,4 +231,52 @@ test("sidebar_rows scopes glides and slides independently per column and fades c
   const shown2 = rows.update(1, crossed, [], 1500, cols2);
   expect(shown2[1].moved).toBeNull();
   expect(shown2[1].enter).not.toBeNull();
+});
+
+test("dragging near the bottom edge of the right column scrolls column 1 instead of column 0", () => {
+  const w1 = viewerRef.workspace(0, 1),
+    w2 = viewerRef.workspace(0, 2);
+  // Left column has 3 rows; right column overflows a 10-row band (2 + 12 = 14 rows).
+  const entries = [ws(1, "alpha"), pane(1), ws(2, "beta"), ...Array.from({ length: 12 }, (_, i) => pane(i + 2))];
+  const planner = new topColumns.Planner();
+  const plan = planner.plan(entries, "compact", 6);
+  expect(plan.right.length).toBeGreaterThan(6);
+
+  const view = View.init(100, 36, true, 0, entries.length, null, 10, true)
+    .withEntries(entries)
+    .withColumns({ left: plan.left, right: plan.right, right_offset: 0, right_push: null });
+
+  // Agent drag in right column (x = 70) at the bottom row (y = view.rows - 1).
+  const agentDrag = AgentDrag.init(view, 3, 70, view.middle() + 4, w2, 1, "compact");
+  agentDrag.dragging = true;
+  agentDrag.update(view, 1, 70, view.rows - 1, 0);
+  expect(agentDrag.scrolling()).toBe(true);
+  const nextAgentOffset = agentDrag.scroll(view, 1, 500);
+  expect(nextAgentOffset).toBe(1);
+  expect(agentDrag.scroll_column).toBe(1);
+
+  // Compact workspace drag in right column also scrolls column 1.
+  const wsDrag = WorkspaceDrag.init(view, [w1, w2], 1, 70, view.middle() + 2);
+  wsDrag.dragging = true;
+  wsDrag.update(view, [w1, w2], 70, view.rows - 1, 0);
+  expect(wsDrag.scrolling()).toBe(true);
+  const nextWsOffset = wsDrag.scroll(view, [w1, w2], 500);
+  expect(nextWsOffset).toBe(1);
+  expect(wsDrag.scroll_column).toBe(1);
+});
+
+test("revealInColumn scrolls only the column containing an offscreen entry", () => {
+  const entries = [ws(1, "alpha"), pane(1), ws(2, "beta"), ...Array.from({ length: 12 }, (_, i) => pane(i + 2))];
+  const planner = new topColumns.Planner();
+  const plan = planner.plan(entries, "compact", 6);
+  const view = View.init(100, 36, true, 0, entries.length, null, 10, true)
+    .withEntries(entries)
+    .withColumns({ left: plan.left, right: plan.right, right_offset: 0, right_push: null });
+
+  // Revealing the last entry (in col 1) returns column 1 with a positive right-column offset.
+  const shown = view.revealInColumn(entries.length - 1);
+  expect(shown.column).toBe(1);
+  expect(shown.offset).toBeGreaterThan(0);
+  expect(view.entryVisible(entries.length - 1)).toBe(false);
+  expect(view.entryVisible(1)).toBe(true);
 });

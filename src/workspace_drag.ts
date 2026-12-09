@@ -18,6 +18,8 @@ export class Drag {
   private pointer: { x: number; y: number } | null = null;
   private scroll_direction: -1 | 0 | 1 = 0;
   private scroll_at = 0;
+  /** The column last scrolled by `scroll()` in compact two-column mode. */
+  scroll_column: 0 | 1 = 0;
   constructor(
     view: View,
     ids: viewerRef.Workspace[],
@@ -89,6 +91,13 @@ export class Drag {
     this.update(view, ids, this.pointer.x, this.pointer.y, now);
     if (this.scroll_direction === 0 || now < this.scroll_at) return null;
     this.scroll_at = now + scroll_step_ms;
+    if (this.compact && view.hasColumns()) {
+      this.scroll_column = view.agentColumnAt(this.pointer.x);
+      const target = view.agentColumnView(this.scroll_column);
+      const offset = Math.max(0, Math.min(target.offset + this.scroll_direction, target.maxOffset()));
+      return offset === target.offset ? null : offset;
+    }
+    this.scroll_column = 0;
     const current = this.compact ? view.offset : view.workspace_offset;
     const max = this.compact ? view.maxOffset() : view.workspaceMaxOffset();
     const offset = Math.max(0, Math.min(current + this.scroll_direction, max));

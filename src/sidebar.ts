@@ -1007,14 +1007,21 @@ export class View {
     return this.columns && this.columns.right.includes(index) ? 1 : 0;
   }
   /** Smallest scroll change showing `index` within its assigned column. */
-  revealInColumn(index: number): { column: 0 | 1; offset: number } {
+  revealInColumn(index: number, mode: "entry" | "group" | "section" = "entry"): { column: 0 | 1; offset: number } {
+    const show = (view: View, pos: number) =>
+      mode === "group" ? view.revealGroup(pos) : mode === "section" ? view.revealSection(pos) : view.reveal(pos);
     const cols = this.columns;
-    if (!cols) return { column: 0, offset: this.reveal(index) };
+    if (!cols) return { column: 0, offset: show(this, index) };
     const left_pos = cols.left.indexOf(index);
-    if (left_pos >= 0) return { column: 0, offset: this.agentColumnView(0).reveal(left_pos) };
+    if (left_pos >= 0) return { column: 0, offset: show(this.agentColumnView(0), left_pos) };
     const right_pos = cols.right.indexOf(index);
-    if (right_pos >= 0) return { column: 1, offset: this.agentColumnView(1).reveal(right_pos) };
+    if (right_pos >= 0) return { column: 1, offset: show(this.agentColumnView(1), right_pos) };
     return { column: 0, offset: this.offset };
+  }
+  /** Whether full-list entry `index` is already visible without scrolling its column. */
+  entryVisible(index: number): boolean {
+    const shown = this.revealInColumn(index);
+    return shown.offset === (shown.column === 1 && this.columns ? this.columns.right_offset : this.offset);
   }
   withColumns(columns: Columns | null): View {
     const result = this.clone();

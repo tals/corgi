@@ -42,6 +42,8 @@ export class Drag {
   private pointer: { x: number; y: number } | null = null;
   private scroll_direction: -1 | 0 | 1 = 0;
   private scroll_at = 0;
+  /** The column last scrolled by `scroll()`, 0 in single-column mode. */
+  scroll_column: 0 | 1 = 0;
   constructor(
     view: View,
     public source: number,
@@ -147,8 +149,10 @@ export class Drag {
     this.update(view, current, this.pointer.x, this.pointer.y, now);
     if (this.scroll_direction === 0 || now < this.scroll_at) return null;
     this.scroll_at = now + scroll_step_ms;
-    const offset = Math.max(0, Math.min(view.offset + this.scroll_direction, view.maxOffset()));
-    return offset === view.offset ? null : offset;
+    this.scroll_column = view.hasColumns() ? view.agentColumnAt(this.pointer.x) : 0;
+    const target = view.hasColumns() ? view.agentColumnView(this.scroll_column) : view;
+    const offset = Math.max(0, Math.min(target.offset + this.scroll_direction, target.maxOffset()));
+    return offset === target.offset ? null : offset;
   }
   /** Recompute the drop after the viewport moves beneath the pointer. */
   scrolled(view: View, current: number, now: number): void {
