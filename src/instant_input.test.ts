@@ -287,7 +287,12 @@ for (const [name, key] of [
     const { prediction, fixture, shape } = setup();
     prediction.input(key, 110);
     const empty = fixture.cases[25].surface;
-    prediction.receive(view(empty, 3n), 200);
+    const cleared = view(empty, 3n);
+    if (name === "Ctrl+C") {
+      cleared.input_ack = { epoch: "cleared", sequence: 1n };
+      prediction.delivered(prediction.sequence, cleared.input_ack, 190);
+    }
+    prediction.receive(cleared, 200);
     prediction.input("h", 210);
     expect(composer.inspect(prediction.surface(211)!, "codex")!.lines).toEqual(["h"]);
     const redraw = structuredClone(empty);
@@ -550,13 +555,13 @@ for (const target of ["terminal", "codex", "claude"] as const) {
     expect(latest).not.toBeNull();
     prediction.input("\r", 140);
     expect(prediction.surface(141)).toEqual(latest);
-    prediction.input("queued", 150);
-    expect(prediction.surface(151)).toEqual(latest);
     for (const [i, draft] of ["he", "hel", "hell"].entries()) {
       prediction.receive(frame(draft, BigInt(i + 3)), 200 + i * 10);
       expect(prediction.surface(221)!.cursor).toEqual(latest.cursor);
       expect(prediction.surface(221)!.lines.map(Bun.stripANSI)).toEqual(latest.lines.map(Bun.stripANSI));
     }
+    prediction.input("queued", 230);
+    expect(prediction.surface(231)).toBeNull();
     const caughtUp = frame("hello there this is a test of wrapping some words", 6n);
     prediction.receive(caughtUp, 240);
     expect(prediction.surface(241)).toBeNull();
@@ -748,6 +753,37 @@ for (const provider of ["terminal", "codex", "claude"] as const) {
 }
 
 for (const provider of ["claude", "codex"] as const) {
+  test(`${provider}: late frames after Ctrl+C cannot resurrect the cleared draft`, () => {
+    const { prediction, shape } = setup(provider);
+    prediction.input("old", 110);
+    const old = composer.project(shape, { text: "heold", cursor: 5 })!;
+    prediction.input("\x03", 120);
+    const cancelled = prediction.sequence;
+    prediction.receive(view(old, 3n), 130);
+    prediction.input("r", 140);
+    expect(prediction.surface(141)).toBeNull();
+    prediction.delivered(cancelled, { epoch: "cancel", sequence: 1n }, 145);
+    prediction.receive({ ...view(old, 4n), input_ack: { epoch: "cancel", sequence: 1n } }, 150);
+    expect(prediction.surface(151)).toBeNull();
+    prediction.receive(
+      { ...view(composer.project(shape, { text: "r", cursor: 1 })!, 5n), input_ack: { epoch: "cancel", sequence: 1n } },
+      160,
+    );
+    prediction.input("e", 170);
+    expect(composer.inspect(prediction.surface(171)!, provider)!.lines).toEqual(["re"]);
+  });
+
+  test(`${provider}: a boundary arrow resets the vertical goal even when its pixels do not change`, () => {
+    const { prediction } = setup(provider);
+    for (const input of ["\n", "1234567", "\x1b[A", "\x1b[A", "\x1b[B"]) prediction.input(input, 130);
+    const shown = composer.inspect(prediction.surface(131)!, provider)!;
+    expect(shown.lines).toEqual(["he", "1234567"]);
+    expect(shown.cursor).toEqual({ x: provider === "claude" ? 2 : 0, y: 1 });
+    prediction.input("\x15", 140);
+    const cut = composer.inspect(prediction.surface(141)!, provider)!;
+    expect(cut.lines).toEqual(provider === "claude" ? ["he", "34567"] : ["he1234567"]);
+  });
+
   test(`${provider}: encoded editing keys and boundary arrows preserve a multiline trajectory`, () => {
     const { prediction, shape } = setup(provider);
     prediction.input("\x1b[106;5u", 110);
@@ -947,6 +983,23 @@ for (const provider of ["codex", "claude"] as const) {
     }
   });
 
+  test(`${provider}: Return clearing to an older empty draft ends the submitted preview`, () => {
+    const prediction = new Prediction(() => 2000);
+    prediction.configure(provider);
+    prediction.receive(view(empty), 0);
+    prediction.input("hi", 10);
+    const typed = prediction.surface(11)!;
+    prediction.receive(view(typed, 2n), 50);
+    prediction.input("!", 60);
+    prediction.input("\r", 70);
+    const receipt = { epoch: "return", sequence: 1n };
+    prediction.delivered(prediction.sequence, receipt, 80);
+    prediction.receive({ ...view(empty, 3n), input_ack: receipt }, 100);
+    expect(prediction.surface(101)).toBeNull();
+    prediction.input("a", 110);
+    expect(composer.inspect(prediction.surface(111)!, provider)!.lines).toEqual(["a"]);
+  });
+
   test(`${provider}: a Return the agent ignores stops holding typing once it expires`, () => {
     const prediction = new Prediction();
     prediction.configure(provider, "ignored");
@@ -1013,4 +1066,160 @@ test("a partial flush doesn't claim the keys it left behind were delivered", asy
     delivered.mockRestore();
     terminal.destroy();
   }
+});
+
+for (const provider of ["codex", "claude"] as const) {
+  test(`${provider}: stale pre-reset frames cannot corrupt post-reset typing and stream alignment replays in-flight keys`, () => {
+    const { prediction, shape } = setup(provider);
+    const wrapped = "hello bravo charlie delta echo foxtrot golf hotel";
+    prediction.input(wrapped.slice(2), 110);
+    const seqBeforeReset = prediction.sequence;
+    prediction.delivered(seqBeforeReset, { epoch: "e", sequence: 1n }, 120);
+    prediction.receive(
+      {
+        ...view(composer.project(shape, { text: wrapped, cursor: wrapped.length })!, 3n),
+        input_ack: { epoch: "e", sequence: 1n },
+      },
+      130,
+    );
+
+    // Resize triggers reset; user keeps typing while pre-reset / resize frames are in flight.
+    prediction.reset();
+    prediction.input("\x15", 200);
+    const seqKill = prediction.sequence;
+    prediction.input("r", 210);
+    const seqR = prediction.sequence;
+    prediction.input("e", 220);
+    prediction.input("c", 230);
+
+    // A stale pre-reset frame (same size, delivered_through <= seqBeforeReset) must not seed.
+    prediction.receive(
+      { ...view(composer.project(shape, { text: "he", cursor: 2 })!, 4n), input_ack: { epoch: "e", sequence: 1n } },
+      240,
+    );
+    expect(prediction.surface(241)).toBeNull();
+
+    // The resized frame arrives with the exact pre-reset wrapped text at the new width.
+    const narrow = { ...shape, width: shape.width - 10, surface: { ...shape.surface, cols: shape.surface.cols - 10 } };
+    const resizedSurface = composer.project(narrow, { text: wrapped, cursor: wrapped.length })!;
+    prediction.receive({ ...view(resizedSurface, 5n), input_ack: { epoch: "e", sequence: 1n } }, 250);
+    // In-flight Ctrl+U + "rec" replays accurately at the new width.
+    const shown = prediction.surface(251);
+    expect(shown).not.toBeNull();
+    const expected =
+      provider === "codex"
+        ? { text: "rec", cursor: 3 }
+        : composer.edit(
+            composer.edit({ text: wrapped, cursor: wrapped.length }, "\x15", true, narrow)!,
+            "rec",
+            true,
+            narrow,
+          )!;
+    expect(composer.matches(composer.inspect(shown!, provider)!, expected)).toBe(true);
+    prediction.delivered(seqKill, { epoch: "e", sequence: 2n }, 260);
+    prediction.delivered(seqR, { epoch: "e", sequence: 3n }, 270);
+  });
+
+  test(`${provider}: typing queued after Return stays hidden until its first echo confirms, then resumes with full text`, () => {
+    const { prediction, shape } = setup(provider);
+    prediction.input("\r", 110);
+    const seqReturn = prediction.sequence;
+    prediction.input("a", 120);
+    const seqA = prediction.sequence;
+    prediction.input("fter", 130);
+    expect(prediction.surface(131)).toBeNull();
+
+    prediction.delivered(seqReturn, { epoch: "r", sequence: 1n }, 150);
+    prediction.receive(
+      { ...view(composer.project(shape, { text: "", cursor: 0 })!, 3n), input_ack: { epoch: "r", sequence: 1n } },
+      160,
+    );
+    // Still hidden until the first post-Return character is echoed.
+    expect(prediction.surface(161)).toBeNull();
+
+    prediction.delivered(seqA, { epoch: "r", sequence: 2n }, 170);
+    prediction.receive(
+      { ...view(composer.project(shape, { text: "a", cursor: 1 })!, 4n), input_ack: { epoch: "r", sequence: 1n } },
+      180,
+    );
+    expect(composer.inspect(prediction.surface(181)!, provider)!.lines).toEqual(["after"]);
+    prediction.input("!", 190);
+    expect(composer.inspect(prediction.surface(191)!, provider)!.lines).toEqual(["after!"]);
+  });
+}
+
+test("codex: settled boundary arrow and mismatch recovery preserve trailing spaces without getting stuck", () => {
+  const { prediction, shape } = setup("codex");
+  prediction.input(" ", 110);
+  const seqSpace = prediction.sequence;
+  prediction.delivered(seqSpace, { epoch: "c", sequence: 1n }, 120);
+  prediction.receive(
+    { ...view(composer.project(shape, { text: "he ", cursor: 3 })!, 3n), input_ack: { epoch: "c", sequence: 1n } },
+    130,
+  );
+  // Down on 1-line box is uncertain; settling receipt confirms it was a no-op.
+  prediction.input("\x1b[B", 140);
+  const seqDown = prediction.sequence;
+  expect(prediction.surface(141)).toBeNull();
+  prediction.delivered(seqDown, { epoch: "c", sequence: 2n }, 150);
+  prediction.receive(
+    { ...view(composer.project(shape, { text: "he ", cursor: 3 })!, 4n), input_ack: { epoch: "c", sequence: 2n } },
+    160,
+  );
+  // Up moves cursor to 0 (mismatch); once settled, active base preserves the trailing space.
+  prediction.input("\x1b[A", 170);
+  const seqUp = prediction.sequence;
+  prediction.delivered(seqUp, { epoch: "c", sequence: 3n }, 180);
+  prediction.receive(
+    { ...view(composer.project(shape, { text: "he ", cursor: 0 })!, 5n), input_ack: { epoch: "c", sequence: 3n } },
+    190,
+  );
+  prediction.input("X", 200);
+  expect(composer.inspect(prediction.surface(201)!, "codex")!.lines).toEqual(["Xhe"]);
+  prediction.input("\x05", 210);
+  // Trailing space preserved -> cursor lands at 4 (after "Xhe "), not 3.
+  expect(composer.inspect(prediction.surface(211)!, "codex")!.cursor).toEqual({ x: 4, y: 0 });
+});
+
+test("terminal burst stream alignment recovers without stale mispredictions and keeps password prompts silent", () => {
+  const prediction = new Prediction(() => 2000);
+  prediction.configure("terminal");
+  prediction.receive(shell("$ ", 1n), 0);
+
+  // Burst typing after an unpredicted control key (Ctrl+U) while keys are in flight.
+  prediction.input("old", 10);
+  prediction.delivered(prediction.sequence, { epoch: "t", sequence: 1n }, 20);
+  prediction.receive({ ...shell("$ old", 2n), input_ack: { epoch: "t", sequence: 1n } }, 30);
+
+  prediction.input("\x15", 40);
+  const seqKill = prediction.sequence;
+  prediction.input("r", 50);
+  const seqR = prediction.sequence;
+  prediction.input("e", 60);
+  prediction.input("c", 70);
+
+  // Ctrl+U frame clears to "$ " (proves prompt floor) without mispredicting from stale state.
+  prediction.delivered(seqKill, { epoch: "t", sequence: 2n }, 100);
+  prediction.receive({ ...shell("$ ", 3n), input_ack: { epoch: "t", sequence: 2n } }, 110);
+  expect(prediction.surface(111)).toBeNull();
+
+  // First echoed printable character ("r") uniquely aligns and replays "ec".
+  prediction.delivered(seqR, { epoch: "t", sequence: 3n }, 120);
+  prediction.receive({ ...shell("$ r", 4n), input_ack: { epoch: "t", sequence: 2n } }, 130);
+  expect(Bun.stripANSI(prediction.surface(131)!.lines[1]).trimEnd()).toBe("$ rec");
+
+  // Because prompt floor was proven at "$ ", Ctrl+A keeps predicting cleanly.
+  prediction.input("\x01", 140);
+  expect(prediction.surface(141)!.cursor).toEqual({ x: 2, y: 1 });
+
+  // A no-echo Password prompt must NEVER gain trust even when typing a char then Ctrl+U.
+  const pw = new Prediction(() => 2000);
+  pw.configure("terminal");
+  pw.receive(shell("Password: ", 1n), 0);
+  pw.input("a", 10);
+  pw.input("\x15", 20);
+  pw.delivered(pw.sequence, { epoch: "p", sequence: 1n }, 30);
+  pw.receive({ ...shell("Password: ", 2n), input_ack: { epoch: "p", sequence: 1n } }, 40);
+  pw.input("s", 50);
+  expect(pw.surface(51)).toBeNull();
 });

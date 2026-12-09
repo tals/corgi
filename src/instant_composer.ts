@@ -96,15 +96,19 @@ function paintedCaret(lines: string[], top: number, end: number): Surface["curso
 
 export function seed(composer: Composer): Draft | null {
   if (composer.height !== 1) {
-    const value = composer.lines.join("\n");
+    if (composer.cursor.x > composer.width) return null;
+    const rows = composer.lines.slice();
+    const current = rows[composer.cursor.y];
+    if (composer.cursor.x > current.length) rows[composer.cursor.y] = current.padEnd(composer.cursor.x, " ");
+    const value = rows.join("\n");
     if (!plain(value) || /[\[\]]/.test(value)) return null;
     const draft = locate(composer, value);
     if (!draft) return null;
     // Short rows can prove hard breaks. If either soft join produces the same
     // pixels, keep waiting for a known draft instead of guessing its newlines.
-    for (let row = 1; row < composer.lines.length; row++) {
+    for (let row = 1; row < rows.length; row++) {
       for (const separator of ["", " "]) {
-        const lines = composer.lines.slice();
+        const lines = rows.slice();
         lines.splice(row - 1, 2, lines[row - 1] + separator + lines[row]);
         const joined = wrap({ text: lines.join("\n"), cursor: 0 }, composer.width, composer.provider);
         if (sameLines(composer, joined)) return null;
@@ -116,8 +120,8 @@ export function seed(composer: Composer): Draft | null {
     cursor = composer.cursor.x;
   // Never erase an unrecognized placeholder or arbitrary text after the caret.
   if (cursor === 0 && line) return null;
-  if (cursor > line.length || !plain(line) || /[\[\]]/.test(line)) return null;
-  return { text: line, cursor };
+  if (cursor > composer.width || !plain(line) || /[\[\]]/.test(line)) return null;
+  return { text: cursor > line.length ? line.padEnd(cursor, " ") : line, cursor };
 }
 
 /** Recover a moved caret without reconstructing known hard breaks from pixels. */
@@ -176,26 +180,35 @@ export function wrap(draft: Draft, width: number, provider: Provider = "codex"):
   }
   const starts: number[] = [0];
   let start = 0;
-  while (draft.text.length - start > width || (provider === "codex" && draft.text.length - start === width)) {
-    const limit = start + width;
+  let carry = 0;
+  while (draft.text.length - start > width - carry || (provider === "codex" && draft.text.length - start === width)) {
+    const room = width - carry;
+    const limit = start + room;
     let next = limit;
+    let nextCarry = 0;
     if (draft.text.length > limit && draft.text[limit] !== " ") {
       const space = draft.text.lastIndexOf(" ", limit - 1);
       const wordEnd = draft.text.indexOf(" ", space + 1);
       const wordLength = (wordEnd < 0 ? draft.text.length : wordEnd) - space - 1;
-      if (space >= start && draft.text.slice(start, space).trim() && (provider === "codex" || wordLength <= width))
+      if (space >= start && draft.text.slice(start, space).trim() && (provider === "codex" || wordLength <= room))
         next = space + 1;
+    } else if (provider === "claude" && draft.text[limit] === " ") {
+      // Claude's wrapper counts an overflowing separator toward the next row's budget before trimming it.
+      nextCarry = 1;
     }
-    // Interior separators hang at the word break; trailing spaces remain editable.
+    // Interior separators hang at the word break; trailing spaces remain editable,
+    // except a Claude space that overflows a full row hangs at the break.
     if (draft.text.slice(next).trim()) while (draft.text[next] === " ") next++;
+    else if (provider === "claude" && next === limit && draft.text[next] === " ") next++;
     starts.push(next);
     start = next;
+    carry = nextCarry;
     if (start >= draft.text.length) break;
   }
   let row = 0;
   for (let i = 1; i < starts.length; i++) if (starts[i] <= draft.cursor) row = i;
-  // Codex hangs overflowing separators at the following row's first column.
-  if (provider === "codex" && row + 1 < starts.length && draft.cursor - starts[row] >= width) row++;
+  // Both agents hang overflowing separators at the following row's first column.
+  if (row + 1 < starts.length && draft.cursor - starts[row] >= width) row++;
   return {
     starts,
     lines: starts.map((at, i) =>
@@ -241,7 +254,11 @@ export function edit(
       const row = layout.cursor.y + (operation === "up" ? -1 : 1);
       if (row < 0 || row >= layout.lines.length) {
         if (layout.lines.length === 1) return null; // May navigate prompt history.
-        return geometry.provider === "claude" ? draft : { ...draft, cursor: row < 0 ? 0 : draft.text.length };
+        // Both apps discard the desired column when movement hits the boundary.
+        return {
+          text: draft.text,
+          cursor: geometry.provider === "claude" ? draft.cursor : row < 0 ? 0 : draft.text.length,
+        };
       }
       const goal = draft.goal ?? layout.cursor.x;
       return { text: draft.text, cursor: layout.starts[row] + Math.min(layout.lines[row].length, goal), goal };
@@ -249,19 +266,17 @@ export function edit(
     if (
       multiline &&
       geometry?.provider === "claude" &&
-      ["line_start", "line_end", "line_backspace", "line_delete"].includes(operation)
+      ["line_start", "line_backspace", "line_delete"].includes(operation)
     ) {
       const layout = wrap(draft, geometry.width, geometry.provider);
       const row = layout.cursor.y;
       const start = layout.starts[row];
       // Include spaces hanging at a soft wrap, but not a hard newline.
       const next = layout.starts[row + 1] ?? draft.text.length;
-      const end = draft.text[next - 1] === "\n" ? next - 1 : next;
+      const end = layout.starts[row + 1] !== undefined && draft.text[next - 1] === "\n" ? next - 1 : next;
       switch (operation) {
         case "line_start":
           return { text: draft.text, cursor: start };
-        case "line_end":
-          return { text: draft.text, cursor: end };
         case "line_backspace": {
           const from = start === draft.cursor ? Math.max(0, start - 1) : start;
           return { text: draft.text.slice(0, from) + draft.text.slice(draft.cursor), cursor: from };

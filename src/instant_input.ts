@@ -15,6 +15,11 @@ interface Pending {
   sequence: number;
   uncertain: boolean;
 }
+interface LoggedInput {
+  data: string;
+  sequence: number;
+  expires: number;
+}
 type Stop = "input" | "mismatch" | "timeout";
 type Status = Stop | "ready" | "predicting" | "layout" | "hidden" | "completion" | "unseeded";
 
@@ -28,12 +33,22 @@ export class Prediction {
   private provider: Target | null = null;
   private view: View | null = null;
   private base: composer.Draft | null = null;
+  private base_top = -1;
   private pending: Pending[] = [];
   private past: composer.Draft[] = [];
+  private remembered: string[] = [];
+  private log: LoggedInput[] = [];
+  private confirmed_seq = 0;
+  private reset_at = 0;
+  private reset_size = "";
+  private pre_reset: composer.Draft | null = null;
+  private probe: composer.Draft | null = null;
+  private placeholder = false;
   private base_expires = 0;
   private lagging = false;
   private completion = false;
-  private submitted: { sequence: number; expires: number } | null = null;
+  private submitted: { sequence: number; expires: number; continued: boolean; queued: LoggedInput[] } | null = null;
+  private cancelled: { sequence: number; expires: number } | null = null;
   private stopped: Stop | null = null;
   private ready = false;
   private status: Status = "unseeded";
@@ -54,7 +69,11 @@ export class Prediction {
     // Identity can arrive after an idle screen. Discard old speculation,
     // then inspect the last authoritative surface with the new provider.
     const view = this.view;
+    this.clearHistory();
     this.reset();
+    this.reset_at = 0;
+    this.reset_size = "";
+    this.pre_reset = null;
     this.view = null;
     this.provider = provider;
     this.composer_seen = false;
@@ -64,32 +83,52 @@ export class Prediction {
     if (view) this.receive(view);
   }
   reset(): void {
-    this.echo.reset();
+    const latest = this.pending.at(-1)?.draft ?? this.base;
+    if (latest) this.remember(latest.text);
+    for (const draft of this.past) this.remember(draft.text);
+    this.pre_reset = latest;
+    this.reset_at = this.sequence;
+    this.reset_size = this.view ? `${this.view.surface.cols}x${this.view.surface.rows}` : "";
+    this.log = [];
+    this.probe = null;
+    this.placeholder = false;
+    this.echo.reset(this.sequence);
     this.base = null;
+    this.base_top = -1;
     this.pending = [];
     this.past = [];
     this.base_expires = 0;
     this.lagging = false;
     this.completion = false;
     this.submitted = null;
+    this.cancelled = null;
     this.stopped = null;
     this.output = null;
     this.ready = false;
   }
-  delivered(through: number, receipt: InputReceipt): void {
+  delivered(through: number, receipt: InputReceipt, now = performance.now()): void {
     this.receipts.delivered(through, receipt);
     // Generic echo uses the daemon's settling heuristic. A recognized editor
     // can draw later than that timer, so only its pixels confirm draft progress.
-    if (this.view && !this.composer_seen) this.echo.receive(this.view, performance.now(), this.receipts.through);
+    if (this.view && !this.composer_seen)
+      this.echo.receive(this.view, now, this.receipts.through, this.receipts.delivered_through, this.receipts.active);
   }
   receive(view: View, now = performance.now()): void {
     this.surface(now);
+    const prevThrough = this.receipts.through;
     this.receipts.receive(view.input_ack);
+    const ackProgress = this.receipts.through > prevThrough;
     const changed =
       !this.view ||
       view.stamp.revision !== this.view.stamp.revision ||
       view.stamp.identity !== this.view.stamp.identity;
-    if (this.view && this.view.stamp.identity !== view.stamp.identity) this.reset();
+    if (this.view && this.view.stamp.identity !== view.stamp.identity) {
+      this.clearHistory();
+      this.reset();
+      this.reset_at = 0;
+      this.reset_size = "";
+      this.pre_reset = null;
+    }
     this.view = view;
     this.shape =
       this.provider && this.provider !== "terminal" && view.stamp.offset === null
@@ -97,10 +136,10 @@ export class Prediction {
         : null;
     if (this.shape) {
       this.composer_seen = true;
-      this.echo.reset();
+      this.echo.reset(this.sequence);
     }
     if (this.provider && !this.composer_seen) {
-      this.echo.receive(view, now, this.receipts.through);
+      this.echo.receive(view, now, this.receipts.through, this.receipts.delivered_through, this.receipts.active);
       return;
     }
     if (view.stamp.offset !== null) {
@@ -113,17 +152,37 @@ export class Prediction {
       return;
     }
     this.lagging = false;
+    if (this.cancelled) {
+      const matches = [this.base, ...this.pending.map(p => p.draft)].some(
+        draft => draft && composer.matches(this.shape!, draft),
+      );
+      if (now < this.cancelled.expires && (!matches || this.receipts.through < this.cancelled.sequence)) {
+        this.output = null;
+        this.report("input");
+        return;
+      }
+      this.cancelled = null;
+      if (!matches) {
+        this.tryRecover(now, true);
+        this.refresh(now);
+        return;
+      }
+    }
     // A cleared box after a Return typed from an empty one looks like the
-    // start; an acknowledged Return says it's the end.
-    if (
-      this.submitted &&
-      this.pending.length &&
-      this.base?.text === "" &&
-      this.receipts.through >= this.submitted.sequence &&
-      composer.matches(this.shape, this.base)
-    )
-      this.recover();
-    else if (this.base) {
+    // start; an acknowledged Return (or a non-empty confirmed box clearing after
+    // delivery) says it's the end.
+    const emptyBox = composer.matches(this.shape, { text: "", cursor: 0 });
+    const submitCleared =
+      this.submitted !== null &&
+      emptyBox &&
+      (this.receipts.through >= this.submitted.sequence ||
+        (this.base !== null &&
+          this.base.text !== "" &&
+          (!this.receipts.active || this.receipts.delivered_through >= this.submitted.sequence) &&
+          (this.pending.length === 0 || this.shape.top !== this.base_top)));
+    if (submitCleared) {
+      this.finishSubmit(now);
+    } else if (this.base) {
       const candidates = [this.base, ...this.pending.map(p => p.draft)];
       const matches = candidates.flatMap((draft, i) => (composer.matches(this.shape!, draft) ? [i] : []));
       if (matches.length) {
@@ -132,14 +191,38 @@ export class Prediction {
         let index = matches[0];
         if (this.expired(now) && matches.every(i => same(candidates[i], candidates[matches.at(-1)!])))
           index = matches.at(-1)!;
+        // A settled uncertain no-op (e.g. boundary arrow) can advance once its
+        // daemon settling receipt arrives and pixels still match identically.
+        if (this.receipts.active) {
+          for (const m of matches) {
+            if (m <= index) continue;
+            if (
+              m === index + 1 &&
+              same(candidates[m], candidates[index]) &&
+              this.pending[m - 1].uncertain &&
+              this.receipts.through >= this.pending[m - 1].sequence
+            ) {
+              index = m;
+            } else break;
+          }
+        }
         if (index > 0) {
           this.past.push(this.base, ...this.pending.slice(0, index - 1).map(p => p.draft));
           this.past = this.past.slice(-128);
-          this.base = this.pending[index - 1].draft;
-          this.base_expires = this.pending[index - 1].expires;
+          this.remember(this.base.text);
+          const confirmed = this.pending[index - 1];
+          this.base = confirmed.draft;
+          this.base_top = this.shape.top;
+          this.base_expires = confirmed.expires;
+          this.confirmed_seq = Math.max(this.confirmed_seq, confirmed.sequence);
+          this.log = this.log.filter(e => e.sequence > this.confirmed_seq);
           this.pending.splice(0, index);
           this.completion = !composer.predictable(this.base);
+          this.remember(this.base.text);
+        } else {
+          this.base_top = this.shape.top;
         }
+        this.probe = null;
         this.ready = true;
         if (!this.pending.some(p => p.uncertain) && !this.expired(now)) this.stopped = null;
       } else if (
@@ -152,14 +235,17 @@ export class Prediction {
       } else {
         const wasStopped = this.stopped !== null;
         this.stopped = "mismatch";
-        // Unknown edits may change the draft. Once the outstanding journal has
-        // timed out, reacquire a recognizable document instead of staying dead.
-        if (this.submitted || !this.pending.length || (wasStopped && changed && now >= this.pending.at(-1)!.expires)) {
-          this.recover();
+        if (this.submitted || !this.pending.length) {
+          this.tryRecover(now, true);
+        } else if (wasStopped && (changed || ackProgress)) {
+          this.tryRecover(now, changed);
+        } else if (!wasStopped && changed) {
+          const observed = this.identify(this.shape);
+          if (observed) this.probe = observed;
         }
       }
-    } else if (changed) {
-      this.recover();
+    } else if (changed || ackProgress) {
+      this.tryRecover(now, changed);
     }
     this.refresh(now);
   }
@@ -176,30 +262,30 @@ export class Prediction {
       return;
     }
     this.refresh(now);
+    const expires = now + this.budget();
     if (data === "\x03") {
       this.reset();
+      // Keep post-cancel edits in a new journal. A delayed pre-cancel frame
+      // cannot restore the document that the user just cleared.
+      this.reset_at = 0;
+      this.pre_reset = null;
+      this.cancelled = { sequence, expires };
+      this.base = { text: "", cursor: 0 };
+      this.base_top = this.shape?.top ?? -1;
+      this.ready = true;
+      this.stopped = "input";
       return;
     }
     this.unsubmit(now);
-    if (this.submitted) return;
+    if (this.submitted) {
+      this.submitted.continued = true;
+      if (this.submitted.queued.length < 128) this.submitted.queued.push({ data, sequence, expires });
+      this.output = null;
+      return;
+    }
+    if (this.log.length < 128) this.log.push({ data, sequence, expires });
     if (!this.ready || !this.base) return;
-    if (data === "\r") {
-      this.submitted = { sequence, expires: now + this.budget() };
-      return;
-    }
-    const previous = this.pending.at(-1)?.draft ?? this.base;
-    const draft = composer.edit(previous, data, true, this.shape ?? undefined);
-    if (this.pending.length >= 128) {
-      this.reset();
-      telemetry.count("prediction.capacity");
-      return;
-    }
-    if (!draft) this.stopped = "input";
-    if (draft && !composer.predictable(draft)) this.completion = true;
-    // Known no-ops need no new confirmation. Unknown input is a barrier: later
-    // typing is tentative until its own echo proves which document was edited.
-    if (draft && same(draft, previous)) return;
-    this.pending.push({ draft: draft ?? previous, expires: now + this.budget(), sequence, uncertain: !draft });
+    this.applyEdit(data, sequence, expires);
     this.refresh(now);
   }
   surface(now = performance.now()): Surface | null {
@@ -214,32 +300,240 @@ export class Prediction {
   }
   /** A Return the agent never acted on stops holding later typing. */
   private unsubmit(now: number): void {
-    if (this.submitted && now >= this.submitted.expires) this.recover();
+    if (this.submitted && now >= this.submitted.expires) this.tryRecover(now, true);
   }
-  private recover(): void {
-    if (!this.shape) return;
-    const known = [...this.past, ...(this.base ? [this.base] : []), ...this.pending.map(p => p.draft)];
-    const drafts = known.flatMap(draft => {
-      const found = composer.locate(this.shape!, draft.text);
-      return found ? [found] : [];
-    });
-    const recovered =
-      drafts.length && drafts.every(draft => same(draft, drafts[0])) ? drafts[0] : composer.seed(this.shape);
-    this.base = recovered;
+  private clearHistory(): void {
+    this.remembered = [];
+    this.log = [];
+    this.confirmed_seq = 0;
+    this.probe = null;
+  }
+  private remember(text: string): void {
+    const at = this.remembered.indexOf(text);
+    if (at >= 0) this.remembered.splice(at, 1);
+    this.remembered.push(text);
+    if (this.remembered.length > 32) this.remembered.shift();
+  }
+  private applyEdit(data: string, sequence: number, expires: number): void {
+    if (!this.base) return;
+    if (data === "\r") {
+      this.submitted = { sequence, expires, continued: false, queued: [] };
+      return;
+    }
+    const previous = this.pending.at(-1)?.draft ?? this.base;
+    const draft = composer.edit(previous, data, true, this.shape ?? undefined);
+    if (this.pending.length >= 128) {
+      this.reset();
+      telemetry.count("prediction.capacity");
+      return;
+    }
+    if (!draft) this.stopped = "input";
+    if (draft && !composer.predictable(draft)) this.completion = true;
+    // Known no-ops need no new confirmation. Unknown input is a barrier: later
+    // typing is tentative until its own echo proves which document was edited.
+    if (draft && same(draft, previous)) {
+      // A boundary arrow can change the next vertical move without changing pixels.
+      const last = this.pending.at(-1);
+      if (last) last.draft = draft;
+      else this.base = draft;
+      return;
+    }
+    if (draft) this.remember(draft.text);
+    this.pending.push({ draft: draft ?? previous, expires, sequence, uncertain: !draft });
+  }
+  private finishSubmit(now: number): void {
+    if (!this.shape || !this.submitted) return;
+    const queued = this.submitted.queued;
+    this.confirmed_seq = Math.max(this.confirmed_seq, this.submitted.sequence);
+    this.base = { text: "", cursor: 0 };
+    this.base_top = this.shape.top;
     this.pending = [];
     this.past = [];
     this.submitted = null;
+    this.cancelled = null;
     this.stopped = null;
     this.lagging = false;
-    this.ready = recovered !== null;
-    this.completion = recovered !== null && !composer.predictable(recovered);
+    this.ready = true;
+    this.completion = false;
+    this.probe = null;
+    this.log = queued.slice();
+    if (!queued.length) return;
+    // Post-Return typing may or may not have been accepted by the agent yet;
+    // keep the preview hidden until the first post-Return character echoes.
+    for (const entry of queued) this.applyEdit(entry.data, entry.sequence, entry.expires);
+    if (this.pending.length) {
+      this.pending[0].uncertain = true;
+      this.stopped = "input";
+    }
+    if (this.expired(now)) this.stopped = "timeout";
+  }
+  private identify(shape: composer.Composer): composer.Draft | null {
+    // Prefer the current active journal before older remembered texts so an
+    // earlier prefix (without trailing spaces) cannot shadow the active base.
+    const groups: Iterable<string>[] = [
+      this.base ? [this.base.text] : [],
+      this.pending.map(p => p.draft.text),
+      [...this.past.map(d => d.text), ...this.remembered],
+    ];
+    for (const group of groups) {
+      const drafts: composer.Draft[] = [];
+      for (const text of new Set(group)) {
+        const found = composer.locate(shape, text);
+        if (found) drafts.push(found);
+      }
+      if (drafts.length && drafts.every(draft => same(draft, drafts[0]))) return drafts[0];
+    }
+    return composer.seed(shape);
+  }
+  private installBase(draft: composer.Draft, suffix: LoggedInput[], confirmedSeq: number, now: number): void {
+    this.base = draft;
+    this.base_top = this.shape!.top;
+    this.pending = [];
+    this.past = [];
+    this.submitted = null;
+    this.cancelled = null;
+    this.stopped = null;
+    this.lagging = false;
+    this.ready = true;
+    this.completion = !composer.predictable(draft);
+    this.probe = null;
+    this.placeholder = false;
+    this.pre_reset = null;
+    this.reset_at = 0;
+    this.confirmed_seq = Math.max(this.confirmed_seq, confirmedSeq);
+    this.log = suffix.slice();
+    this.remember(draft.text);
+    this.replaySuffix(suffix);
+    if (this.expired(now)) this.stopped = "timeout";
+  }
+  private replaySuffix(suffix: LoggedInput[]): void {
+    for (const entry of suffix) {
+      if (this.submitted) {
+        this.submitted.continued = true;
+        if (this.submitted.queued.length < 128) this.submitted.queued.push(entry);
+      } else {
+        this.applyEdit(entry.data, entry.sequence, entry.expires);
+      }
+    }
+  }
+  private tryRecover(now: number, changed: boolean): void {
+    if (!this.shape) return;
+    // Block pre-reset frames from seeding while waiting for geometry/reset to pass.
+    if (this.reset_at > 0 && this.receipts.active) {
+      const size = `${this.shape.surface.cols}x${this.shape.surface.rows}`;
+      const sizeChanged = this.reset_size !== "" && size !== this.reset_size;
+      const postReset =
+        this.receipts.delivered_through > this.reset_at ||
+        (this.receipts.delivered_through >= this.reset_at && sizeChanged) ||
+        (this.receipts.through >= this.reset_at && this.sequence === this.reset_at);
+      if (!postReset) return;
+    }
+    const inFlight = this.log.filter(e => e.sequence > this.confirmed_seq && now < e.expires);
+    // 1. Direct recovery on a resize frame that still shows the exact pre-reset draft.
+    if (this.reset_at > 0 && this.pre_reset) {
+      const matchedPre = composer.locate(this.shape, this.pre_reset.text);
+      if (
+        matchedPre &&
+        same(matchedPre, this.pre_reset) &&
+        (!this.receipts.active || this.receipts.delivered_through <= this.reset_at)
+      ) {
+        // Verify that the first post-reset input (if any) isn't already reflected.
+        const first = inFlight[0];
+        const firstDraft = first ? composer.edit(matchedPre, first.data, true, this.shape) : null;
+        if (!first || !firstDraft || !composer.matches(this.shape, firstDraft)) {
+          this.installBase(matchedPre, inFlight, this.reset_at, now);
+          return;
+        }
+      }
+    }
+    const current = this.identify(this.shape);
+    // 2. If no inputs are in flight (or all logged inputs have settled via ack),
+    //    the frame is authoritative for the latest state.
+    const allSettled =
+      inFlight.length === 0 || (this.receipts.active && this.receipts.through >= inFlight.at(-1)!.sequence);
+    if (allSettled) {
+      if (current) {
+        this.installBase(current, [], inFlight.at(-1)?.sequence ?? this.confirmed_seq, now);
+      } else {
+        this.base = null;
+        this.base_top = -1;
+        this.pending = [];
+        this.past = [];
+        this.submitted = null;
+        this.cancelled = null;
+        this.stopped = null;
+        this.lagging = false;
+        this.ready = false;
+        this.completion = false;
+        this.probe = null;
+        this.log = [];
+      }
+      return;
+    }
+    // 3. Inputs are still in flight: align the transition from a previous anchor
+    //    (either the last unaligned frame, an empty placeholder, or pre_reset) to `this.shape`.
+    const anchors: { draft: composer.Draft; minSeq: number }[] = [];
+    if (this.probe) anchors.push({ draft: this.probe, minSeq: this.confirmed_seq });
+    if (this.placeholder) anchors.push({ draft: { text: "", cursor: 0 }, minSeq: this.confirmed_seq });
+    if (this.pre_reset && (!this.probe || !same(this.probe, this.pre_reset)))
+      anchors.push({ draft: this.pre_reset, minSeq: this.reset_at });
+    if (changed && anchors.length) {
+      const aligned = this.alignTransition(anchors, inFlight);
+      if (aligned) {
+        this.installBase(aligned.draft, inFlight.slice(aligned.index + 1), inFlight[aligned.index].sequence, now);
+        return;
+      }
+    }
+    // Not yet aligned: update the probe without predicting from a stale frame.
+    if (changed) {
+      if (current) {
+        this.probe = current;
+        this.placeholder = false;
+      } else if (this.shape.height === 1 && this.shape.cursor.x === 0 && this.shape.cursor.y === 0) {
+        this.placeholder = true;
+      }
+    }
+  }
+  /** Find a unique position `k` in `inFlight` whose edit(s) transform an anchor into `this.shape`. */
+  private alignTransition(
+    anchors: { draft: composer.Draft; minSeq: number }[],
+    inFlight: LoggedInput[],
+  ): { index: number; draft: composer.Draft } | null {
+    const shape = this.shape!;
+    const maxDelivered = this.receipts.active ? this.receipts.delivered_through : Number.MAX_SAFE_INTEGER;
+    const find = (limit: number) => {
+      const hits = new Map<number, composer.Draft>();
+      for (const anchor of anchors) {
+        for (let i = 0; i < inFlight.length; i++) {
+          if (inFlight[i].sequence <= anchor.minSeq) continue;
+          if (inFlight[i].sequence > limit) break;
+          let draft: composer.Draft | null = anchor.draft;
+          for (let k = i; k < inFlight.length; k++) {
+            if (inFlight[k].sequence > limit) break;
+            const data = inFlight[k].data;
+            if (data === "\r" || data === "\x03") break;
+            draft = composer.edit(draft, data, true, shape);
+            if (!draft) break;
+            if (composer.matches(shape, draft) && !same(draft, anchor.draft)) {
+              const existing = hits.get(k);
+              if (!existing) hits.set(k, draft);
+              else if (!same(existing, draft)) return null;
+            }
+          }
+        }
+      }
+      if (hits.size !== 1) return null;
+      const [[index, draft]] = hits.entries();
+      return { index, draft };
+    };
+    return find(maxDelivered) ?? (this.receipts.active ? find(maxDelivered + 1) : null);
   }
   private refresh(now: number): void {
     if (this.expired(now)) this.stopped = "timeout";
     const draft = this.pending.at(-1)?.draft ?? (this.lagging ? this.base : null);
     let status: Status = this.stopped ?? (!this.ready ? "unseeded" : !this.shape ? "hidden" : "ready");
     this.output = null;
-    if (!this.stopped && this.shape && draft) {
+    if (!this.stopped && !this.submitted?.continued && this.shape && draft) {
       if (this.completion || !composer.predictable(draft)) status = "completion";
       else {
         this.output = composer.project(this.shape, draft);
