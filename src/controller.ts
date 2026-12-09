@@ -1904,7 +1904,13 @@ export class Controller {
         state = keybindingFile.observe(where.viewer, () => {
           // One being rewritten by hand keeps the order this viewer has.
           const saved = preferences.inspectViewer(where.viewer);
-          if (saved) this.prefs.workspace_order = saved.workspace_order;
+          if (saved) {
+            this.prefs.workspace_order = saved.workspace_order;
+            if (!saved.sidebar_layout_notice && this.prefs.sidebar_layout_notice) {
+              this.prefs.sidebar_layout_notice = false;
+              this.dirty = true;
+            }
+          }
           this.wake?.();
         });
       this.closePreferences = () => {

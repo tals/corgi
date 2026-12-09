@@ -974,8 +974,12 @@ test("migrating an existing user without compact_sidebar sets sidebar_layout_not
     expect(read(where).sidebar_layout_notice).toBe(true);
     expect((await json(where.viewer)).sidebar_layout_notice).toBe(true);
 
-    // Dismissing persists false and survives subsequent reads.
+    // Dismissing persists false and survives subsequent reads and re-migration.
     update({ sidebar_layout_notice: false }, where);
+    expect(read(where).sidebar_layout_notice).toBe(false);
+    expect((await json(where.viewer)).sidebar_layout_notice).toBe(false);
+    await put(where.viewer, { format: "7f791e9ff70d", onboarding_complete: true, sidebar_layout_notice: false });
+    migrate(where);
     expect(read(where).sidebar_layout_notice).toBe(false);
 
     // Existing user who already chose compact_sidebar explicitly: no notice.

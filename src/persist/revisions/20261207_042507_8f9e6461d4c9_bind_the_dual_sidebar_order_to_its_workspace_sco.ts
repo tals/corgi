@@ -15,7 +15,11 @@ export const revision: Revision = {
       delete viewer.agents;
       delete viewer.agent_sort;
     }
-    if (viewer.onboarding_complete === true && !(files.config && "compact_sidebar" in files.config))
+    if (
+      viewer.onboarding_complete === true &&
+      !("sidebar_layout_notice" in viewer) &&
+      !(files.config && "compact_sidebar" in files.config)
+    )
       viewer.sidebar_layout_notice = true;
     return value;
   },
