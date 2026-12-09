@@ -66,6 +66,12 @@ exec ${support.quote(EXE)} "$@"
     await this.rpc({ op: "server.reload", executable: candidate });
     const legacy = JSON.parse(readFileSync(file, "utf8"));
     this.assertEqual(legacy.accounts, [{ provider: "codex", dir, name: "work", managed: false }]);
+    writeFileSync(file, "{");
+    await support.run([EXE, "account", "refresh", "-i", "-"], {
+      env: { ...this.env, CORGI_SOCKET: join(this.temp.name, "other.sock") },
+      input: JSON.stringify(doc),
+    });
+    this.assertEqual(JSON.parse(readFileSync(file, "utf8")), legacy);
     if (old) {
       const sessions = join(dir, "sessions");
       mkdirSync(sessions);

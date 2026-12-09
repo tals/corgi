@@ -297,7 +297,7 @@ export function update<T>(edit: (files: Files) => T, replace = false): T {
     const publicChange = replace || JSON.stringify(files.inventory) !== JSON.stringify(before.inventory),
       stateChange = JSON.stringify(files.state) !== JSON.stringify(before.state);
     const rollback = json(rollbackPath());
-    if (rollback && Array.isArray(json(path())?.accounts)) {
+    if (rollback) {
       if (publicChange || stateChange) exportLegacy(files, rollback.sockets);
       return result;
     }

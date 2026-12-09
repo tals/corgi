@@ -161,6 +161,21 @@ test.each(["_", "private", null])("an older release can rename an account to a l
     before.launches!.filter(l => l.name !== "deep").map(l => l.id),
   );
 });
+test("refresh repairs a damaged rollback file while older runtimes still need it", () => {
+  install();
+  accounts.renameDefault("claude", "personal");
+  files.prepareRollback("older");
+  writeFileSync(accounts.path(), "{");
+  const replacement = { accounts: { work: { provider: "codex", dir, command: ["wrapper"], launches: { deep: {} } } } };
+  inventory.refresh(JSON.stringify(replacement));
+  const legacy = JSON.parse(readFileSync(accounts.path(), "utf8"));
+  expect(legacy.accounts).toEqual([{ provider: "codex", dir, name: "work", managed: false }]);
+  expect(legacy.defaults.claude).toBe("personal");
+  files.finishRollback("older");
+  accounts.reset();
+  expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toEqual(replacement);
+  expect(accounts.defaultName("claude")).toBe("personal");
+});
 test("an observed provider without guided sign-in keeps its saved history directory through migration", () => {
   mkdirSync(join(root, "corgi"));
   writeFileSync(
