@@ -1754,6 +1754,7 @@ export class Controller {
       .withColumns(this.topColumnsView(entries))
       .withRename(this.inline_rename);
     view.scope_label = this.scopeLabel();
+    view.scope_notice = this.scopeNotice();
     view.workspace_scope = this.machineScope();
     view.corgi_badge = this.host.corgi_badge;
     // A compact row's name starts past its agent's mark only where marks show.
@@ -1822,9 +1823,21 @@ export class Controller {
     const workspace = this.current();
     return workspace.id ? workspace.name : i18n.t`This workspace`;
   }
+  private scopeNotice(): boolean {
+    return this.prefs.sidebar_layout_notice && this.compactSidebar();
+  }
+  private dismissSidebarLayoutNotice(): void {
+    if (!this.prefs.sidebar_layout_notice) return;
+    this.prefs.sidebar_layout_notice = false;
+    this.dirty = true;
+    try {
+      preferences.update({ sidebar_layout_notice: false });
+    } catch {}
+  }
   private setAgentScope(choice: sidebar.AgentListMode): void {
     if (this.scope_menu) this.closeMenu();
     this.scope_preview_since = null;
+    this.dismissSidebarLayoutNotice();
     const change: Partial<Preferences> = {};
     switch (choice) {
       case "compact":
@@ -1854,6 +1867,7 @@ export class Controller {
   }
   /** Turns the compact sidebar on or off and saves the choice. */
   private setCompact(on: boolean): void {
+    this.dismissSidebarLayoutNotice();
     if (on === this.prefs.compact_sidebar) return;
     this.showCompact(on);
     try {
@@ -9715,8 +9729,10 @@ export class Controller {
       if (!release && button === 0) {
         this.ui_mouse_down = true;
         if (scope !== null) this.setAgentScope(scope);
-        else if (side.hit(x, y).tag === "agent_scope" && !scope_menu.pinned) scope_menu.pinned = true;
-        else this.closeMenu();
+        else if (side.hit(x, y).tag === "agent_scope" && !scope_menu.pinned) {
+          scope_menu.pinned = true;
+          this.dismissSidebarLayoutNotice();
+        } else this.closeMenu();
       } else if (!release && (button === 35 || button === 32)) {
         scope_menu.hovered = scope;
       }
@@ -10106,6 +10122,7 @@ export class Controller {
             this.openLauncher(true);
             break;
           case "agent_scope":
+            this.dismissSidebarLayoutNotice();
             this.openScopeMenu(true);
             break;
           case "active":
@@ -11989,6 +12006,7 @@ export class Controller {
         scope_menu: this.scope_menu,
         sidebar_preview: this.scopePreview(),
         scope_label: this.scopeLabel(),
+        scope_notice: this.scopeNotice(),
         workspace_scope: this.machineScope(),
         corgi_setup: this.corgi_setup,
         paste_card: card && focused && focused.id === card.pane ? card.notice : null,

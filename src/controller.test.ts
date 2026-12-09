@@ -2051,6 +2051,40 @@ test("the layout menu previews behind a fixed anchor and saves only on click or 
   }
 });
 
+test("a migrated user sees a dot beside the Unified picker until they click it", async () => {
+  const { s } = recording(pair());
+  s.prefs.compact_sidebar = true;
+  s.prefs.sidebar_layout_notice = true;
+  s.width = 100;
+  s.height = 30;
+  const save = spyOn(preferences, "update").mockImplementation(() => {});
+  const side = () => s.sidebarView(s.agentEntries()) as sidebar.View;
+  const click = (x: number, y: number) => s.input(bytes(`\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`));
+  const move = (x: number, y: number) => s.input(bytes(`\x1b[<35;${x + 1};${y + 1}M`));
+  const lines = () => screen.lines(s.frame(), s.width, s.height);
+  try {
+    const view = side();
+    const dot = view.scopeNoticeX();
+    expect(dot).not.toBeNull();
+    expect(view.hit(dot!, view.middle())).toEqual({ tag: "agent_scope" });
+    expect(lines()[view.middle()]).toContain("•");
+    // Hovering leaves the dot until the user actually clicks the picker.
+    await move(dot!, view.middle());
+    expect(s.prefs.sidebar_layout_notice).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+    // Clicking the dot (or picker) opens the menu and clears the notice.
+    await click(dot!, view.middle());
+    expect(s.scope_menu).not.toBeNull();
+    expect(s.prefs.sidebar_layout_notice).toBe(false);
+    expect(save).toHaveBeenCalledWith({ sidebar_layout_notice: false });
+    expect(side().scopeNoticeX()).toBeNull();
+    expect(lines()[view.middle()]).not.toContain("•");
+  } finally {
+    save.mockRestore();
+    viewer.close(s);
+  }
+});
+
 test("hovering a compact workspace row opens its resource card and moving along the row keeps it open", async () => {
   const { s } = steering();
   s.width = 120;

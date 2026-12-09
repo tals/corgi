@@ -127,6 +127,7 @@ test.each([false, true])("legacy setup carries over while the files are locked (
     // A config.json already there keeps its own choices; only setup being done carries.
     const expected = Object.assign(new Preferences(), existing ? shared : { preset: "tmux", prefix: "ctrl+a" }, {
       onboarding_complete: true,
+      sidebar_layout_notice: !existing,
     });
     expect(attempt()).toEqual(JSON.parse(JSON.stringify(expected)));
     if (existing) expect(read(where)).toEqual(shared);
@@ -622,7 +623,9 @@ test("a file that can't be read keeps setup done and is never overwritten", asyn
     await put(where.viewer, { onboarding_complete: true, preset: "tmux" });
     await put(where.config, '{"keys":');
     const reading = inspect(where);
-    expect(reading.prefs).toEqual(Object.assign(new Preferences(), { onboarding_complete: true }));
+    expect(reading.prefs).toEqual(
+      Object.assign(new Preferences(), { onboarding_complete: true, sidebar_layout_notice: true }),
+    );
     expect(reading.problems).toEqual([{ file: where.config, text: expect.stringContaining("can't be read") }]);
     expect(() => update({ theme: "animal_style" }, where)).toThrow("Can't read config.json");
     expect(() => updateKeys(reading.prefs, { new: "prefix+y" }, where)).toThrow("repair");
@@ -654,6 +657,7 @@ test("viewer.json's settings move to config.json once, and a config.json already
     expect(await json(where.config)).toEqual({ preset: "tmux", keys: { new: "prefix+y", bogus: "ctrl+x" } });
     expect(await json(where.viewer)).toEqual({
       onboarding_complete: true,
+      sidebar_layout_notice: true,
       sidebar_width: 40,
       future: 1,
       format: current,
@@ -667,7 +671,12 @@ test("viewer.json's settings move to config.json once, and a config.json already
     expect(read(where)).toMatchObject({ sidebar_width: 41, preset: "tmux" });
     migrate(where);
     expect(await json(where.config)).toMatchObject({ preset: "tmux" });
-    expect(await json(where.viewer)).toEqual({ onboarding_complete: true, sidebar_width: 41, format: current });
+    expect(await json(where.viewer)).toEqual({
+      onboarding_complete: true,
+      sidebar_layout_notice: true,
+      sidebar_width: 41,
+      format: current,
+    });
     // A newer build's file is read as far as this build can, and left alone.
     const newer = { format: "f".repeat(12), sidebar_width: 42, preset: "herdr" };
     await put(where.viewer, newer);
@@ -715,7 +724,7 @@ test("migration removes existing settings copies, and later saves keep them only
       theme: "corgi",
     });
     migrate(where);
-    const state = { format: current, onboarding_complete: true, sidebar_width: 40 };
+    const state = { format: current, onboarding_complete: true, sidebar_layout_notice: true, sidebar_width: 40 };
     expect(await json(where.viewer)).toEqual(state);
     expect(await json(where.config)).toEqual(config);
     const inode = statSync(where.viewer).ino;
@@ -949,3 +958,39 @@ test.each([false, true])(
     }
   },
 );
+
+test("migrating an existing user without compact_sidebar sets sidebar_layout_notice while new installs and explicit choices do not", async () => {
+  const { root, where } = await scratch("sidebar-layout-notice");
+  try {
+    // New install: no notice.
+    expect(read(where).sidebar_layout_notice).toBe(false);
+    update({ preset: "corgi", onboarding_complete: true }, where);
+    expect(read(where).sidebar_layout_notice).toBe(false);
+
+    // Existing onboarded user upgrading from 7f791e9ff70d without compact_sidebar: gets the notice.
+    await put(where.viewer, { format: "7f791e9ff70d", onboarding_complete: true });
+    await put(where.config, { preset: "corgi" });
+    migrate(where);
+    expect(read(where).sidebar_layout_notice).toBe(true);
+    expect((await json(where.viewer)).sidebar_layout_notice).toBe(true);
+
+    // Dismissing persists false and survives subsequent reads.
+    update({ sidebar_layout_notice: false }, where);
+    expect(read(where).sidebar_layout_notice).toBe(false);
+
+    // Existing user who already chose compact_sidebar explicitly: no notice.
+    await put(where.viewer, { format: "7f791e9ff70d", onboarding_complete: true });
+    await put(where.config, { compact_sidebar: false });
+    migrate(where);
+    expect(read(where).sidebar_layout_notice).toBe(false);
+
+    // Downgrade removes the viewer-only notice field.
+    const exported = downgrade(
+      { viewer: { format: current, sidebar_layout_notice: true }, config: {} },
+      "7f791e9ff70d",
+    );
+    expect("sidebar_layout_notice" in exported.viewer).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

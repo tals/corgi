@@ -68,6 +68,8 @@ export class Preferences {
   /** Action overrides; omitted actions inherit the selected preset. */
   keys: keybindings.Config = {};
   onboarding_complete = false;
+  /** Shown as a dot beside the Unified picker after migrating an existing user until clicked. */
+  sidebar_layout_notice = false;
   /** Unset follows this viewer's locale; CORGI_LANG overrides an explicit choice. */
   language: locale.Locale | undefined = undefined;
   resources: Resources = { enabled: true };
@@ -536,6 +538,7 @@ function readState(d: Record<string, any>, v: Preferences): void {
     Number.isInteger(value) && (value as number) >= min && (value as number) <= 65535;
   // Only an explicit false runs onboarding: a garbled value comes from a hand edit after setup.
   if ("onboarding_complete" in d) v.onboarding_complete = d.onboarding_complete !== false;
+  if (typeof d.sidebar_layout_notice === "boolean") v.sidebar_layout_notice = d.sidebar_layout_notice;
   if (whole(d.sidebar_width, 0)) v.sidebar_width = Math.max(d.sidebar_width, 20);
   if (whole(d.sidebar_split, 0)) v.sidebar_split = d.sidebar_split;
   if (whole(d.sidebar_height, 0)) v.sidebar_height = d.sidebar_height;

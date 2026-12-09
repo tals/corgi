@@ -15,6 +15,8 @@ export const revision: Revision = {
       delete viewer.agents;
       delete viewer.agent_sort;
     }
+    if (viewer.onboarding_complete === true && !(files.config && "compact_sidebar" in files.config))
+      viewer.sidebar_layout_notice = true;
     return value;
   },
   down(value) {
@@ -24,6 +26,7 @@ export const revision: Revision = {
       viewer.agent_sort = config.dual_view === "manual" ? "manual" : "activity";
       delete config.dual_view;
     }
+    delete viewer.sidebar_layout_notice;
     return value;
   },
 };

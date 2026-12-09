@@ -278,6 +278,7 @@ export interface Ui {
       })
     | null;
   scope_label: string;
+  scope_notice: boolean;
   workspace_scope: string;
   agent_search: Search | null;
   tab_drop_x: number | null;
@@ -386,6 +387,7 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     scope_menu: null,
     sidebar_preview: null,
     scope_label: "",
+    scope_notice: false,
     workspace_scope: "",
     agent_search: null,
     tab_drop_x: null,
@@ -875,6 +877,7 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
   side.cell = u.cell_pixels;
   side.pictures = u.pictures;
   side.scope_label = u.scope_label;
+  side.scope_notice = u.scope_notice;
   const new_binding = u.prefs
     .bindings()
     .filter(b => b.action.name === "new" || b.action.name === "new-agent")
@@ -1246,7 +1249,13 @@ export function frame(
   if (u.sidebar_preview) {
     const preview = u.sidebar_preview;
     const ghost = sidebarView(
-      { ...u, ...preview, sidebar_header_push: null, sidebar_columns: preview.sidebar_columns ?? null },
+      {
+        ...u,
+        ...preview,
+        sidebar_header_push: null,
+        sidebar_columns: preview.sidebar_columns ?? null,
+        scope_notice: false,
+      },
       width,
       height,
     );
