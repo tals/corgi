@@ -44,8 +44,10 @@ interface Stored {
   unbound_ms: number | null;
   occupied: boolean;
   seen: boolean;
-  /** Rows above it in the list as last shown. */
+  /** Rows above it in its column as last shown. */
   top: number;
+  /** Which column it belongs to (0 in single-column mode). */
+  column: 0 | 1;
   /** When it last changed groups, and its `top` before that. */
   moved: { at_ms: number; from: number } | null;
   /** When rows above it came or went, and where it showed then. */
@@ -122,7 +124,7 @@ export class State {
       );
     });
   }
-  update(workspace: number, live: Entry[], out: Entry[] = [], now = 0): Entry[] {
+  update(workspace: number, live: Entry[], out: Entry[] = [], now = 0, columns?: readonly (0 | 1)[]): Entry[] {
     if (this.workspace !== workspace) {
       this.slots = [];
       this.order = [];
@@ -157,9 +159,12 @@ export class State {
     let free_at = 0;
     const next: number[] = [],
       headers: Stored[] = [],
-      arrivals = new Set<number>();
+      arrivals = new Set<number>(),
+      crossed = new Set<number>();
     let moved = false;
-    for (const entry of live) {
+    for (let live_index = 0; live_index < live.length; live_index++) {
+      const entry = live[live_index];
+      const next_col: 0 | 1 = columns?.[live_index] ?? 0;
       const ek = entryKey(entry),
         tk = targetKey(entry.target);
       let index = by_entry.get(ek) ?? -1;
@@ -188,13 +193,15 @@ export class State {
           occupied: false,
           seen: false,
           top: 0,
+          column: next_col,
           moved: null,
           slid: null,
         });
       }
       const slot = this.slots[index],
         arrived = !slot.occupied,
-        regrouped = !arrived && !sameGroup(slot.entry, entry),
+        switched_column = !arrived && slot.column !== next_col,
+        regrouped = !arrived && !switched_column && !sameGroup(slot.entry, entry),
         lost =
           slot.occupied &&
           viewerRef.isPane(entry.target) &&
@@ -208,6 +215,7 @@ export class State {
         this.capture(slot, entry, now);
         if (!by_entry.has(ek)) by_entry.set(ek, index);
       }
+      slot.column = next_col;
       if (arrived) {
         arrivals.add(index);
         slot.opening_ms = entry.reopened || this.reveal ? now : null;
@@ -217,6 +225,12 @@ export class State {
         let list = by_target.get(tk);
         if (!list) by_target.set(tk, (list = []));
         list.push(index);
+      } else if (switched_column) {
+        // Cross-column moves fade in calmly at their destination instead of gliding vertically from the wrong column.
+        crossed.add(index);
+        slot.opening_ms = placed ? null : now;
+        slot.moved = null;
+        slot.slid = null;
       }
       if (regrouped && !placed && slot.closing_ms === null && sameGroup(slot.entry, entry)) {
         slot.moved = { at_ms: now, from: slot.top };
@@ -225,20 +239,24 @@ export class State {
       slot.seen = true;
       if (slot.closing_ms === null && next.length < capacity) next.push(index);
     }
-    // Rows that changed places within their group glide as well: those
-    // outside the longest run that kept its order.
-    const was = new Map(this.order.map((index, position) => [index, position])),
-      kept = next.filter(
+    // Rows that changed places within their column glide vertically; each column
+    // is ordered independently so moves in one column never trigger slides in the other.
+    const was = new Map(this.order.map((index, position) => [index, position]));
+    for (const col of [0, 1] as const) {
+      const kept = next.filter(
         i =>
+          this.slots[i].column === col &&
           was.has(i) &&
           !arrivals.has(i) &&
+          !crossed.has(i) &&
           this.slots[i].moved?.at_ms !== now &&
           !isHeading(this.slots[i].entry.target),
       );
-    for (const k of placed ? [] : outOfOrder(kept.map(i => was.get(i)!))) {
-      const slot = this.slots[kept[k]];
-      slot.moved = { at_ms: now, from: slot.top };
-      moved = true;
+      for (const k of placed ? [] : outOfOrder(kept.map(i => was.get(i)!))) {
+        const slot = this.slots[kept[k]];
+        slot.moved = { at_ms: now, from: slot.top };
+        moved = true;
+      }
     }
     const reveal = this.reveal;
     this.reveal = false;
@@ -259,18 +277,27 @@ export class State {
     for (const slot of this.slots)
       if (slot.occupied && !slot.seen && (slot.closing_ms === null || now - slot.closing_ms >= State.duration_ms))
         slot.occupied = false;
-    let rows = 0;
+    const rows = [0, 0];
     for (const index of next) {
       const slot = this.slots[index];
+      const col = slot.column;
+      const at = rows[col];
       // A row pushed more than a row's height steps there; less, it just lands.
-      if (shown.has(index) && !arrivals.has(index) && slot.moved?.at_ms !== now && slot.top !== rows) {
+      if (
+        shown.has(index) &&
+        !arrivals.has(index) &&
+        !crossed.has(index) &&
+        slot.moved?.at_ms !== now &&
+        slot.top !== at
+      ) {
         const from = slot.top + this.slide(slot, now);
-        slot.slid = Math.abs(rows - from) > 1 && !reveal && !placed ? { at_ms: now, from } : null;
+        slot.slid = Math.abs(at - from) > 1 && !reveal && !placed ? { at_ms: now, from } : null;
       }
       // A row that changed groups but lands about where it was has nowhere to glide.
-      if (slot.moved?.at_ms === now && Math.abs(rows - slot.moved.from) <= 1) slot.moved = null;
-      slot.top = rows;
-      rows += View.height(slot.entry);
+      if (slot.moved?.at_ms === now && Math.abs(at - slot.moved.from) <= 1) slot.moved = null;
+      slot.top = at;
+      const gap = at === 0 && columns && slot.entry.group.gap ? 1 : 0;
+      rows[col] = at + View.height(slot.entry) - gap;
     }
     this.order = next;
     this.count = next.length;

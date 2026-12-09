@@ -22,7 +22,7 @@ export type Action = "move" | "starred" | "place" | "recent";
 export class Drag {
   dragging = false;
   cancelled = false;
-  drop: { index: number; y: number } | null = null;
+  drop: { index: number; y: number; column?: 0 | 1 } | null = null;
   preview: number | null = null;
   action: Action = "move";
   cols: number;

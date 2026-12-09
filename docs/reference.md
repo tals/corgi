@@ -93,8 +93,8 @@ shows how many links need attention, such as **2!**. The mark clears as fresh
 output pushes the trace out of the last 24 lines. Servers that write to the
 same pane can share a warning. Servers with separate log files are checked independently.
 Archived workspaces appear in **Dual View**.
-With the sidebar on top, **Unified View** uses one full-width list above the tabs.
-**Dual View** puts workspaces and agents side by side. The same layout choice applies on the left and on top.
+With the sidebar on top, wide bands split the agent list into two independently scrolling columns: workspaces keep sticky column assignments in **Unified View** and **Manual**, **Sorted** puts starred and working agents on the left and ready, idle and done agents on the right, and a single workspace absorbs promotions with boundary slack while hover pauses automatic reorders.
+**Dual View** puts workspaces beside the agent columns. The same layout choice applies on the left and on top.
 
 Drag terminal text to copy it; hold Shift over mouse-aware applications.
 The wheel enters scroll mode. There, `j/k`, PageUp/PageDown and `g/G` move,

@@ -7,7 +7,7 @@ const scroll_step_ms = 180;
 export class Drag {
   dragging = false;
   cancelled = false;
-  drop: { index: number; y: number } | null = null;
+  drop: { index: number; y: number; column?: 0 | 1 } | null = null;
   preview: number | null = null;
   cols: number;
   rows: number;

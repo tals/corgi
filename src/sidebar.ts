@@ -735,7 +735,7 @@ export type Hit =
   | { tag: "entry"; entry: number }
   | { tag: "link_pane"; pane: viewerRef.Pane }
   /** A badge counting agents scrolled out of sight, and the scroll that shows the nearest. */
-  | { tag: "active"; offset: number }
+  | { tag: "active"; offset: number; column?: 0 | 1 }
   | { tag: "workspace_new" }
   | { tag: "archives" }
   | { tag: "archived_workspace"; workspace: number }
@@ -760,6 +760,20 @@ export interface FieldRect {
 
 /** The visible rows of a header being pushed out by the incoming group. */
 export type HeaderPush = { incoming: Target; rows: number };
+
+/** Two-column partition of the top-band agent list. */
+export interface Columns {
+  /** Indices into `entries` shown in column 0 and column 1. */
+  left: number[];
+  right: number[];
+  /** Scroll offset in column 1 (column 0 uses `View.offset`). */
+  right_offset: number;
+  /** Header push state in column 1 (column 0 uses `View.header_push`). */
+  right_push: HeaderPush | null;
+  /** Subtle muted placeholders when a semantic column is empty. */
+  left_empty?: string;
+  right_empty?: string;
+}
 
 /** Render the prospective order without changing shared state or the stable
  * row geometry used by the captured gesture's hit testing. */
@@ -897,6 +911,8 @@ export class View {
   rename: RenameState | null = null;
   band: Band | null = null;
   part: Section | null = null;
+  /** Two-column partition of the agent list when shown in a wide top band. */
+  columns: Columns | null = null;
 
   clone(): View {
     return Object.assign(Object.create(View.prototype), this) as View;
@@ -924,6 +940,97 @@ export class View {
   /** A top sidebar in Dual View has a separate column for each list. */
   private get splitBand(): boolean {
     return this.band !== null && !this.compact;
+  }
+  /** Divider column inside the agents `lists()` view: col 0 is [0, split), col 1 is [split, width). */
+  columnSplit(): number {
+    return Math.floor(this.width / 2);
+  }
+  /** Whether the top band splits its agent list into two columns. */
+  hasColumns(): boolean {
+    return this.band !== null && this.columns !== null;
+  }
+  /** Single-column view for column `col` inside `lists()`. */
+  colView(col: 0 | 1): View {
+    const cols = this.columns;
+    if (!cols) return this;
+    const split = this.columnSplit();
+    const indices = col === 0 ? cols.left : cols.right;
+    const subset = indices.map((entryIdx, pos) => {
+      const e = this.entries[entryIdx];
+      // A heading starting a column needs no blank separator row above it.
+      return pos === 0 && e.group.gap ? { ...e, group: { ...e.group, gap: false } } : e;
+    });
+    const v = this.clone();
+    v.columns = null;
+    v.width = col === 0 ? split : this.width - split;
+    v.offset = col === 0 ? this.offset : cols.right_offset;
+    v.header_push = col === 0 ? this.header_push : cols.right_push;
+    v.hovered = this.hovered !== null ? (i => (i >= 0 ? i : null))(indices.indexOf(this.hovered)) : null;
+    v.dragged = this.dragged !== null ? (i => (i >= 0 ? i : null))(indices.indexOf(this.dragged)) : null;
+    if (this.compact && this.dragged_workspace !== null) {
+      let seen = 0;
+      let target_entry = -1;
+      for (let i = 0; i < this.entries.length; i++)
+        if (isGroup(this.entries[i].target) && seen++ === this.dragged_workspace) {
+          target_entry = i;
+          break;
+        }
+      let local_group = 0;
+      let found = -1;
+      for (const idx of indices) {
+        if (isGroup(this.entries[idx].target)) {
+          if (idx === target_entry) {
+            found = local_group;
+            break;
+          }
+          local_group++;
+        }
+      }
+      v.dragged_workspace = found >= 0 ? found : null;
+    }
+    return v.withEntries(subset, v.header_push);
+  }
+  /** Which column of the agent list `(x, y)` sits over, in screen coordinates. */
+  agentColumnAt(x: number): 0 | 1 {
+    if (!this.columns) return 0;
+    const agents = this.agents().lists();
+    const lx = x - this.agentsX() - (this.agents().framed() ? lists_x : 0);
+    return lx >= agents.columnSplit() ? 1 : 0;
+  }
+  /** Single-column view for column `col` of the agent list, from an outer View. */
+  agentColumnView(col: 0 | 1): View {
+    const agents = this.agents().lists();
+    return agents.columns ? agents.colView(col) : agents;
+  }
+  /** Column index holding full-list entry `index`. */
+  entryColumn(index: number): 0 | 1 {
+    return this.columns && this.columns.right.includes(index) ? 1 : 0;
+  }
+  /** Smallest scroll change showing `index` within its assigned column. */
+  revealInColumn(index: number): { column: 0 | 1; offset: number } {
+    const cols = this.columns;
+    if (!cols) return { column: 0, offset: this.reveal(index) };
+    const left_pos = cols.left.indexOf(index);
+    if (left_pos >= 0) return { column: 0, offset: this.agentColumnView(0).reveal(left_pos) };
+    const right_pos = cols.right.indexOf(index);
+    if (right_pos >= 0) return { column: 1, offset: this.agentColumnView(1).reveal(right_pos) };
+    return { column: 0, offset: this.offset };
+  }
+  withColumns(columns: Columns | null): View {
+    const result = this.clone();
+    if (!columns || !this.band) {
+      result.columns = null;
+      return result;
+    }
+    result.columns = { ...columns };
+    // Clamp per-column scroll offsets and header pushes against each column's own entries.
+    const left = result.agentColumnView(0);
+    const right = result.agentColumnView(1);
+    result.offset = left.offset;
+    result.header_push = left.header_push;
+    result.columns.right_offset = right.offset;
+    result.columns.right_push = right.header_push;
+    return result;
   }
   agents(): View {
     if (!this.splitBand) return this;
@@ -1241,6 +1348,12 @@ export class View {
     return ` ${counts.join(" ")} ${b.side === "above" ? "↑" : "↓"} `;
   }
   drawBadges(w: Writer): void {
+    if (this.columns !== null) {
+      const split = this.columnSplit();
+      this.colView(0).drawBadges(w);
+      w.withColumns(split, () => this.colView(1).drawBadges(w));
+      return;
+    }
     for (const side of ["above", "below"] as const) {
       const b = this.badge(side);
       if (b === null) continue;
@@ -1519,6 +1632,12 @@ export class View {
       return { x: 1, y, width: renameColumns(open ? renameTextWidth(open) : name, room), message_y: y + 1 };
     }
     if (v.single() === "workspaces") return null;
+    if (v.columns !== null) {
+      const left = v.colView(0).fieldRect(target, workspaces);
+      if (left !== null) return left;
+      const right = v.colView(1).fieldRect(target, workspaces);
+      return right && { ...right, x: right.x + v.columnSplit() };
+    }
     const index = v.entries.findIndex(e => viewerRef.isPane(e.target) && e.target === target);
     if (index < 0 || index < v.offset) return null;
     const end = v.drawEnd(v.badge("below"));
@@ -1616,6 +1735,20 @@ export class View {
     if (y === v.middle() && x >= v.scopeStart()) {
       const qualifier = v.scopeQualifier();
       if (x < v.scopeStart() + displayWidth(qualifier) + displayWidth(v.scopeArrow())) return hit("agent_scope");
+    }
+    if (v.columns !== null && y >= v.middle() + 1) {
+      const split = v.columnSplit();
+      if (x === split - 1) return hit("none");
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      const lx = col === 0 ? x : x - split;
+      const sub = v.colView(col);
+      const res = sub.hit(lx, y);
+      if (res.tag === "active") return { ...res, column: col };
+      if (res.tag === "entry") {
+        const indices = col === 0 ? v.columns.left : v.columns.right;
+        return res.entry < indices.length ? { tag: "entry", entry: indices[res.entry] } : hit("none");
+      }
+      return res;
     }
     const below = v.badge("below");
     for (const b of [v.badge("above"), below]) {
@@ -1718,16 +1851,42 @@ export class View {
   agentDragEdge(x: number, y: number): -1 | 0 | 1 {
     if (this.splitBand) return this.agents().agentDragEdge(x - this.width, y);
     if (this.framed()) return this.lists().agentDragEdge(x - lists_x, y);
+    if (this.columns !== null) {
+      const split = this.columnSplit();
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return this.colView(col).agentDragEdge(col === 0 ? x : x - split, y);
+    }
     if (this.width === 0 || x < 0 || x >= this.width - 1 || this.listRows() === 0 || this.count === 0) return 0;
     if (y >= this.middle() && y < this.middle() + 2) return -1;
     return y === this.rows - 1 ? 1 : 0;
   }
   /** Use the same row heights and viewport as hit testing. The marker sits
    * just above the destination row, including the gap after the last row. */
-  agentDrop(x: number, y: number): { index: number; y: number } | null {
+  agentDrop(x: number, y: number): { index: number; y: number; column?: 0 | 1 } | null {
     if (this.splitBand) return x < this.width ? null : this.agents().agentDrop(x - this.width, y);
     if (this.framed()) return this.lists().agentDrop(x - lists_x, y);
     const v = this;
+    if (v.columns !== null) {
+      if (
+        v.width === 0 ||
+        x < 0 ||
+        x >= v.width - 1 ||
+        y < v.middle() + 2 ||
+        y >= v.listEnd() ||
+        v.entries.length === 0
+      )
+        return null;
+      const split = v.columnSplit();
+      if (x === split - 1) return null;
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      const lx = col === 0 ? x : x - split;
+      const indices = col === 0 ? v.columns.left : v.columns.right;
+      if (indices.length === 0) return { index: col === 0 ? 0 : v.entries.length, y: v.middle() + 1, column: col };
+      const drop = v.colView(col).agentDrop(lx, y);
+      if (!drop) return null;
+      const mapped = drop.index < indices.length ? indices[drop.index] : indices[indices.length - 1] + 1;
+      return { index: mapped, y: drop.y, column: col };
+    }
     if (v.width === 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.listEnd() || v.entries.length === 0)
       return null;
     let top = v.entryTop(v.offset, v.offset);
@@ -1745,6 +1904,11 @@ export class View {
   workspaceDragEdge(x: number, y: number): -1 | 0 | 1 {
     if (this.splitBand) return x >= this.width ? 0 : this.column().workspaceDragEdge(x, y);
     if (this.framed()) return this.lists().workspaceDragEdge(x - lists_x, y);
+    if (this.compact && this.columns !== null) {
+      const split = this.columnSplit();
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return this.colView(col).workspaceDragEdge(col === 0 ? x : x - split, y);
+    }
     if (this.compact) {
       if (this.width === 0 || x < 0 || x >= this.width - 1 || this.listRows() === 0 || this.count === 0) return 0;
       if (y >= 0 && y < this.middle() + 2) return -1;
@@ -1758,7 +1922,7 @@ export class View {
   }
   /** `agentDrop` over the workspace slots in the upper list, or over the
    * workspace groups in the compact tree. */
-  workspaceDrop(x: number, y: number): { index: number; y: number } | null {
+  workspaceDrop(x: number, y: number): { index: number; y: number; column?: 0 | 1 } | null {
     if (this.splitBand) return x >= this.width ? null : this.column().workspaceDrop(x, y);
     if (this.framed()) return this.lists().workspaceDrop(x - lists_x, y);
     const v = this;
@@ -1776,8 +1940,27 @@ export class View {
   }
   /** Drop slot among visible workspace groups in the compact tree, using each
    * group's visible span (header plus its visible agents) for midpoints. */
-  private compactWorkspaceDrop(x: number, y: number): { index: number; y: number } | null {
+  private compactWorkspaceDrop(x: number, y: number): { index: number; y: number; column?: 0 | 1 } | null {
     const v = this;
+    if (v.columns !== null) {
+      if (
+        v.width === 0 ||
+        x < 0 ||
+        x >= v.width - 1 ||
+        y < v.middle() + 2 ||
+        y >= v.listEnd() ||
+        v.entries.length === 0
+      )
+        return null;
+      const split = v.columnSplit();
+      if (x === split - 1) return null;
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      const lx = col === 0 ? x : x - split;
+      const left_groups = v.columns.left.reduce((n, idx) => n + Number(isGroup(v.entries[idx].target)), 0);
+      const drop = v.colView(col).compactWorkspaceDrop(lx, y);
+      if (!drop) return null;
+      return { index: (col === 0 ? 0 : left_groups) + drop.index, y: drop.y, column: col };
+    }
     if (v.width === 0 || x < 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.listEnd() || v.entries.length === 0)
       return null;
     const group_of = new Map<number, number>();
@@ -1946,10 +2129,21 @@ export class View {
     v.drawAgents(w, entries, workspaces, now_ms);
   }
   private drawBandRule(w: Writer): void {
+    const joints: number[] = [];
     const corner = this.agentsX();
+    if (corner > 0) joints.push(corner - 1);
+    if (this.columns !== null && this.entries.length > 0) {
+      const inner = this.agents().lists();
+      const divider = corner + (this.agents().framed() ? lists_x : 0) + inner.columnSplit() - 1;
+      if (divider > 0 && divider < this.cols - 1) joints.push(divider);
+    }
     w.write(w.cup(this.rows + 1, 1) + panel + fg("line"));
-    if (corner > 0) w.write("━".repeat(corner - 1) + "┷");
-    w.write("━".repeat(this.cols - corner - 1) + "┙\x1b[0m");
+    let pos = 0;
+    for (const joint of joints) {
+      w.write("━".repeat(sat(joint, pos)) + "┷");
+      pos = joint + 1;
+    }
+    w.write("━".repeat(sat(this.cols - 1, pos)) + "┙\x1b[0m");
   }
   /** The focused list's box: the lists' view draws its right edge and the
    * rule; this closes it on the left and, off the rule, on top and bottom. */
@@ -2259,6 +2453,20 @@ export class View {
   /** The agent list below its header. */
   private drawAgents(w: Writer, entries: Entry[], workspaces: WorkspaceEntry[], now_ms: number): void {
     const v = this;
+    if (v.columns !== null && entries.length > 0) {
+      const split = v.columnSplit();
+      for (let row = v.middle() + 2; row < v.rows; row++) w.write(`${w.cup(row + 1, split)}${panel}${fg("line")}│`);
+      const left = v.colView(0);
+      if (left.entries.length > 0) left.drawAgents(w, left.entries, workspaces, now_ms);
+      else if (v.columns.left_empty) left.line(w, left.middle() + 2, v.columns.left_empty, panel + fg("faint"));
+      const right = v.colView(1);
+      w.withColumns(split, () => {
+        if (right.entries.length > 0) right.drawAgents(w, right.entries, workspaces, now_ms);
+        else if (v.columns!.right_empty) right.line(w, right.middle() + 2, v.columns!.right_empty, panel + fg("faint"));
+      });
+      w.write("\x1b[0m");
+      return;
+    }
     if (entries.length === 0) {
       if (v.search !== null) v.line(w, v.middle() + 2, i18n.t`No matching agents`, panel);
       else {
@@ -3393,12 +3601,27 @@ export function worktreeBadge(v: View, workspaces: WorkspaceEntry[], id: viewerR
   if (v.width === 0) return null;
   if (v.compact) {
     const inner = v.lists();
+    const base_x = v.framed() ? lists_x : 0;
+    if (inner.columns !== null) {
+      for (const col of [0, 1] as const) {
+        const sub = inner.colView(col);
+        const slot = sub.compactWorkspaceSlot(id);
+        if (!slot) continue;
+        const ws = workspaces.find(row => row.id === id);
+        if (!ws || ws.unavailable) return null;
+        const range = compactWorktreeRange(sub, ws);
+        return range
+          ? new Rect(base_x + (col === 1 ? inner.columnSplit() : 0) + range.start, slot.y + 1, range.width, 1)
+          : null;
+      }
+      return null;
+    }
     const slot = inner.compactWorkspaceSlot(id);
     if (!slot) return null;
     const ws = workspaces.find(row => row.id === id);
     if (!ws || ws.unavailable) return null;
     const range = compactWorktreeRange(inner, ws);
-    return range ? new Rect((v.framed() ? lists_x : 0) + range.start, slot.y + 1, range.width, 1) : null;
+    return range ? new Rect(base_x + range.start, slot.y + 1, range.width, 1) : null;
   }
   const index = workspaces.findIndex(ws => ws.id === id),
     slot = index - v.workspace_offset;
@@ -3410,6 +3633,12 @@ export function worktreeAt(v: View, workspaces: WorkspaceEntry[], x: number, y: 
   if (v.framed()) return worktreeAt(v.lists(), workspaces, x - lists_x, y);
   if (v.width === 0) return null;
   if (v.compact) {
+    if (v.columns !== null) {
+      const split = v.columnSplit();
+      if (x === split - 1) return null;
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return worktreeAt(v.colView(col), workspaces, col === 0 ? x : x - split, y);
+    }
     const found = v.compactMetaAt(x, y);
     if (!found) return null;
     const ws = workspaces.find(row => row.id === found.id);
@@ -3688,6 +3917,12 @@ export function gitActionWorkspace(
   if (v.framed()) return gitActionWorkspace(v.lists(), workspaces, expanded, x - lists_x, y);
   if (v.width === 0) return null;
   if (v.compact) {
+    if (v.columns !== null) {
+      const split = v.columnSplit();
+      if (x === split - 1) return null;
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return gitActionWorkspace(v.colView(col), workspaces, expanded, col === 0 ? x : x - split, y);
+    }
     const found = v.compactMetaAt(x, y);
     if (!found) return null;
     const ws = workspaces.find(row => row.id === found.id);
@@ -3708,11 +3943,26 @@ export function drawGitAction(w: Writer, v: View, workspaces: WorkspaceEntry[], 
   if (v.width === 0) return;
   if (v.compact) {
     const inner = v.lists();
-    const slot = inner.compactWorkspaceSlot(id);
+    const base_x = v.framed() ? lists_x : 0;
+    let target_view = inner;
+    let x_offset = 0;
+    let slot = inner.columns === null ? inner.compactWorkspaceSlot(id) : null;
+    if (inner.columns !== null) {
+      for (const col of [0, 1] as const) {
+        const sub = inner.colView(col);
+        const found = sub.compactWorkspaceSlot(id);
+        if (found) {
+          target_view = sub;
+          x_offset = col === 1 ? inner.columnSplit() : 0;
+          slot = found;
+          break;
+        }
+      }
+    }
     if (!slot) return;
     const ws = workspaces.find(row => row.id === id);
     if (!ws || ws.unavailable) return;
-    const range = compactGitRange(inner, ws, true);
+    const range = compactGitRange(target_view, ws, true);
     if (!range) return;
     const style =
       ws.git_push.phase === "idle"
@@ -3720,7 +3970,7 @@ export function drawGitAction(w: Writer, v: View, workspaces: WorkspaceEntry[], 
         : ws.git_push.phase === "failed"
           ? new Style({ fg: "hot", bg: "selected", bold: true }).sgr()
           : new Style({ fg: "accent", bg: "selected", bold: true }).sgr();
-    const col = (v.framed() ? lists_x : 0) + range.start + 1;
+    const col = base_x + x_offset + range.start + 1;
     const rule = slot.entry.focused || slot.entry.group.current ? workspace_active_underline : workspace_underline;
     w.write(`\x1b]8;;\x1b\\${w.cup(slot.y + 2, col)}${style}${rule}`);
     writeClipped(w, range.label, range.width);

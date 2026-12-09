@@ -272,7 +272,11 @@ export interface Ui {
   tab_menu: TabMenu | null;
   port_menu: PortMenu | null;
   scope_menu: ScopeMenu | null;
-  sidebar_preview: Pick<Ui, "agents" | "sidebar_compact" | "sidebar_offset" | "scope_label"> | null;
+  sidebar_preview:
+    | (Pick<Ui, "agents" | "sidebar_compact" | "sidebar_offset" | "scope_label"> & {
+        sidebar_columns?: sidebar.Columns | null;
+      })
+    | null;
   scope_label: string;
   workspace_scope: string;
   agent_search: Search | null;
@@ -300,6 +304,7 @@ export interface Ui {
   resizing: Axis | null;
   sidebar_offset: number;
   sidebar_header_push: sidebar.HeaderPush | null;
+  sidebar_columns: sidebar.Columns | null;
   agents: Entry[];
   conversations: subagentTooltip.Conversation[];
   system_model: string;
@@ -402,6 +407,7 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     resizing: null,
     sidebar_offset: 0,
     sidebar_header_push: null,
+    sidebar_columns: null,
     agents: [],
     conversations: [],
     system_model: "",
@@ -838,6 +844,22 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
   side.focus = u.sidebar_focus;
   side = side.withArchives(u.archived_workspaces.length, u.archived_expanded, u.archived_offset, u.archived_focused);
   const workspaces = !u.sidebar_compact && u.dragged_workspace ? u.dragged_workspace.apply(u.workspaces) : u.workspaces;
+  let columns = u.sidebar_columns;
+  if (columns && u.sidebar_compact && u.dragged_workspace) {
+    // Keep workspace blocks intact across the column boundary during compact drag preview.
+    const left_groups = columns.left.reduce((n, idx) => n + Number(sidebar.isGroup(u.agents[idx].target)), 0);
+    if (left_groups > 0) {
+      let seen = 0;
+      const left: number[] = [];
+      const right: number[] = [];
+      for (let i = 0; i < entries.length; i++) {
+        if (sidebar.isGroup(entries[i].target)) seen++;
+        if (seen <= left_groups) left.push(i);
+        else right.push(i);
+      }
+      columns = { ...columns, left, right };
+    }
+  }
   side = side
     .withWorkspaces(
       workspaces.length,
@@ -846,6 +868,7 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
       workspaces.map(row => row.collapsed),
     )
     .withEntries(entries, u.sidebar_header_push)
+    .withColumns(columns)
     .withRename(u.inline_rename);
   side.corgi_badge = u.corgi_badge;
   side.supports_kitty_graphics = u.supports_kitty_graphics;
@@ -1222,7 +1245,11 @@ export function frame(
     };
   if (u.sidebar_preview) {
     const preview = u.sidebar_preview;
-    const ghost = sidebarView({ ...u, ...preview, sidebar_header_push: null }, width, height);
+    const ghost = sidebarView(
+      { ...u, ...preview, sidebar_header_push: null, sidebar_columns: preview.sidebar_columns ?? null },
+      width,
+      height,
+    );
     const dimmed = new Writer();
     ghost.draw(dimmed, preview.agents, workspaces, u.archived_workspaces);
     sidebar.writeExit(w, dimmed.buffered(), 0.35);

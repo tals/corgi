@@ -38,6 +38,7 @@ import { ResizeView, TabMenu, type Item as TabMenuItem } from "./commands";
 import { Dialog, View as NameView, name_limit } from "./name_dialog";
 import { ClickHistory, InlineRename, type RenameTarget } from "./inline_rename";
 import * as sidebar from "./sidebar";
+import * as topColumns from "./top_columns";
 import type { Entry, Target, WorkspaceEntry } from "./sidebar";
 import * as resources from "./trackers/resources";
 import * as agentNavigation from "./agent_navigation";
@@ -488,6 +489,9 @@ export class Controller {
   /** The "All" list's scroll; each workspace keeps its own list's. */
   all_offset = 0;
   private sidebar_header_push: sidebar.HeaderPush | null = null;
+  private top_columns = new topColumns.Planner();
+  private right_agent_offset = 0;
+  private right_header_push: sidebar.HeaderPush | null = null;
   /** A tab this viewer launched or restored; its agent scrolls into view once listed. */
   launched = 0;
   private selected_pane: number | null = null;
@@ -1266,10 +1270,27 @@ export class Controller {
   private moveWithin(to: Direction): boolean {
     const focus = this.sidebar_focus;
     if (focus) {
-      const toward = this.sidebarView([]).band ? lateral[to] : to;
+      const entries = this.sidebarEntries();
+      const view = this.sidebarView(entries);
+      if (view.hasColumns() && focus.section() === "agents" && (to === "left" || to === "right")) {
+        const cursor = focus.cursor;
+        const at = "entry" in cursor ? agentNavigation.indexOf(entries, cursor.entry) : null;
+        const col = at !== null ? view.entryColumn(at) : 0;
+        const target_col: 0 | 1 | null = to === "right" && col === 0 ? 1 : to === "left" && col === 1 ? 0 : null;
+        if (target_col !== null) {
+          const indices = target_col === 0 ? view.columns!.left : view.columns!.right;
+          const dest = indices.find(i => sidebarFocus.steps(entries[i]));
+          if (dest !== undefined) {
+            focus.cursor = { entry: entries[dest].target };
+            this.revealCursor(entries);
+            return true;
+          }
+          if (this.compactSidebar()) return false;
+        }
+      }
+      const toward = view.band ? lateral[to] : to;
       // The compact tree is the sidebar's one list.
       if ((toward !== "up" && toward !== "down") || this.compactSidebar()) return false;
-      const entries = this.sidebarEntries();
       if (!focus.cross(this.workspaceRef(this.current().id), entries, toward === "up")) return false;
       this.revealCursor(entries);
       return true;
@@ -1400,7 +1421,13 @@ export class Controller {
       return;
     }
     const index = agentNavigation.indexOf(entries, cursor.entry);
-    if (index !== null) this.agentOffset().set(this.sidebarView(entries).reveal(index));
+    if (index !== null) {
+      const shown = this.sidebarView(entries).revealInColumn(index);
+      if (shown.column === 1) {
+        this.right_agent_offset = shown.offset;
+        this.right_header_push = null;
+      } else this.agentOffset().set(shown.offset);
+    }
   }
   /** Opens the cursor's row as a click would. → opens only a row that leads
    * to a pane; on a header it goes back to the focused pane. */
@@ -1652,6 +1679,49 @@ export class Controller {
     view.focus = this.sidebar_focus?.section() ?? null;
     return view;
   }
+  private topBandHovered(): boolean {
+    const band = this.sidebarBand();
+    return (
+      band > 0 &&
+      this.pointer !== null &&
+      this.pointer.y >= 0 &&
+      this.pointer.y < band &&
+      this.agent_drag === null &&
+      this.workspace_drag === null &&
+      !this.overlayOpen()
+    );
+  }
+  private topColumnsView(
+    entries: Entry[],
+    mode = this.agentListMode(),
+    compact = this.compactSidebar(),
+    planner = this.top_columns,
+    frozen = this.topBandHovered() || this.agent_drag !== null || this.workspace_drag !== null,
+  ): sidebar.Columns | null {
+    const band = this.sidebarBand();
+    if (band === 0 || this.agent_picker !== null || entries.length === 0) return null;
+    const frame = sidebar.View.init(
+      this.width,
+      this.height,
+      this.sidebar_open,
+      0,
+      0,
+      this.host.prefs.sidebar_split,
+      band,
+      compact,
+    ).withWidth(this.host.prefs.sidebar_width);
+    const agents = frame.agents();
+    if (agents.width < topColumns.min_width) return null;
+    const plan = planner.plan(entries, mode, agents.listRows(), frozen);
+    return {
+      left: plan.left,
+      right: plan.right,
+      right_offset: planner === this.top_columns ? this.right_agent_offset : 0,
+      right_push: planner === this.top_columns && !this.workspace_drag?.dragging ? this.right_header_push : null,
+      left_empty: plan.left_empty,
+      right_empty: plan.right_empty,
+    };
+  }
   sidebarView(entries: Entry[], rows?: WorkspaceEntry[]): sidebar.View {
     const offset = this.agent_picker ? this.agent_picker.offset : this.agentOffset().get();
     let view = sidebar.View.init(
@@ -1687,6 +1757,7 @@ export class Controller {
         list.map(row => row.collapsed),
       )
       .withEntries(entries, this.agent_picker ? null : this.sidebar_header_push)
+      .withColumns(this.topColumnsView(entries))
       .withRename(this.inline_rename);
     view.scope_label = this.scopeLabel();
     view.workspace_scope = this.machineScope();
@@ -1706,9 +1777,15 @@ export class Controller {
     };
   }
   private scrollAgents(side: sidebar.View, delta: number): void {
-    const { offset, push } = side.scrollBy(delta);
+    const target = side.hasColumns() ? side.agentColumnView(0) : side;
+    const { offset, push } = target.scrollBy(delta);
     this.agentOffset().set(offset);
     this.sidebar_header_push = push;
+  }
+  private scrollRightAgents(side: sidebar.View, delta: number): void {
+    const { offset, push } = side.agentColumnView(1).scrollBy(delta);
+    this.right_agent_offset = offset;
+    this.right_header_push = push;
   }
   /** The workspace whose agents are shown, or null for a viewer-wide list. */
   private agentList(mode = this.agentListMode()): number | null {
@@ -1758,6 +1835,9 @@ export class Controller {
         break;
     }
     this.sidebar_header_push = null;
+    this.right_agent_offset = 0;
+    this.right_header_push = null;
+    this.top_columns.reset();
     Object.assign(this.prefs, change);
     // The list's rows are new; nothing should glide from the old ones.
     this.sidebar_rows.discard();
@@ -1782,6 +1862,9 @@ export class Controller {
   private showCompact(on: boolean): void {
     this.prefs.compact_sidebar = on;
     this.sidebar_header_push = null;
+    this.right_agent_offset = 0;
+    this.right_header_push = null;
+    this.top_columns.reset();
     // The compact tree has no workspace list for the keyboard.
     if (this.compactSidebar() && this.sidebar_focus !== null && !("entry" in this.sidebar_focus.cursor))
       this.giveKeyboard("pane");
@@ -1915,12 +1998,14 @@ export class Controller {
       folded[index] = folded[folded.length - 1];
       folded.pop();
     } else if (folded.length < max_workspaces) folded.push(id);
+    this.top_columns.unfreeze();
     this.sidebar_rows.discard();
     this.dirty = true;
   }
   private toggleSection(kind: Section): void {
     const unfolded = this.folded_sections.delete(kind);
     if (!unfolded) this.folded_sections.add(kind);
+    this.top_columns.unfreeze();
     // Its rows fade out as it folds, and in as it opens.
     this.sidebar_rows.reveal = unfolded;
     if (unfolded) {
@@ -1951,14 +2036,17 @@ export class Controller {
   private scopePreview(): render.Ui["sidebar_preview"] {
     const mode = this.scope_menu?.hovered ?? this.corgi_setup?.previewSidebar(this.runtime.inference, this.prefs);
     if (!mode || mode === this.agentListMode()) return null;
+    const compact = sidebar.isCompact(mode);
+    const agents = this.agentEntries(
+      false,
+      mode,
+      mode === "activity" ? (this.scope_preview_since ??= this.agent_since.clone()) : this.agent_since,
+    );
     return {
-      sidebar_compact: sidebar.isCompact(mode),
-      agents: this.agentEntries(
-        false,
-        mode,
-        mode === "activity" ? (this.scope_preview_since ??= this.agent_since.clone()) : this.agent_since,
-      ),
+      sidebar_compact: compact,
+      agents,
       sidebar_offset: this.agentOffset(this.agentList(mode)).get(),
+      sidebar_columns: this.topColumnsView(agents, mode, compact, new topColumns.Planner(), false),
       scope_label: this.scopeLabel(mode),
     };
   }
@@ -2112,7 +2200,27 @@ export class Controller {
   private dropWorkspace(drag: WorkspaceDrag): void {
     if (!drag.drop) return;
     const source = drag.ids[drag.source];
-    if (drag.compact) this.sidebar_rows.place();
+    if (drag.compact) {
+      this.sidebar_rows.place();
+      this.top_columns.unfreeze();
+      // If dropped explicitly across the column boundary, adjust the split so it stays in the aimed column.
+      if (drag.drop.column !== undefined && drag.preview !== null) {
+        const reordered = drag.ids.slice();
+        const [moved] = reordered.splice(drag.source, 1);
+        reordered.splice(drag.preview, 0, moved);
+        const split_key = this.top_columns.workspaceSplit();
+        const split_idx = split_key ? reordered.findIndex(id => `g:${id}` === split_key) : -1;
+        if (
+          drag.drop.column === 0 &&
+          (split_idx < 0 || drag.preview >= split_idx) &&
+          drag.preview + 1 < reordered.length
+        ) {
+          this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview + 1]}`);
+        } else if (drag.drop.column === 1 && (split_idx < 0 || drag.preview < split_idx) && drag.preview > 0) {
+          this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview]}`);
+        }
+      }
+    }
     if (this.machines.length > 1) {
       const rows = this.workspaceRows(true)
         .map(row => row.id)
@@ -2546,7 +2654,18 @@ export class Controller {
   }
   private sidebarEntries(): Entry[] {
     const list = this.agentList() ?? 0xffffffff;
-    let entries = this.sidebar_rows.update(list, this.agentEntries(), [], milliTimestamp());
+    const live = this.agentEntries();
+    let entries: Entry[];
+    const frame = this.sidebarBand() > 0 && this.agent_picker === null ? this.sidebarFrame() : null;
+    if (frame && frame.agents().width >= topColumns.min_width && live.length > 0) {
+      const hovered = this.topBandHovered();
+      const stabilized = this.top_columns.stabilize(live, hovered);
+      const frozen = hovered || this.agent_drag !== null || this.workspace_drag !== null;
+      const plan = this.top_columns.plan(stabilized, this.agentListMode(), frame.agents().listRows(), frozen);
+      entries = this.sidebar_rows.update(list, stabilized, [], milliTimestamp(), plan.column);
+    } else {
+      entries = this.sidebar_rows.update(list, live, [], milliTimestamp());
+    }
     const spot = this.spotlight(),
       selected = spot?.path != null ? { workspace: spot.workspace, path: spot.path } : null;
     if (!selected) {
@@ -9423,6 +9542,7 @@ export class Controller {
                   : { "agent.pin": { ...place, pinned: true } },
             settle,
           );
+          this.top_columns.unfreeze();
           this.sidebar_rows.place();
         }
       }
@@ -9841,8 +9961,11 @@ export class Controller {
       }
       if (!release && (button === 64 || button === 65)) {
         const header = side.archivedHeader();
-        if (side.sectionAt(x, y) === "agents") this.scrollAgents(side, button === 64 ? -steps : steps);
-        else if (header !== null && this.archived_expanded && y >= header && y < side.middle() - 1)
+        if (side.sectionAt(x, y) === "agents") {
+          if (side.hasColumns() && side.agentColumnAt(x) === 1)
+            this.scrollRightAgents(side, button === 64 ? -steps : steps);
+          else this.scrollAgents(side, button === 64 ? -steps : steps);
+        } else if (header !== null && this.archived_expanded && y >= header && y < side.middle() - 1)
           this.archived_offset =
             button === 64
               ? sat(side.archived_offset, steps)
@@ -9968,7 +10091,10 @@ export class Controller {
             this.openScopeMenu(true);
             break;
           case "active":
-            this.agentOffset().set(found.offset);
+            if (found.column === 1) {
+              this.right_agent_offset = found.offset;
+              this.right_header_push = null;
+            } else this.agentOffset().set(found.offset);
             break;
           case "workspace": {
             const index = found.workspace;
@@ -11880,6 +12006,7 @@ export class Controller {
               : null,
         sidebar_offset: this.agent_picker ? this.agent_picker.offset : this.agentOffset().get(),
         sidebar_header_push: this.agent_picker || this.workspace_drag?.dragging ? null : this.sidebar_header_push,
+        sidebar_columns: this.topColumnsView(entries),
         agents: entries,
         conversations: this.runtime.conversations,
         system_model: this.runtime.system_model,
