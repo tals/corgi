@@ -28,6 +28,13 @@ interface FrameBase {
   cursor: number;
   template: string;
 }
+interface PreReset {
+  line: string;
+  cursor: number;
+  prefix: string;
+  floor: number;
+  sequence: number;
+}
 interface ProvenPrompt {
   row: number;
   cols: number;
@@ -45,9 +52,12 @@ export class Echo {
   private confirmed_seq = 0;
   private reset_at = 0;
   private reset_size = "";
+  private pre_reset: PreReset | null = null;
   private probe: FrameBase | null = null;
   private prompt: ProvenPrompt | null = null;
   private proven_prefix: string | null = null;
+  private trusted_prefix: string | null = null;
+  private row_trusted: { identity: bigint; row: number } | null = null;
   private submitted: { sequence: number; expires: number; continued: boolean } | null = null;
   private floor = 0;
   private limit = 0;
@@ -70,11 +80,28 @@ export class Echo {
 
   /** External reset (resize, cancel, reconnect, provider switch). */
   reset(atSequence = 0): void {
+    const latest = this.pending.at(-1) ?? this.base;
+    if (atSequence === 0) {
+      this.pre_reset = null;
+      this.proven_prefix = null;
+      this.trusted_prefix = null;
+      this.row_trusted = null;
+      this.log = [];
+    } else if (latest && this.trusted) {
+      this.pre_reset = {
+        line: latest.line,
+        cursor: latest.cursor,
+        prefix: this.prefix,
+        floor: this.floor,
+        sequence: atSequence,
+      };
+      this.log = [];
+    } else if (!this.pre_reset) {
+      this.log = [];
+    }
     this.drop();
-    this.log = [];
     this.probe = null;
     this.prompt = null;
-    if (atSequence === 0) this.proven_prefix = null;
     this.reset_at = atSequence;
     this.reset_size = this.view ? `${this.view.surface.cols}x${this.view.surface.rows}` : "";
   }
@@ -91,7 +118,11 @@ export class Echo {
     this.surface(now);
     const progress = acknowledged > this.acknowledged;
     this.acknowledged = acknowledged;
-    if (this.submitted && acknowledged >= this.submitted.sequence) this.drop();
+    if (this.submitted && acknowledged >= this.submitted.sequence) {
+      this.drop();
+      this.trusted_prefix = null;
+      this.row_trusted = null;
+    }
     const previous = this.view;
     this.view = view;
     const cursor = view.surface.cursor;
@@ -113,6 +144,8 @@ export class Echo {
     if (view.stamp.offset !== null || !cursor || view.modes.mouse_event !== "none" || view.surface.images?.length) {
       this.drop();
       this.probe = null;
+      this.trusted_prefix = null;
+      this.row_trusted = null;
       return;
     }
     const identityChanged = previous !== null && previous.stamp.identity !== view.stamp.identity;
@@ -127,6 +160,10 @@ export class Echo {
         // Output after a Return can leave a fresh prompt on the same row.
         (this.submitted && view.surface.lines.some((row, y) => y !== cursor.y && row !== previous.surface.lines[y])))
     ) {
+      if (this.submitted) {
+        this.trusted_prefix = null;
+        this.row_trusted = null;
+      }
       this.drop();
       this.probe = null;
     }
@@ -151,6 +188,8 @@ export class Echo {
       });
       if (!matches.length) {
         this.drop();
+        this.trusted_prefix = null;
+        this.row_trusted = null;
       } else if (matches[0] > 0) {
         const confirmed = this.pending.splice(0, matches[0]);
         const latest = confirmed.at(-1)!;
@@ -159,6 +198,11 @@ export class Echo {
         this.confirmed_seq = Math.max(this.confirmed_seq, latest.sequence);
         this.log = this.log.filter(e => e.sequence > this.confirmed_seq);
         this.trusted ||= confirmed.some(draft => draft.credit);
+        if (this.trusted) {
+          this.row_trusted = { identity: view.stamp.identity, row: cursor.y };
+          if (this.proven_prefix !== null && this.prefix === this.proven_prefix)
+            this.trusted_prefix = this.proven_prefix;
+        }
       }
       if (matches.length > 1) {
         this.refresh();
@@ -177,7 +221,11 @@ export class Echo {
       return;
     }
     const expires = now + this.budget();
-    if (data === "\r" || data === "\n") this.proven_prefix = null;
+    if (data === "\r" || data === "\n") {
+      this.proven_prefix = null;
+      this.trusted_prefix = null;
+      this.row_trusted = null;
+    }
     if (this.log.length < 128) this.log.push({ data, sequence, expires });
     if (this.submitted) {
       this.submitted.sequence = sequence;
@@ -240,14 +288,15 @@ export class Echo {
     delivered: number,
     receiptsActive: boolean,
   ): void {
+    const size = `${view.surface.cols}x${view.surface.rows}`;
+    const sizeChanged = this.reset_size !== "" && size !== this.reset_size;
+    const resetAt = this.reset_at;
     // Gate pre-reset frames after a resize or external reset.
-    if (this.reset_at > 0 && receiptsActive) {
-      const size = `${view.surface.cols}x${view.surface.rows}`;
-      const sizeChanged = this.reset_size !== "" && size !== this.reset_size;
+    if (resetAt > 0 && receiptsActive) {
       const postReset =
-        delivered > this.reset_at ||
-        (delivered >= this.reset_at && sizeChanged) ||
-        (acknowledged >= this.reset_at && (!this.log.length || acknowledged >= this.log.at(-1)!.sequence));
+        delivered > resetAt ||
+        (delivered >= resetAt && sizeChanged) ||
+        (acknowledged >= resetAt && (!this.log.length || acknowledged >= this.log.at(-1)!.sequence));
       if (!postReset) return;
       this.reset_at = 0;
     }
@@ -255,42 +304,144 @@ export class Echo {
     // Observe Ctrl+U / Ctrl+A landing at the prompt boundary on the current row.
     this.observePromptBoundary(view, cursor, line, inFlight, delivered, receiptsActive);
     const frame = this.buildFrameBase(view, cursor, line);
+    // 1. Direct recovery on a resize frame that still shows the exact pre-reset draft.
+    if (resetAt > 0 && this.pre_reset && frame) {
+      const canDirect =
+        line.trimEnd() === this.pre_reset.line.trimEnd() &&
+        cursor.x === this.pre_reset.cursor &&
+        (!receiptsActive || delivered <= resetAt || sizeChanged);
+      if (canDirect) {
+        const postLog = inFlight.filter(e => e.sequence > resetAt);
+        const limit = receiptsActive ? Math.max(delivered, resetAt) : Number.MAX_SAFE_INTEGER;
+        const atPrompt =
+          this.prompt !== null &&
+          this.prompt.row === cursor.y &&
+          this.prompt.prefix === frame.prefix &&
+          this.prompt.floor === frame.floor;
+        let textVal = frame.line.slice(frame.prefix.length);
+        let cur = frame.cursor - frame.floor;
+        let ambiguous = false;
+        for (let i = 0; i < postLog.length; i++) {
+          const entry = postLog[i];
+          if (entry.sequence > limit && i > 0) break;
+          if (entry.data === "\r" || entry.data === "\n") {
+            ambiguous = entry.sequence <= limit;
+            break;
+          }
+          const edited = composer.edit({ text: textVal, cursor: cur }, entry.data, false);
+          if (!edited || (!atPrompt && crosses(composer.operation(entry.data, false), cur, edited.cursor))) {
+            ambiguous = entry.sequence <= limit;
+            break;
+          }
+          textVal = edited.text;
+          cur = edited.cursor;
+          const nextLine = frame.prefix + textVal;
+          if (text.displayWidth(nextLine) >= frame.limit) {
+            ambiguous = entry.sequence <= limit;
+            break;
+          }
+          if (frame.floor + cur === cursor.x && nextLine.trimEnd() === line.trimEnd()) {
+            ambiguous = true;
+            break;
+          }
+        }
+        if (!ambiguous) {
+          this.pre_reset = null;
+          this.seedFrom(frame, true);
+          this.probe = null;
+          this.confirmed_seq = Math.max(this.confirmed_seq, resetAt);
+          this.log = postLog.slice();
+          if (!this.replaySuffix(postLog)) this.probe = frame;
+          return;
+        }
+      }
+    }
     const allSettled = inFlight.length === 0 || (receiptsActive && acknowledged >= inFlight.at(-1)!.sequence);
     if (allSettled) {
       if (inFlight.length) {
         this.confirmed_seq = Math.max(this.confirmed_seq, inFlight.at(-1)!.sequence);
         this.log = this.log.filter(e => e.sequence > this.confirmed_seq);
       }
+      this.pre_reset = null;
       this.probe = frame;
-      if (frame) this.seedFrom(frame, false);
+      if (frame) {
+        const keepTrust = this.trusted_prefix !== null && frame.prefix === this.trusted_prefix;
+        this.seedFrom(frame, keepTrust);
+      }
       return;
     }
-    // Inputs are still in flight: align a visible printable-echo transition from
-    // the previous frame on this row so burst typing recovers without guessing.
+    // Inputs are still in flight: align a visible echo transition from the
+    // previous frame on this row (or pre_reset on a resize) so burst typing recovers without guessing.
+    const tryAlignFrom = (
+      anchor: FrameBase,
+      minSeq: number,
+      minHitSeq: number,
+      alreadyTrusted: boolean,
+      allowFloor = false,
+    ) => {
+      const aligned = this.alignEcho(
+        anchor,
+        inFlight,
+        line,
+        cursor.x,
+        delivered,
+        receiptsActive,
+        alreadyTrusted,
+        minSeq,
+        minHitSeq,
+        allowFloor,
+      );
+      if (!aligned) return false;
+      this.prefix = anchor.prefix;
+      this.floor = anchor.floor;
+      this.limit = anchor.limit;
+      this.template = view.surface.lines[cursor.y];
+      this.base = { line: aligned.line, cursor: aligned.cursor };
+      this.pending = [];
+      this.submitted = null;
+      this.trusted = true;
+      this.blocked = false;
+      this.probe = null;
+      this.pre_reset = null;
+      this.row_trusted = { identity: view.stamp.identity, row: cursor.y };
+      if (this.proven_prefix !== null && this.prefix === this.proven_prefix) this.trusted_prefix = this.proven_prefix;
+      this.confirmed_seq = Math.max(this.confirmed_seq, inFlight[aligned.index].sequence);
+      const suffix = inFlight.slice(aligned.index + 1);
+      this.log = suffix.slice();
+      if (!this.replaySuffix(suffix)) this.probe = frame;
+      return true;
+    };
     if (
       this.probe &&
       this.probe.row === cursor.y &&
       this.probe.cols === view.surface.cols &&
       this.probe.rows === view.surface.rows
     ) {
-      const aligned = this.alignEcho(this.probe, inFlight, line, cursor.x, delivered, receiptsActive);
-      if (aligned) {
-        this.prefix = this.probe.prefix;
-        this.floor = this.probe.floor;
-        this.limit = this.probe.limit;
-        this.template = view.surface.lines[cursor.y];
-        this.base = { line: aligned.line, cursor: aligned.cursor };
-        this.pending = [];
-        this.submitted = null;
-        this.trusted = true;
-        this.blocked = false;
-        this.probe = null;
-        this.confirmed_seq = Math.max(this.confirmed_seq, inFlight[aligned.index].sequence);
-        const suffix = inFlight.slice(aligned.index + 1);
-        this.log = suffix.slice();
-        if (!this.replaySuffix(suffix)) this.probe = frame;
-        return;
+      const alreadyTrusted =
+        (this.trusted_prefix !== null && this.probe.prefix === this.trusted_prefix) ||
+        (this.row_trusted !== null &&
+          this.row_trusted.identity === view.stamp.identity &&
+          this.row_trusted.row === cursor.y);
+      if (tryAlignFrom(this.probe, this.confirmed_seq, resetAt, alreadyTrusted)) return;
+      // On an already-trusted row, a leftward erase (e.g. Ctrl+W / Backspace)
+      // can land left of the unrefined probe floor without proving a prompt.
+      if (alreadyTrusted && cursor.x < this.probe.cursor && cursor.x < this.probe.floor) {
+        const prefix = text.clipped(line, cursor.x);
+        if (text.displayWidth(prefix) === cursor.x && this.probe.line.startsWith(prefix)) {
+          const narrowed: FrameBase = { ...this.probe, prefix, floor: cursor.x };
+          if (tryAlignFrom(narrowed, this.confirmed_seq, resetAt, true, true)) return;
+        }
       }
+    }
+    if (this.pre_reset && frame && frame.prefix === this.pre_reset.prefix && frame.floor === this.pre_reset.floor) {
+      const preAnchor: FrameBase = {
+        ...frame,
+        line: this.pre_reset.line,
+        cursor: this.pre_reset.cursor,
+        prefix: this.pre_reset.prefix,
+        floor: this.pre_reset.floor,
+      };
+      if (tryAlignFrom(preAnchor, this.pre_reset.sequence, resetAt, true)) return;
     }
     if (frame) this.probe = frame;
   }
@@ -340,6 +491,13 @@ export class Echo {
         floor: cursor.x,
       };
       this.proven_prefix = prefix;
+      if (this.row_trusted && this.row_trusted.identity === view.stamp.identity && this.row_trusted.row === cursor.y) {
+        this.trusted_prefix = prefix;
+      }
+      // Refine probe's prompt boundary so the kill/home transition itself can align.
+      if (this.probe.line.startsWith(prefix)) {
+        this.probe = { ...this.probe, prefix, floor: cursor.x };
+      }
     }
   }
   private buildFrameBase(view: View, cursor: { x: number; y: number }, line: string): FrameBase | null {
@@ -455,17 +613,24 @@ export class Echo {
     targetCursor: number,
     delivered: number,
     receiptsActive: boolean,
+    alreadyTrusted: boolean,
+    minSeq = 0,
+    minHitSeq = 0,
+    allowFloor = false,
   ): { index: number; line: string; cursor: number } | null {
     const atPrompt =
-      this.prompt !== null &&
-      this.prompt.row === probe.row &&
-      this.prompt.floor === probe.floor &&
-      this.prompt.prefix === probe.prefix;
+      allowFloor ||
+      (this.prompt !== null &&
+        this.prompt.row === probe.row &&
+        this.prompt.floor === probe.floor &&
+        this.prompt.prefix === probe.prefix);
     const maxDelivered = receiptsActive ? delivered : Number.MAX_SAFE_INTEGER;
     const targetTrimmed = targetLine.trimEnd();
+    const probeTrimmed = probe.line.trimEnd();
     const find = (limitSeq: number) => {
       const hits = new Map<number, { line: string; cursor: number }>();
       for (let i = 0; i < inFlight.length; i++) {
+        if (inFlight[i].sequence <= minSeq) continue;
         if (inFlight[i].sequence > limitSeq) break;
         let textVal = probe.line.slice(probe.prefix.length);
         let cur = probe.cursor - probe.floor;
@@ -482,7 +647,8 @@ export class Echo {
           if (/^[\x21-\x7e]$/.test(data)) credited = true;
           textVal = edited.text;
           cur = edited.cursor;
-          if (credited && nextCursor === targetCursor && targetTrimmed !== probe.line.trimEnd()) {
+          const changedVisibly = targetTrimmed !== probeTrimmed || (alreadyTrusted && nextCursor !== probe.cursor);
+          if ((credited || alreadyTrusted) && nextCursor === targetCursor && changedVisibly) {
             const end = Math.min(probe.limit, Math.max(text.displayWidth(probe.line), text.displayWidth(nextLine)));
             const expected = projectLine(probe.template, probe.floor, end, nextLine.slice(probe.prefix.length));
             if (expected !== null && Bun.stripANSI(expected).trimEnd() === targetTrimmed) {
@@ -493,9 +659,26 @@ export class Echo {
           }
         }
       }
-      if (hits.size !== 1) return null;
-      const [[index, match]] = hits.entries();
-      return { index, ...match };
+      if (!hits.size) return null;
+      if (hits.size === 1) {
+        const [[index, match]] = hits.entries();
+        return inFlight[index].sequence > minHitSeq ? { index, ...match } : null;
+      }
+      // Collapse contiguous trailing deterministic no-ops (e.g. ctrl+u then backspace at prompt).
+      const keys = [...hits.keys()].sort((a, b) => a - b);
+      const minK = keys[0],
+        maxK = keys.at(-1)!;
+      if (keys.length !== maxK - minK + 1) return null;
+      const first = hits.get(minK)!;
+      const firstText = first.line.slice(probe.prefix.length);
+      const firstCur = first.cursor - probe.floor;
+      for (let k = minK + 1; k <= maxK; k++) {
+        const hit = hits.get(k)!;
+        if (hit.line !== first.line || hit.cursor !== first.cursor) return null;
+        const edited = composer.edit({ text: firstText, cursor: firstCur }, inFlight[k].data, false);
+        if (!edited || edited.text !== firstText || edited.cursor !== firstCur) return null;
+      }
+      return inFlight[minK].sequence > minHitSeq ? { index: minK, ...first } : null;
     };
     return find(maxDelivered) ?? (receiptsActive ? find(maxDelivered + 1) : null);
   }

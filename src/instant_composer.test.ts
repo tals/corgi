@@ -174,4 +174,11 @@ test("OpenCode composer derives box geometry, recognizes placeholder, and shifts
   const two = composer.project(shape, { text: "alpha\nbeta", cursor: 10 })!;
   expect(two.cursor).toEqual({ x: 9, y: 19 });
   expect(composer.inspect(two, "opencode2")!.lines).toEqual(["alpha", "beta"]);
+
+  // OpenCode Ctrl+W consumes a preceding hard newline when erasing the first word on a line.
+  expect(composer.edit({ text: "abc\ndef", cursor: 7 }, "\x17", true, shape)).toEqual({ text: "abc", cursor: 3 });
+  expect(composer.edit({ text: "abc \ndef ", cursor: 9 }, "\x17", true, shape)).toEqual({ text: "abc ", cursor: 4 });
+  expect(composer.edit({ text: "abc\n def", cursor: 8 }, "\x17", true, shape)).toEqual({ text: "abc\n ", cursor: 5 });
+  expect(composer.edit({ text: "abc\n", cursor: 4 }, "\x17", true, shape)).toEqual({ text: "abc", cursor: 3 });
+  expect(composer.edit({ text: "abc\n\ndef", cursor: 8 }, "\x17", true, shape)).toEqual({ text: "abc\n", cursor: 4 });
 });

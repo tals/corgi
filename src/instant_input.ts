@@ -42,6 +42,8 @@ export class Prediction {
   private reset_at = 0;
   private reset_size = "";
   private pre_reset: composer.Draft | null = null;
+  private pre_reset_seq = 0;
+  private pre_reset_top = -1;
   private probe: composer.Draft | null = null;
   private placeholder = false;
   private base_expires = 0;
@@ -74,6 +76,8 @@ export class Prediction {
     this.reset_at = 0;
     this.reset_size = "";
     this.pre_reset = null;
+    this.pre_reset_seq = 0;
+    this.pre_reset_top = -1;
     this.view = null;
     this.provider = provider;
     this.composer_seen = false;
@@ -88,6 +92,8 @@ export class Prediction {
       this.remember(latest.text);
       for (const draft of this.past) this.remember(draft.text);
       this.pre_reset = latest;
+      this.pre_reset_seq = this.sequence;
+      this.pre_reset_top = this.base_top;
       this.log = [];
     }
     this.reset_at = this.sequence;
@@ -130,6 +136,8 @@ export class Prediction {
       this.reset_at = 0;
       this.reset_size = "";
       this.pre_reset = null;
+      this.pre_reset_seq = 0;
+      this.pre_reset_top = -1;
     }
     this.view = view;
     this.shape =
@@ -155,6 +163,7 @@ export class Prediction {
     }
     this.lagging = false;
     if (this.cancelled) {
+      if (!composer.matches(this.shape, { text: "", cursor: 0 })) this.cancelled.had_text = true;
       const matches = [this.base, ...this.pending.map(p => p.draft)].some(
         draft => draft && composer.matches(this.shape!, draft),
       );
@@ -239,6 +248,24 @@ export class Prediction {
         this.lagging = true;
       } else {
         const wasStopped = this.stopped !== null;
+        if (
+          changed &&
+          !this.submitted &&
+          this.pending.length > 0 &&
+          this.pending[0].uncertain &&
+          this.receipts.active &&
+          this.receipts.delivered_through === this.pending[0].sequence &&
+          !this.past.some(draft => composer.matches(this.shape!, draft))
+        ) {
+          const observed = this.identify(this.shape);
+          if (observed) {
+            const seq = this.pending[0].sequence;
+            const suffix = this.log.filter(e => e.sequence > seq && now < e.expires);
+            this.installBase(observed, suffix, seq, now);
+            this.refresh(now);
+            return;
+          }
+        }
         this.stopped = "mismatch";
         if (this.submitted || !this.pending.length) {
           this.tryRecover(now, true);
@@ -269,13 +296,18 @@ export class Prediction {
     this.refresh(now);
     const expires = now + this.budget();
     if (data === "\x03") {
-      const hadText = Boolean((this.pending.at(-1)?.draft ?? this.base)?.text);
+      const hadText = Boolean(
+        (this.pending.at(-1)?.draft ?? this.base)?.text ||
+        (this.shape && !composer.matches(this.shape, { text: "", cursor: 0 })),
+      );
       this.reset();
       // Keep post-cancel edits in a new journal. A delayed pre-cancel frame
       // cannot restore the document that the user just cleared.
       this.log = [];
       this.reset_at = 0;
       this.pre_reset = null;
+      this.pre_reset_seq = 0;
+      this.pre_reset_top = -1;
       this.cancelled = { sequence, expires, had_text: hadText };
       this.base = { text: "", cursor: 0 };
       this.base_top = this.shape?.top ?? -1;
@@ -380,6 +412,7 @@ export class Prediction {
     const groups: Iterable<string>[] = [
       this.base ? [this.base.text] : [],
       this.pending.map(p => p.draft.text),
+      this.probe ? [this.probe.text] : [],
       [...this.past.map(d => d.text), ...this.remembered],
     ];
     for (const group of groups) {
@@ -406,6 +439,8 @@ export class Prediction {
     this.probe = null;
     this.placeholder = false;
     this.pre_reset = null;
+    this.pre_reset_seq = 0;
+    this.pre_reset_top = -1;
     this.reset_at = 0;
     this.confirmed_seq = Math.max(this.confirmed_seq, confirmedSeq);
     this.log = suffix.slice();
@@ -425,10 +460,10 @@ export class Prediction {
   }
   private tryRecover(now: number, changed: boolean): void {
     if (!this.shape) return;
+    const size = `${this.shape.surface.cols}x${this.shape.surface.rows}`;
+    const sizeChanged = this.reset_size !== "" && size !== this.reset_size;
     // Block pre-reset frames from seeding while waiting for geometry/reset to pass.
     if (this.reset_at > 0 && this.receipts.active) {
-      const size = `${this.shape.surface.cols}x${this.shape.surface.rows}`;
-      const sizeChanged = this.reset_size !== "" && size !== this.reset_size;
       const postReset =
         this.receipts.delivered_through > this.reset_at ||
         (this.receipts.delivered_through >= this.reset_at && sizeChanged) ||
@@ -439,16 +474,36 @@ export class Prediction {
     // 1. Direct recovery on a resize frame that still shows the exact pre-reset draft.
     if (this.reset_at > 0 && this.pre_reset) {
       const matchedPre = composer.locate(this.shape, this.pre_reset.text);
-      if (
+      const topChanged = this.pre_reset_top >= 0 && this.shape.top !== this.pre_reset_top;
+      const canDirect =
         matchedPre &&
         same(matchedPre, this.pre_reset) &&
-        (!this.receipts.active || this.receipts.delivered_through <= this.reset_at)
-      ) {
-        // Verify that the first post-reset input (if any) isn't already reflected.
-        const first = inFlight[0];
-        const firstDraft = first ? composer.edit(matchedPre, first.data, true, this.shape) : null;
-        if (!first || !firstDraft || !composer.matches(this.shape, firstDraft)) {
-          this.installBase(matchedPre, inFlight, this.reset_at, now);
+        (!this.receipts.active || this.receipts.delivered_through <= this.reset_at || (sizeChanged && topChanged));
+      if (canDirect) {
+        const postLog = inFlight.filter(e => e.sequence > this.reset_at);
+        const limit = this.receipts.active
+          ? Math.max(this.receipts.delivered_through, this.reset_at)
+          : Number.MAX_SAFE_INTEGER;
+        let ambiguous = false;
+        let walked: composer.Draft | null = matchedPre;
+        for (const entry of postLog) {
+          if (entry.sequence > limit && postLog.indexOf(entry) > 0) break;
+          if (entry.data === "\r" || entry.data === "\x03") {
+            ambiguous = entry.sequence <= limit;
+            break;
+          }
+          walked = composer.edit(walked, entry.data, true, this.shape);
+          if (!walked) {
+            ambiguous = entry.sequence <= limit;
+            break;
+          }
+          if (composer.matches(this.shape, walked)) {
+            ambiguous = true;
+            break;
+          }
+        }
+        if (!ambiguous) {
+          this.installBase(matchedPre, postLog, this.reset_at, now);
           return;
         }
       }
@@ -479,13 +534,20 @@ export class Prediction {
     }
     // 3. Inputs are still in flight: align the transition from a previous anchor
     //    (either the last unaligned frame, an empty placeholder, or pre_reset) to `this.shape`.
-    const anchors: { draft: composer.Draft; minSeq: number }[] = [];
-    if (this.probe) anchors.push({ draft: this.probe, minSeq: this.confirmed_seq });
-    if (this.placeholder) anchors.push({ draft: { text: "", cursor: 0 }, minSeq: this.confirmed_seq });
-    if (this.pre_reset && (!this.probe || !same(this.probe, this.pre_reset)))
-      anchors.push({ draft: this.pre_reset, minSeq: this.reset_at });
-    if (changed && anchors.length) {
-      const aligned = this.alignTransition(anchors, inFlight);
+    const buildAnchors = (minFloor: number) => {
+      const list: { draft: composer.Draft; minSeq: number }[] = [];
+      if (this.probe) list.push({ draft: this.probe, minSeq: minFloor });
+      if (this.placeholder) list.push({ draft: { text: "", cursor: 0 }, minSeq: minFloor });
+      if (this.pre_reset && (!this.probe || !same(this.probe, this.pre_reset)))
+        list.push({ draft: this.pre_reset, minSeq: this.pre_reset_seq });
+      return list;
+    };
+    if (changed && (this.probe || this.placeholder || this.pre_reset)) {
+      const postFloor = Math.max(this.confirmed_seq, this.reset_at);
+      const minHitSeq = this.reset_at;
+      const aligned =
+        (this.reset_at > 0 ? this.alignTransition(buildAnchors(postFloor), inFlight, minHitSeq) : null) ??
+        this.alignTransition(buildAnchors(this.confirmed_seq), inFlight, minHitSeq);
       if (aligned) {
         this.installBase(aligned.draft, inFlight.slice(aligned.index + 1), inFlight[aligned.index].sequence, now);
         return;
@@ -505,6 +567,7 @@ export class Prediction {
   private alignTransition(
     anchors: { draft: composer.Draft; minSeq: number }[],
     inFlight: LoggedInput[],
+    minHitSeq = 0,
   ): { index: number; draft: composer.Draft } | null {
     const shape = this.shape!;
     const maxDelivered = this.receipts.active ? this.receipts.delivered_through : Number.MAX_SAFE_INTEGER;
@@ -529,9 +592,23 @@ export class Prediction {
           }
         }
       }
-      if (hits.size !== 1) return null;
-      const [[index, draft]] = hits.entries();
-      return { index, draft };
+      if (!hits.size) return null;
+      if (hits.size === 1) {
+        const [[index, draft]] = hits.entries();
+        return inFlight[index].sequence > minHitSeq ? { index, draft } : null;
+      }
+      // Collapse contiguous trailing deterministic no-ops (e.g. ctrl+a then left at 0).
+      const keys = [...hits.keys()].sort((a, b) => a - b);
+      const minK = keys[0],
+        maxK = keys.at(-1)!;
+      if (keys.length !== maxK - minK + 1) return null;
+      const firstDraft = hits.get(minK)!;
+      for (let k = minK + 1; k <= maxK; k++) {
+        if (!same(hits.get(k)!, firstDraft)) return null;
+        const next = composer.edit(firstDraft, inFlight[k].data, true, shape);
+        if (!next || !same(next, firstDraft)) return null;
+      }
+      return inFlight[minK].sequence > minHitSeq ? { index: minK, draft: firstDraft } : null;
     };
     return find(maxDelivered) ?? (this.receipts.active ? find(maxDelivered + 1) : null);
   }
