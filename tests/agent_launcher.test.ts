@@ -1440,8 +1440,8 @@ for await (const chunk of Bun.stdin.stream()) writeSync(fd, chunk);
     this.assertFalse("corgi_intensity" in readSaved());
     await clickSetting("UI Style");
     await clickSetting("UI Style");
-    // Options open on the sidebar; Intensity is three rows down.
-    await view.input("\x1b[B\x1b[B\x1b[B\x1b[H");
+    // Options open on Sidebar position (3), then Sidebar style (4); Intensity is seven rows down.
+    await view.input("\x1b[B".repeat(7) + "\x1b[H");
     await this.until(async () => readSaved().corgi_intensity === 0);
     await view.input("\x1b");
     this.assertEqual(readSaved().resources, { enabled: true });

@@ -236,10 +236,11 @@ class SummaryCases extends Summaries {
     await this.until(async () => (await this.state()).activity === "Tracing pane focus");
     await this.attach();
     let screen = await this.frame_with("Tracing pane focus");
-    this.assertIn("A deliberately long", screen[13].slice(0, 27));
-    this.assertNotIn("Tracing", screen[13].slice(0, 27));
-    this.assertIn("Tracing pane focus", screen[14].slice(0, 27));
-    this.assertNotIn("agent name", screen[14].slice(0, 27));
+    // Dual View defaults to Sorted, so the working section header sits on row 13.
+    this.assertIn("A deliberately long", screen[14].slice(0, 27));
+    this.assertNotIn("Tracing", screen[14].slice(0, 27));
+    this.assertIn("Tracing pane focus", screen[15].slice(0, 27));
+    this.assertNotIn("agent name", screen[15].slice(0, 27));
     const payload = JSON.parse(this.calls()[0]);
     this.assertEqual(payload.provider, "codex");
     this.assertIn("tracing pane focus", payload.evidence);
@@ -249,8 +250,8 @@ class SummaryCases extends Summaries {
     this.turns[A] = ["active", "completed"];
     await this.until(async () => (await this.state()).state === "idle");
     this.assertEqual((await this.state()).activity, "");
-    screen = await this.frame_with("ᐯ", 80, 24, 14);
-    this.assertNotIn("Tracing pane focus", screen[14].slice(0, 27));
+    screen = await this.frame_with("ᐯ", 80, 24, 15);
+    this.assertNotIn("Tracing pane focus", screen[15].slice(0, 27));
   }
   async test_late_result_after_completion_is_discarded() {
     writeFileSync(this.control, JSON.stringify({ delay: 1.5, label: "Old stale activity" }));
