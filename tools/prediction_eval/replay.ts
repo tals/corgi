@@ -38,7 +38,11 @@ export function replay(recording: trace.Recording, profile: Profile) {
   if (unsettled >= 0) throw Error(`Unsettled oracle at step ${unsettled}; inspect the recording before scoring it`);
   const budget = Math.min(30000, Math.max(750, 250 + profile.rtt_ms * 3 + profile.jitter_ms * 4));
   const prediction = new Prediction(() => budget);
-  prediction.configure(recording.harness === "shell" ? "terminal" : recording.harness, "evaluation", true);
+  prediction.configure(
+    recording.harness === "shell" ? "terminal" : recording.harness === "opencode" ? "opencode2" : recording.harness,
+    "evaluation",
+    true,
+  );
   prediction.receive(recording.initial, 0);
   const events: Event[] = [];
   const starts: number[] = [];

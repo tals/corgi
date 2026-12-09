@@ -20,7 +20,7 @@ function number(name: string, fallback: string, minimum = 0) {
 }
 if (args.includes("--help")) {
   console.log(
-    "bun tools/prediction_eval.ts [--harness codex,claude,shell] [--seed 1] [--count 80] [--rtt 0,100,200,500,1000] [--interval 75] [--jitter 0] [--out DIR] [--replay recording.json]",
+    "bun tools/prediction_eval.ts [--harness codex,claude,pi,opencode,shell] [--seed 1] [--count 80] [--rtt 0,100,200,500,1000] [--interval 75] [--jitter 0] [--out DIR] [--replay recording.json]",
   );
   process.exit(0);
 }
@@ -33,7 +33,8 @@ const jitter = number("jitter", "0");
 const rtts = option("rtt", "0,100,200,500,1000").split(",").map(Number);
 if (rtts.some(value => !Number.isFinite(value) || value < 0)) throw Error("Invalid --rtt");
 const harnesses = option("harness", "codex,claude,shell").split(",");
-if (harnesses.some(value => !["codex", "claude", "shell"].includes(value))) throw Error("Unknown harness");
+if (harnesses.some(value => !["codex", "claude", "pi", "opencode", "shell"].includes(value)))
+  throw Error("Unknown harness");
 const encode = (value: unknown) =>
   JSON.stringify(value, (_, item) => (typeof item === "bigint" ? { $bigint: String(item) } : item), 2);
 const results = [];

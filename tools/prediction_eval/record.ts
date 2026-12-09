@@ -17,7 +17,7 @@ export async function record(
   const screen = new Terminal(60, 32);
   const env = { ...process.env };
   for (const key of Object.keys(env))
-    if (/^(CORGI_|ANTHROPIC_|OPENAI_|CLAUDE_|CODEX_|BASH_ENV$|ENV$)/.test(key)) delete env[key];
+    if (/^(CORGI_|ANTHROPIC_|OPENAI_|CLAUDE_|CODEX_|PI_|OPENCODE_|BASH_ENV$|ENV$)/.test(key)) delete env[key];
   Object.assign(env, {
     HOME: home,
     XDG_CONFIG_HOME: join(home, ".config"),
@@ -64,7 +64,14 @@ export async function record(
     for (;;) {
       alive();
       const observation = trace.observe(screen.surface(1).surface, harness);
-      const ready = harness === "shell" ? screen.text().includes("eval> ") : observation.region !== null;
+      const ready =
+        harness === "shell"
+          ? screen.text().includes("eval> ")
+          : harness === "pi"
+            ? observation.region !== null && screen.text().includes("(sandbox)")
+            : harness === "opencode"
+              ? observation.region !== null && screen.text().includes("Ask anything")
+              : observation.region !== null;
       if (ready && performance.now() - changed > 350) break;
       if (performance.now() >= deadline) throw Error(`${harness} did not present an input field: ${screen.text()}`);
       await Bun.sleep(25);
@@ -88,7 +95,9 @@ export async function record(
       let replied = !submitted;
       while (performance.now() - start < (submitted ? 15000 : 1800)) {
         alive();
-        replied ||= screen.text().includes(`Sandbox reply from ${harness === "claude" ? "Claude" : "Codex"}`);
+        const label =
+          harness === "claude" ? "Claude" : harness === "codex" ? "Codex" : harness === "pi" ? "Pi" : "OpenCode";
+        replied ||= screen.text().includes(`Sandbox reply from ${label}`);
         if (replied && performance.now() - start >= minimum && performance.now() - changed >= 180) break;
         await Bun.sleep(10);
       }

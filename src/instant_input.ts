@@ -48,7 +48,7 @@ export class Prediction {
   private lagging = false;
   private completion = false;
   private submitted: { sequence: number; expires: number; continued: boolean; queued: LoggedInput[] } | null = null;
-  private cancelled: { sequence: number; expires: number } | null = null;
+  private cancelled: { sequence: number; expires: number; had_text: boolean } | null = null;
   private stopped: Stop | null = null;
   private ready = false;
   private status: Status = "unseeded";
@@ -84,12 +84,14 @@ export class Prediction {
   }
   reset(): void {
     const latest = this.pending.at(-1)?.draft ?? this.base;
-    if (latest) this.remember(latest.text);
-    for (const draft of this.past) this.remember(draft.text);
-    this.pre_reset = latest;
+    if (latest) {
+      this.remember(latest.text);
+      for (const draft of this.past) this.remember(draft.text);
+      this.pre_reset = latest;
+      this.log = [];
+    }
     this.reset_at = this.sequence;
     this.reset_size = this.view ? `${this.view.surface.cols}x${this.view.surface.rows}` : "";
-    this.log = [];
     this.probe = null;
     this.placeholder = false;
     this.echo.reset(this.sequence);
@@ -156,7 +158,10 @@ export class Prediction {
       const matches = [this.base, ...this.pending.map(p => p.draft)].some(
         draft => draft && composer.matches(this.shape!, draft),
       );
-      if (now < this.cancelled.expires && (!matches || this.receipts.through < this.cancelled.sequence)) {
+      const passedBarrier =
+        this.receipts.through >= this.cancelled.sequence ||
+        (this.cancelled.had_text && this.receipts.delivered_through >= this.cancelled.sequence);
+      if (now < this.cancelled.expires && (!matches || !passedBarrier)) {
         this.output = null;
         this.report("input");
         return;
@@ -264,12 +269,14 @@ export class Prediction {
     this.refresh(now);
     const expires = now + this.budget();
     if (data === "\x03") {
+      const hadText = Boolean((this.pending.at(-1)?.draft ?? this.base)?.text);
       this.reset();
       // Keep post-cancel edits in a new journal. A delayed pre-cancel frame
       // cannot restore the document that the user just cleared.
+      this.log = [];
       this.reset_at = 0;
       this.pre_reset = null;
-      this.cancelled = { sequence, expires };
+      this.cancelled = { sequence, expires, had_text: hadText };
       this.base = { text: "", cursor: 0 };
       this.base_top = this.shape?.top ?? -1;
       this.ready = true;
@@ -550,8 +557,8 @@ export class Prediction {
         this.output,
         layout.starts.map((at, i) => ({
           y: top + i,
-          start: 2 + Math.max(0, start - at),
-          end: 2 + Math.min(layout.lines[i].length, end - at),
+          start: this.shape!.left + Math.max(0, start - at),
+          end: this.shape!.left + Math.min(layout.lines[i].length, end - at),
         })),
       );
     }

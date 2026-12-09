@@ -47,6 +47,7 @@ export class Echo {
   private reset_size = "";
   private probe: FrameBase | null = null;
   private prompt: ProvenPrompt | null = null;
+  private proven_prefix: string | null = null;
   private submitted: { sequence: number; expires: number; continued: boolean } | null = null;
   private floor = 0;
   private limit = 0;
@@ -73,6 +74,7 @@ export class Echo {
     this.log = [];
     this.probe = null;
     this.prompt = null;
+    if (atSequence === 0) this.proven_prefix = null;
     this.reset_at = atSequence;
     this.reset_size = this.view ? `${this.view.surface.cols}x${this.view.surface.rows}` : "";
   }
@@ -175,6 +177,7 @@ export class Echo {
       return;
     }
     const expires = now + this.budget();
+    if (data === "\r" || data === "\n") this.proven_prefix = null;
     if (this.log.length < 128) this.log.push({ data, sequence, expires });
     if (this.submitted) {
       this.submitted.sequence = sequence;
@@ -336,12 +339,27 @@ export class Echo {
         prefix,
         floor: cursor.x,
       };
+      this.proven_prefix = prefix;
     }
   }
   private buildFrameBase(view: View, cursor: { x: number; y: number }, line: string): FrameBase | null {
     const raw = view.surface.lines[cursor.y];
     const cols = view.surface.cols,
       rows = view.surface.rows;
+    if (
+      !this.prompt &&
+      this.proven_prefix !== null &&
+      line.startsWith(this.proven_prefix) &&
+      cursor.x >= text.displayWidth(this.proven_prefix)
+    ) {
+      this.prompt = {
+        row: cursor.y,
+        cols,
+        rows,
+        prefix: this.proven_prefix,
+        floor: text.displayWidth(this.proven_prefix),
+      };
+    }
     if (
       this.prompt &&
       this.prompt.row === cursor.y &&

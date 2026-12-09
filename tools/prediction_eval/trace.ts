@@ -1,6 +1,6 @@
 import type { View, Surface } from "../../src/pane/surface";
 
-export type Harness = "claude" | "codex" | "shell";
+export type Harness = "claude" | "codex" | "pi" | "opencode" | "shell";
 export type Action = { name: string; input: string } | { name: string; cols: number; rows: number };
 export interface Frame {
   after_ms: number;
@@ -27,26 +27,68 @@ export interface Recording {
 export function observe(surface: Surface, harness: Harness) {
   const lines = surface.lines.map(line => Bun.stripANSI(line).trimEnd());
   let cursor = surface.cursor;
-  const top = lines.findLastIndex(line => (harness === "claude" ? line.startsWith("❯") : /^›(?: |$)/.test(line)));
+  let top = -1;
   let end = -1;
-  if (harness === "claude" && top >= 0) {
-    end = lines.findIndex((line, row) => row > top && /^─{10,}$/.test(line.trim()));
-    // Ghostty resolves Claude's inverse-video caret to swapped foreground/background.
-    if (!cursor && end > top) {
-      const base = /^\x1b\[0;38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m/.exec(surface.lines[top]);
+  if (harness === "claude") {
+    top = lines.findLastIndex(line => line.startsWith("❯"));
+    if (top >= 0) {
+      end = lines.findIndex((line, row) => row > top && /^─{10,}$/.test(line.trim()));
+      // Ghostty resolves Claude's inverse-video caret to swapped foreground/background.
+      if (!cursor && end > top) {
+        const base = /^\x1b\[0;38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m/.exec(surface.lines[top]);
+        const carets: { x: number; y: number }[] = [];
+        for (let y = top; base && y < end; y++)
+          for (const run of surface.lines[y].matchAll(/\x1b\[0;38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m([^\x1b]*)/g))
+            if (run[1] === base[2] && run[2] === base[1] && /^[\x20-\x7e]$/.test(run[3]))
+              carets.push({ x: Bun.stringWidth(Bun.stripANSI(surface.lines[y].slice(0, run.index))), y });
+        if (carets.length === 1) cursor = carets[0];
+      }
+    }
+  } else if (harness === "codex") {
+    top = lines.findLastIndex(line => /^›(?: |$)/.test(line));
+    if (top >= 0) {
+      const footer = lines.findIndex(
+        (line, row) =>
+          row > top + 1 && !lines[row - 1].trim() && /shortcuts|context left|tab to queue|GPT-|gpt-/.test(line),
+      );
+      if (footer >= 0) end = footer - 1;
+    }
+  } else if (harness === "pi") {
+    end = lines.findLastIndex(line => /^─{10,}$/.test(line.trim()));
+    if (end >= 2) {
+      const rule = lines.slice(0, end).findLastIndex(line => /^─{10,}$/.test(line.trim()));
+      if (rule >= 0) top = rule + 1;
+    }
+    if (!cursor && top >= 0 && end > top) {
+      let fg = "",
+        bg = "",
+        best = 0;
+      for (let y = top; y < end; y++) {
+        for (const run of surface.lines[y].matchAll(/\x1b\[0;38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m([^\x1b]*)/g)) {
+          if (run[1] !== run[2] && run[3].length > best) {
+            best = run[3].length;
+            [fg, bg] = [run[1], run[2]];
+          }
+        }
+      }
       const carets: { x: number; y: number }[] = [];
-      for (let y = top; base && y < end; y++)
+      for (let y = top; best >= 2 && y < end; y++)
         for (const run of surface.lines[y].matchAll(/\x1b\[0;38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m([^\x1b]*)/g))
-          if (run[1] === base[2] && run[2] === base[1] && /^[\x20-\x7e]$/.test(run[3]))
+          if (run[1] === bg && run[2] === fg && /^[\x20-\x7e]$/.test(run[3]))
             carets.push({ x: Bun.stringWidth(Bun.stripANSI(surface.lines[y].slice(0, run.index))), y });
       if (carets.length === 1) cursor = carets[0];
     }
-  } else if (harness === "codex" && top >= 0) {
-    const footer = lines.findIndex(
-      (line, row) =>
-        row > top + 1 && !lines[row - 1].trim() && /shortcuts|context left|tab to queue|GPT-|gpt-/.test(line),
-    );
-    if (footer >= 0) end = footer - 1;
+  } else if (harness === "opencode") {
+    const bot = lines.findLastIndex(line => /^\s*╹▀{10,}/.test(line));
+    if (bot >= 4) {
+      const barCol = lines[bot].indexOf("╹");
+      if (lines[bot - 1]?.[barCol] === "┃" && lines[bot - 2]?.[barCol] === "┃") {
+        end = bot - 2;
+        let padRow = end - 1;
+        while (padRow > 0 && lines[padRow - 1]?.[barCol] === "┃") padRow--;
+        if (lines[padRow]?.[barCol] === "┃") top = padRow + 1;
+      }
+    }
   }
   const region =
     harness === "shell"

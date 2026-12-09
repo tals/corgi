@@ -70,6 +70,23 @@ test("the oracle reads Claude's software caret without using the predictor", () 
   surface.cursor = null;
   expect(observe(surface, "claude").cursor).toEqual({ x: 3, y: 2 });
 });
+test("the oracle locates Pi's painted caret and OpenCode's bordered input region", () => {
+  const ink = "\x1b[0;38;2;255;255;255;48;2;0;0;0m";
+  const inverse = "\x1b[0;38;2;0;0;0;48;2;255;255;255m";
+  const pi = view().surface;
+  pi.lines = ["", "─".repeat(40), inverse + " " + ink + " ".repeat(39), "─".repeat(40), "~/proj", "0.0%"];
+  pi.cursor = null;
+  const piObs = observe(pi, "pi");
+  expect(piObs.region).toEqual({ top: 2, end: 3 });
+  expect(piObs.cursor).toEqual({ x: 0, y: 2 });
+
+  const oc = view().surface;
+  oc.lines = ["", "  ┃", "  ┃  hello", "  ┃", "  ┃  Build", "  ╹" + "▀".repeat(35), "  hint", ""];
+  oc.cursor = { x: 10, y: 2 };
+  const ocObs = observe(oc, "opencode");
+  expect(ocObs.region).toEqual({ top: 2, end: 3 });
+  expect(ocObs.input).toEqual(["  ┃  hello"]);
+});
 test("latency uses real draw timing plus RTT, excluding the quiet capture wait", () => {
   for (const rtt of [0, 200, 500, 1000]) {
     const report = replay(recording(), { rtt_ms: rtt, interval_ms: 2000, jitter_ms: 0 });

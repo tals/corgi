@@ -1223,3 +1223,68 @@ test("terminal burst stream alignment recovers without stale mispredictions and 
   pw.input("s", 50);
   expect(pw.surface(51)).toBeNull();
 });
+
+test("terminal proven prompt floor survives resize and resets on Return", () => {
+  const prediction = new Prediction(() => 2000);
+  prediction.configure("terminal");
+  prediction.receive(shell("eval> old", 1n), 0);
+  prediction.input("\x15", 10);
+  const seqKill = prediction.sequence;
+  prediction.delivered(seqKill, { epoch: "p", sequence: 1n }, 20);
+  prediction.receive({ ...shell("eval> ", 2n), input_ack: { epoch: "p", sequence: 1n } }, 30);
+  prediction.input("abc", 40);
+  const seqAbc = prediction.sequence;
+  prediction.delivered(seqAbc, { epoch: "p", sequence: 2n }, 50);
+  prediction.receive({ ...shell("eval> abc", 3n), input_ack: { epoch: "p", sequence: 2n } }, 60);
+
+  // Resize resets active state, but the proven prompt prefix survives on the resized prompt.
+  prediction.reset();
+  const narrow = shell("eval> abc", 4n);
+  narrow.surface.cols = 40;
+  prediction.receive({ ...narrow, input_ack: { epoch: "p", sequence: 2n } }, 70);
+  prediction.input("d", 80);
+  const seqD = prediction.sequence;
+  prediction.delivered(seqD, { epoch: "p", sequence: 3n }, 90);
+  const narrowD = shell("eval> abcd", 5n);
+  narrowD.surface.cols = 40;
+  prediction.receive({ ...narrowD, input_ack: { epoch: "p", sequence: 3n } }, 100);
+  prediction.input("\x01", 110);
+  expect(prediction.surface(111)!.cursor).toEqual({ x: 6, y: 1 });
+});
+
+test("Pi prediction dims speculative text starting at column 0 and predicts 1-line Down", () => {
+  const white = "\x1b[0;38;2;255;255;255;48;2;0;0;0m";
+  const inverse = "\x1b[0;38;2;0;0;0;48;2;255;255;255m";
+  const piRule = "\x1b[0;38;2;108;108;108;48;2;0;0;0m" + "─".repeat(40) + "\x1b[0m";
+  const piView = view(
+    {
+      pane: 1,
+      cols: 40,
+      rows: 7,
+      lines: [
+        white + " ".repeat(40) + "\x1b[0m",
+        white + " ".repeat(40) + "\x1b[0m",
+        piRule,
+        inverse + " " + white + " ".repeat(39) + "\x1b[0m",
+        piRule,
+        white + "~/proj".padEnd(40) + "\x1b[0m",
+        white + "0.0%  model".padEnd(40) + "\x1b[0m",
+      ],
+      cursor: null,
+      cursor_style: "default",
+    },
+    1n,
+  );
+  const prediction = new Prediction();
+  prediction.configure("pi", "pi-session", true);
+  prediction.receive(piView, 0);
+  prediction.input("hi", 10);
+  const shown = prediction.surface(11)!;
+  expect(shown).not.toBeNull();
+  expect(shown.cursor).toEqual({ x: 2, y: 3 });
+  expect(shown.lines[3]).toContain(palette.fg("muted") + "hi");
+  // Down on a 1-line draft moves to end instead of dropping prediction.
+  prediction.input("\x01", 20);
+  prediction.input("\x1b[B", 30);
+  expect(prediction.surface(31)!.cursor).toEqual({ x: 2, y: 3 });
+});
