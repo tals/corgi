@@ -2081,6 +2081,13 @@ test("Dual View By Workspace (manual) lists only the current workspace's agents 
     await click(bounds.x + 3, bounds.y + 6);
     expect(s.scope_menu).toBeNull();
     expect(save).not.toHaveBeenCalled();
+    // Preserving right_header_push when right column offset does not change avoids shifting clicked rows.
+    (s as any).right_agent_offset = 2;
+    (s as any).right_header_push = 1;
+    (s as any).setColumnOffset(1, 2);
+    expect((s as any).right_header_push).toBe(1);
+    (s as any).setColumnOffset(1, 3);
+    expect((s as any).right_header_push).toBeNull();
   } finally {
     save.mockRestore();
     viewer.close(s);

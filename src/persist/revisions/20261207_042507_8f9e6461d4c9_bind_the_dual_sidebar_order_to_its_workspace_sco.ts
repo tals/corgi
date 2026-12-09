@@ -23,8 +23,9 @@ export const revision: Revision = {
   down(value) {
     const { viewer, config } = value as ViewerFiles;
     if (config && ("sidebar_render" in config || "sidebar_sort" in config)) {
-      if (config.sidebar_render === "dual_all" || config.sidebar_render === "dual_workspace") {
-        viewer.agents = config.sidebar_render === "dual_all" ? "all" : "workspace";
+      const render = config.sidebar_render ?? "dual_workspace";
+      if (render === "dual_all" || render === "dual_workspace") {
+        viewer.agents = render === "dual_all" ? "all" : "workspace";
         viewer.agent_sort = config.sidebar_sort === "activity" ? "activity" : "manual";
       }
       delete config.sidebar_render;

@@ -370,6 +370,11 @@ test("sidebar layout migrates legacy scope and order to render and sort and expo
     migrate(where);
     expect(read(where).agentListMode()).toEqual({ render: "dual_workspace", sort: "activity" });
     expect(await json(where.viewer)).toEqual({ format: current });
+    // Downgrading a config that sets only sidebar_sort preserves the sort with the default workspace scope.
+    const sortOnly = downgrade({ viewer: { format: current }, config: { sidebar_sort: "activity" } }, previous);
+    expect(sortOnly.viewer).toMatchObject({ agents: "workspace", agent_sort: "activity" });
+    expect(sortOnly.config).not.toHaveProperty("sidebar_sort");
+    expect(sortOnly.config).not.toHaveProperty("sidebar_render");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

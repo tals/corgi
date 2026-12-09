@@ -1786,8 +1786,8 @@ export class Controller {
   }
   private setColumnOffset(column: 0 | 1, offset: number): void {
     if (column === 1) {
+      if (offset !== this.right_agent_offset) this.right_header_push = null;
       this.right_agent_offset = offset;
-      this.right_header_push = null;
     } else this.agentOffset().set(offset);
   }
   private revealEntry(entries: Entry[], index: number, mode: "entry" | "group" | "section" = "entry"): void {
