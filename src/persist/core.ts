@@ -146,7 +146,7 @@ function resumeCommand(
   if (!args) return null;
   // Background job IDs expire; core retains the durable session identity.
   const binary = hint.executable ?? (discovery.override(hint.provider!) || adapter(hint.provider!).command),
-    command = os.shellWords([...(launch?.agent?.wrapper ?? [binary]), ...args]),
+    command = os.shellWords([binary, ...args]),
     env = accounts.env(hint.provider!, account);
   return env.length ? os.shellWords(["env", ...env.map(([key, value]) => `${key}=${value}`)]) + " " + command : command;
 }

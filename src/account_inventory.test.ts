@@ -178,6 +178,20 @@ test("renaming a label keeps a wrapper and its launch IDs, including an explicit
   expect(after.command).toEqual(["codex-private", "fixed argument"]);
   expect(Launch.in("codex", dir).agent?.model).toBe("quick");
 });
+test("a saved account launch resolves its current wrapper and falls back to the provider when removed", () => {
+  install();
+  const saved = JSON.parse(JSON.stringify(Launch.in("codex", dir)));
+  expect(saved.agent).toEqual({ provider: "codex", yolo: false, env: [["CODEX_HOME", dir]] });
+  const launch = Launch.from(saved);
+  expect(launch.typed(["resume", "s1"])).toContain("codex-private 'fixed argument'");
+  inventory.refresh(
+    JSON.stringify({ accounts: { private: { provider: "codex", dir, command: ["fixed-wrapper", "v2"] } } }),
+  );
+  expect(launch.typed(["resume", "s1"])).toBe("fixed-wrapper v2 resume s1");
+  inventory.refresh('{"accounts":{}}');
+  expect(launch.typed(["resume", "s1"])).toBe("codex resume s1");
+  expect(launch.run("corgi", ["resume", "s1"]).command).toBe("'corgi' agent codex resume s1");
+});
 test("an account can have an implicit launch, a named default, alternatives only, or no picker rows", async () => {
   using r = new Runtime();
   const visible = () =>

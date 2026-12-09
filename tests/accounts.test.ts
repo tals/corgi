@@ -229,6 +229,51 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     this.assertFalse((await catalog()).some((a: any) => a.row === deep.row));
   }
 
+  async test_waking_a_checkpointed_session_uses_the_current_account_command() {
+    const dir = join(this.temp.name, "profile"),
+      log = join(this.temp.name, "resumed"),
+      file = join(this.temp.name, "inventory.json"),
+      session = "saved-session";
+    signIn(dir, "me@private.example");
+    const publish = async (name: string, argument: string) => {
+      const wrapper = writeExecutable(
+        join(this.temp.name, name),
+        `#!/bin/sh
+case " $* " in *" --resume "*) printf '%s\\n' "$0" "$CLAUDE_CONFIG_DIR" "$@" > ${quote(log)} ;; esac
+shift
+exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
+      );
+      writeFileSync(
+        file,
+        JSON.stringify({ accounts: { private: { provider: "claude", dir, command: [wrapper, argument] } } }),
+      );
+      await this.run_cli("account", "refresh", "-i", file);
+      return wrapper;
+    };
+    await publish("original-wrapper", "old");
+    const { pane } = await this.command("agent.resume", {
+      workspace: await this.workspace(),
+      cwd: this.temp.name,
+      provider: "claude",
+      account: dir,
+      session,
+      asleep: true,
+    });
+    await this.run_cli("shutdown");
+    await this.until(() => !existsSync(this.path));
+    const replacement = await publish("replacement-wrapper", "new argument");
+    await this.run_cli("start");
+    await this.command("pane.wake", { target: pane });
+    await this.until(() => existsSync(log));
+    this.assertEqual(readFileSync(log, "utf8").trim().split("\n"), [
+      replacement,
+      realpathSync(dir),
+      "new argument",
+      "--resume",
+      session,
+    ]);
+  }
+
   async test_the_account_command_adds_lists_and_forgets_a_folder() {
     const client = join(this.temp.name, "client");
     signIn(client, "me@client.com");

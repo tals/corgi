@@ -76,9 +76,10 @@ search matches titles, branch names and prompts/messages. Tab broadens the scope
 from this folder to the workspace to everywhere. Esc clears search, then collapses it.
 Selecting a conversation already running focuses its existing pane.
 
-A recoverable recently closed agent returns with its saved command and output.
+A recoverable recently closed agent returns with its saved launch settings and output.
 Otherwise Corgi uses the provider's resume command and the launcher's provider
-flags. Resuming does not change the provider that **New** repeats.
+flags. For an inventory account, both paths use the account's current launch command.
+Resuming does not change the provider that **New** repeats.
 A Claude session still running in Claude's background daemon is attached
 instead; closing that tab leaves the background session running.
 

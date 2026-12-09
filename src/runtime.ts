@@ -132,7 +132,6 @@ export class Launch {
   constructor(
     public agent?: {
       provider: Provider;
-      wrapper?: string[];
       yolo?: boolean;
       model?: string;
       /** The effort its launcher set, which `args` carry. Only this one, and
@@ -155,8 +154,7 @@ export class Launch {
   }
   /** Starts `provider` in `account`. */
   static in(provider: Provider, account: string, yolo = false, options = accounts.launchOptions(provider, account)) {
-    const wrapper = accounts.inventoryAccount(provider, account)?.command,
-      flags = agentOptions.args(options.flags),
+    const flags = agentOptions.args(options.flags),
       args = adapter(provider).launch.options(flags, options.model, options.effort),
       env = [
         ...options.env.filter(([key]) => key !== adapter(provider).accounts.env),
@@ -164,7 +162,6 @@ export class Launch {
       ];
     return new Launch({
       provider,
-      ...(wrapper ? { wrapper } : {}),
       yolo,
       ...(options.model ? { model: options.model } : {}),
       ...(options.effort ? { effort: options.effort } : {}),
@@ -217,11 +214,17 @@ export class Launch {
     }
     return found;
   }
+  private wrapper(provider: Provider) {
+    return accounts.inventoryAccount(provider, this.account(provider))?.command;
+  }
   /** The command that starts it, followed by `then`, with the permission
    * checks and model `live` last saw. */
   typed(then: string[] | null = null, live: ResumeHint | null = null) {
     if (this.agent)
-      return os.shellWords([...(this.agent.wrapper ?? [this.agent.provider]), ...this.args(this.agent, then, live)]);
+      return os.shellWords([
+        ...(this.wrapper(this.agent.provider) ?? [this.agent.provider]),
+        ...this.args(this.agent, then, live),
+      ]);
     const start = this.command ?? "";
     return then?.length ? start + " " + os.shellWords(then) : start;
   }
@@ -264,12 +267,13 @@ export class Launch {
   ): Pick<Create, "command" | "interactive_command" | "env" | "effort"> {
     const { agent } = this;
     if (!agent) return { command: this.typed(then, live), interactive_command: true, env: this.account_env };
-    const args = this.args(agent, then, live),
+    const wrapper = this.wrapper(agent.provider),
+      args = this.args(agent, then, live),
       found =
         agent.effort && attached === null ? adapter(agent.provider).launch.deferred?.(args, this.account()) : null,
       deferred = found?.effort === agent.effort ? found : null;
     return {
-      command: `${os.shellQuote(executable)} ${agent.wrapper ? "__account_agent " + os.shellQuote(JSON.stringify(agent.wrapper)) : "agent"} ${attached ?? os.shellWords([agent.provider, ...(deferred?.args ?? args)])}`,
+      command: `${os.shellQuote(executable)} ${wrapper ? "__account_agent " + os.shellQuote(JSON.stringify(wrapper)) : "agent"} ${attached ?? os.shellWords([agent.provider, ...(deferred?.args ?? args)])}`,
       interactive_command: false,
       env: agent.env ?? [],
       effort: deferred?.effort ?? null,
