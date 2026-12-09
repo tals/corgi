@@ -59,7 +59,13 @@ export class State {
       if (archived_at !== null) rows.splice(archived_at, 0, { archived: true });
       return rows;
     }
-    return entries.filter(steps).map(e => ({ entry: e.target }));
+    const cursor = this.cursor;
+    // An open workspace can keep the cursor when its first child is below the viewport.
+    return entries
+      .filter(
+        e => steps(e) || (e.compact && isGroup(e.target) && "entry" in cursor && sameTarget(e.target, cursor.entry)),
+      )
+      .map(e => ({ entry: e.target }));
   }
   /** Keeps the cursor on its row, or the row now in its place when it closed. */
   reconcile(workspaces: viewerRef.Workspace[], entries: Entry[], archived_at: number | null = null): void {

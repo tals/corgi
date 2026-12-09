@@ -2119,6 +2119,43 @@ test.each(["workspace", "agent"])("clicking a visible %s keeps the compact sideb
   }
 });
 
+test.each([0, 4])("opening a folded workspace keeps its bar in place with saved offset %d", async saved_offset => {
+  const s = controller(),
+    snapshot = pair();
+  const model = snapshot.workspaces[1].model;
+  for (let id = 4; id <= 13; id++) {
+    snapshot.panes.push({ ...snapshot.panes[2], id, workspace: 2, tab: id });
+    model.tabs.push({ id, root: model.nodes.length, title: "" });
+    model.nodes.push({ pane: id });
+  }
+  s.input_state.attached = true;
+  s.width = 100;
+  s.height = 16;
+  s.prefs.sidebar_position = "left";
+  s.prefs.compact_sidebar = true;
+  try {
+    s.receiveSnapshot(snapshot);
+    s.machine.folded_groups.push(2);
+    s.host.prefs.agent_scroll = { workspace: null, offset: saved_offset };
+    s.restoreAgentScroll();
+    const workspace = s.workspaceRef(2);
+    const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
+    const before = view();
+    const y = before.compactWorkspaceSlot(workspace)!.y;
+    expect(before.offset).toBe(0);
+
+    await s.input(bytes(`\x1b[<0;6;${y + 1}M\x1b[<0;6;${y + 1}m`));
+
+    expect(s.machine.folded_groups).toEqual([]);
+    const after = view();
+    expect(after.offset).toBe(before.offset);
+    expect(after.compactWorkspaceSlot(workspace)?.y).toBe(y);
+    expect(after.entries.some(e => e.target === viewerRef.pane(s.machine.id, 3))).toBe(true);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("scrolling the compact sidebar pushes the outgoing workspace header up one row at a time", async () => {
   const s = controller(),
     snapshot = pair();
@@ -2550,6 +2587,40 @@ test("in the compact tree, Left folds an agent's workspace onto its line and Rig
     await s.input(bytes("\x1b[C"));
     expect(s.machine.folded_groups).toEqual([]);
     expect(s.sidebar_focus.cursor).toEqual({ entry: p(1) });
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("Right opens a workspace at the bottom of the sidebar in place", async () => {
+  const s = controller(),
+    snapshot = pair();
+  const model = snapshot.workspaces[0].model;
+  for (let id = 4; id <= 6; id++) {
+    snapshot.panes.push({ ...snapshot.panes[0], id, tab: id });
+    model.tabs.push({ id, root: model.nodes.length, title: "" });
+    model.nodes.push({ pane: id });
+  }
+  s.input_state.attached = true;
+  s.width = 100;
+  s.height = 13;
+  s.prefs.sidebar_position = "left";
+  s.prefs.compact_sidebar = true;
+  try {
+    s.receiveSnapshot(snapshot);
+    s.machine.folded_groups.push(2);
+    await s.perform({ name: "choose-agent" });
+    const header = { entry: { group: s.workspaceRef(2) } };
+    s.sidebar_focus.cursor = header;
+
+    await s.input(bytes("\x1b[C"));
+    s.frame();
+
+    expect(s.machine.folded_groups).toEqual([]);
+    expect(s.sidebarView(s.sidebarEntries()).offset).toBe(0);
+    expect(s.sidebar_focus.cursor).toEqual(header);
+    await s.input(bytes("\x1b[B"));
+    expect(s.sidebar_focus.cursor).toEqual({ entry: viewerRef.pane(s.machine.id, 3) });
   } finally {
     viewer.close(s);
   }

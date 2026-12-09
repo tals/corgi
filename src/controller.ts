@@ -1360,17 +1360,23 @@ export class Controller {
       } else return false;
       const opened = this.sidebarEntries(),
         line = opened.findIndex(e => sidebar.sameTarget(e.target, target));
-      // A workspace without agents keeps the cursor on its line.
+      // Step into an opened workspace only if its first row is already visible.
       const next =
-        line >= 0 && !sidebarFocus.steps(opened[line]) ? opened.slice(line + 1).find(sidebarFocus.steps) : null;
-      if (next) focus.cursor = { entry: next.target };
+        line >= 0 && !sidebarFocus.steps(opened[line])
+          ? opened.findIndex((entry, index) => index > line && sidebarFocus.steps(entry))
+          : -1;
+      if (sidebar.isGroup(target)) {
+        const view = this.sidebarView(opened);
+        if (next >= 0 && view.reveal(next) === view.offset) focus.cursor = { entry: opened[next].target };
+        return true;
+      }
+      if (next >= 0) focus.cursor = { entry: opened[next].target };
     } else {
-      if (!sidebar.isAgent(target) && !sidebar.isLink(target)) return false;
-      const owner = entries
-        .slice(0, at)
-        .reverse()
-        .find(e => sidebar.isGroup(e.target));
-      if (!owner || !sidebar.isGroup(owner.target)) return false;
+      if (!sidebar.isGroup(target) && !sidebar.isAgent(target) && !sidebar.isLink(target)) return false;
+      const owner = sidebar.isGroup(target)
+        ? entries[at]
+        : entries.findLast((e, index) => index < at && sidebar.isGroup(e.target));
+      if (!owner || !sidebar.isGroup(owner.target) || owner.group.folded) return false;
       this.toggleGroup(owner.target.group);
       focus.cursor = { entry: owner.target };
     }
@@ -1904,11 +1910,12 @@ export class Controller {
     const folded = machine.folded_groups;
     const index = folded.indexOf(id);
     if (index >= 0) {
+      // Keep the visible offset if the folded list clamped the stored one.
+      this.agentOffset().set(this.sidebarView(this.sidebarEntries()).offset);
       folded[index] = folded[folded.length - 1];
       folded.pop();
     } else if (folded.length < max_workspaces) folded.push(id);
     this.sidebar_rows.discard();
-    if (index >= 0) this.revealGroup({ group: key });
     this.dirty = true;
   }
   private toggleSection(kind: Section): void {
@@ -1939,12 +1946,6 @@ export class Controller {
       this.agentOffset().set(unfolded ? view.revealGroup(index) : view.reveal(index));
     }
     this.dirty = true;
-  }
-  /** Scrolls a group that just unfolded into view. */
-  private revealGroup(header: Target): void {
-    const entries = this.sidebarEntries();
-    const index = agentNavigation.indexOf(entries, header);
-    if (index !== null) this.agentOffset().set(this.sidebarView(entries).revealGroup(index));
   }
   /** Only the frame uses the hovered list. Hit regions, scroll and saved choices stay with the open menu. */
   private scopePreview(): render.Ui["sidebar_preview"] {
