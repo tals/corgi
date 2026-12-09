@@ -1198,12 +1198,12 @@ test("terminal burst stream alignment recovers without stale mispredictions and 
   prediction.input("e", 60);
   prediction.input("c", 70);
 
-  // Ctrl+U frame clears to "$ " (proves prompt floor) without mispredicting from stale state.
+  // On an already-trusted row, Ctrl+U clearing to "$ " proves the prompt floor and aligns immediately.
   prediction.delivered(seqKill, { epoch: "t", sequence: 2n }, 100);
   prediction.receive({ ...shell("$ ", 3n), input_ack: { epoch: "t", sequence: 2n } }, 110);
-  expect(prediction.surface(111)).toBeNull();
+  expect(Bun.stripANSI(prediction.surface(111)!.lines[1]).trimEnd()).toBe("$ rec");
 
-  // First echoed printable character ("r") uniquely aligns and replays "ec".
+  // Echoed printable character ("r") confirms cleanly and retains "rec".
   prediction.delivered(seqR, { epoch: "t", sequence: 3n }, 120);
   prediction.receive({ ...shell("$ r", 4n), input_ack: { epoch: "t", sequence: 2n } }, 130);
   expect(Bun.stripANSI(prediction.surface(131)!.lines[1]).trimEnd()).toBe("$ rec");
@@ -1211,6 +1211,14 @@ test("terminal burst stream alignment recovers without stale mispredictions and 
   // Because prompt floor was proven at "$ ", Ctrl+A keeps predicting cleanly.
   prediction.input("\x01", 140);
   expect(prediction.surface(141)!.cursor).toEqual({ x: 2, y: 1 });
+
+  // Return clears prompt trust so a subsequent no-echo Password prompt stays silent.
+  prediction.input("\r", 150);
+  const seqRet = prediction.sequence;
+  prediction.delivered(seqRet, { epoch: "t", sequence: 4n }, 160);
+  prediction.receive({ ...shell("Password: ", 5n), input_ack: { epoch: "t", sequence: 4n } }, 170);
+  prediction.input("s", 180);
+  expect(prediction.surface(181)).toBeNull();
 
   // A no-echo Password prompt must NEVER gain trust even when typing a char then Ctrl+U.
   const pw = new Prediction(() => 2000);
@@ -1237,12 +1245,13 @@ test("terminal proven prompt floor survives resize and resets on Return", () => 
   prediction.delivered(seqAbc, { epoch: "p", sequence: 2n }, 50);
   prediction.receive({ ...shell("eval> abc", 3n), input_ack: { epoch: "p", sequence: 2n } }, 60);
 
-  // Resize resets active state, but the proven prompt prefix survives on the resized prompt.
+  // Resize resets active state, but the proven prompt prefix and echo trust survive on the resized prompt.
   prediction.reset();
   const narrow = shell("eval> abc", 4n);
   narrow.surface.cols = 40;
   prediction.receive({ ...narrow, input_ack: { epoch: "p", sequence: 2n } }, 70);
   prediction.input("d", 80);
+  expect(Bun.stripANSI(prediction.surface(81)!.lines[1]).trimEnd()).toBe("eval> abcd");
   const seqD = prediction.sequence;
   prediction.delivered(seqD, { epoch: "p", sequence: 3n }, 90);
   const narrowD = shell("eval> abcd", 5n);
@@ -1250,6 +1259,48 @@ test("terminal proven prompt floor survives resize and resets on Return", () => 
   prediction.receive({ ...narrowD, input_ack: { epoch: "p", sequence: 3n } }, 100);
   prediction.input("\x01", 110);
   expect(prediction.surface(111)!.cursor).toEqual({ x: 6, y: 1 });
+});
+
+test("codex: 1-line Up mismatch recovers immediately at exact delivery and collapses trailing no-op alignment", () => {
+  const { prediction, shape } = setup("codex");
+  prediction.input(" ", 110);
+  const seqSpace = prediction.sequence;
+  prediction.delivered(seqSpace, { epoch: "u", sequence: 1n }, 120);
+  prediction.receive(
+    { ...view(composer.project(shape, { text: "he ", cursor: 3 })!, 3n), input_ack: { epoch: "u", sequence: 1n } },
+    130,
+  );
+  // Press 1-line Up (uncertain), then queue typing while Up is in flight.
+  prediction.input("\x1b[A", 140);
+  const seqUp = prediction.sequence;
+  expect(prediction.surface(141)).toBeNull();
+  prediction.input("X", 150);
+  // When Up's frame arrives at delivered_through === seqUp, recover immediately with queued "X" and trailing space.
+  prediction.delivered(seqUp, { epoch: "u", sequence: 2n }, 160);
+  prediction.receive(
+    { ...view(composer.project(shape, { text: "he ", cursor: 0 })!, 4n), input_ack: { epoch: "u", sequence: 1n } },
+    170,
+  );
+  const shown = prediction.surface(171);
+  expect(shown).not.toBeNull();
+  expect(composer.matches(composer.inspect(shown!, "codex")!, { text: "Xhe ", cursor: 1 })).toBe(true);
+
+  // Ctrl+C while unseeded after a resize still lifts once a non-empty frame clears at delivered_through >= seqCancel.
+  prediction.reset();
+  prediction.input("\x03", 200);
+  const seqCancel = prediction.sequence;
+  prediction.input("r", 210);
+  prediction.delivered(seqCancel, { epoch: "u", sequence: 3n }, 220);
+  prediction.receive(
+    { ...view(composer.project(shape, { text: "Xhe ", cursor: 1 })!, 5n), input_ack: { epoch: "u", sequence: 2n } },
+    230,
+  );
+  expect(prediction.surface(231)).toBeNull();
+  prediction.receive(
+    { ...view(composer.project(shape, { text: "", cursor: 0 })!, 6n), input_ack: { epoch: "u", sequence: 2n } },
+    240,
+  );
+  expect(composer.matches(composer.inspect(prediction.surface(241)!, "codex")!, { text: "r", cursor: 1 })).toBe(true);
 });
 
 test("Pi prediction dims speculative text starting at column 0 and predicts 1-line Down", () => {

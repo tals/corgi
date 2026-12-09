@@ -396,10 +396,31 @@ export function edit(
     if (operation.startsWith("select_") || ["cut", "up", "down"].includes(operation)) return null;
     if (operation === "newline" && !multiline) return null;
     if (multiline && operation !== "backspace" && !predictable(draft)) return null;
+    if (
+      geometry?.provider === "opencode2" &&
+      operation === "word_backspace" &&
+      draft.cursor > 0 &&
+      draft.text[draft.cursor - 1] === "\n"
+    ) {
+      return {
+        text: draft.text.slice(0, draft.cursor - 1) + draft.text.slice(draft.cursor),
+        cursor: draft.cursor - 1,
+      };
+    }
     area.apply(operation);
     if (geometry?.provider === "codex" && area.caret === draft.cursor) {
       if (operation === "line_start") area.caret = 0;
       if (operation === "line_end") area.caret = draft.text.length;
+    }
+    if (
+      geometry?.provider === "opencode2" &&
+      operation === "word_backspace" &&
+      area.caret > 0 &&
+      area.text[area.caret - 1] === "\n" &&
+      draft.text.slice(area.caret, draft.cursor).trim() !== ""
+    ) {
+      area.text = area.text.slice(0, area.caret - 1) + area.text.slice(area.caret);
+      area.caret--;
     }
   } else {
     if (!/^[\x20-\x7e]+$/.test(data)) return null;
