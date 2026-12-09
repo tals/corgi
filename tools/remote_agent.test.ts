@@ -106,6 +106,7 @@ for (const provider of ["claude", "codex"] as const) {
         prediction.reset();
         child.terminal!.write("\x03");
         await wait(() => composer.inspect(screen.surface(1).surface, provider)?.lines.join("") === "");
+        lastOutput = performance.now();
         screen.resize(40, 32);
         child.terminal!.resize(40, 32);
         await wait(
@@ -169,11 +170,16 @@ for (const provider of ["claude", "codex"] as const) {
           );
         }
         // Resize a known document; Ghostty and the native app reflow separately.
+        lastOutput = performance.now();
         screen.resize(32, 32);
         child.terminal!.resize(32, 32);
         await wait(() => {
           const actual = composer.inspect(screen.surface(1).surface, provider);
-          return actual !== null && composer.matches(actual, { text: final, cursor: cutCursor + 4 });
+          return (
+            performance.now() - lastOutput >= 250 &&
+            actual !== null &&
+            composer.matches(actual, { text: final, cursor: cutCursor + 4 })
+          );
         });
         prediction.receive(screen.surface(1), (now += 50));
         prediction.input("!", (now += 50));

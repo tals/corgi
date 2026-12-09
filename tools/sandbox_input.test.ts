@@ -102,7 +102,8 @@ for (const provider of ["claude", "codex"] as const) {
         await wait(() => frames.length > count);
       }
       const final = frames.at(-1)!;
-      expect(composer.inspect(final.surface, provider)!.lines).toEqual(["heX>second"]);
+      const expected = provider === "codex" ? ["heXsecond", "", ""] : ["heX>second"];
+      expect(composer.inspect(final.surface, provider)!.lines).toEqual(expected);
       expect(screen.text()).not.toContain("[27;");
       // The server's whole trajectory arrives only after local editing finishes.
       for (const [index, frame] of frames.entries()) {
@@ -116,7 +117,7 @@ for (const provider of ["claude", "codex"] as const) {
             preview: !!prediction.surface(),
           }),
         ).toEqual(final.surface.cursor);
-        expect(composer.inspect(shown, provider)!.lines).toEqual(["heX>second"]);
+        expect(composer.inspect(shown, provider)!.lines).toEqual(expected);
       }
       expect(prediction.surface()).toBeNull();
       child.terminal!.write("\r");

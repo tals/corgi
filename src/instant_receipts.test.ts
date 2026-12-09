@@ -16,3 +16,17 @@ test("screen acknowledgements and command receipts can race without confirming a
     expect(receipts.through).toBe(4);
   }
 });
+
+test("delivered_through tracks command replies separately from settling acknowledgements", () => {
+  const receipts = new Receipts();
+  expect(receipts.active).toBe(false);
+  expect(receipts.delivered_through).toBe(0);
+  receipts.delivered(5, { epoch: "one", sequence: 5n });
+  expect(receipts.active).toBe(true);
+  expect(receipts.delivered_through).toBe(5);
+  expect(receipts.through).toBe(0);
+  receipts.receive({ epoch: "one", sequence: 3n });
+  expect(receipts.through).toBe(0);
+  receipts.receive({ epoch: "one", sequence: 5n });
+  expect(receipts.through).toBe(5);
+});
