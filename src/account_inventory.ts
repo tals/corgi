@@ -93,8 +93,6 @@ export function decode(value: unknown): Account[] {
     return account;
   });
 }
-let generation = 0;
-export const revision = () => generation;
 export const list = () => files.read().rows;
 export function refresh(input: string | null) {
   if (input === null) files.read(true);
@@ -105,7 +103,6 @@ export function refresh(input: string | null) {
       pair.inventory = document;
     }, true);
   }
-  generation++;
 }
 export function find(provider: Provider, dir: string) {
   return list().find(a => a.provider === provider && a.dir === dir);

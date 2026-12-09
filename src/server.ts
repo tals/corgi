@@ -946,7 +946,8 @@ export class Server {
         const service = launch.service(this);
         service.launch_previews.refreshInventory();
         void service.launch_history?.sync();
-        this.runtime.changed();
+        this.runtime.account_inventory_revision++;
+        this.runtime.refreshed();
         this.publish();
         reply.ok({});
         return;

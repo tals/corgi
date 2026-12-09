@@ -578,6 +578,8 @@ export class Runtime {
   inference = new InferenceStatus();
   system_working = false;
   system_usage = new UsageView({ known: true });
+  /** Viewers reload the launcher catalog even when only a launch's model or command changed. */
+  account_inventory_revision = 0;
   revision = 1n;
   durable = 1n;
   shown = 1n;

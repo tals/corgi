@@ -1,4 +1,3 @@
-import * as inventory from "./account_inventory";
 import * as accountLock from "./account_lock";
 import * as protocol from "./protocol";
 import { Runtime, Launch } from "./runtime";
@@ -696,7 +695,7 @@ function build(r: Runtime, viewer: boolean) {
     revision: viewer ? 0n : r.revision,
     last_agent: r.last_agent,
     agent_yolo: r.agent_yolo,
-    account_inventory_revision: inventory.revision(),
+    account_inventory_revision: r.account_inventory_revision,
     agent_hidden: r.agent_hidden,
     launcher_added: r.launcher_added,
     account_yolo: r.account_yolo,
