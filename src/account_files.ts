@@ -146,7 +146,7 @@ function readDisk(replace: boolean): Snapshot {
         Object.keys(raw).every(k => ["defaults", "forgotten", "removed", "launch"].includes(k))));
   if (legacy || (meta && meta.format !== formats.accounts.current)) {
     if (!locked) return withLock(() => readDisk(replace));
-    const from = meta?.format ?? formats.accounts.ancestors.at(-1)!;
+    const from = meta?.format ?? null;
     const migrated = formats.accounts.up({ inventory: raw ?? { accounts: {} }, state: meta ?? {} }, from) as Files;
     const files = { inventory: migrated.inventory, state: privateState(migrated.state) };
     const result = snapshot(files);

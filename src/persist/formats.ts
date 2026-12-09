@@ -63,9 +63,15 @@ export class History {
     }
     this.ancestors = this.path.map(step => step.id);
   }
-  down(value: unknown, target: string): unknown {
-    const index = this.ancestors.indexOf(target);
+  // null denotes the unstamped format before the first revision.
+  private index(revision: string | null): number {
+    if (revision === null) return this.path.length;
+    const index = this.ancestors.indexOf(revision);
     if (index < 0) throw Error("UnsupportedStateFormat");
+    return index;
+  }
+  down(value: unknown, target: string | null): unknown {
+    const index = this.index(target);
     let result = structuredClone(value);
     for (let i = 0; i < index; i++) {
       const step = this.path[i];
@@ -74,9 +80,8 @@ export class History {
     }
     return result;
   }
-  up(value: unknown, source: string): unknown {
-    const index = this.ancestors.indexOf(source);
-    if (index < 0) throw Error("UnsupportedStateFormat");
+  up(value: unknown, source: string | null): unknown {
+    const index = this.index(source);
     let result = structuredClone(value);
     for (let i = index - 1; i >= 0; i--) result = this.path[i].up(result);
     return result;

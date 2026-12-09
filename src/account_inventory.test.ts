@@ -97,7 +97,7 @@ test("first read migrates both private registrations in place and retains local 
       "codex/private": { provider: "codex", dir, label: "private" },
     },
   });
-  expect(formats.accounts.down({ inventory: doc, state }, "45f804035f48")).toEqual({ inventory: legacy, state: null });
+  expect(formats.accounts.down({ inventory: doc, state }, null)).toEqual({ inventory: legacy, state: null });
   expect(accounts.launchOptions("claude", claude)).toEqual(options);
   expect(accounts.defaultName("codex")).toBe("main");
   expect(accounts.removed()).toContainEqual({ provider: "claude", dir: omitted, name: "old", managed: false });

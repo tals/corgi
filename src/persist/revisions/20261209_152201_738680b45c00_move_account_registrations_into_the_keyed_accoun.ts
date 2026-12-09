@@ -3,7 +3,7 @@ import * as values from "../revision_values";
 
 export const revision: Revision = {
   id: "738680b45c00",
-  parent: "45f804035f48",
+  parent: null,
   description: "Move account registrations into the keyed accounts.json inventory",
   up(value) {
     const { inventory: legacy, state } = values.object(value);
