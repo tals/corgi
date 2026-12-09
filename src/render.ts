@@ -1469,7 +1469,7 @@ export function frame(
     cover(new Rect(box.x, box.y, box.width, box.height));
   }
   if (u.scope_menu) {
-    u.scope_menu.draw(w, side, width, height, u.prefs.agentListMode(side.compact));
+    u.scope_menu.draw(w, side, width, height, u.prefs.agentListMode());
     cover(ScopeMenu.bounds(side, width, height));
   }
   const managed = u.corgi_setup?.managing()

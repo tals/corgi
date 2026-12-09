@@ -35,7 +35,7 @@ test("the push card's rows are its heading, then two lines per commit", () => {
 
 test("hovering the push card shows a row's review dimmed, and Enter opens it", async () => {
   const s = attached(120, 30);
-  s.prefs.compact_sidebar = false;
+  s.prefs.sidebar_render = "dual_workspace";
   s.receiveSnapshot(
     onePane({ git_ahead: 2, git_commits: [commit("abc1234", "Grow"), commit("def5678", "Shrink")] }, { cwd: "/tmp" }),
   );

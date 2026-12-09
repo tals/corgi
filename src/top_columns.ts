@@ -4,12 +4,14 @@ import * as i18n from "./i18n";
 import type { Section } from "./agent_order";
 import {
   View,
+  hasSections,
   isGroup,
   isHeading,
   isLink,
   isMachine,
   isSection,
   isSubhead,
+  sameMode,
   type AgentListMode,
   type Entry,
   type Target,
@@ -143,6 +145,7 @@ function balancedBlockSplit(blocks: readonly Block[]): number {
  */
 export class Planner {
   private last_mode: AgentListMode | null = null;
+  private last_list: string | null | undefined = undefined;
   private last_strategy: Strategy | null = null;
   /** Key of the first workspace block in col 1 (sticky across agent moves). */
   private split_workspace: string | null = null;
@@ -152,17 +155,21 @@ export class Planner {
   private flat_left = new Set<string>();
   private flat_right = new Set<string>();
   private flat_k = 0;
+  /** Previous column per entry in activity mode so hover freeze holds rows in place. */
+  private activity_column = new Map<string, 0 | 1>();
   /** Last unfrozen entry order for hover stabilization. */
   private stable_order: string[] = [];
 
   reset(): void {
     this.last_mode = null;
+    this.last_list = undefined;
     this.last_strategy = null;
     this.split_workspace = null;
     this.prev_right_blocks = [];
     this.flat_left.clear();
     this.flat_right.clear();
     this.flat_k = 0;
+    this.activity_column.clear();
     this.stable_order = [];
   }
 
@@ -231,19 +238,27 @@ export class Planner {
   }
 
   /** Computes the two-column partition for `entries` in a band of `list_rows` height. */
-  plan(entries: readonly Entry[], mode: AgentListMode, list_rows: number, frozen = false): Plan {
-    if (this.last_mode !== mode) {
+  plan(
+    entries: readonly Entry[],
+    mode: AgentListMode,
+    list_rows: number,
+    frozen = false,
+    list: string | null = null,
+  ): Plan {
+    if (!sameMode(this.last_mode, mode) || this.last_list !== list) {
       this.split_workspace = null;
       this.prev_right_blocks = [];
       this.flat_left.clear();
       this.flat_right.clear();
       this.flat_k = 0;
+      this.activity_column.clear();
       this.last_mode = mode;
+      this.last_list = list;
       this.last_strategy = null;
     }
-    if (mode === "activity") {
+    if (hasSections(mode)) {
       this.last_strategy = "activity";
-      return this.planActivity(entries);
+      return this.planActivity(entries, frozen);
     }
     const blocks = workspaceBlocks(entries);
     if (blocks.length >= 2) {
@@ -263,17 +278,23 @@ export class Planner {
     return this.planFlat(entries, list_rows, frozen);
   }
 
-  private planActivity(entries: readonly Entry[]): Plan {
+  private planActivity(entries: readonly Entry[], frozen: boolean): Plan {
     const left: number[] = [];
     const right: number[] = [];
     const column: (0 | 1)[] = new Array(entries.length);
+    const next_columns = new Map<string, 0 | 1>();
     for (let i = 0; i < entries.length; i++) {
+      const k = entryKey(entries[i]);
       const sec = entrySection(entries[i]);
-      const col: 0 | 1 = sec === null || active_sections.has(sec) ? 0 : 1;
+      const live_col: 0 | 1 = sec === null || active_sections.has(sec) ? 0 : 1;
+      const col: 0 | 1 = frozen && this.activity_column.has(k) ? this.activity_column.get(k)! : live_col;
       column[i] = col;
+      next_columns.set(k, col);
       if (col === 0) left.push(i);
       else right.push(i);
     }
+    if (!frozen || this.activity_column.size === 0) this.activity_column = next_columns;
+    else for (const [k, col] of next_columns) if (!this.activity_column.has(k)) this.activity_column.set(k, col);
     return {
       strategy: "activity",
       left,

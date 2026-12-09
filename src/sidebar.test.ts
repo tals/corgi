@@ -880,17 +880,17 @@ test("the layout menu lists all Unified View and Dual View choices with consiste
   expect(Array.from({ length: b.h }, (_, y) => ScopeMenu.hit(view, 100, 30, 5, b.y + y))).toEqual([
     null,
     null,
-    "compact",
-    "compact_all",
+    { render: "unified_workspace", sort: "activity" },
+    { render: "unified_all", sort: "manual" },
     null,
-    "activity",
-    "workspace_manual",
-    "manual",
+    { render: "dual_workspace", sort: "activity" },
+    { render: "dual_workspace", sort: "manual" },
+    { render: "dual_all", sort: "manual" },
     null,
   ]);
   expect(ScopeMenu.hit(view, 100, 30, b.x, b.y + 1)).toBeNull();
   const w = new Writer();
-  new ScopeMenu().draw(w, view, 100, 30, "workspace_manual");
+  new ScopeMenu().draw(w, view, 100, 30, { render: "dual_workspace", sort: "manual" });
   const text = hostText(w.s);
   const lines = text.split("\n");
   expect(lines[b.y + 1]).toContain("├─ Unified View ─");
@@ -1060,16 +1060,16 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
   expect(Array.from({ length: b.h }, (_, y) => ScopeMenu.hit(view, 100, 30, 5, b.y + y))).toEqual([
     null,
     null,
-    "compact",
-    "compact_all",
+    { render: "unified_workspace", sort: "activity" },
+    { render: "unified_all", sort: "manual" },
     null,
-    "activity",
-    "workspace_manual",
-    "manual",
+    { render: "dual_workspace", sort: "activity" },
+    { render: "dual_workspace", sort: "manual" },
+    { render: "dual_all", sort: "manual" },
     null,
   ]);
   const mw = new Writer();
-  new ScopeMenu().draw(mw, view, 100, 30, "compact");
+  new ScopeMenu().draw(mw, view, 100, 30, { render: "unified_workspace", sort: "activity" });
   const menu = hostText(mw.buffered()).split("\n");
   expect(menu[b.y + 2]).toMatch(/✓ By Workspace +by ▶ ● ○/);
   expect(menu[b.y + 3]).toMatch(/All agents +manual/);
@@ -2350,9 +2350,9 @@ test("the agent list's menu moves up to fit when the header sits low", () => {
   expect(b.h).toBe(9);
   expect(b.y + b.h).toBeLessThanOrEqual(15);
   expect(b.y).toBeLessThan(view.middle() + 1);
-  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 5)).toBe("activity");
-  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 6)).toBe("workspace_manual");
-  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 7)).toBe("manual");
+  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 5)).toEqual({ render: "dual_workspace", sort: "activity" });
+  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 6)).toEqual({ render: "dual_workspace", sort: "manual" });
+  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 7)).toEqual({ render: "dual_all", sort: "manual" });
 });
 test("a row stepping aside draws off its place, never over the list's header", () => {
   const view = View.init(100, 30, true, 0, 2),

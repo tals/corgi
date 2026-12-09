@@ -24,7 +24,7 @@ import { supportedPreset, parsePrefix, defaultPrefix, type Preset, type Prefix }
 import * as palette from "./palette";
 import { Provider } from "./providers";
 import * as effort from "./providers/effort";
-import type { AgentListMode, Sort } from "./sidebar";
+import { isCompact, render_methods, sidebar_sorts, type AgentListMode, type RenderMethod, type Sort } from "./sidebar";
 import * as worktreeFolder from "./worktree_folder";
 import * as keybindings from "./keybindings";
 import * as ghosttyIntegration from "./ghostty_integration";
@@ -71,11 +71,10 @@ export class Preferences {
   /** Unset follows this viewer's locale; CORGI_LANG overrides an explicit choice. */
   language: locale.Locale | undefined = undefined;
   resources: Resources = { enabled: true };
-  /** A single sidebar list with one-line agent rows. */
-  compact_sidebar = false;
-  compact_grouping: "workspace" | "all" = "workspace";
-  /** An explicit Dual View choice. Unset follows the default without saving it. */
-  dual_view: "sorted" | "workspace_manual" | "manual" | undefined = undefined;
+  /** Explicit sidebar render method; unset follows the default without saving it. */
+  sidebar_render: RenderMethod | undefined = undefined;
+  /** Explicit sidebar agent sort; unset follows the default without saving it. */
+  sidebar_sort: Sort | undefined = undefined;
   /** Decorative sidebar corgi brightness, from off (0) to full (100). */
   corgi_intensity = 50;
   /** The theme picked in setup or onboarding; unset, the terminal picks
@@ -91,12 +90,17 @@ export class Preferences {
    * model of the agent run most. */
   prompt_model: PromptModel | "auto" | undefined = undefined;
 
-  agentSort(): Sort {
-    return this.dual_view === "sorted" ? "activity" : "manual";
+  sidebarRender(): RenderMethod {
+    return this.sidebar_render ?? "dual_workspace";
   }
-  agentListMode(compact: boolean): AgentListMode {
-    if (compact) return this.compact_grouping === "workspace" ? "compact" : "compact_all";
-    return this.dual_view === "sorted" ? "activity" : this.dual_view === "manual" ? "manual" : "workspace_manual";
+  sidebarSort(): Sort {
+    return this.sidebar_sort ?? "manual";
+  }
+  compactSidebar(): boolean {
+    return isCompact(this.sidebarRender());
+  }
+  agentListMode(): AgentListMode {
+    return { render: this.sidebarRender(), sort: this.sidebarSort() };
   }
   bindings(): readonly Binding[] {
     let cached = binding_cache.get(this);
@@ -133,9 +137,8 @@ const settings: readonly string[] = [
   "theme",
   "corgi_intensity",
   "resources",
-  "compact_sidebar",
-  "compact_grouping",
-  "dual_view",
+  "sidebar_render",
+  "sidebar_sort",
   "worktree_folder",
   "sidebar_position",
 ];
@@ -560,7 +563,8 @@ function readState(d: Record<string, any>, v: Preferences): void {
 const enums = {
   preset: ["corgi", "tmux", "herdr", "cmux"],
   sidebar_position: sidebar_positions,
-  dual_view: ["sorted", "workspace_manual", "manual"],
+  sidebar_render: render_methods,
+  sidebar_sort: sidebar_sorts,
 } as const;
 /** config.json's fields, each read alone: one this build can't use keeps its
  * default and names itself, without costing the others. */
@@ -614,16 +618,6 @@ function readSettings(d: Record<string, any>, v: Preferences): Skipped[] {
     )
       unexpected("resources");
     else v.resources = { enabled: resources.enabled ?? true };
-  }
-  if ("compact_sidebar" in d) {
-    if (typeof d.compact_sidebar !== "boolean") unexpected("compact_sidebar");
-    else v.compact_sidebar = d.compact_sidebar;
-  }
-  if ("compact_grouping" in d) {
-    if (d.compact_grouping === "activity") v.compact_grouping = "all";
-    else if (d.compact_grouping === "workspace" || d.compact_grouping === "all")
-      v.compact_grouping = d.compact_grouping;
-    else unexpected("compact_grouping");
   }
   v.preset = supportedPreset(v.preset);
   if ("keys" in d) {

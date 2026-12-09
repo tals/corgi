@@ -195,7 +195,7 @@ process.stdout.write("PREFIX_READY");
   }
 
   async test_top_sidebar_previews_and_restores_unified_and_dual_views() {
-    this.writeConfig({ sidebar_position: "top", compact_sidebar: false });
+    this.writeConfig({ sidebar_position: "top", sidebar_render: "dual_workspace", sidebar_sort: "manual" });
     const pane = await this.new();
     await this.mark_agent(pane, "Alpha");
     let viewer = await this.newViewer(100, 40);
@@ -237,7 +237,7 @@ process.stdout.write("PREFIX_READY");
   }
 
   async test_ui_style_and_agents_dropdown_share_sidebar_settings() {
-    this.writeConfig({ sidebar_position: "left", compact_sidebar: true });
+    this.writeConfig({ sidebar_position: "left", sidebar_render: "unified_workspace", sidebar_sort: "activity" });
     const pane = await this.new();
     await this.mark_agent(pane, "Alpha");
     const viewer = await this.newViewer(140, 40);
@@ -257,7 +257,7 @@ process.stdout.write("PREFIX_READY");
     // Setup covers the Dual header's title. Its New button is still visible.
     this.assertIn("New", rows()[1]);
     this.assertNotIn("agents: Unified", rows()[2]);
-    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")).compact_sidebar, true);
+    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")).sidebar_render, "unified_workspace");
     await viewer.input("\x1b[27u");
     this.assertIn("agents: Unified", rows()[2]);
     await viewer.input("\x02i");
@@ -342,7 +342,8 @@ process.stdout.write("PREFIX_READY");
     this.assertEqual(a.state.pane, outsider);
     this.assertEqual(a.state.workspace, other);
     this.assertTrue(sidebar().some(line => line.includes("Alpha")));
-    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")).dual_view, "manual");
+    const savedAll = JSON.parse(readFileSync(this.configFile(), "utf8"));
+    this.assertEqual([savedAll.sidebar_render, savedAll.sidebar_sort], ["dual_all", "manual"]);
     const migrated = JSON.parse(readFileSync(preferences, "utf8"));
     this.assertFalse("agents" in migrated || "agent_sort" in migrated);
     await a.close();
@@ -358,7 +359,8 @@ process.stdout.write("PREFIX_READY");
     this.assertFalse(rows.some(line => line.includes("Alpha")));
     this.assertTrue(rows.some(line => line.includes("Outside-agent")));
     this.assertEqual(a.state.workspace, other);
-    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")).dual_view, "sorted");
+    const savedSorted = JSON.parse(readFileSync(this.configFile(), "utf8"));
+    this.assertEqual([savedSorted.sidebar_render, savedSorted.sidebar_sort], ["dual_workspace", "activity"]);
     await a.focus(first);
     rows = sidebar();
     this.assertIn("agents: " + homeWs.name.slice(0, 5), rows[14]);
@@ -1410,7 +1412,7 @@ process.stdin.resume();
   }
 
   async test_ended_agent_keeps_row_until_pane_closes_then_fades_without_stale_clicks() {
-    this.writeConfig({ dual_view: "manual" });
+    this.writeConfig({ sidebar_render: "dual_all", sidebar_sort: "manual" });
     writeFileSync(
       join(this.env.XDG_STATE_HOME!, "corgi/viewer.json"),
       JSON.stringify({ onboarding_complete: true, sidebar_split: 13 }),

@@ -1703,22 +1703,22 @@ export class Menu implements LinkSource {
       room = Math.max(0, width - 5);
     w.write(at(x, y) + style + " ".repeat(width - 1) + palette.fg("line") + "│");
     switch (row) {
-      case 1:
+      case 0:
         w.write(at(x + 1, y) + palette.fg("muted") + i18n.t`agents: corgi ▾`);
         break;
-      case 3:
+      case 2:
         w.write(at(x + 1, y) + palette.fg("accent") + "▶" + at(x + 4, y) + palette.fg("text"));
         writeEllipsis(w, i18n.t`Visual flourishes`, room);
         break;
-      case 4:
+      case 3:
         w.write(at(x + 1, y) + palette.fg("faint") + corgiAnimation.spinner(false, now));
         w.write(at(x + 4, y) + corgiAnimation.writeWag(room, now, intensity));
         break;
-      case 5:
+      case 4:
         w.write(at(x + 1, y) + palette.fg("muted") + "○" + at(x + 4, y) + palette.fg("text"));
         writeEllipsis(w, i18n.t`Release notes`, room);
         break;
-      case 6:
+      case 5:
         if (intensity === 0) w.write(at(x + 1, y) + sidebar.nap_fg + "ᶻ");
         else
           w.write(
@@ -1992,7 +1992,7 @@ export class Menu implements LinkSource {
           ...sidebarOptions(prefs.sidebar_position).map(option),
           blank,
           { tag: "section", text: i18n.t`Sidebar style` },
-          ...sidebar.scopeOptions(prefs.agentListMode(prefs.compact_sidebar)).map((row, i): Line =>
+          ...sidebar.scopeOptions(prefs.agentListMode()).map((row, i): Line =>
             row.choice === null
               ? { tag: "group_rule", edge: i === 0 ? "top" : "middle", text: row.text }
               : option({
@@ -2020,7 +2020,7 @@ export class Menu implements LinkSource {
           { tag: "intensity_ends" },
           blank,
           { tag: "caption", text: i18n.t`Preview` },
-          ...Array.from({ length: 8 }, (_, row): Line => ({ tag: "corgi_preview", row })),
+          ...Array.from({ length: 7 }, (_, row): Line => ({ tag: "corgi_preview", row })),
         ];
       case "readings":
         return [

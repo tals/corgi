@@ -17,6 +17,6 @@ export class Controller extends View {
 export class SplitController extends Controller {
   constructor(...args: ConstructorParameters<typeof View>) {
     super(...args);
-    this.prefs.compact_sidebar = false;
+    this.prefs.sidebar_render = "dual_workspace";
   }
 }

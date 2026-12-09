@@ -2,10 +2,14 @@ import { expect, test } from "bun:test";
 import * as viewerRef from "./viewer_ref";
 import { Drag as AgentDrag } from "./agent_drag";
 import { Drag as WorkspaceDrag } from "./workspace_drag";
-import { View, entry, workspaceEntry, type Entry } from "./sidebar";
+import { View, entry, workspaceEntry, type AgentListMode, type Entry } from "./sidebar";
 import { State as SidebarRows } from "./sidebar_rows";
 import { Writer } from "./text";
 import * as topColumns from "./top_columns";
+
+const activity_mode: AgentListMode = { render: "dual_workspace", sort: "activity" };
+const unified_mode: AgentListMode = { render: "unified_workspace", sort: "activity" };
+const workspace_manual_mode: AgentListMode = { render: "dual_workspace", sort: "manual" };
 
 const pane = (id: number, fields: Partial<Entry> = {}) =>
   entry({ target: viewerRef.pane(0, id), name: `agent-${id}`, compact: true, ...fields });
@@ -36,7 +40,7 @@ test("activity mode partitions starred/working on the left and ready/idle/done o
     pane(4, { compact: false, section: "idle", state: "idle" }),
     pane(5, { compact: false, section: "idle", state: "idle" }),
   ];
-  const p1 = planner.plan(initial, "activity", 14);
+  const p1 = planner.plan(initial, activity_mode, 14);
   expect(p1.strategy).toBe("activity");
   expect(p1.left.map(i => initial[i].name)).toEqual(["working", "agent-1", "agent-2"]);
   expect(p1.right.map(i => initial[i].name)).toEqual(["ready", "agent-3", "idle", "agent-4", "agent-5"]);
@@ -51,7 +55,7 @@ test("activity mode partitions starred/working on the left and ready/idle/done o
     pane(4, { compact: false, section: "idle", state: "idle" }),
     pane(5, { compact: false, section: "idle", state: "idle" }),
   ];
-  const p2 = planner.plan(moved, "activity", 14);
+  const p2 = planner.plan(moved, activity_mode, 14);
   expect(switches(p1, initial, p2, moved)).toEqual([]);
   expect(p2.left.map(i => moved[i].name)).toEqual(["working", "agent-1", "agent-2"]);
 });
@@ -62,7 +66,7 @@ test("activity mode supplies empty placeholders when one bucket is empty", () =>
     entry({ target: { section: "working" }, name: "working" }),
     pane(1, { compact: false, section: "working", state: "working" }),
   ];
-  const p = planner.plan(allWorking, "activity", 12);
+  const p = planner.plan(allWorking, activity_mode, 12);
   expect(p.left.length).toBe(2);
   expect(p.right.length).toBe(0);
   expect(p.left_empty).toBeUndefined();
@@ -72,7 +76,7 @@ test("activity mode supplies empty placeholders when one bucket is empty", () =>
 test("workspace mode keeps workspace column assignments sticky across agent moves and height changes", () => {
   const planner = new topColumns.Planner();
   const entries1 = [ws(1), pane(1), pane(2), ws(2), pane(3), ws(3), pane(4), pane(5)];
-  const p1 = planner.plan(entries1, "compact", 14);
+  const p1 = planner.plan(entries1, unified_mode, 14);
   expect(p1.strategy).toBe("workspace");
   // ws-1 (4 rows) + ws-2 (3 rows) vs ws-3 (4 rows), or ws-1 (4 rows) vs ws-2+ws-3 (7 rows) -> balanced at ws-3 or ws-2.
   const rightFirst = entries1[p1.right[0]].name;
@@ -94,13 +98,13 @@ test("workspace mode keeps workspace column assignments sticky across agent move
     pane(5),
     pane(4),
   ];
-  const p2 = planner.plan(entries2, "compact", 14);
+  const p2 = planner.plan(entries2, unified_mode, 14);
   expect(switches(p1, entries1, p2, entries2)).toEqual([]);
   expect(entries2[p2.right[0]].name).toBe(rightFirst);
 
   // Closing the anchor workspace falls back to the next right-column workspace, never pulling ws-1 across.
   const entries3 = entries2.filter(e => e.name !== rightFirst && e.name !== "agent-3");
-  const p3 = planner.plan(entries3, "compact", 14);
+  const p3 = planner.plan(entries3, unified_mode, 14);
   expect(p3.left.map(i => entries3[i].name)).toContain("ws-1");
   expect(p3.right.length).toBeGreaterThan(0);
 });
@@ -109,33 +113,33 @@ test("flat mode absorbs col 1 -> col 0 promotion via slack with zero cascading e
   const planner = new topColumns.Planner();
   // 1 workspace header (2 rows) + 8 compact agents (8 rows) = 10 rows total, band height 12.
   const initial = [ws(1), pane(1), pane(2), pane(3), pane(4), pane(5), pane(6), pane(7), pane(8)];
-  const p1 = planner.plan(initial, "compact", 12);
+  const p1 = planner.plan(initial, unified_mode, 12);
   expect(p1.strategy).toBe("flat");
   expect(p1.left.map(i => initial[i].name)).toEqual(["ws-1", "agent-1", "agent-2", "agent-3"]);
   expect(p1.right.map(i => initial[i].name)).toEqual(["agent-4", "agent-5", "agent-6", "agent-7", "agent-8"]);
 
   // Move within col 0: zero column switches.
   const withinLeft = [ws(1), pane(3), pane(1), pane(2), pane(4), pane(5), pane(6), pane(7), pane(8)];
-  const p2 = planner.plan(withinLeft, "compact", 12);
+  const p2 = planner.plan(withinLeft, unified_mode, 12);
   expect(switches(p1, initial, p2, withinLeft)).toEqual([]);
 
   // Promote agent-7 from col 1 to top of list: col 0 absorbs it into slack!
   // ONLY agent-7 switches columns; agent-2 is NOT ejected into col 1.
   const promoted = [ws(1), pane(7), pane(3), pane(1), pane(2), pane(4), pane(5), pane(6), pane(8)];
-  const p3 = planner.plan(promoted, "compact", 12);
+  const p3 = planner.plan(promoted, unified_mode, 12);
   expect(switches(p2, withinLeft, p3, promoted)).toEqual(["agent-7"]);
   expect(p3.left.map(i => promoted[i].name)).toEqual(["ws-1", "agent-7", "agent-3", "agent-1", "agent-2"]);
   expect(p3.right.map(i => promoted[i].name)).toEqual(["agent-4", "agent-5", "agent-6", "agent-8"]);
 
   // Promote the very first item of col 1 (agent-4) to top of list: STILL only agent-4 switches!
   const promotedTop = [ws(1), pane(4), pane(7), pane(3), pane(1), pane(2), pane(5), pane(6), pane(8)];
-  const p4 = planner.plan(promotedTop, "compact", 12);
+  const p4 = planner.plan(promotedTop, unified_mode, 12);
   expect(switches(p3, promoted, p4, promotedTop)).toEqual(["agent-4"]);
   expect(p4.right.map(i => promotedTop[i].name)).toEqual(["agent-5", "agent-6", "agent-8"]);
 
   // Drop agent-3 from col 0 to bottom of col 1: ONLY agent-3 switches; agent-5 is NOT pulled into col 0.
   const demoted = [ws(1), pane(4), pane(7), pane(1), pane(2), pane(5), pane(6), pane(8), pane(3)];
-  const p5 = planner.plan(demoted, "compact", 12);
+  const p5 = planner.plan(demoted, unified_mode, 12);
   expect(switches(p4, promotedTop, p5, demoted)).toEqual(["agent-3"]);
   expect(p5.right.map(i => demoted[i].name)).toEqual(["agent-5", "agent-6", "agent-8", "agent-3"]);
 });
@@ -148,7 +152,7 @@ test("flat mode respects hard band height cap and never strands a worktree subhe
     compact: true,
   });
   const list = [ws(1), pane(1), pane(2), subhead, pane(3), pane(4), pane(5)];
-  const p = planner.plan(list, "compact", 6);
+  const p = planner.plan(list, unified_mode, 6);
   // Last entry in col 0 must not be the worktree subhead.
   expect(list[p.left[p.left.length - 1]].name).not.toBe("feat/branch");
 });
@@ -178,7 +182,7 @@ test("sidebar.View renders two columns on top, routes hits and drops per column,
     workspaceEntry({ id: viewerRef.workspace(0, 2), name: "beta", cwd: "/beta", active: false }),
   ];
   const planner = new topColumns.Planner();
-  const plan = planner.plan(entries, "compact", 8);
+  const plan = planner.plan(entries, unified_mode, 8);
   const view = View.init(100, 36, true, 0, entries.length, null, 12, true)
     .withEntries(entries)
     .withColumns({ left: plan.left, right: plan.right, right_offset: 0, right_push: null });
@@ -239,7 +243,7 @@ test("dragging near the bottom edge of the right column scrolls column 1 instead
   // Left column has 3 rows; right column overflows a 10-row band (2 + 12 = 14 rows).
   const entries = [ws(1, "alpha"), pane(1), ws(2, "beta"), ...Array.from({ length: 12 }, (_, i) => pane(i + 2))];
   const planner = new topColumns.Planner();
-  const plan = planner.plan(entries, "compact", 6);
+  const plan = planner.plan(entries, unified_mode, 6);
   expect(plan.right.length).toBeGreaterThan(6);
 
   const view = View.init(100, 36, true, 0, entries.length, null, 10, true)
@@ -247,7 +251,7 @@ test("dragging near the bottom edge of the right column scrolls column 1 instead
     .withColumns({ left: plan.left, right: plan.right, right_offset: 0, right_push: null });
 
   // Agent drag in right column (x = 70) at the bottom row (y = view.rows - 1).
-  const agentDrag = AgentDrag.init(view, 3, 70, view.middle() + 4, w2, 1, "compact");
+  const agentDrag = AgentDrag.init(view, 3, 70, view.middle() + 4, w2, 1, unified_mode);
   agentDrag.dragging = true;
   agentDrag.update(view, 1, 70, view.rows - 1, 0);
   expect(agentDrag.scrolling()).toBe(true);
@@ -268,7 +272,7 @@ test("dragging near the bottom edge of the right column scrolls column 1 instead
 test("revealInColumn scrolls only the column containing an offscreen entry", () => {
   const entries = [ws(1, "alpha"), pane(1), ws(2, "beta"), ...Array.from({ length: 12 }, (_, i) => pane(i + 2))];
   const planner = new topColumns.Planner();
-  const plan = planner.plan(entries, "compact", 6);
+  const plan = planner.plan(entries, unified_mode, 6);
   const view = View.init(100, 36, true, 0, entries.length, null, 10, true)
     .withEntries(entries)
     .withColumns({ left: plan.left, right: plan.right, right_offset: 0, right_push: null });
@@ -281,17 +285,65 @@ test("revealInColumn scrolls only the column containing an offscreen entry", () 
   expect(view.entryVisible(1)).toBe(true);
 });
 
-test("workspace_manual top band uses flat two-column planning with slack hysteresis", () => {
+test("dual_workspace manual top band uses flat two-column planning with slack hysteresis", () => {
   const planner = new topColumns.Planner();
   const list = [1, 2, 3, 4, 5, 6].map(id => pane(id));
-  const p1 = planner.plan(list, "workspace_manual", 10);
+  const p1 = planner.plan(list, workspace_manual_mode, 10);
   expect(p1.strategy).toBe("flat");
   expect(p1.left).toEqual([0, 1, 2]);
   expect(p1.right).toEqual([3, 4, 5]);
   // Moving pane 4 to the top uses slack in col 0 instead of pushing pane 3 into col 1.
   const moved = [4, 1, 2, 3, 5, 6].map(id => pane(id));
-  const p2 = planner.plan(moved, "workspace_manual", 10);
+  const p2 = planner.plan(moved, workspace_manual_mode, 10);
   expect(p2.strategy).toBe("flat");
   expect(p2.left).toEqual([0, 1, 2, 3]);
   expect(p2.right).toEqual([4, 5]);
+});
+
+test("switching workspaces or machines resets flat split history even while the top band is frozen", () => {
+  const planner = new topColumns.Planner();
+  const wsA = [1, 2, 3, 4, 5, 6, 7, 8].map(id => pane(id));
+  const pA = planner.plan(wsA, workspace_manual_mode, 12, false, viewerRef.workspace(0, 1));
+  expect(pA.left).toEqual([0, 1, 2, 3]);
+  expect(pA.right).toEqual([4, 5, 6, 7]);
+  // Switching to another machine's workspace 1 (same numeric ID, different machine ref) while hovered must rebalance cleanly.
+  const wsB = [11, 12, 13, 14].map(id => pane(id));
+  const pB = planner.plan(wsB, workspace_manual_mode, 12, true, viewerRef.workspace(1, 1));
+  expect(pB.strategy).toBe("flat");
+  expect(pB.left).toEqual([0, 1]);
+  expect(pB.right).toEqual([2, 3]);
+});
+
+test("hovered activity mode keeps an agent that turns ready in its previous column until unhovered", () => {
+  const planner = new topColumns.Planner();
+  const frame1 = [
+    entry({ target: { section: "working" }, name: "working" }),
+    pane(1, { compact: false, section: "working", state: "working" }),
+    pane(2, { compact: false, section: "working", state: "working" }),
+    entry({ target: { section: "ready" }, name: "ready" }),
+    pane(3, { compact: false, section: "ready", attention: "finished" }),
+  ];
+  const s1 = planner.stabilize(frame1, false);
+  const p1 = planner.plan(s1, activity_mode, 14, false, viewerRef.workspace(0, 1));
+  expect(p1.left.map(i => s1[i].name)).toEqual(["working", "agent-1", "agent-2"]);
+  expect(p1.right.map(i => s1[i].name)).toEqual(["ready", "agent-3"]);
+
+  // While hovered, agent-1 becomes ready: it stays in col 0 in place instead of jumping above the Ready heading.
+  const frame2 = [
+    entry({ target: { section: "working" }, name: "working" }),
+    pane(2, { compact: false, section: "working", state: "working" }),
+    entry({ target: { section: "ready" }, name: "ready" }),
+    pane(1, { compact: false, section: "ready", attention: "finished" }),
+    pane(3, { compact: false, section: "ready", attention: "finished" }),
+  ];
+  const s2 = planner.stabilize(frame2, true);
+  const p2 = planner.plan(s2, activity_mode, 14, true, viewerRef.workspace(0, 1));
+  expect(p2.left.map(i => s2[i].name)).toEqual(["working", "agent-1", "agent-2"]);
+  expect(p2.right.map(i => s2[i].name)).toEqual(["ready", "agent-3"]);
+
+  // Once unhovered, agent-1 moves cleanly below the Ready heading in col 1.
+  const s3 = planner.stabilize(frame2, false);
+  const p3 = planner.plan(s3, activity_mode, 14, false, viewerRef.workspace(0, 1));
+  expect(p3.left.map(i => s3[i].name)).toEqual(["working", "agent-2"]);
+  expect(p3.right.map(i => s3[i].name)).toEqual(["ready", "agent-1", "agent-3"]);
 });

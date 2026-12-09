@@ -21,7 +21,7 @@ function fixture() {
   view.width = 100;
   view.height = 30;
   view.prefs.corgi_intensity = 0;
-  view.prefs.compact_sidebar = false;
+  view.prefs.sidebar_render = "dual_workspace";
   const snapshot = {
     workspaces: [1, 2].map(id => ({
       id,

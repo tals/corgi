@@ -201,7 +201,7 @@ test("initial recovery and reconciled selection wake once, while explicit Resume
 
 test("archived workspaces expand from the sidebar header without waking until opened", async () => {
   const f = fixture();
-  f.view.prefs.compact_sidebar = false;
+  f.view.prefs.sidebar_render = "dual_workspace";
   const edit = spyOn(f.view as unknown as { edit(command: unknown): Promise<void> }, "edit").mockResolvedValue();
   try {
     const snapshot = structuredClone(f.view.runtime.snapshot);

@@ -1105,7 +1105,7 @@ test("UI Style puts the sidebar above the visual flourishes, whose slider takes 
     prefs = new Preferences(),
     s = status();
   menu.item = "ui_style";
-  const text = (now = 0) => draw(menu, 100, 32, now, s, prefs).join("\n");
+  const text = (now = 0) => draw(menu, 100, 30, now, s, prefs).join("\n");
   expect(text()).toMatch(/Sidebar position[^]*● Left[^]*Sidebar style[^]*╭─ Unified View ─+╮[^]*○ By Workspace/);
   expect(text()).toMatch(
     /○ All agents +manual[^]*├─ ⊟ Dual View ─+┤[^]*○ By Workspace +by ▶ ● ○[^]*● By Workspace +manual[^]*○ All agents +manual[^]*╰─+╯[^]*Visual flourishes[^]*Intensity +50%/,
@@ -1141,7 +1141,7 @@ test("the sidebar style box encloses every choice and only its interior takes cl
   const menu = Menu.open(),
     prefs = new Preferences(),
     s = status();
-  prefs.compact_sidebar = false;
+  prefs.sidebar_render = "dual_workspace";
   menu.openOptions(s, prefs);
   for (const cols of [44, 100]) {
     const rows = draw(menu, cols, 36, 0, s, prefs);

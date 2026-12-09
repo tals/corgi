@@ -5,7 +5,7 @@ import type { World } from "../sandbox";
 
 export const world: World = {
   configure(s) {
-    s.settings({ compact_sidebar: true });
+    s.settings({ sidebar_render: "unified_workspace", sidebar_sort: "activity" });
   },
   seed(s) {
     s.write(

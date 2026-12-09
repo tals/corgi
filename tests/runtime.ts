@@ -182,7 +182,7 @@ export class Runtime extends TestCase {
     const preferences = join(this.env.XDG_STATE_HOME!, "corgi/viewer.json");
     mkdirSync(join(preferences, ".."), { recursive: true });
     // Mouse scenarios address rows of the split layout.
-    this.writeConfig({ compact_sidebar: false });
+    this.writeConfig({ sidebar_render: "dual_workspace", sidebar_sort: "manual" });
     writeFileSync(preferences, JSON.stringify({ onboarding_complete: true }));
     this.client = null;
     this.viewers = [];

@@ -1,5 +1,6 @@
 import type * as viewerRef from "./viewer_ref";
 import {
+  hasSections,
   isAgent,
   isGroup,
   isLink,
@@ -51,7 +52,7 @@ export class Drag {
     public start_y: number,
     public workspace: viewerRef.Workspace,
     public current: number,
-    public sort: AgentListMode = "manual",
+    public mode: AgentListMode = { render: "dual_all", sort: "manual" },
   ) {
     this.cols = view.cols;
     this.rows = view.rows;
@@ -60,14 +61,14 @@ export class Drag {
     this.ids = view.entries.map(e => e.target);
     this.target = this.ids[source];
     // Hand-sorted and compact rows stay with their workspace; worktree labels never stop them.
-    const compact = sort === "compact";
-    const bound = sort === "activity" ? isSection : (t: Target) => isGroup(t) || isMachine(t) || isLink(t);
+    const compact_recent = mode.render === "unified_workspace" && mode.sort === "activity";
+    const bound = hasSections(mode) ? isSection : (t: Target) => isGroup(t) || isMachine(t) || isLink(t);
     let first = source;
     while (first > 0 && !bound(view.entries[first - 1].target)) first--;
     let end = source + 1;
     while (end < view.entries.length && !bound(view.entries[end].target)) end++;
-    this.starred = compact ? view.entries[source].starred : view.entries[source].section === "starred";
-    if (compact) {
+    this.starred = compact_recent ? view.entries[source].starred : view.entries[source].section === "starred";
+    if (compact_recent) {
       let last_starred = -1;
       for (let i = first; i < end; i++)
         if (isAgent(view.entries[i].target) && view.entries[i].starred) last_starred = i;
@@ -91,9 +92,9 @@ export class Drag {
     y: number,
     workspace: viewerRef.Workspace,
     current: number,
-    sort?: AgentListMode,
+    mode?: AgentListMode,
   ) {
-    return new Drag(view, source, x, y, workspace, current, sort);
+    return new Drag(view, source, x, y, workspace, current, mode);
   }
   valid(view: View, current: number) {
     if (
@@ -107,7 +108,12 @@ export class Drag {
     if (!this.cancelled)
       for (let i = 0; i < view.entries.length; i++)
         if (!sameTarget(this.ids[i], view.entries[i].target) || view.entries[i].exit != null) this.cancelled = true;
-    if (!this.cancelled && this.sort === "compact" && view.entries[this.source].starred !== this.starred)
+    if (
+      !this.cancelled &&
+      this.mode.render === "unified_workspace" &&
+      this.mode.sort === "activity" &&
+      view.entries[this.source].starred !== this.starred
+    )
       this.cancelled = true;
     if (this.cancelled) {
       this.drop = null;
@@ -129,9 +135,9 @@ export class Drag {
     if (edge !== 0) y = Math.max(view.agents().middle() + 2, Math.min(y, view.listEnd() - 1));
     let drop = view.agentDrop(x, y);
     if (!drop) return;
-    if (this.sort !== "activity") {
+    if (!hasSections(this.mode)) {
       if (drop.index < this.first || drop.index > this.end) return;
-      this.reorder(drop, this.sort === "compact" ? "recent" : "move");
+      this.reorder(drop, this.mode.render === "unified_workspace" && this.mode.sort === "activity" ? "recent" : "move");
       return;
     }
     if (drop.index === this.first - 1 && isSection(this.ids[drop.index])) drop = { index: this.first, y: drop.y + 1 };

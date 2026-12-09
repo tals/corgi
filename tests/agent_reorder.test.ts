@@ -12,7 +12,7 @@ const ghost = `\x1b[0;38;2;${PALETTE.strong};48;2;${PALETTE.selected}m▌\x1b[0m
 class AgentReorder extends Viewers {
   initial_order: { pane: number }[] = [];
   async agents(count = 3, split = 13) {
-    this.writeConfig({ dual_view: "manual" });
+    this.writeConfig({ sidebar_render: "dual_all", sidebar_sort: "manual" });
     writeFileSync(
       join(this.env.XDG_STATE_HOME!, "corgi/viewer.json"),
       JSON.stringify({ onboarding_complete: true, sidebar_split: split }),
@@ -298,7 +298,7 @@ registerCase("AgentReorder", AgentReorder);
 class AgentStars extends AgentReorder {
   async setUp() {
     await super.setUp();
-    this.writeConfig({ dual_view: "sorted" });
+    this.writeConfig({ sidebar_render: "dual_workspace", sidebar_sort: "activity" });
   }
   async agents(count = 3) {
     const ids: number[] = [];

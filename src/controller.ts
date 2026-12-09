@@ -490,6 +490,7 @@ export class Controller {
   all_offset = 0;
   private sidebar_header_push: sidebar.HeaderPush | null = null;
   private top_columns = new topColumns.Planner();
+  private top_columns_list: viewerRef.Workspace | null | undefined = undefined;
   private right_agent_offset = 0;
   private right_header_push: sidebar.HeaderPush | null = null;
   /** A tab this viewer launched or restored; its agent scrolls into view once listed. */
@@ -1649,7 +1650,7 @@ export class Controller {
   }
   /** Whether workspaces and agents share one list. */
   compactSidebar(): boolean {
-    return this.prefs.compact_sidebar;
+    return this.prefs.compactSidebar();
   }
   sidebarBand(): number {
     return this.sidebar_open && !this.sidebar_focus?.drawer ? this.topBandHeight() : 0;
@@ -1685,6 +1686,17 @@ export class Controller {
       !this.overlayOpen()
     );
   }
+  /** Machine-qualified list key for top-band column planning. */
+  private topColumnsList(mode = this.agentListMode()): viewerRef.Workspace | null {
+    return mode.render === "dual_workspace" ? this.workspaceRef(this.current().id) : null;
+  }
+  private syncTopColumnsList(list = this.topColumnsList()): void {
+    if (this.top_columns_list === list) return;
+    this.top_columns_list = list;
+    this.right_agent_offset = 0;
+    this.right_header_push = null;
+    this.top_columns.reset();
+  }
   private topColumnsView(
     entries: Entry[],
     mode = this.agentListMode(),
@@ -1692,6 +1704,8 @@ export class Controller {
     planner = this.top_columns,
     frozen = this.topBandHovered() || this.agent_drag !== null || this.workspace_drag !== null,
   ): sidebar.Columns | null {
+    const list = this.topColumnsList(mode);
+    if (planner === this.top_columns) this.syncTopColumnsList(list);
     const band = this.sidebarBand();
     if (band === 0 || this.agent_picker !== null || entries.length === 0) return null;
     const frame = sidebar.View.init(
@@ -1706,7 +1720,7 @@ export class Controller {
     ).withWidth(this.host.prefs.sidebar_width);
     const agents = frame.agents();
     if (agents.width < topColumns.min_width) return null;
-    const plan = planner.plan(entries, mode, agents.listRows(), frozen);
+    const plan = planner.plan(entries, mode, agents.listRows(), frozen, list);
     return {
       left: plan.left,
       right: plan.right,
@@ -1793,7 +1807,7 @@ export class Controller {
   }
   /** The workspace whose agents are shown, or null for a viewer-wide list. */
   private agentList(mode = this.agentListMode()): number | null {
-    return mode === "activity" || mode === "workspace_manual" ? this.current().id : null;
+    return mode.render === "dual_workspace" ? this.current().id : null;
   }
   /** Scrolls the agent list where the last viewer left it, when this one shows the same list. */
   restoreAgentScroll(): void {
@@ -1813,40 +1827,28 @@ export class Controller {
     } catch {}
   }
   private agentListMode(): sidebar.AgentListMode {
-    return this.prefs.agentListMode(this.compactSidebar());
+    return this.prefs.agentListMode();
   }
   private scopeLabel(mode = this.agentListMode()): string {
-    if (mode === "compact") return i18n.t`Unified`;
-    if (mode === "compact_all") return i18n.t`All`;
-    if (mode === "manual") return "all";
-    const workspace = this.current();
-    return workspace.id ? workspace.name : i18n.t`This workspace`;
+    switch (mode.render) {
+      case "unified_workspace":
+        return i18n.t`Unified`;
+      case "unified_all":
+        return i18n.t`All`;
+      case "dual_all":
+        return "all";
+      case "dual_workspace": {
+        const workspace = this.current();
+        return workspace.id ? workspace.name : i18n.t`This workspace`;
+      }
+    }
   }
   private setAgentScope(choice: sidebar.AgentListMode): void {
     if (this.scope_menu) this.closeMenu();
     this.scope_preview_since = null;
-    const change: Partial<Preferences> = {};
-    switch (choice) {
-      case "compact":
-      case "compact_all":
-        change.compact_sidebar = true;
-        change.compact_grouping = choice === "compact" ? "workspace" : "all";
-        break;
-      case "activity":
-      case "workspace_manual":
-      case "manual":
-        change.dual_view = choice === "manual" ? "manual" : choice === "activity" ? "sorted" : "workspace_manual";
-        change.compact_sidebar = false;
-        break;
-    }
-    this.sidebar_header_push = null;
-    this.right_agent_offset = 0;
-    this.right_header_push = null;
-    this.top_columns.reset();
-    Object.assign(this.prefs, change);
-    // The list's rows are new; nothing should glide from the old ones.
-    this.sidebar_rows.discard();
-    this.dirty = true;
+    if (sidebar.sameMode(choice, this.agentListMode())) return;
+    const change: Partial<Preferences> = { sidebar_render: choice.render, sidebar_sort: choice.sort };
+    this.applySidebarLayout(choice.render, choice.sort);
     try {
       preferences.update(change);
     } catch (error) {
@@ -1855,17 +1857,19 @@ export class Controller {
   }
   /** Turns the compact sidebar on or off and saves the choice. */
   private setCompact(on: boolean): void {
-    if (on === this.prefs.compact_sidebar) return;
-    this.showCompact(on);
-    try {
-      preferences.update({ compact_sidebar: on });
-    } catch (error) {
-      this.notice((error as Error).message);
-    }
+    if (on === this.compactSidebar()) return;
+    this.setAgentScope(
+      on ? { render: "unified_workspace", sort: "activity" } : { render: "dual_workspace", sort: "manual" },
+    );
   }
-  /** Draws the sidebar compact or full, as `on` says, without saving it. */
-  private showCompact(on: boolean): void {
-    this.prefs.compact_sidebar = on;
+  /** Applies a sidebar layout locally without saving it. */
+  private applySidebarLayout(
+    render: sidebar.RenderMethod | undefined,
+    sort: sidebar.Sort | undefined,
+    close_menus = false,
+  ): void {
+    this.prefs.sidebar_render = render;
+    this.prefs.sidebar_sort = sort;
     this.sidebar_header_push = null;
     this.right_agent_offset = 0;
     this.right_header_push = null;
@@ -1873,7 +1877,7 @@ export class Controller {
     // The compact tree has no workspace list for the keyboard.
     if (this.compactSidebar() && this.sidebar_focus !== null && !("entry" in this.sidebar_focus.cursor))
       this.giveKeyboard("pane");
-    this.closeMenu();
+    if (close_menus) this.closeMenu();
     // The list's rows are new; nothing should glide from the old ones.
     this.sidebar_rows.discard();
     this.dirty = true;
@@ -1949,13 +1953,9 @@ export class Controller {
     }
     if (
       saved &&
-      (saved.compact_sidebar !== this.prefs.compact_sidebar ||
-        saved.compact_grouping !== this.prefs.compact_grouping ||
-        saved.dual_view !== this.prefs.dual_view)
+      (saved.sidebar_render !== this.prefs.sidebar_render || saved.sidebar_sort !== this.prefs.sidebar_sort)
     ) {
-      this.prefs.dual_view = saved.dual_view;
-      this.prefs.compact_grouping = saved.compact_grouping;
-      this.showCompact(saved.compact_sidebar);
+      this.applySidebarLayout(saved.sidebar_render, saved.sidebar_sort, true);
     }
     if (saved) this.reportPreferences(reading.problems);
     this.wake?.();
@@ -2039,12 +2039,12 @@ export class Controller {
   /** Only the frame uses the hovered list. Hit regions, scroll and saved choices stay with the open menu. */
   private scopePreview(): render.Ui["sidebar_preview"] {
     const mode = this.scope_menu?.hovered ?? this.corgi_setup?.previewSidebar(this.runtime.inference, this.prefs);
-    if (!mode || mode === this.agentListMode()) return null;
-    const compact = sidebar.isCompact(mode);
+    if (!mode || sidebar.sameMode(mode, this.agentListMode())) return null;
+    const compact = sidebar.isCompact(mode.render);
     const agents = this.agentEntries(
       false,
       mode,
-      mode === "activity" ? (this.scope_preview_since ??= this.agent_since.clone()) : this.agent_since,
+      sidebar.hasSections(mode) ? (this.scope_preview_since ??= this.agent_since.clone()) : this.agent_since,
     );
     return {
       sidebar_compact: compact,
@@ -2448,9 +2448,10 @@ export class Controller {
   }
   agentEntries(unfolded = false, mode = this.agentListMode(), since = this.agent_since): Entry[] {
     // Unified By Workspace includes empty workspaces as well.
-    if (mode === "compact") return this.compactEntries(unfolded);
-    const all = mode === "manual" || mode === "compact_all";
-    const sectioned = mode === "activity";
+    if (mode.render === "unified_workspace") return this.compactEntries(unfolded, mode.sort);
+    const all = sidebar.isAllScope(mode.render);
+    const sectioned = sidebar.hasSections(mode);
+    const compact = sidebar.isCompact(mode.render);
     const machines = !all ? [this.machine] : this.machine_filter ? [this.machine_filter] : this.machines;
     const entries: Entry[] = [],
       items: agentSections.Item[] = [],
@@ -2459,13 +2460,13 @@ export class Controller {
     for (const machine of machines) {
       if (machine !== this.machine && !machine.presence().online) continue;
       const shown = machine === this.machine,
-        totals = all ? this.workspaceEntries(machine) : [],
+        totals = all && !sectioned ? this.workspaceEntries(machine) : [],
         conversations = subagentTooltip.indexConversations(machine.runtime.conversations);
       for (const ws of machine.runtime.workspaces.items) {
         if (ws.archived && (!shown || ws.id !== this.current().id)) continue;
         if (!all && ws.id !== this.current().id) continue;
         const workspace = this.workspaceRef(ws.id, machine);
-        if (all) {
+        if (all && !sectioned) {
           const total = totals.find(w => w.id === ws.id);
           if (!total || total.agents === 0) continue;
           entries.push(
@@ -2500,12 +2501,12 @@ export class Controller {
       }
     }
     if (!sectioned) {
-      if (mode === "compact_all") for (const entry of entries) entry.compact = sidebar.isAgent(entry.target);
+      if (compact) for (const entry of entries) entry.compact = sidebar.isAgent(entry.target);
       return entries;
     }
     since.place(items, held);
-    return agentSections.arrange(items, {
-      all: false,
+    const arranged = agentSections.arrange(items, {
+      all,
       folded: unfolded ? new Set() : this.folded_sections,
       workspaces: machines.flatMap(machine =>
         machine.runtime.workspaces.items.map(ws => this.workspaceRef(ws.id, machine)),
@@ -2515,6 +2516,8 @@ export class Controller {
         return this.checkoutLabel(owner.id, checkout, owner.machine);
       },
     });
+    if (compact) for (const entry of arranged) entry.compact = sidebar.isAgent(entry.target);
+    return arranged;
   }
   /** A workspace's header in the grouped list, then its agents unless it's folded
    * and the caller did not ask for every agent. */
@@ -2525,6 +2528,7 @@ export class Controller {
     unfolded: boolean,
     conversations: subagentTooltip.ConversationIndex,
     compact?: WorkspaceEntry,
+    sort: sidebar.Sort = "manual",
   ): Entry[] {
     const folded = machine.folded_groups.includes(ws.id),
       here = machine === this.machine && ws.id === this.current().id,
@@ -2571,7 +2575,11 @@ export class Controller {
             }),
           )
         : [];
-    return [header, ...links, ...this.placedAgents(ws, machine, compact ? this.compactAgents(ws, rows) : rows)];
+    return [
+      header,
+      ...links,
+      ...this.placedAgents(ws, machine, compact && sort === "activity" ? this.compactAgents(ws, rows) : rows),
+    ];
   }
   private linkPane(ws: Workspace, machine: Machine, pane: number | null): Entry["link_pane"] {
     if (pane === null) return;
@@ -2615,7 +2623,7 @@ export class Controller {
   /** The compact sidebar's one tree, in the workspace list's order: each
    * workspace, empty ones too, with its agents under it. While rows name
    * machines, a machine's line goes above its workspaces, as in that list. */
-  private compactEntries(unfolded = false): Entry[] {
+  private compactEntries(unfolded = false, sort: sidebar.Sort = "activity"): Entry[] {
     const labels = this.machineLabels(),
       entries: Entry[] = [],
       indexes = new Map<Machine, subagentTooltip.ConversationIndex>();
@@ -2651,7 +2659,7 @@ export class Controller {
         conversations = subagentTooltip.indexConversations(machine.runtime.conversations);
         indexes.set(machine, conversations);
       }
-      entries.push(...this.workspaceTree(ws, machine, "", unfolded, conversations, row));
+      entries.push(...this.workspaceTree(ws, machine, "", unfolded, conversations, row, sort));
     }
     return entries.map(e => ({ ...e, compact: true }));
   }
@@ -2667,7 +2675,10 @@ export class Controller {
     return primary ? worktreeAgents.label(primary) : (ws?.name ?? "");
   }
   private sidebarEntries(): Entry[] {
-    const list = this.agentList() ?? 0xffffffff;
+    const owner = this.agentList();
+    const list = owner ?? 0xffffffff;
+    const list_key = this.topColumnsList();
+    this.syncTopColumnsList(list_key);
     const live = this.agentEntries();
     let entries: Entry[];
     const frame = this.sidebarBand() > 0 && this.agent_picker === null ? this.sidebarFrame() : null;
@@ -2675,7 +2686,7 @@ export class Controller {
       const hovered = this.topBandHovered();
       const stabilized = this.top_columns.stabilize(live, hovered);
       const frozen = hovered || this.agent_drag !== null || this.workspace_drag !== null;
-      const plan = this.top_columns.plan(stabilized, this.agentListMode(), frame.agents().listRows(), frozen);
+      const plan = this.top_columns.plan(stabilized, this.agentListMode(), frame.agents().listRows(), frozen, list_key);
       entries = this.sidebar_rows.update(list, stabilized, [], milliTimestamp(), plan.column);
     } else {
       entries = this.sidebar_rows.update(list, live, [], milliTimestamp());
@@ -2755,7 +2766,7 @@ export class Controller {
         return;
       }
       // In the compact tree, a workspace's line does what its row in the workspace list does.
-      if ("group" in target && this.agentListMode() === "compact") {
+      if ("group" in target && this.agentListMode().render === "unified_workspace") {
         this.selectRow(target.group);
         return;
       }
@@ -2795,7 +2806,7 @@ export class Controller {
         this.noticeHeadlessSession(session);
       }
     }
-    if (this.agentListMode() === "activity" && this.folded_sections.size > 0) {
+    if (sidebar.hasSections(this.agentListMode()) && this.folded_sections.size > 0) {
       const owner = this.agentWorkspace(target),
         id = owner && this.rowOf(owner)?.id;
       const e =
@@ -4399,7 +4410,7 @@ export class Controller {
         this.copy_mode = false;
         break;
       case "compact-sidebar":
-        this.setCompact(!this.prefs.compact_sidebar);
+        this.setCompact(!this.compactSidebar());
         break;
       case "sidebar":
         this.sidebar_open = !this.sidebar_open;
@@ -4549,8 +4560,8 @@ export class Controller {
         const starred = !ws.pinned_agents.some(t => agentOrder.equal(t, target));
         await this.edit({ "agent.pin": { workspace: ws.id, target, pinned: starred } });
         const mode = this.agentListMode();
-        if (starred && (mode === "compact" || mode === "activity")) {
-          if (mode === "activity") this.folded_sections.delete("starred");
+        if (starred && mode.sort === "activity") {
+          if (sidebar.hasSections(mode)) this.folded_sections.delete("starred");
           this.top_columns.unfreeze();
           this.sidebar_rows.discard();
           const entries = this.sidebarEntries(),
@@ -9342,7 +9353,9 @@ export class Controller {
         this.ui_mouse_down = true;
       } else if (!release && (button === 64 || button === 65)) {
         this.worktree_card.pinned = true;
-        this.scrollAgents(agent_side, button === 64 ? -1 : 1);
+        const delta = button === 64 ? -1 : 1;
+        if (agent_side.hasColumns() && agent_side.agentColumnAt(x) === 1) this.scrollRightAgents(agent_side, delta);
+        else this.scrollAgents(agent_side, delta);
       }
       if (release) this.ui_mouse_down = false;
       this.dirty = true;
@@ -11032,7 +11045,7 @@ export class Controller {
     this.folded_groups = this.folded_groups.filter(id => id !== selection.workspace);
     if (this.current().id !== selection.workspace) this.switchWorkspace(selection.workspace);
     this.closeMenu();
-    if (this.agentListMode() === "activity") {
+    if (sidebar.hasSections(this.agentListMode())) {
       // Its agents may all be in folded sections; those open.
       const ws = this.runtime.workspaces.items.find(ws => ws.id === selection.workspace);
       for (const { entry } of this.machineAgents(selection.workspace))

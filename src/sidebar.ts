@@ -225,11 +225,30 @@ export interface Search {
   /** The selected part of `text`, by the same indexes. */
   selection: [number, number] | null;
 }
+/** How the sidebar renders workspaces and agents: one compact tree or two lists,
+ * scoped to each workspace or all agents. */
+export const render_methods = ["unified_workspace", "unified_all", "dual_workspace", "dual_all"] as const;
+export type RenderMethod = (typeof render_methods)[number];
 /** How the agent list orders agents: in activity sections, or as dragged. */
-export type Sort = "activity" | "manual";
-export type AgentListMode = "compact" | "compact_all" | "activity" | "workspace_manual" | "manual";
-export function isCompact(mode: AgentListMode): boolean {
-  return mode === "compact" || mode === "compact_all";
+export const sidebar_sorts = ["activity", "manual"] as const;
+export type Sort = (typeof sidebar_sorts)[number];
+/** A sidebar layout choice: how workspaces and agents render, and how agents sort. */
+export interface AgentListMode {
+  readonly render: RenderMethod;
+  readonly sort: Sort;
+}
+export function sameMode(a: AgentListMode | null, b: AgentListMode | null): boolean {
+  return a !== null && b !== null && a.render === b.render && a.sort === b.sort;
+}
+export function isCompact(render: RenderMethod): boolean {
+  return render === "unified_workspace" || render === "unified_all";
+}
+export function isAllScope(render: RenderMethod): boolean {
+  return render === "unified_all" || render === "dual_all";
+}
+/** Whether this mode groups agents into activity sections (starred/working/ready/idle/done). */
+export function hasSections(mode: AgentListMode): boolean {
+  return mode.render !== "unified_workspace" && mode.sort === "activity";
 }
 /** One of the sidebar's two lists. */
 export type Section = "workspaces" | "agents";
@@ -3726,19 +3745,19 @@ function portLine(
   return null;
 }
 
-/** A row of the agent list's menu: which agents it lists, or how it orders them. */
-type MenuRow = AgentListMode | "compact_heading" | "split";
-const layout_rows: MenuRow[] = [
-  "compact_heading",
-  "compact",
-  "compact_all",
-  "split",
-  "activity",
-  "workspace_manual",
-  "manual",
+/** A row of the agent list's menu: a render+sort choice, or a section heading. */
+type MenuRow = AgentListMode | "unified_heading" | "dual_heading";
+const layout_rows: readonly MenuRow[] = [
+  "unified_heading",
+  { render: "unified_workspace", sort: "activity" },
+  { render: "unified_all", sort: "manual" },
+  "dual_heading",
+  { render: "dual_workspace", sort: "activity" },
+  { render: "dual_workspace", sort: "manual" },
+  { render: "dual_all", sort: "manual" },
 ];
 function selectable(row: MenuRow): row is AgentListMode {
-  return row !== "compact_heading" && row !== "split";
+  return typeof row !== "string";
 }
 /** Hover popover under the agents header for choosing which agents are
  * listed and how they're ordered. */
@@ -3768,8 +3787,8 @@ export class ScopeMenu {
   }
   move(current: AgentListMode, step: number): void {
     const choices = layout_rows.filter(selectable);
-    const index = choices.indexOf(this.hovered ?? current);
-    this.hovered = choices[mod(index + step, choices.length)];
+    const index = choices.findIndex(choice => sameMode(choice, this.hovered ?? current));
+    this.hovered = choices[mod((index < 0 ? 0 : index) + step, choices.length)];
     this.pinned = true;
   }
   draw(w: Writer, side: View, cols: number, rows: number, mode: AgentListMode): void {
@@ -3782,7 +3801,7 @@ export class ScopeMenu {
       scopeOptions(mode).map(row => ({
         ...row,
         divider: row.choice === null,
-        hovered: row.choice !== null && this.hovered === row.choice,
+        hovered: row.choice !== null && sameMode(this.hovered, row.choice),
       })),
     );
   }
@@ -3791,52 +3810,32 @@ export class ScopeMenu {
 export function scopeOptions(mode: AgentListMode) {
   return layout_rows.map(choice => {
     if (!selectable(choice)) {
-      const text = choice === "compact_heading" ? i18n.t`Unified View` : `⊟ ${i18n.t`Dual View`}`;
+      const text = choice === "unified_heading" ? i18n.t`Unified View` : `⊟ ${i18n.t`Dual View`}`;
       return { choice: null, text, note: "", current: false };
     }
-    return { choice, text: scope_labels[choice], ...scopeNote(choice), current: choice === mode };
+    return {
+      choice,
+      text: isAllScope(choice.render) ? i18n.t`All agents` : i18n.t`By Workspace`,
+      ...scopeNote(choice.sort),
+      current: sameMode(choice, mode),
+    };
   });
 }
-function scopeNote(option: AgentListMode): Pick<dropdown.Choice, "note" | "runs"> {
-  switch (option) {
-    case "compact":
-    case "activity": {
-      const activity = "\0";
-      const [before, after] = i18n.t`by ${activity}`.split(activity);
-      const runs: dropdown.Run[] = [
-        [before, "faint"],
-        [sections.working.glyph, sections.working.token],
-        [" ", "faint"],
-        [sections.ready.glyph, sections.ready.token],
-        [" ", "faint"],
-        [sections.idle.glyph, sections.idle.token],
-        [after, "faint"],
-      ];
-      return { note: runs.map(([part]) => part).join(""), runs };
-    }
-    case "compact_all":
-    case "workspace_manual":
-    case "manual":
-      return { note: i18n.t`manual` };
-  }
+function scopeNote(sort: Sort): Pick<dropdown.Choice, "note" | "runs"> {
+  if (sort === "manual") return { note: i18n.t`manual` };
+  const activity = "\0";
+  const [before, after] = i18n.t`by ${activity}`.split(activity);
+  const runs: dropdown.Run[] = [
+    [before, "faint"],
+    [sections.working.glyph, sections.working.token],
+    [" ", "faint"],
+    [sections.ready.glyph, sections.ready.token],
+    [" ", "faint"],
+    [sections.idle.glyph, sections.idle.token],
+    [after, "faint"],
+  ];
+  return { note: runs.map(([part]) => part).join(""), runs };
 }
-const scope_labels: Record<AgentListMode, string> = {
-  get compact() {
-    return i18n.t`By Workspace`;
-  },
-  get compact_all() {
-    return i18n.t`All agents`;
-  },
-  get activity() {
-    return i18n.t`By Workspace`;
-  },
-  get workspace_manual() {
-    return i18n.t`By Workspace`;
-  },
-  get manual() {
-    return i18n.t`All agents`;
-  },
-};
 
 function newAgentLabel(width: number): string {
   const label = ` ${i18n.t`New`}  ▾ `;

@@ -144,7 +144,7 @@ test("a connecting machine's glimmer asks for a frame at its next step", () => {
     endpoints: [local, remote],
     view,
   } = world("local", "work");
-  view.prefs.compact_sidebar = false;
+  view.prefs.sidebar_render = "dual_workspace";
   local.status = "online";
   view.width = 100;
   view.height = 30;
@@ -665,7 +665,7 @@ test("workspaces can be interleaved across disconnected machines and keep their 
     endpoints: [local, remote],
     view,
   } = world("local", "work");
-  view.prefs.compact_sidebar = false;
+  view.prefs.sidebar_render = "dual_workspace";
   local.updated = remote.updated = 1;
   local.workspaces.push(sidebar.workspaceEntry({ id: 2, name: "second local", cwd: "/second", active: false }));
   view.width = 100;
@@ -808,7 +808,8 @@ test("folding an interleaved machine in compact view emits its heading once and 
     view,
   } = world("local", "work");
   local.status = remote.status = "online";
-  view.prefs.compact_sidebar = true;
+  view.prefs.sidebar_render = "unified_workspace";
+  view.prefs.sidebar_sort = "activity";
   const empty = { nodes: [], tabs: [], revision: 0 };
   view.receiveSnapshot(
     {
