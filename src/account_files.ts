@@ -197,12 +197,18 @@ export function update<T>(edit: (files: Files) => T, replace = false): T {
     return result;
   });
 }
-/** Prefer the requested key. Different providers may share a display name. */
-export function put(doc: inventory.Document, wanted: string, definition: inventory.Definition): string {
+/** Removed accounts keep their keys so their launcher rows can be restored. */
+export function put(files: Files, wanted: string, definition: inventory.Definition): void {
+  const doc = files.inventory,
+    dir = inventory.directory(definition),
+    taken = new Set(Object.keys(doc.accounts));
+  for (const removed of files.state.removed)
+    if (removed.inventory && (removed.provider !== definition.provider || removed.dir !== dir))
+      taken.add(removed.inventory);
   let key = wanted;
-  if (Object.hasOwn(doc.accounts, key)) {
+  if (taken.has(key)) {
     key = definition.provider + "/" + wanted;
-    for (let i = 2; Object.hasOwn(doc.accounts, key); i++) key = definition.provider + "/" + wanted + "-" + i;
+    for (let i = 2; taken.has(key); i++) key = definition.provider + "/" + wanted + "-" + i;
   }
   Object.defineProperty(doc.accounts, key, {
     value: { ...definition, ...(key !== wanted && definition.label === undefined ? { label: wanted } : {}) },
@@ -210,7 +216,6 @@ export function put(doc: inventory.Document, wanted: string, definition: invento
     writable: true,
     configurable: true,
   });
-  return key;
 }
 
 export function reset() {

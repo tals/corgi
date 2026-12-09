@@ -101,22 +101,19 @@ const load = () => files.read().state;
 function registration(doc: inventory.Document, provider: Provider, dir: string) {
   return Object.entries(doc.accounts).find(([, a]) => a.provider === provider && inventory.directory(a) === dir);
 }
-function register(doc: inventory.Document, a: Known) {
-  const existing = registration(doc, a.provider, a.dir);
-  if (existing) {
-    const [key, def] = existing,
-      before = def.label ?? key;
-    if (before !== a.name) {
-      // Keep an explicitly named default launch as the account is renamed.
-      if (def.launches && before !== "_" && Object.hasOwn(def.launches, before)) {
-        def.launches._ = def.launches[before];
-        delete def.launches[before];
-      }
-      def.label = a.name;
-    }
-    return key;
-  }
-  return files.put(doc, a.name, { provider: a.provider, dir: a.dir });
+function setLabel(key: string, definition: inventory.Definition, name: string) {
+  const before = definition.label ?? key;
+  if (before === name) return;
+  if (before !== "_" && definition.launches && Object.hasOwn(definition.launches, before))
+    definition.launches = Object.fromEntries(
+      Object.entries(definition.launches).map(([label, options]) => [label === before ? "_" : label, options]),
+    );
+  definition.label = name;
+}
+function register(pair: files.Files, a: Known) {
+  const existing = registration(pair.inventory, a.provider, a.dir);
+  if (existing) setLabel(existing[0], existing[1], a.name);
+  else files.put(pair, a.name, { provider: a.provider, dir: a.dir });
 }
 
 /** Names the CLI and the launcher can spell. */
@@ -243,7 +240,7 @@ export async function remember(provider: Provider, account: string): Promise<boo
   try {
     return files.update(pair => {
       if (files.seen(pair.state, provider, account) || forgotten(account) || find(provider, account)) return false;
-      register(pair.inventory, { provider, dir: account, name: nameOf(provider, account), managed: false });
+      register(pair, { provider, dir: account, name: nameOf(provider, account), managed: false });
       return true;
     });
   } catch {
@@ -304,12 +301,13 @@ export function configure(provider: Provider, account: string, name: string, opt
   const clean = agentOptions.read(options);
   if (!clean) throw Error("InvalidAgentOptions");
   if (clean.env.some(([key]) => key === adapter(provider).accounts.env)) throw Error("AccountEnvironmentOverride");
-  files.update(({ inventory, state }) => {
+  files.update(pair => {
+    const { state } = pair;
     if (account || name) unused(provider, name, account);
     if (account) {
       const known = find(provider, account);
       if (!known) throw Error("AccountNotFound");
-      register(inventory, { ...known, name });
+      register(pair, { ...known, name });
     } else if (name) state.defaults[provider] = name;
     else delete state.defaults[provider];
     state.launch = state.launch.filter(a => a.provider !== provider || a.account !== account);
@@ -397,7 +395,7 @@ export function suggest(provider: Provider, login: Login | null, except: string 
 export function rename(account: Known, name: string): Known {
   files.update(pair => {
     unused(account.provider, name, account.dir);
-    register(pair.inventory, { ...account, name });
+    register(pair, { ...account, name });
   });
   return { ...account, name };
 }
@@ -414,9 +412,7 @@ function unforget(value: Saved, provider: Provider, dir: string) {
 function list(account: Known, created?: string) {
   files.update(pair => {
     unused(account.provider, account.name, account.dir);
-    const key = register(pair.inventory, account);
-    for (const r of pair.state.removed)
-      if (r.provider === account.provider && r.dir !== account.dir && r.inventory === key) delete r.inventory;
+    register(pair, account);
     if (created) pair.state.owners.push({ provider: account.provider, dir: account.dir, created });
     Object.assign(pair.state, unforget(pair.state, account.provider, account.dir));
   });
@@ -620,22 +616,27 @@ export function removed(): Known[] {
 /** Lists a removed account again, by the name it had when there's no other
  * account by that name. */
 export function restore(provider: Provider, dir: string): Known {
-  const gone = removed().find(a => a.provider === provider && a.dir === dir);
-  if (!gone) throw Error("AccountNotFound");
-  const taken = new Set([...known().flatMap(a => (a.provider === provider ? [a.name] : [])), defaultName(provider)]);
-  let name = gone.name;
-  for (let i = 2; taken.has(name); i++) name = numbered(gone.name, i);
-  files.update(pair => {
-    const entry = registration(pair.inventory, provider, dir);
-    if (!entry) {
-      const prior = pair.state.removed.find(r => r.provider === provider && r.dir === dir);
-      if (prior?.definition && prior.inventory)
-        files.put(pair.inventory, prior.inventory, { ...prior.definition, label: name });
-      else register(pair.inventory, { ...gone, name });
-    }
+  const restored = files.update(pair => {
+    const gone = removed().find(a => a.provider === provider && a.dir === dir);
+    if (!gone) throw Error("AccountNotFound");
+    const entry = registration(pair.inventory, provider, dir),
+      prior = pair.state.removed.find(r => r.provider === provider && r.dir === dir),
+      key = entry?.[0] ?? prior?.inventory ?? gone.name,
+      definition = entry?.[1] ?? prior?.definition ?? { provider, dir },
+      before = definition.label ?? key,
+      wanted = entry ? before : gone.name;
+    const taken = new Set([...known().flatMap(a => (a.provider === provider ? [a.name] : [])), defaultName(provider)]);
+    // A numbered account name must not turn an alternative launch into the default.
+    for (const launch of Object.keys(definition.launches ?? {}))
+      if (launch !== "_" && launch !== before) taken.add(launch);
+    let name = wanted;
+    for (let i = 2; taken.has(name); i++) name = numbered(wanted, i);
+    setLabel(key, definition, name);
+    if (!entry) files.put(pair, key, definition);
     Object.assign(pair.state, unforget(pair.state, provider, dir));
+    return { ...gone, name };
   });
-  return find(provider, dir) ?? { ...gone, name };
+  return find(provider, dir) ?? restored;
 }
 /** `name` numbered `n`, cut short so the whole stays a valid name. */
 function numbered(name: string, n: number): string {

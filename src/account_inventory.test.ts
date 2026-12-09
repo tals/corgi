@@ -20,11 +20,12 @@ import * as accounts from "./accounts";
 import * as profiles from "./agent_profiles";
 import * as accountService from "./account_service";
 import { Row } from "./launch/row";
-import { catalog } from "./launcher_config";
+import { arrange, catalog } from "./launcher_config";
 import { Menu, preview } from "./agent_launcher";
 import { Worker as PreviewWorker } from "./launch/preview";
 import { Quit } from "./subprocess";
 import { Runtime, Launch } from "./runtime";
+import { Workspace } from "./workspace";
 import { scopedEnv } from "./fixtures/env";
 
 let root: string, dir: string, env: Disposable;
@@ -177,6 +178,73 @@ test("renaming a label keeps a wrapper and its launch IDs, including an explicit
   expect(after.launches!.map(l => l.id).sort()).toEqual(before.sort());
   expect(after.command).toEqual(["codex-private", "fixed argument"]);
   expect(Launch.in("codex", dir).agent?.model).toBe("quick");
+});
+test.each(["private", "profile-id"])(
+  "restoring inventory key %s keeps its launches when another account takes its name",
+  async key => {
+    using r = new Runtime();
+    const other = join(root, "other"),
+      command = ["wrapper", "fixed arg"];
+    mkdirSync(other);
+    inventory.refresh(
+      JSON.stringify({
+        accounts: {
+          [key]: {
+            provider: "codex",
+            dir,
+            label: "private",
+            command,
+            launches: { private: { model: "fast" }, deep: { model: "thorough" } },
+          },
+        },
+      }),
+    );
+    const original = inventory.find("codex", dir)!.launches!,
+      ws = new Workspace(1, root),
+      [primary, deep] = original.map(l => Row.ofProfile(l.id));
+    r.workspaces.items.push(ws);
+    ws.launcher_hidden = [primary];
+    ws.launcher_order = [deep, primary];
+    await accountService.remove(r, "codex", dir);
+    accounts.add("codex", "private", other);
+    accounts.reset();
+    expect(accountService.restore(r, "codex", dir).name).toBe("private-2");
+    expect(Launch.in("codex", dir).agent?.model).toBe("fast");
+    const restored = inventory.find("codex", dir)!;
+    expect(restored).toMatchObject({ key, name: "private-2", command });
+    expect(restored.launches).toEqual([{ ...original[0], name: "private-2" }, original[1]]);
+    expect(accounts.named("codex/private")?.dir).toBe(other);
+    const rows = arrange(r, ws.id).slice(0, 2);
+    expect(rows).toEqual([deep, primary]);
+    expect(rows.filter(row => !ws.launcher_hidden.includes(row))).toEqual([deep]);
+  },
+);
+test("a republished account keeps its latest command and its named alternatives on restore", async () => {
+  install({ private: { model: "old" } });
+  await accounts.remove(accounts.find("codex", dir)!);
+  const other = join(root, "other");
+  mkdirSync(other);
+  accounts.add("codex", "private", other);
+  const added = JSON.parse(readFileSync(accounts.path(), "utf8")).accounts;
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        ...added,
+        private: {
+          provider: "codex",
+          dir,
+          command: ["updated"],
+          launches: { private: { model: "new" }, "private-2": { model: "alternate" } },
+        },
+      },
+    }),
+  );
+  const before = inventory.find("codex", dir)!.launches!;
+  expect(accounts.restore("codex", dir).name).toBe("private-3");
+  const restored = inventory.find("codex", dir)!;
+  expect(restored.command).toEqual(["updated"]);
+  expect(restored.launches).toEqual([{ ...before[0], name: "private-3" }, before[1]]);
+  expect(Launch.in("codex", dir).agent?.model).toBe("new");
 });
 test("a saved account launch resolves its current wrapper and falls back to the provider when removed", () => {
   install();
