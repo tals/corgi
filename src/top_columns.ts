@@ -73,6 +73,7 @@ interface Block {
 
 /** Groups entries into atomic workspace blocks (preserving machine headers above their first workspace). */
 function workspaceBlocks(entries: readonly Entry[]): Block[] {
+  if (!entries.some(e => isGroup(e.target))) return [];
   const blocks: Block[] = [];
   let pending_machine: number[] = [];
   for (let i = 0; i < entries.length; i++) {

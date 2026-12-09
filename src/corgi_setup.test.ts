@@ -1105,10 +1105,10 @@ test("UI Style puts the sidebar above the visual flourishes, whose slider takes 
     prefs = new Preferences(),
     s = status();
   menu.item = "ui_style";
-  const text = (now = 0) => draw(menu, 100, 30, now, s, prefs).join("\n");
-  expect(text()).toMatch(/Sidebar position[^]*● Left[^]*Sidebar style[^]*╭─ Unified View ─+╮[^]*● By Workspace/);
+  const text = (now = 0) => draw(menu, 100, 32, now, s, prefs).join("\n");
+  expect(text()).toMatch(/Sidebar position[^]*● Left[^]*Sidebar style[^]*╭─ Unified View ─+╮[^]*○ By Workspace/);
   expect(text()).toMatch(
-    /○ All agents[^]*├─ ⊟ Dual View ─+┤[^]*○ Sorted[^]*○ Manual[^]*╰─+╯[^]*Visual flourishes[^]*Intensity +50%/,
+    /○ All agents +manual[^]*├─ ⊟ Dual View ─+┤[^]*○ By Workspace +by ▶ ● ○[^]*● By Workspace +manual[^]*○ All agents +manual[^]*╰─+╯[^]*Visual flourishes[^]*Intensity +50%/,
   );
   expect(text()).toContain("Intensity");
   expect(text()).toContain("━");
@@ -1161,7 +1161,7 @@ test("the sidebar style box encloses every choice and only its interior takes cl
         expect(menu.hit(cols, 36, right - 1, y, s, prefs)).toHaveProperty("option");
       }
     }
-    expect(bottom - top).toBe(6);
+    expect(bottom - top).toBe(7);
   }
 });
 

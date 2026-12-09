@@ -43,17 +43,20 @@ Click a tab, pane or sidebar agent to focus it. Drag split dividers to resize.
 Right-click tabs, panes and agents for their actions; hold Shift when an
 application captures the mouse. Drag workspace rows to reorder them.
 
-The sidebar defaults to **Unified View → By Workspace**. It shows every workspace and its agents
-in one tree, with starred agents first and recent agents first within each group.
-**Unified View → All agents** shows one row per agent in the same order as **Dual View → Manual**.
-As you scroll, the workspace name stays above its agents, with the linked worktree name beneath it
-when applicable. Click a workspace heading to fold or expand it. Drag its agents to set their order in both views.
+The sidebar defaults to **⊟ Dual View → By Workspace (manual)**, showing the workspaces above
+and the current workspace's agents below in your dragged order.
 Open the dropdown next to **agents** and hover a choice or move with ↑/↓ to preview
 the layout. Click or press Enter to keep it. Esc dismisses the preview.
 In **Corgi setup → UI Style**, **Sidebar position** selects Left, Top, or Auto.
 **Sidebar style** offers the same layouts and ordering as the agents dropdown.
 
-Under **⊟ Dual View**, **Sorted** shows the current workspace’s agents grouped by activity. The groups are working
+Under **Unified View**, **By Workspace (by ▶ ● ○)** shows every workspace and its agents
+in one tree, with starred agents first and recent agents first within each group.
+**Unified View → All agents (manual)** shows one row per agent across workspaces in the same order as **Dual View → All agents (manual)**.
+As you scroll, the workspace name stays above its agents, with the linked worktree name beneath it
+when applicable. Click a workspace heading to fold or expand it. Drag its agents to set their order in both views.
+
+Under **⊟ Dual View**, **By Workspace (by ▶ ● ○)** shows the current workspace's agents grouped by activity. The groups are working
 (including those waiting on you, in warm, and paused ones), ready to read,
 idle and done. A new agent stays dimmed in working through startup and idle,
 until its first prompt starts work. Each section keeps the order you drag it
@@ -66,9 +69,10 @@ their section; it never stars or unstars them. Stars and order are shared
 and saved with the workspace; they don't move panes. Stars follow conversations
 when closed and resumed in that workspace, and show beside their titles in
 its new-tab history.
-**Dual View → Manual** shows agents from all workspaces in their dragged order and marks starred agents with ★.
+**Dual View → By Workspace (manual)** shows the current workspace's agents in your dragged order and marks starred agents with ★.
+**Dual View → All agents (manual)** shows agents from all workspaces in their dragged order and marks starred agents with ★.
 New agents go on top, or first in their existing linked worktree group. Starring does not change the selected sort.
-On upgrade, **This workspace** becomes **Sorted** and **All** becomes **Manual**, regardless of the previous sort order.
+On upgrade, previous **This workspace** and **All** choices migrate to the matching **Dual View** layout.
 
 Use **prefix w** to choose a workspace, **prefix a** to choose an agent, and
 **prefix g** to search agents in the Corgi preset; in the focused agent list,

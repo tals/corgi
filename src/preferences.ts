@@ -68,16 +68,14 @@ export class Preferences {
   /** Action overrides; omitted actions inherit the selected preset. */
   keys: keybindings.Config = {};
   onboarding_complete = false;
-  /** Shown as a dot beside the Unified picker after migrating an existing user until clicked. */
-  sidebar_layout_notice = false;
   /** Unset follows this viewer's locale; CORGI_LANG overrides an explicit choice. */
   language: locale.Locale | undefined = undefined;
   resources: Resources = { enabled: true };
   /** A single sidebar list with one-line agent rows. */
-  compact_sidebar = true;
+  compact_sidebar = false;
   compact_grouping: "workspace" | "all" = "workspace";
   /** An explicit Dual View choice. Unset follows the default without saving it. */
-  dual_view: "sorted" | "manual" | undefined = undefined;
+  dual_view: "sorted" | "workspace_manual" | "manual" | undefined = undefined;
   /** Decorative sidebar corgi brightness, from off (0) to full (100). */
   corgi_intensity = 50;
   /** The theme picked in setup or onboarding; unset, the terminal picks
@@ -94,11 +92,11 @@ export class Preferences {
   prompt_model: PromptModel | "auto" | undefined = undefined;
 
   agentSort(): Sort {
-    return this.dual_view === "manual" ? "manual" : "activity";
+    return this.dual_view === "sorted" ? "activity" : "manual";
   }
   agentListMode(compact: boolean): AgentListMode {
-    if (!compact) return this.agentSort();
-    return this.compact_grouping === "workspace" ? "compact" : "compact_all";
+    if (compact) return this.compact_grouping === "workspace" ? "compact" : "compact_all";
+    return this.dual_view === "sorted" ? "activity" : this.dual_view === "manual" ? "manual" : "workspace_manual";
   }
   bindings(): readonly Binding[] {
     let cached = binding_cache.get(this);
@@ -538,7 +536,6 @@ function readState(d: Record<string, any>, v: Preferences): void {
     Number.isInteger(value) && (value as number) >= min && (value as number) <= 65535;
   // Only an explicit false runs onboarding: a garbled value comes from a hand edit after setup.
   if ("onboarding_complete" in d) v.onboarding_complete = d.onboarding_complete !== false;
-  if (typeof d.sidebar_layout_notice === "boolean") v.sidebar_layout_notice = d.sidebar_layout_notice;
   if (whole(d.sidebar_width, 0)) v.sidebar_width = Math.max(d.sidebar_width, 20);
   if (whole(d.sidebar_split, 0)) v.sidebar_split = d.sidebar_split;
   if (whole(d.sidebar_height, 0)) v.sidebar_height = d.sidebar_height;
@@ -563,7 +560,7 @@ function readState(d: Record<string, any>, v: Preferences): void {
 const enums = {
   preset: ["corgi", "tmux", "herdr", "cmux"],
   sidebar_position: sidebar_positions,
-  dual_view: ["sorted", "manual"],
+  dual_view: ["sorted", "workspace_manual", "manual"],
 } as const;
 /** config.json's fields, each read alone: one this build can't use keeps its
  * default and names itself, without costing the others. */

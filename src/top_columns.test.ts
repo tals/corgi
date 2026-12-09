@@ -280,3 +280,18 @@ test("revealInColumn scrolls only the column containing an offscreen entry", () 
   expect(view.entryVisible(entries.length - 1)).toBe(false);
   expect(view.entryVisible(1)).toBe(true);
 });
+
+test("workspace_manual top band uses flat two-column planning with slack hysteresis", () => {
+  const planner = new topColumns.Planner();
+  const list = [1, 2, 3, 4, 5, 6].map(id => pane(id));
+  const p1 = planner.plan(list, "workspace_manual", 10);
+  expect(p1.strategy).toBe("flat");
+  expect(p1.left).toEqual([0, 1, 2]);
+  expect(p1.right).toEqual([3, 4, 5]);
+  // Moving pane 4 to the top uses slack in col 0 instead of pushing pane 3 into col 1.
+  const moved = [4, 1, 2, 3, 5, 6].map(id => pane(id));
+  const p2 = planner.plan(moved, "workspace_manual", 10);
+  expect(p2.strategy).toBe("flat");
+  expect(p2.left).toEqual([0, 1, 2, 3]);
+  expect(p2.right).toEqual([4, 5]);
+});

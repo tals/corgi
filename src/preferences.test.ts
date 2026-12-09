@@ -127,7 +127,6 @@ test.each([false, true])("legacy setup carries over while the files are locked (
     // A config.json already there keeps its own choices; only setup being done carries.
     const expected = Object.assign(new Preferences(), existing ? shared : { preset: "tmux", prefix: "ctrl+a" }, {
       onboarding_complete: true,
-      sidebar_layout_notice: !existing,
     });
     expect(attempt()).toEqual(JSON.parse(JSON.stringify(expected)));
     if (existing) expect(read(where)).toEqual(shared);
@@ -283,24 +282,32 @@ test("preferences round trip, each field in its file, and fall back to defaults"
 test("Dual View follows the default until explicitly saved", async () => {
   const { root, where } = await scratch("agent-sort");
   try {
-    expect(read(where).agentSort()).toBe("activity");
+    expect(read(where).compact_sidebar).toBe(false);
+    expect(read(where).agentSort()).toBe("manual");
+    expect(read(where).agentListMode(false)).toBe("workspace_manual");
+    update({ theme: "corgi", sidebar_width: 44 }, where);
+    expect(await json(where.config)).toEqual({ theme: "corgi" });
     write(new Preferences(), where);
     expect(await json(where.config)).not.toHaveProperty("dual_view");
     update({ sidebar_width: 44 }, where);
     expect(await json(where.config)).not.toHaveProperty("dual_view");
-    expect(read(where).agentSort()).toBe("activity");
-    for (const dual_view of ["sorted", "manual"] as const) {
+    expect(read(where).agentSort()).toBe("manual");
+    expect(read(where).agentListMode(false)).toBe("workspace_manual");
+    for (const dual_view of ["sorted", "workspace_manual", "manual"] as const) {
       update({ dual_view }, where);
       update({ sidebar_width: 42 }, where);
       expect(await json(where.config)).toHaveProperty("dual_view", dual_view);
-      expect(read(where).agentSort()).toBe(dual_view === "manual" ? "manual" : "activity");
+      expect(read(where).agentSort()).toBe(dual_view === "sorted" ? "activity" : "manual");
+      expect(read(where).agentListMode(false)).toBe(
+        dual_view === "sorted" ? "activity" : dual_view === "manual" ? "manual" : "workspace_manual",
+      );
     }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test("Dual View migrates by the old scope and exports a matching scope and order on downgrade", async () => {
+test("Dual View migrates by the old scope and order and exports a matching pair on downgrade", async () => {
   const { root, where } = await scratch("dual-scope");
   const previous = "7f791e9ff70d";
   try {
@@ -308,7 +315,7 @@ test("Dual View migrates by the old scope and exports a matching scope and order
       for (const agent_sort of ["activity", "manual", undefined]) {
         await put(where.viewer, { format: previous, agents, agent_sort, sidebar_width: 40 });
         await put(where.config, { compact_sidebar: false, compact_grouping: "all" });
-        const expected = agents === "all" ? "manual" : "activity";
+        const expected = agents === "all" ? "manual" : agent_sort === "activity" ? "activity" : "workspace_manual";
         expect(read(where).agentListMode(false)).toBe(expected);
         migrate(where);
         const files = { viewer: await json(where.viewer), config: await json(where.config) };
@@ -323,12 +330,16 @@ test("Dual View migrates by the old scope and exports a matching scope and order
           expect(old.viewer).not.toHaveProperty("agents");
           expect(old.viewer).not.toHaveProperty("agent_sort");
         } else {
-          expect(files.config.dual_view).toBe(agents === "all" ? "manual" : "sorted");
-          expect(old.viewer).toMatchObject({ agents: agents ?? "workspace", agent_sort: expected });
+          const saved = agents === "all" ? "manual" : agent_sort === "activity" ? "sorted" : "workspace_manual";
+          expect(files.config.dual_view).toBe(saved);
+          expect(old.viewer).toMatchObject({
+            agents: agents ?? "workspace",
+            agent_sort: saved === "sorted" ? "activity" : "manual",
+          });
         }
-        update({ dual_view: expected === "manual" ? "sorted" : "manual" }, where);
+        update({ dual_view: expected === "activity" ? "manual" : "sorted" }, where);
         migrate(where);
-        expect(read(where).agentSort()).not.toBe(expected);
+        expect(read(where).agentListMode(false)).not.toBe(expected);
       }
     }
     // A save interrupted after config.json was written resumes with its newer choice.
@@ -623,9 +634,7 @@ test("a file that can't be read keeps setup done and is never overwritten", asyn
     await put(where.viewer, { onboarding_complete: true, preset: "tmux" });
     await put(where.config, '{"keys":');
     const reading = inspect(where);
-    expect(reading.prefs).toEqual(
-      Object.assign(new Preferences(), { onboarding_complete: true, sidebar_layout_notice: true }),
-    );
+    expect(reading.prefs).toEqual(Object.assign(new Preferences(), { onboarding_complete: true }));
     expect(reading.problems).toEqual([{ file: where.config, text: expect.stringContaining("can't be read") }]);
     expect(() => update({ theme: "animal_style" }, where)).toThrow("Can't read config.json");
     expect(() => updateKeys(reading.prefs, { new: "prefix+y" }, where)).toThrow("repair");
@@ -657,7 +666,6 @@ test("viewer.json's settings move to config.json once, and a config.json already
     expect(await json(where.config)).toEqual({ preset: "tmux", keys: { new: "prefix+y", bogus: "ctrl+x" } });
     expect(await json(where.viewer)).toEqual({
       onboarding_complete: true,
-      sidebar_layout_notice: true,
       sidebar_width: 40,
       future: 1,
       format: current,
@@ -671,12 +679,7 @@ test("viewer.json's settings move to config.json once, and a config.json already
     expect(read(where)).toMatchObject({ sidebar_width: 41, preset: "tmux" });
     migrate(where);
     expect(await json(where.config)).toMatchObject({ preset: "tmux" });
-    expect(await json(where.viewer)).toEqual({
-      onboarding_complete: true,
-      sidebar_layout_notice: true,
-      sidebar_width: 41,
-      format: current,
-    });
+    expect(await json(where.viewer)).toEqual({ onboarding_complete: true, sidebar_width: 41, format: current });
     // A newer build's file is read as far as this build can, and left alone.
     const newer = { format: "f".repeat(12), sidebar_width: 42, preset: "herdr" };
     await put(where.viewer, newer);
@@ -724,7 +727,7 @@ test("migration removes existing settings copies, and later saves keep them only
       theme: "corgi",
     });
     migrate(where);
-    const state = { format: current, onboarding_complete: true, sidebar_layout_notice: true, sidebar_width: 40 };
+    const state = { format: current, onboarding_complete: true, sidebar_width: 40 };
     expect(await json(where.viewer)).toEqual(state);
     expect(await json(where.config)).toEqual(config);
     const inode = statSync(where.viewer).ino;
@@ -861,12 +864,12 @@ test("a read-only config.json stays as it is, and a writable one keeps its mode"
 test("the compact sidebar is a setting in config.json", async () => {
   const { root, where } = await scratch("preferences-compact");
   try {
-    expect(read(where).compact_sidebar).toBe(true);
-    update({ compact_sidebar: false }, where);
-    expect(await json(where.config)).toEqual({ compact_sidebar: false });
     expect(read(where).compact_sidebar).toBe(false);
-    await put(where.config, { compact_sidebar: "yes" });
+    update({ compact_sidebar: true }, where);
+    expect(await json(where.config)).toEqual({ compact_sidebar: true });
     expect(read(where).compact_sidebar).toBe(true);
+    await put(where.config, { compact_sidebar: "yes" });
+    expect(read(where).compact_sidebar).toBe(false);
     expect(inspect(where).problems).toEqual([{ file: where.config, text: expect.stringContaining("compact_sidebar") }]);
     await put(where.config, { compact_grouping: "activity" });
     expect(read(where).agentListMode(true)).toBe("compact_all");
@@ -958,43 +961,3 @@ test.each([false, true])(
     }
   },
 );
-
-test("migrating an existing user without compact_sidebar sets sidebar_layout_notice while new installs and explicit choices do not", async () => {
-  const { root, where } = await scratch("sidebar-layout-notice");
-  try {
-    // New install: no notice.
-    expect(read(where).sidebar_layout_notice).toBe(false);
-    update({ preset: "corgi", onboarding_complete: true }, where);
-    expect(read(where).sidebar_layout_notice).toBe(false);
-
-    // Existing onboarded user upgrading from 7f791e9ff70d without compact_sidebar: gets the notice.
-    await put(where.viewer, { format: "7f791e9ff70d", onboarding_complete: true });
-    await put(where.config, { preset: "corgi" });
-    migrate(where);
-    expect(read(where).sidebar_layout_notice).toBe(true);
-    expect((await json(where.viewer)).sidebar_layout_notice).toBe(true);
-
-    // Dismissing persists false and survives subsequent reads and re-migration.
-    update({ sidebar_layout_notice: false }, where);
-    expect(read(where).sidebar_layout_notice).toBe(false);
-    expect((await json(where.viewer)).sidebar_layout_notice).toBe(false);
-    await put(where.viewer, { format: "7f791e9ff70d", onboarding_complete: true, sidebar_layout_notice: false });
-    migrate(where);
-    expect(read(where).sidebar_layout_notice).toBe(false);
-
-    // Existing user who already chose compact_sidebar explicitly: no notice.
-    await put(where.viewer, { format: "7f791e9ff70d", onboarding_complete: true });
-    await put(where.config, { compact_sidebar: false });
-    migrate(where);
-    expect(read(where).sidebar_layout_notice).toBe(false);
-
-    // Downgrade removes the viewer-only notice field.
-    const exported = downgrade(
-      { viewer: { format: current, sidebar_layout_notice: true }, config: {} },
-      "7f791e9ff70d",
-    );
-    expect("sidebar_layout_notice" in exported.viewer).toBe(false);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});

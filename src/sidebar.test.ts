@@ -873,10 +873,10 @@ test("agents header names its scope and opens the scope menu left of New", () =>
   }
 });
 
-test("the Dual View choices show the scope each order uses", () => {
+test("the layout menu lists all Unified View and Dual View choices with consistent notes", () => {
   const view = View.init(100, 30, true, 0, 0).withWorkspaces(3, 0);
   const b = ScopeMenu.bounds(view, 100, 30);
-  expect(b.h).toBe(8);
+  expect(b.h).toBe(9);
   expect(Array.from({ length: b.h }, (_, y) => ScopeMenu.hit(view, 100, 30, 5, b.y + y))).toEqual([
     null,
     null,
@@ -884,21 +884,23 @@ test("the Dual View choices show the scope each order uses", () => {
     "compact_all",
     null,
     "activity",
+    "workspace_manual",
     "manual",
     null,
   ]);
   expect(ScopeMenu.hit(view, 100, 30, b.x, b.y + 1)).toBeNull();
   const w = new Writer();
-  new ScopeMenu().draw(w, view, 100, 30, "manual");
+  new ScopeMenu().draw(w, view, 100, 30, "workspace_manual");
   const text = hostText(w.s);
   const lines = text.split("\n");
   expect(lines[b.y + 1]).toContain("├─ Unified View ─");
   expect(lines[b.y + 2]).toMatch(/By Workspace +by ▶ ● ○/);
-  expect(lines[b.y + 3]).toMatch(/All agents +as dragged/);
+  expect(lines[b.y + 3]).toMatch(/All agents +manual/);
   expect(lines[b.y + 4]).toContain("├─ ⊟ Dual View ─");
-  expect(lines[b.y + 5]).toMatch(/Sorted +This workspace · by ▶ ● ○/);
-  expect(lines[b.y + 6]).toMatch(/✓ Manual +All agents · as dragged/);
-  expect(lines[b.y + 7]).toContain("╰─");
+  expect(lines[b.y + 5]).toMatch(/By Workspace +by ▶ ● ○/);
+  expect(lines[b.y + 6]).toMatch(/✓ By Workspace +manual/);
+  expect(lines[b.y + 7]).toMatch(/All agents +manual/);
+  expect(lines[b.y + 8]).toContain("╰─");
 });
 
 test("translated narrow headers keep scope and new-agent controls separately reachable", () => {
@@ -1054,7 +1056,7 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
   expect(has(out, "\x1b[1m" + fg("warm") + " 1●")).toBe(true);
   expect(has(out, "\x1b[1m" + fg("accent") + " 1●")).toBe(true);
   const b = ScopeMenu.bounds(view, 100, 30);
-  expect(b.h).toBe(8);
+  expect(b.h).toBe(9);
   expect(Array.from({ length: b.h }, (_, y) => ScopeMenu.hit(view, 100, 30, 5, b.y + y))).toEqual([
     null,
     null,
@@ -1062,17 +1064,19 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
     "compact_all",
     null,
     "activity",
+    "workspace_manual",
     "manual",
     null,
   ]);
   const mw = new Writer();
   new ScopeMenu().draw(mw, view, 100, 30, "compact");
   const menu = hostText(mw.buffered()).split("\n");
-  expect(menu[b.y + 2]).toContain("✓ By Workspace");
-  expect(menu[b.y + 3]).toContain("All agents");
+  expect(menu[b.y + 2]).toMatch(/✓ By Workspace +by ▶ ● ○/);
+  expect(menu[b.y + 3]).toMatch(/All agents +manual/);
   expect(menu[b.y + 4]).toContain("├─ ⊟ Dual View ─");
-  expect(menu[b.y + 5]).toContain("Sorted");
-  expect(menu[b.y + 6]).toContain("Manual");
+  expect(menu[b.y + 5]).toMatch(/By Workspace +by ▶ ● ○/);
+  expect(menu[b.y + 6]).toMatch(/By Workspace +manual/);
+  expect(menu[b.y + 7]).toMatch(/All agents +manual/);
   // The current workspace's lines take the active accent tint; inactive ones take the quieter card tint.
   const other = entries.map(e => ({ ...e, group: { ...e.group, current: false } }));
   const inactive = draw(view.withEntries(other), other, []);
@@ -2343,10 +2347,12 @@ test.each([null, "/repo/topic"])("opening a large section reveals its first agen
 test("the agent list's menu moves up to fit when the header sits low", () => {
   const view = View.init(100, 16, true, 0, 0).withWorkspaces(3, 0);
   const b = ScopeMenu.bounds(view, 100, 16);
-  expect(b.h).toBe(8);
+  expect(b.h).toBe(9);
   expect(b.y + b.h).toBeLessThanOrEqual(15);
   expect(b.y).toBeLessThan(view.middle() + 1);
   expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 5)).toBe("activity");
+  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 6)).toBe("workspace_manual");
+  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 7)).toBe("manual");
 });
 test("a row stepping aside draws off its place, never over the list's header", () => {
   const view = View.init(100, 30, true, 0, 2),

@@ -152,19 +152,30 @@ process.stdout.write("PREFIX_READY");
     this.assertEqual((await a.input("\x02\t")).pane, ordered[0]);
   }
 
-  async test_compact_layout_is_the_default_and_only_confirmed_previews_survive_reopen() {
+  async test_dual_workspace_manual_is_the_default_and_only_confirmed_previews_survive_reopen() {
     writeFileSync(this.configFile(), "{}");
     const first = await this.new();
     await this.mark_agent(first, "Alpha");
+    const homeWs = (await this.session()).workspaces[0];
     let viewer = await this.newViewer();
     const rows = () => screen_text(viewer.state.data, 100, 30);
-    this.assertIn("Unified", rows()[2]);
-    await viewer.input("\x1b[<0;11;3M\x1b[<0;11;3m\x1b[B");
-    this.assertIn("✓ By Workspace", rows()[5]);
-    this.assertIn("agents: All", rows()[2]);
+    this.assertIn("agents: " + homeWs.name.slice(0, 5), rows()[14]);
+    this.assertIn("Alpha", rows()[16]);
+    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")), {});
+    // Preview Unified View and dismiss with Esc without writing config.json.
+    await viewer.input("\x1b[<0;11;15M\x1b[<0;11;15m\x1b[B");
+    this.assertTrue(rows().some(row => /✓ By Workspace +manual/.test(row)));
+    this.assertIn("agents: all", rows()[14]);
     this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")), {});
     await viewer.input("\x1b[27u");
+    this.assertIn("agents: " + homeWs.name.slice(0, 5), rows()[14]);
+    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")), {});
+    // Confirm Unified View -> By Workspace and verify it survives reopen.
+    await viewer.input("\x1b[<0;11;15M\x1b[<0;11;15m\x1b[A\x1b[A\x1b[A\r");
+    await viewer.close();
+    viewer = await this.newViewer();
     this.assertIn("Unified", rows()[2]);
+    // Confirm Unified View -> All agents and verify it survives reopen.
     await viewer.input("\x1b[<0;11;3M\x1b[<0;11;3m\x1b[B\r");
     await viewer.close();
     viewer = await this.newViewer();
@@ -172,11 +183,11 @@ process.stdout.write("PREFIX_READY");
     this.assertIn("▾", rows()[4]);
     this.assertIn("Alpha", rows()[5]);
     await viewer.input("\x1b[<0;11;3M\x1b[<0;11;3m");
-    this.assertTrue(rows().some(row => row.includes("✓ All agents")));
+    this.assertTrue(rows().some(row => /✓ All agents +manual/.test(row)));
     await viewer.input("\x1b[B\r");
     this.assertIn("agents:", rows()[14]);
     await viewer.input("\x1b[<0;11;15M\x1b[<0;11;15m");
-    this.assertTrue(rows().some(row => row.includes("✓ Sorted")));
+    this.assertTrue(rows().some(row => /✓ By Workspace +by ▶ ● ○/.test(row)));
     await viewer.input("\x1b[A\x1b[A\r");
     await viewer.close();
     viewer = await this.newViewer();
@@ -201,7 +212,7 @@ process.stdout.write("PREFIX_READY");
     const x = rows()[choice].indexOf("By Workspace");
     await viewer.input(`\x1b[<35;${x + 1};${choice + 1}M`);
     this.assertIn("agents: Unified", rows()[2]);
-    this.assertIn("✓ Sorted", rows()[choice + 3]);
+    this.assertTrue(/✓ By Workspace +manual/.test(rows()[choice + 4]));
     this.assertEqual(rows()[10].slice(0, 24), toolbar.slice(0, 24));
     await viewer.input("\x1b[27u");
     this.assertIn("agents:", rows()[1]);
@@ -222,7 +233,7 @@ process.stdout.write("PREFIX_READY");
     this.assertIn("agents:", rows()[1]);
     this.assertIn("Alpha", rows()[10]);
     await open();
-    this.assertTrue(rows().some(line => line.includes("✓ Sorted")));
+    this.assertTrue(rows().some(line => /✓ By Workspace +by ▶ ● ○/.test(line)));
   }
 
   async test_ui_style_and_agents_dropdown_share_sidebar_settings() {
@@ -231,9 +242,9 @@ process.stdout.write("PREFIX_READY");
     await this.mark_agent(pane, "Alpha");
     const viewer = await this.newViewer(140, 40);
     const rows = () => screen_text(viewer.state.data, 140, 40);
-    const clickText = async (label: string, offset = 1) => {
+    const clickText = async (label: string, offset = 1, last = false) => {
       const screen = rows();
-      const y = screen.findIndex(row => row.includes(label));
+      const y = last ? screen.findLastIndex(row => row.includes(label)) : screen.findIndex(row => row.includes(label));
       this.assertTrue(y >= 0, screen);
       const x = screen[y].indexOf(label) + offset;
       await viewer.input(`\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`);
@@ -250,18 +261,17 @@ process.stdout.write("PREFIX_READY");
     await viewer.input("\x1b[27u");
     this.assertIn("agents: Unified", rows()[2]);
     await viewer.input("\x02i");
-    await clickText("○ Manual");
-    this.assertIn("● Manual", rows().join("\n"));
-    this.assertIn("All agents · as dragged", rows().join("\n"));
+    await clickText("○ All agents", 1, true);
+    this.assertTrue(/● All agents +manual/.test(rows().join("\n")));
     await viewer.input("\x1b[27u");
     await clickText("agents: all", 8);
-    this.assertIn("✓ Manual", rows().join("\n"));
+    this.assertTrue(/✓ All agents +manual/.test(rows().join("\n")));
     this.assertEqual(rows().filter(line => line.includes("✓ ")).length, 1);
     await clickText("All agents");
     await viewer.input("\x02i");
     const setup = rows().join("\n");
     this.assertIn("● Top", setup);
-    this.assertIn("● All agents", setup);
+    this.assertTrue(/● All agents +manual/.test(setup));
     this.assertNotIn("Agent scope", setup);
   }
 
@@ -293,11 +303,11 @@ process.stdout.write("PREFIX_READY");
     const sidebar = () =>
       screen_text(a.state.data, 100, 30)
         .slice(0, -1)
-        .map(row => row.slice(1, 32));
+        .map(row => row.slice(1, 37));
     this.assertFalse(sidebar().some(row => row.includes("Outside-agent")));
     this.assertIn("agents: " + homeWs.name.slice(0, 5), sidebar()[14]);
     await a.input("\x1b[<35;5;15M");
-    this.assertNotIn("This workspace", a.state.data);
+    this.assertNotIn("Unified View", a.state.data);
     await a.input("\x1b[<35;11;15M");
     await a.advance(0.15);
     let rows = sidebar();
@@ -305,16 +315,16 @@ process.stdout.write("PREFIX_READY");
     this.assertIn("By Workspace", rows[17]);
     this.assertIn("All agents", rows[18]);
     this.assertIn("⊟ Dual View", rows[19]);
-    this.assertIn("✓ Sorted", rows[20]);
-    this.assertIn("This workspace", screen_text(a.state.data, 100, 30)[20]);
-    this.assertIn("Manual", rows[21]);
-    this.assertTrue(rows[22].trim().startsWith("╰"));
-    this.assertFalse(rows.slice(15, 23).some(row => row.includes("Other")));
+    this.assertTrue(/By Workspace +by ▶ ● ○/.test(rows[20]));
+    this.assertTrue(/✓ By Workspace +manual/.test(rows[21]));
+    this.assertTrue(/All agents +manual/.test(rows[22]));
+    this.assertTrue(rows[23].trim().startsWith("╰"));
+    this.assertFalse(rows.slice(15, 24).some(row => row.includes("Other")));
     await a.input("\x1b[<35;60;5M");
-    await this.until(async () => !(await a.poll()).data.includes("This workspace"));
+    await this.until(async () => !(await a.poll()).data.includes("Unified View"));
     await a.input("\x1b[<35;11;15M");
     await a.advance(0.15);
-    await a.input("\x1b[<0;8;22M\x1b[<0;8;22m");
+    await a.input("\x1b[<0;8;23M\x1b[<0;8;23m");
     rows = sidebar();
     this.assertIn("agents: all", rows[14]);
     this.assertTrue(rows[16].startsWith("▾ "));
@@ -441,8 +451,8 @@ process.stdout.write("PREFIX_READY");
     await sleep(0.06);
     await a.poll();
     const restored = screen_text(a.state.data, 100, 24);
-    this.assertIn("Agent-4", restored[14].slice(0, 27));
-    this.assertIn("Agent-3", restored[16].slice(0, 27));
+    this.assertIn("Agent-4", restored[13].slice(0, 27));
+    this.assertIn("Agent-3", restored[15].slice(0, 27));
     this.assertNotIn("/ Agent-4", restored.join("\n"));
     this.assertEqual(a.state.pane, first);
     await a.input("\x02b\x02g");

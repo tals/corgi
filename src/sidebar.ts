@@ -227,7 +227,7 @@ export interface Search {
 }
 /** How the agent list orders agents: in activity sections, or as dragged. */
 export type Sort = "activity" | "manual";
-export type AgentListMode = "compact" | "compact_all" | Sort;
+export type AgentListMode = "compact" | "compact_all" | "activity" | "workspace_manual" | "manual";
 export function isCompact(mode: AgentListMode): boolean {
   return mode === "compact" || mode === "compact_all";
 }
@@ -238,7 +238,7 @@ type Band = { rows: number };
 const band_min = 10;
 const band_default = 24;
 const band_pane_rows = 12;
-const scope_menu_width = 42;
+const scope_menu_width = 34;
 /** Header totals for a group entry; `current` marks the selected workspace. */
 export interface Group {
   agents: number;
@@ -843,8 +843,6 @@ export class View {
   search: Search | null = null;
   /** Header scope: "all" or the workspace whose agents are listed. */
   scope_label = "";
-  /** Little dot beside the Unified picker after migrating an existing user. */
-  scope_notice = false;
   /** The current shortcut for the New agent picker, including its prefix. */
   new_shortcut: string | null = null;
   workspace_scope = "";
@@ -1741,13 +1739,9 @@ export class View {
       x < v.width - 2
     )
       return x >= v.width - 4 ? hit("agent_options") : hit("agent_new");
-    if (y === v.middle()) {
-      const dot = v.scopeNoticeX();
-      if (dot !== null && x === dot) return hit("agent_scope");
-      if (x >= v.scopeStart()) {
-        const qualifier = v.scopeQualifier();
-        if (x < v.scopeStart() + displayWidth(qualifier) + displayWidth(v.scopeArrow())) return hit("agent_scope");
-      }
+    if (y === v.middle() && x >= v.scopeStart()) {
+      const qualifier = v.scopeQualifier();
+      if (x < v.scopeStart() + displayWidth(qualifier) + displayWidth(v.scopeArrow())) return hit("agent_scope");
     }
     if (v.columns !== null && y >= v.middle() + 1) {
       const split = v.columnSplit();
@@ -3127,18 +3121,6 @@ export class View {
     // The qualifier is written into a 163-byte buffer.
     return out.buffered();
   }
-  scopeNoticeX(): number | null {
-    if (this.framed()) {
-      const x = this.lists().scopeNoticeX();
-      return x === null ? null : x + lists_x;
-    }
-    if (!this.scope_notice || !this.compact) return null;
-    const end = this.scopeStart() + displayWidth(this.scopeQualifier()) + displayWidth(this.scopeArrow());
-    const limit = this.drawer === null ? this.width - displayWidth(newAgentLabel(this.width)) - 2 : this.width - 1;
-    if (limit - end >= 2) return end + 1;
-    if (limit - end >= 1) return end;
-    return this.scopeStart() >= 2 ? this.scopeStart() - 1 : null;
-  }
   drawScope(w: Writer): void {
     const v = this;
     if (v.middle() >= v.rows - 1) return;
@@ -3150,8 +3132,6 @@ export class View {
       w.write("\x1b[22m" + fg("faint") + (v.width >= 22 ? ": " : " ") + "\x1b[1m" + fg("muted"));
     }
     w.write(w.cup(v.middle() + 1, v.scopeStart() + 1) + qualifier + "\x1b[22m" + fg("faint") + v.scopeArrow());
-    const dot = v.scopeNoticeX();
-    if (dot !== null) w.write(`${w.cup(v.middle() + 1, dot + 1)}\x1b[1m${fg("accent")}•\x1b[22m`);
   }
   line(w: Writer, y: number, text: string, style: string): void {
     if (y >= this.rows) return;
@@ -3748,7 +3728,15 @@ function portLine(
 
 /** A row of the agent list's menu: which agents it lists, or how it orders them. */
 type MenuRow = AgentListMode | "compact_heading" | "split";
-const layout_rows: MenuRow[] = ["compact_heading", "compact", "compact_all", "split", "activity", "manual"];
+const layout_rows: MenuRow[] = [
+  "compact_heading",
+  "compact",
+  "compact_all",
+  "split",
+  "activity",
+  "workspace_manual",
+  "manual",
+];
 function selectable(row: MenuRow): row is AgentListMode {
   return row !== "compact_heading" && row !== "split";
 }
@@ -3816,7 +3804,7 @@ function scopeNote(option: AgentListMode): Pick<dropdown.Choice, "note" | "runs"
       const activity = "\0";
       const [before, after] = i18n.t`by ${activity}`.split(activity);
       const runs: dropdown.Run[] = [
-        [option === "activity" ? i18n.t`This workspace` + " · " + before : before, "faint"],
+        [before, "faint"],
         [sections.working.glyph, sections.working.token],
         [" ", "faint"],
         [sections.ready.glyph, sections.ready.token],
@@ -3827,23 +3815,26 @@ function scopeNote(option: AgentListMode): Pick<dropdown.Choice, "note" | "runs"
       return { note: runs.map(([part]) => part).join(""), runs };
     }
     case "compact_all":
-      return { note: i18n.t`as dragged` };
+    case "workspace_manual":
     case "manual":
-      return { note: i18n.t`All agents` + " · " + i18n.t`as dragged` };
+      return { note: i18n.t`manual` };
   }
 }
 const scope_labels: Record<AgentListMode, string> = {
-  get activity() {
-    return i18n.t`Sorted`;
-  },
   get compact() {
     return i18n.t`By Workspace`;
   },
   get compact_all() {
     return i18n.t`All agents`;
   },
+  get activity() {
+    return i18n.t`By Workspace`;
+  },
+  get workspace_manual() {
+    return i18n.t`By Workspace`;
+  },
   get manual() {
-    return i18n.t`Manual`;
+    return i18n.t`All agents`;
   },
 };
 

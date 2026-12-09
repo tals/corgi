@@ -1754,7 +1754,6 @@ export class Controller {
       .withColumns(this.topColumnsView(entries))
       .withRename(this.inline_rename);
     view.scope_label = this.scopeLabel();
-    view.scope_notice = this.scopeNotice();
     view.workspace_scope = this.machineScope();
     view.corgi_badge = this.host.corgi_badge;
     // A compact row's name starts past its agent's mark only where marks show.
@@ -1794,7 +1793,7 @@ export class Controller {
   }
   /** The workspace whose agents are shown, or null for a viewer-wide list. */
   private agentList(mode = this.agentListMode()): number | null {
-    return mode === "activity" ? this.current().id : null;
+    return mode === "activity" || mode === "workspace_manual" ? this.current().id : null;
   }
   /** Scrolls the agent list where the last viewer left it, when this one shows the same list. */
   restoreAgentScroll(): void {
@@ -1823,21 +1822,9 @@ export class Controller {
     const workspace = this.current();
     return workspace.id ? workspace.name : i18n.t`This workspace`;
   }
-  private scopeNotice(): boolean {
-    return this.prefs.sidebar_layout_notice && this.compactSidebar();
-  }
-  private dismissSidebarLayoutNotice(): void {
-    if (!this.prefs.sidebar_layout_notice) return;
-    this.prefs.sidebar_layout_notice = false;
-    this.dirty = true;
-    try {
-      preferences.update({ sidebar_layout_notice: false });
-    } catch {}
-  }
   private setAgentScope(choice: sidebar.AgentListMode): void {
     if (this.scope_menu) this.closeMenu();
     this.scope_preview_since = null;
-    this.dismissSidebarLayoutNotice();
     const change: Partial<Preferences> = {};
     switch (choice) {
       case "compact":
@@ -1846,8 +1833,9 @@ export class Controller {
         change.compact_grouping = choice === "compact" ? "workspace" : "all";
         break;
       case "activity":
+      case "workspace_manual":
       case "manual":
-        change.dual_view = choice === "manual" ? "manual" : "sorted";
+        change.dual_view = choice === "manual" ? "manual" : choice === "activity" ? "sorted" : "workspace_manual";
         change.compact_sidebar = false;
         break;
     }
@@ -1867,7 +1855,6 @@ export class Controller {
   }
   /** Turns the compact sidebar on or off and saves the choice. */
   private setCompact(on: boolean): void {
-    this.dismissSidebarLayoutNotice();
     if (on === this.prefs.compact_sidebar) return;
     this.showCompact(on);
     try {
@@ -1904,13 +1891,7 @@ export class Controller {
         state = keybindingFile.observe(where.viewer, () => {
           // One being rewritten by hand keeps the order this viewer has.
           const saved = preferences.inspectViewer(where.viewer);
-          if (saved) {
-            this.prefs.workspace_order = saved.workspace_order;
-            if (!saved.sidebar_layout_notice && this.prefs.sidebar_layout_notice) {
-              this.prefs.sidebar_layout_notice = false;
-              this.dirty = true;
-            }
-          }
+          if (saved) this.prefs.workspace_order = saved.workspace_order;
           this.wake?.();
         });
       this.closePreferences = () => {
@@ -2468,7 +2449,8 @@ export class Controller {
   agentEntries(unfolded = false, mode = this.agentListMode(), since = this.agent_since): Entry[] {
     // Unified By Workspace includes empty workspaces as well.
     if (mode === "compact") return this.compactEntries(unfolded);
-    const all = mode !== "activity";
+    const all = mode === "manual" || mode === "compact_all";
+    const sectioned = mode === "activity";
     const machines = !all ? [this.machine] : this.machine_filter ? [this.machine_filter] : this.machines;
     const entries: Entry[] = [],
       items: agentSections.Item[] = [],
@@ -2492,6 +2474,10 @@ export class Controller {
           continue;
         }
         const rows = this.machineAgents(ws.id, machine, conversations);
+        if (!sectioned) {
+          entries.push(...this.placedAgents(ws, machine, rows));
+          continue;
+        }
         for (const { entry, start } of rows) {
           const qualified = agentRows.qualify(entry, machine.id),
             key = qualified.target as viewerRef.Agent,
@@ -2513,7 +2499,7 @@ export class Controller {
         }
       }
     }
-    if (all) {
+    if (!sectioned) {
       if (mode === "compact_all") for (const entry of entries) entry.compact = sidebar.isAgent(entry.target);
       return entries;
     }
@@ -9735,10 +9721,8 @@ export class Controller {
       if (!release && button === 0) {
         this.ui_mouse_down = true;
         if (scope !== null) this.setAgentScope(scope);
-        else if (side.hit(x, y).tag === "agent_scope" && !scope_menu.pinned) {
-          scope_menu.pinned = true;
-          this.dismissSidebarLayoutNotice();
-        } else this.closeMenu();
+        else if (side.hit(x, y).tag === "agent_scope" && !scope_menu.pinned) scope_menu.pinned = true;
+        else this.closeMenu();
       } else if (!release && (button === 35 || button === 32)) {
         scope_menu.hovered = scope;
       }
@@ -10128,7 +10112,6 @@ export class Controller {
             this.openLauncher(true);
             break;
           case "agent_scope":
-            this.dismissSidebarLayoutNotice();
             this.openScopeMenu(true);
             break;
           case "active":
@@ -12012,7 +11995,6 @@ export class Controller {
         scope_menu: this.scope_menu,
         sidebar_preview: this.scopePreview(),
         scope_label: this.scopeLabel(),
-        scope_notice: this.scopeNotice(),
         workspace_scope: this.machineScope(),
         corgi_setup: this.corgi_setup,
         paste_card: card && focused && focused.id === card.pane ? card.notice : null,

@@ -222,8 +222,7 @@ class SmokeInput extends Runtime {
         .join("\n"),
     );
     await this.input("\x1b[<65;5;15M");
-    // The first wheel step scrolls the section header under its pinned copy.
-    await this.scrollbar_with("┃┃┃┃┃││││││");
+    await this.scrollbar_with("│┃┃┃┃┃│││││");
     await this.input("\x1b[<65;5;15M".repeat(4));
     await this.scrollbar_with("││││┃┃┃┃┃││");
     // The scrollbar moves before the agent rows finish sliding.
@@ -235,7 +234,7 @@ class SmokeInput extends Runtime {
     await this.until(async () => (await this.panes()).find((p: any) => p.focused).id === panes[3]);
     await this.rpc({ op: "action", name: "move-tab", value: "left" });
     await this.command("pane.close", { target: panes[0] });
-    await this.scrollbar_with("││││┃┃┃┃┃││");
+    await this.scrollbar_with("││││┃┃┃┃┃┃│");
     screen = screen_text((await this.client!.advance(0.3)).data, 80, 24);
     await this.click_text(
       screen.map((r, i) => (i < 12 ? "" : r.slice(0, 27))),
@@ -246,7 +245,7 @@ class SmokeInput extends Runtime {
     screen = await this.frame_with("▐+▌", 30, 8);
     this.assertNotIn("agents", screen[0]);
     await this.write({ op: "size", cols: 80, rows: 24 });
-    await this.scrollbar_with("││││┃┃┃┃┃││");
+    await this.scrollbar_with("││││┃┃┃┃┃┃│");
   }
   async test_each_workspace_keeps_its_agent_list_scroll() {
     const home = (await this.session()).workspaces[0].id;
@@ -278,17 +277,17 @@ class SmokeInput extends Runtime {
       }
     await this.attach();
     await this.write({ op: "workspace", workspace: home });
-    await this.scrollbar_with("┃┃┃┃┃┃┃┃│││");
+    await this.scrollbar_with("┃┃┃┃┃┃┃┃┃││");
     await this.input("\x1b[<65;5;15M".repeat(2));
-    await this.scrollbar_with("││┃┃┃┃┃┃┃┃│");
+    await this.scrollbar_with("││┃┃┃┃┃┃┃┃┃");
     await this.write({ op: "workspace", workspace: other });
-    await this.scrollbar_with("┃┃┃┃┃┃┃┃│││");
+    await this.scrollbar_with("┃┃┃┃┃┃┃┃┃││");
     await this.input("\x1b[<65;5;15M");
-    await this.scrollbar_with("│┃┃┃┃┃┃┃┃││");
+    await this.scrollbar_with("│┃┃┃┃┃┃┃┃┃│");
     await this.write({ op: "workspace", workspace: home });
-    await this.scrollbar_with("││┃┃┃┃┃┃┃┃│");
+    await this.scrollbar_with("││┃┃┃┃┃┃┃┃┃");
     await this.write({ op: "workspace", workspace: other });
-    await this.scrollbar_with("│┃┃┃┃┃┃┃┃││");
+    await this.scrollbar_with("│┃┃┃┃┃┃┃┃┃│");
   }
   async test_launched_and_restored_agents_scroll_into_view() {
     for (let index = 0; index < 7; index++) {
@@ -296,9 +295,9 @@ class SmokeInput extends Runtime {
       await this.session_start(pane, String(index));
     }
     await this.attach();
-    await this.scrollbar_with("┃┃┃┃┃┃┃┃│││");
+    await this.scrollbar_with("┃┃┃┃┃┃┃┃┃││");
     await this.input("\x1b[<65;5;15M".repeat(2));
-    await this.scrollbar_with("││┃┃┃┃┃┃┃┃│");
+    await this.scrollbar_with("││┃┃┃┃┃┃┃┃┃");
     const before = (await this.session()).panes.map((p: any) => p.id);
     // The sidebar's "New" launches the last agent.
     await this.click(20, 12);
@@ -309,15 +308,18 @@ class SmokeInput extends Runtime {
     });
     await this.command("pane.rename", { name: "Launched", target: pane });
     await this.session_start(pane, "launched");
-    const visible = async (name: string) =>
-      screen_text((await this.client!.poll()).data, 80, 24)
+    const screen = await this.scrollbar_with("┃┃┃┃┃┃┃┃│││");
+    this.assertIn(
+      "Launched",
+      screen
         .slice(13)
-        .some(row => row.slice(0, 27).includes(name));
-    await this.until(() => visible("Launched"));
+        .map(r => r.slice(0, 27))
+        .join("\n"),
+    );
     await this.command("pane.close", { target: pane });
-    await this.until(async () => !(await visible("Launched")));
-    await this.input("\x1b[<65;5;15M".repeat(6));
-    await this.scrollbar_with("│││┃┃┃┃┃┃┃┃");
+    await this.scrollbar_with("┃┃┃┃┃┃┃┃┃││");
+    await this.input("\x1b[<65;5;15M".repeat(2));
+    await this.scrollbar_with("││┃┃┃┃┃┃┃┃┃");
     const open = (await this.session()).panes.map((p: any) => p.id);
     await this.rpc({ op: "action", name: "undo-close" });
     await this.until(async () => {
@@ -326,7 +328,12 @@ class SmokeInput extends Runtime {
     });
     await this.command("pane.rename", { name: "Reopened", target: pane });
     await this.session_start(pane, "restored");
-    await this.until(() => visible("Reopened"));
+    // The restore notice covers the bottom row, and so the scrollbar's end.
+    await this.until(async () =>
+      screen_text((await this.client!.poll()).data, 80, 24)
+        .slice(13)
+        .some(row => row.slice(0, 27).includes("Reopened")),
+    );
   }
   async test_sidebar_keeps_provider_and_activity_separate_from_directory_and_tab_title() {
     const project = join(this.temp.name, "frontend");

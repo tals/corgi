@@ -2022,7 +2022,10 @@ test("the layout menu previews behind a fixed anchor and saves only on click or 
     expect(s.prefs.compact_sidebar).toBe(true);
     await move(bounds.x + 3, bounds.y + 6);
     expect(lines()[14]).toContain("agents:");
-    expect(lines()[bounds.y + 6]).toContain("Manual");
+    expect(lines()[bounds.y + 6]).toMatch(/By Workspace +manual/);
+    await move(bounds.x + 3, bounds.y + 7);
+    expect(lines()[14]).toContain("agents: all");
+    expect(lines()[bounds.y + 7]).toMatch(/All agents +manual/);
     await move(80, 1);
     expect(lines()[compact.middle()]).toContain("Unified");
     expect(save).not.toHaveBeenCalled();
@@ -2033,14 +2036,14 @@ test("the layout menu previews behind a fixed anchor and saves only on click or 
     expect(lines()[compact.middle()]).toContain("Unified");
     expect(save).not.toHaveBeenCalled();
     await click(compact.scopeStart(), compact.middle());
-    await click(bounds.x + 3, bounds.y + 6);
+    await click(bounds.x + 3, bounds.y + 7);
     expect(save).toHaveBeenLastCalledWith({ compact_sidebar: false, dual_view: "manual" });
     const split = side(),
       split_bounds = sidebar.ScopeMenu.bounds(split, s.width, s.height);
     await click(split.scopeStart(), split.middle());
     await move(split_bounds.x + 3, split_bounds.y + 2);
     expect(lines()[compact.middle()]).toContain("Unified");
-    expect(lines()[split_bounds.y + 6]).toContain("✓ Manual");
+    expect(lines()[split_bounds.y + 7]).toMatch(/✓ All agents +manual/);
     await s.input(bytes("\r"));
     expect(save).toHaveBeenLastCalledWith({ compact_sidebar: true, compact_grouping: "workspace" });
     expect(s.prefs.compact_sidebar).toBe(true);
@@ -2051,36 +2054,18 @@ test("the layout menu previews behind a fixed anchor and saves only on click or 
   }
 });
 
-test("a migrated user sees a dot beside the Unified picker until they click it", async () => {
+test("Dual View By Workspace (manual) lists only the current workspace's agents in manual order without headers", () => {
   const { s } = recording(pair());
-  s.prefs.compact_sidebar = true;
-  s.prefs.sidebar_layout_notice = true;
-  s.width = 100;
-  s.height = 30;
-  const save = spyOn(preferences, "update").mockImplementation(() => {});
-  const side = () => s.sidebarView(s.agentEntries()) as sidebar.View;
-  const click = (x: number, y: number) => s.input(bytes(`\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`));
-  const move = (x: number, y: number) => s.input(bytes(`\x1b[<35;${x + 1};${y + 1}M`));
-  const lines = () => screen.lines(s.frame(), s.width, s.height);
   try {
-    const view = side();
-    const dot = view.scopeNoticeX();
-    expect(dot).not.toBeNull();
-    expect(view.hit(dot!, view.middle())).toEqual({ tag: "agent_scope" });
-    expect(lines()[view.middle()]).toContain("•");
-    // Hovering leaves the dot until the user actually clicks the picker.
-    await move(dot!, view.middle());
-    expect(s.prefs.sidebar_layout_notice).toBe(true);
-    expect(save).not.toHaveBeenCalled();
-    // Clicking the dot (or picker) opens the menu and clears the notice.
-    await click(dot!, view.middle());
-    expect(s.scope_menu).not.toBeNull();
-    expect(s.prefs.sidebar_layout_notice).toBe(false);
-    expect(save).toHaveBeenCalledWith({ sidebar_layout_notice: false });
-    expect(side().scopeNoticeX()).toBeNull();
-    expect(lines()[view.middle()]).not.toContain("•");
+    expect(s.prefs.compact_sidebar).toBe(false);
+    expect(s.prefs.agentListMode(false)).toBe("workspace_manual");
+    const ws = s.runtime.workspaces.items[0];
+    const entries: sidebar.Entry[] = s.agentEntries();
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.every(e => sidebar.isAgent(e.target) || sidebar.isSubhead(e.target))).toBe(true);
+    expect(entries.some(e => sidebar.isGroup(e.target) || sidebar.isSection(e.target))).toBe(false);
+    expect(ws.id).toBe(s.current().id);
   } finally {
-    save.mockRestore();
     viewer.close(s);
   }
 });

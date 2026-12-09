@@ -296,6 +296,10 @@ registerCase("AgentReorder", AgentReorder);
 // two rows per agent, the newest first. Once one is starred, the starred
 // section's header is there.
 class AgentStars extends AgentReorder {
+  async setUp() {
+    await super.setUp();
+    this.writeConfig({ dual_view: "sorted" });
+  }
   async agents(count = 3) {
     const ids: number[] = [];
     for (let i = 0; i < count; i++) {
