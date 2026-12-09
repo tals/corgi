@@ -125,27 +125,6 @@ test("an observed provider without guided sign-in keeps its saved history direct
     accounts: { work: { provider: "antigravity", dir } },
   });
 });
-test("the development inventory is absorbed once and a complete replacement cannot revive its rows", () => {
-  mkdirSync(join(root, "corgi"));
-  const draft = join(root, "corgi", "account-inventory.json"),
-    work = join(root, "work");
-  writeFileSync(draft, JSON.stringify({ accounts: { private: { provider: "codex", dir, command: ["wrapper"] } } }));
-  writeFileSync(
-    accounts.path(),
-    JSON.stringify({
-      accounts: [
-        { provider: "codex", name: "old", dir, managed: false },
-        { provider: "claude", name: "work", dir: work, managed: false },
-      ],
-    }),
-  );
-  expect(inventory.list().map(a => a.name)).toEqual(["private", "work"]);
-  expect(JSON.parse(readFileSync(accounts.path(), "utf8")).accounts.private.command).toEqual(["wrapper"]);
-  inventory.refresh('{"accounts":{}}');
-  accounts.reset();
-  expect(accounts.known()).toEqual([]);
-  expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toEqual({ accounts: {} });
-});
 test("an explicit replacement can repair a malformed file without losing private settings", () => {
   accounts.renameDefault("codex", "work");
   for (const broken of ["{", '{"accounts":{"old":false}}', "null"]) {

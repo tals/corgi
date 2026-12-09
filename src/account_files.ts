@@ -144,23 +144,11 @@ function readDisk(replace: boolean): Snapshot {
         Object.keys(raw).length > 0 &&
         !("accounts" in raw) &&
         Object.keys(raw).every(k => ["defaults", "forgotten", "removed", "launch"].includes(k))));
-  // Before the inventory became accounts.json the development build stored it separately.
-  const draft = !meta && (legacy || raw === undefined) ? json(join(base(), "account-inventory.json")) : undefined;
-  if (legacy || draft !== undefined || (meta && meta.format !== formats.accounts.current)) {
+  if (legacy || (meta && meta.format !== formats.accounts.current)) {
     if (!locked) return withLock(() => readDisk(replace));
-    const from = legacy || !meta ? formats.accounts.ancestors.at(-1)! : meta.format;
-    const migrated = formats.accounts.up({ inventory: raw ?? { accounts: [] }, state: meta ?? {} }, from) as Files;
+    const from = meta?.format ?? formats.accounts.ancestors.at(-1)!;
+    const migrated = formats.accounts.up({ inventory: raw ?? { accounts: {} }, state: meta ?? {} }, from) as Files;
     const files = { inventory: migrated.inventory, state: privateState(migrated.state) };
-    if (draft !== undefined) {
-      const existing = inventory.decode(draft);
-      const definitions = Object.entries(files.inventory.accounts);
-      files.inventory = draft;
-      for (const [key, definition] of definitions) {
-        if (existing.some(a => a.provider === definition.provider && a.dir === inventory.directory(definition)))
-          continue;
-        put(files.inventory, key, definition);
-      }
-    }
     const result = snapshot(files);
     track(files.state, result.rows);
     commit(files, true, true);
