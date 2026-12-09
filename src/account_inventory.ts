@@ -24,6 +24,15 @@ export type Definition = {
   launches?: Record<string, { model?: string; effort?: string }>;
 };
 export type Document = { accounts: Record<string, Definition> };
+export function setLabel(key: string, definition: Definition, name: string) {
+  const before = definition.label ?? key;
+  if (before === name) return;
+  if (before !== "_" && definition.launches && Object.hasOwn(definition.launches, before))
+    definition.launches = Object.fromEntries(
+      Object.entries(definition.launches).map(([label, options]) => [label === before ? "_" : label, options]),
+    );
+  definition.label = name;
+}
 export const path = () => files.path();
 export const directory = (a: Definition) => accounts.normalize(a.provider, a.dir);
 const invalid = (field: string): never => {

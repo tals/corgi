@@ -214,6 +214,22 @@ test("explicit update preserves real pane PID and supports rollback", async () =
   const rollbackProtocol = (await rpc({ op: "hello", protocol: 1 })).protocol;
   expect((await rpc({ op: "session.snapshot", protocol: rollbackProtocol })).panes[0].pid).toBe(before.panes[0].pid);
 }, 30_000);
+test("rolling back with the daemon stopped keeps the inventory readable to the selected release", async () => {
+  await cli(["update"]);
+  const dir = join(home, "profile"),
+    file = join(env.XDG_STATE_HOME, "corgi/accounts.json"),
+    doc = { accounts: { work: { provider: "codex", dir, command: ["codex-work"] } } };
+  await mkdir(dir);
+  await rpc({ op: "account.refresh", input: JSON.stringify(doc) });
+  const active = await rpc({ op: "hello" });
+  await cli(["shutdown"]);
+  await waitFor(async () => !running(active.server_pid));
+  await cli(["update", "rollback"]);
+  const probe = await exec([fixture("1.0.0"), "__handoff-info"], env, false);
+  const keyed = !probe.code && JSON.parse(probe.out).account_formats;
+  const restored = JSON.parse(await readFile(file, "utf8"));
+  expect(restored.accounts).toEqual(keyed ? doc.accounts : [{ provider: "codex", dir, name: "work", managed: false }]);
+}, 30_000);
 /** An older updater that reloads into the staged release and stops before
  * making it current: the daemon runs 1.0.1 while `current` still says 1.0.0. */
 async function interruptedUpdate(): Promise<number> {

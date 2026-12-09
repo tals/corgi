@@ -101,18 +101,9 @@ const load = () => files.read().state;
 function registration(doc: inventory.Document, provider: Provider, dir: string) {
   return Object.entries(doc.accounts).find(([, a]) => a.provider === provider && inventory.directory(a) === dir);
 }
-function setLabel(key: string, definition: inventory.Definition, name: string) {
-  const before = definition.label ?? key;
-  if (before === name) return;
-  if (before !== "_" && definition.launches && Object.hasOwn(definition.launches, before))
-    definition.launches = Object.fromEntries(
-      Object.entries(definition.launches).map(([label, options]) => [label === before ? "_" : label, options]),
-    );
-  definition.label = name;
-}
 function register(pair: files.Files, a: Known) {
   const existing = registration(pair.inventory, a.provider, a.dir);
-  if (existing) setLabel(existing[0], existing[1], a.name);
+  if (existing) inventory.setLabel(existing[0], existing[1], a.name);
   else files.put(pair, a.name, { provider: a.provider, dir: a.dir });
 }
 
@@ -631,7 +622,7 @@ export function restore(provider: Provider, dir: string): Known {
       if (launch !== "_" && launch !== before) taken.add(launch);
     let name = wanted;
     for (let i = 2; taken.has(name); i++) name = numbered(wanted, i);
-    setLabel(key, definition, name);
+    inventory.setLabel(key, definition, name);
     if (!entry) files.put(pair, key, definition);
     Object.assign(pair.state, unforget(pair.state, provider, dir));
     return { ...gone, name };

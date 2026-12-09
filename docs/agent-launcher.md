@@ -270,6 +270,13 @@ in place the first time it reads them. Omitting a registration removes it from t
 file and leaves its directory on disk. Provider defaults and accounts independently
 discovered through Omarchy can still appear in the launcher.
 
+Reloading into a build that expects the old accounts list, or selecting that
+release with `corgi update rollback`, exports the registrations and settings
+in its format. Corgi keeps inventory keys, wrapper commands and named launches
+in a private copy while the older build runs. When the runtime returns to the
+newer build, it restores those details for accounts that remain and picks up
+account edits made on the older build.
+
 ```json
 {
   "accounts": {

@@ -1,3 +1,4 @@
+import * as accountFiles from "./account_files";
 import * as buildConfig from "./build_config";
 import * as signinService from "./signin_service";
 import * as inventory from "./account_inventory";
@@ -322,6 +323,11 @@ export class Server {
     return at;
   }
   async run(): Promise<void> {
+    try {
+      accountFiles.finishRollback(this.socket);
+    } catch (error) {
+      log.error("could not restore account inventory after rollback", { err: error });
+    }
     const file = settings.path(this.socket);
     this.runtime.ports.configure(settings.smartLinks(file));
     this.runtime.auto_retry = settings.autoRetry(file);

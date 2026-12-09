@@ -1,6 +1,6 @@
 //! accounts.json is the replaceable inventory. Ownership and local preferences
 //! stay in account-state.json, outside documents supplied by external tools.
-import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { flock } from "./native_bridge";
@@ -64,6 +64,7 @@ const base = () =>
   join(process.env.CORGI_ENV_BASE ?? process.env.XDG_STATE_HOME ?? join(homedir(), ".local/state"), "corgi");
 export const path = () => join(base(), "accounts.json");
 export const statePath = () => join(base(), "account-state.json");
+const rollbackPath = () => join(base(), "accounts.before-rollback.json");
 const encode = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
 const write = (file: string, value: unknown) => os.atomicWrite(file, encode(value), 0o600, false);
 function json(file: string) {
@@ -101,17 +102,121 @@ function withLock<T>(body: () => T): T {
   }
 }
 function version() {
-  return [path(), stamp(path()), stamp(statePath())].join("\0");
+  return [path(), stamp(path()), stamp(statePath()), stamp(rollbackPath())].join("\0");
 }
 // When both files change, the private file records the outstanding public
 // write. A newer externally installed inventory takes precedence on recovery.
-function commit(value: Files, publicChange: boolean, stateChange: boolean) {
-  const state = { ...value.state, format: formats.accounts.current };
+function commit(value: Files, publicChange: boolean, stateChange: boolean, format = formats.accounts.current) {
+  const state = { ...value.state, format };
   if (publicChange && stateChange)
     write(statePath(), { ...state, pending: { before: stamp(path()), inventory: value.inventory } });
   if (publicChange) write(path(), value.inventory);
   if (stateChange) write(statePath(), state);
   cache = null;
+}
+/** Restore keyed-only settings for registrations the older daemon kept. Its
+ * additions, removals, names and account preferences come from its file. */
+function fromLegacy(raw: unknown, saved?: Files): Files {
+  const migrated = formats.accounts.up({ inventory: raw, state: saved?.state ?? {} }, null) as Files;
+  const files = { inventory: migrated.inventory, state: privateState(migrated.state) };
+  if (!saved) return files;
+  const identity = (a: { provider: Provider; dir: string }) => a.provider + "\0" + a.dir;
+  const prior = new Map(Object.entries(saved.inventory.accounts).map(entry => [identity(entry[1]), entry]));
+  // Owners of omitted directories have no row in the legacy file.
+  files.state.owners.push(
+    ...saved.state.owners.filter(
+      owner => !prior.has(identity(owner)) && !files.state.owners.some(a => identity(a) === identity(owner)),
+    ),
+  );
+  for (const removed of files.state.removed) {
+    const old = saved.state.removed.find(a => identity(a) === identity(removed));
+    const entry = prior.get(identity(removed));
+    if (old?.definition) Object.assign(removed, { inventory: old.inventory, definition: old.definition });
+    else if (entry) Object.assign(removed, { inventory: entry[0], definition: entry[1] });
+  }
+  // An older build may have restored an account it found on its removed list.
+  for (const a of saved.state.removed)
+    if (a.inventory && a.definition && !prior.has(identity(a))) prior.set(identity(a), [a.inventory, a.definition]);
+  const kept: [string, inventory.Definition][] = [],
+    added: [string, inventory.Definition][] = [];
+  for (const [key, a] of Object.entries(migrated.inventory.accounts)) {
+    const old = prior.get(identity(a));
+    if (!old) added.push([key, a]);
+    else {
+      inventory.setLabel(old[0], old[1], a.label ?? key);
+      kept.push(old);
+    }
+  }
+  files.inventory = { accounts: Object.fromEntries(kept) };
+  for (const [key, a] of added) put(files, key, a);
+  return files;
+}
+
+/** A private copy retains fields an unversioned writer cannot carry. Write
+ * it first so either public file can be recovered after an interruption. */
+function exportLegacy(files: Files, sockets: string[]) {
+  const legacy = formats.accounts.down(files, null) as { inventory: unknown };
+  write(rollbackPath(), {
+    sockets,
+    inventory: files.inventory,
+    state: { ...files.state, format: formats.accounts.current },
+  });
+  write(path(), legacy.inventory);
+  rmSync(statePath(), { force: true });
+  cache = null;
+}
+function retained(): Files | undefined {
+  const saved = json(rollbackPath());
+  if (!saved) return undefined;
+  const value = formats.accounts.up(saved, saved.state.format) as Files;
+  inventory.decode(value.inventory);
+  return { inventory: value.inventory, state: privateState(value.state) };
+}
+
+/** Publish the format the incoming executable reads, after it accepts the
+ * handoff. A failed start restores the current format from the same files. */
+export function prepareRollback(socket: string, readable: readonly string[] = []): boolean {
+  const target = formats.accounts.ancestors.find(id => readable.includes(id)) ?? null;
+  if (target === formats.accounts.current || (!stamp(path()) && !stamp(statePath()))) return false;
+  return withLock(() => {
+    const raw = json(path());
+    if (target === null && Array.isArray(raw?.accounts) && !stamp(statePath())) {
+      const saved = json(rollbackPath());
+      if (!saved || saved.sockets.includes(socket)) return false;
+      write(rollbackPath(), { ...saved, sockets: [...saved.sockets, socket] });
+      return true;
+    }
+    const files = readDisk(false);
+    if (target === null) {
+      try {
+        exportLegacy(files, [socket]);
+      } catch (error) {
+        finishRollback(socket);
+        throw error;
+      }
+    } else {
+      const pair = formats.accounts.down({ inventory: files.inventory, state: files.state }, target) as Files;
+      commit(pair, true, true, target);
+    }
+    return true;
+  });
+}
+/** On activation, restore the keyed inventory including edits by the older
+ * build. Other newer processes can read the legacy projection in place. */
+export function finishRollback(socket: string): void {
+  if (!stamp(rollbackPath())) return;
+  withLock(() => {
+    const saved = json(rollbackPath());
+    if (!saved?.sockets.includes(socket)) return;
+    const sockets = saved.sockets.filter((s: string) => s !== socket);
+    if (sockets.length) {
+      write(rollbackPath(), { ...saved, sockets });
+      return;
+    }
+    const files = readDisk(false);
+    commit(files, true, true);
+    rmSync(rollbackPath(), { force: true });
+  });
 }
 function readDisk(replace: boolean): Snapshot {
   const meta = json(statePath());
@@ -135,8 +240,9 @@ function readDisk(replace: boolean): Snapshot {
   } catch (e) {
     if (!replace || !(e instanceof SyntaxError)) throw e;
   }
+  const backup = retained();
   const legacy =
-    !meta &&
+    (!meta || backup) &&
     (Array.isArray(raw?.accounts) ||
       (raw &&
         typeof raw === "object" &&
@@ -147,14 +253,16 @@ function readDisk(replace: boolean): Snapshot {
   if (legacy || (meta && meta.format !== formats.accounts.current)) {
     if (!locked) return withLock(() => readDisk(replace));
     const from = meta?.format ?? null;
-    const migrated = formats.accounts.up({ inventory: raw ?? { accounts: {} }, state: meta ?? {} }, from) as Files;
+    const migrated = legacy
+      ? fromLegacy(raw, backup)
+      : (formats.accounts.up({ inventory: raw ?? { accounts: {} }, state: meta }, from) as Files);
     const files = { inventory: migrated.inventory, state: privateState(migrated.state) };
     const result = snapshot(files);
     track(files.state, result.rows);
-    commit(files, true, true);
+    if (!backup) commit(files, true, true);
     return result;
   }
-  const state = privateState(meta);
+  const state = privateState(meta ?? backup?.state);
   let value;
   try {
     value = snapshot({ inventory: raw === undefined ? { accounts: {} } : raw, state });
@@ -188,6 +296,11 @@ export function update<T>(edit: (files: Files) => T, replace = false): T {
     track(files.state, inventory.decode(files.inventory));
     const publicChange = replace || JSON.stringify(files.inventory) !== JSON.stringify(before.inventory),
       stateChange = JSON.stringify(files.state) !== JSON.stringify(before.state);
+    const rollback = json(rollbackPath());
+    if (rollback && Array.isArray(json(path())?.accounts)) {
+      if (publicChange || stateChange) exportLegacy(files, rollback.sockets);
+      return result;
+    }
     // Record the format on first creation, even for an inventory-only import.
     commit(
       files,

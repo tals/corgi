@@ -115,6 +115,29 @@ test("first read migrates both private registrations in place and retains local 
   expect(accounts.defaultName("codex")).toBe("main");
   expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toEqual(next);
 });
+test("a shared account file stays readable to each downgraded runtime until the last returns", () => {
+  install({ _: {}, deep: { model: "first" } });
+  accounts.renameDefault("claude", "original");
+  expect(files.prepareRollback("one")).toBe(true);
+  expect(files.prepareRollback("two")).toBe(true);
+  const legacy = JSON.parse(readFileSync(accounts.path(), "utf8"));
+  legacy.accounts.push({ provider: "claude", name: "other", dir: join(root, "other"), managed: false });
+  legacy.defaults.claude = "edited";
+  writeFileSync(accounts.path(), JSON.stringify(legacy));
+  expect(accounts.defaultName("claude")).toBe("edited");
+  files.finishRollback("one");
+  accounts.renameDefault("codex", "newer");
+  expect(JSON.parse(readFileSync(accounts.path(), "utf8")).accounts).toEqual(legacy.accounts);
+  files.finishRollback("two");
+  const doc = JSON.parse(readFileSync(accounts.path(), "utf8"));
+  expect(doc.accounts.private).toMatchObject({
+    command: ["codex-private", "fixed argument"],
+    launches: { _: {}, deep: { model: "first" } },
+  });
+  expect(doc.accounts.other).toMatchObject({ provider: "claude", dir: join(root, "other") });
+  expect(accounts.defaultName("claude")).toBe("edited");
+  expect(accounts.defaultName("codex")).toBe("newer");
+});
 test("an observed provider without guided sign-in keeps its saved history directory through migration", () => {
   mkdirSync(join(root, "corgi"));
   writeFileSync(

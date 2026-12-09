@@ -8,11 +8,15 @@ export const initial = "e2a57d17f66f";
 export function id(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{12}$/.test(value);
 }
-export function parse(value: unknown): string[] {
+export function lineage(value: unknown): string[] {
   if (!Array.isArray(value) || !value.length || value.length > 1024) throw Error("InvalidStateFormats");
-  if (!value.every(id) || new Set(value).size !== value.length || !value.includes(baseline))
-    throw Error("InvalidStateFormats");
+  if (!value.every(id) || new Set(value).size !== value.length) throw Error("InvalidStateFormats");
   return value;
+}
+export function parse(value: unknown): string[] {
+  const ids = lineage(value);
+  if (!ids.includes(baseline)) throw Error("InvalidStateFormats");
+  return ids;
 }
 /** Only the state lineage at or above the terminal baseline participates in live handoff. */
 export function supported(history: History): string[] {
