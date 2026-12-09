@@ -2,8 +2,16 @@
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
-export function model(provider: "claude" | "codex") {
-  const answer = `Sandbox reply from ${provider === "claude" ? "Claude" : "Codex"}. No model request left this machine.`;
+export type SandboxProvider = "claude" | "codex" | "pi" | "opencode";
+const labels: Record<SandboxProvider, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  pi: "Pi",
+  opencode: "OpenCode",
+};
+
+export function model(provider: SandboxProvider) {
+  const answer = `Sandbox reply from ${labels[provider]}. No model request left this machine.`;
   return Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -66,31 +74,38 @@ export function model(provider: "claude" | "codex") {
   });
 }
 
-export async function run(provider: "claude" | "codex"): Promise<number> {
-  const binary = process.env[provider === "claude" ? "CORGI_LAB_CLAUDE" : "CORGI_LAB_CODEX"];
+export async function run(provider: SandboxProvider): Promise<number> {
+  const binary = process.env[`CORGI_LAB_${provider.toUpperCase()}`];
   if (!binary || !existsSync(binary)) throw Error(`The remote sandbox needs an installed ${provider} binary`);
   const root = join(process.env.HOME!, ".idle-agents");
   mkdirSync(root, { recursive: true });
   const home = mkdtempSync(join(root, provider + "-"));
   const cwd = realpathSync(process.cwd());
   const api = model(provider);
+  const baseUrl = api.url.toString().replace(/\/$/, "");
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (/^(ANTHROPIC_|OPENAI_|CLAUDE_|CODEX_)/.test(key)) delete env[key];
+  for (const key of Object.keys(env))
+    if (/^(ANTHROPIC_|OPENAI_|CLAUDE_|CODEX_|PI_|OPENCODE_)/.test(key)) delete env[key];
   Object.assign(env, {
     HOME: home,
     CODEX_HOME: join(home, ".codex"),
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
+    PI_CODING_AGENT_DIR: join(home, ".pi/agent"),
     XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local/share"),
     XDG_STATE_HOME: join(home, ".local/state"),
     XDG_CACHE_HOME: join(home, ".cache"),
     ANTHROPIC_API_KEY: "corgi-sandbox-key",
-    ANTHROPIC_BASE_URL: api.url.toString().replace(/\/$/, ""),
+    ANTHROPIC_BASE_URL: baseUrl,
     DISABLE_AUTOUPDATER: "1",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: "1",
+    OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify({ session: { sidebar: "hide" }, tabs: { mode: "off" } }),
   });
   mkdirSync(env.CLAUDE_CONFIG_DIR!, { recursive: true });
   mkdirSync(env.CODEX_HOME!, { recursive: true });
+  mkdirSync(env.PI_CODING_AGENT_DIR!, { recursive: true });
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "opencode"), { recursive: true });
   writeFileSync(
     join(env.CLAUDE_CONFIG_DIR!, ".claude.json"),
     JSON.stringify({
@@ -98,6 +113,39 @@ export async function run(provider: "claude" | "codex"): Promise<number> {
       theme: "dark",
       customApiKeyResponses: { approved: ["corgi-sandbox-key"], rejected: [] },
       projects: { [cwd]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } },
+    }),
+  );
+  writeFileSync(
+    join(env.PI_CODING_AGENT_DIR!, "models.json"),
+    JSON.stringify({
+      providers: {
+        sandbox: {
+          baseUrl,
+          apiKey: "corgi-sandbox-key",
+          api: "anthropic-messages",
+          models: [{ id: "claude-sonnet-4-6", name: "Sandbox" }],
+        },
+      },
+    }),
+  );
+  writeFileSync(
+    join(env.PI_CODING_AGENT_DIR!, "settings.json"),
+    JSON.stringify({
+      defaultProvider: "sandbox",
+      defaultModel: "claude-sonnet-4-6",
+      defaultThinkingLevel: "off",
+    }),
+  );
+  writeFileSync(
+    join(env.XDG_CONFIG_HOME!, "opencode", "opencode.json"),
+    JSON.stringify({
+      $schema: "https://opencode.ai/config.json",
+      provider: {
+        anthropic: {
+          options: { apiKey: "corgi-sandbox-key", baseURL: `${baseUrl}/v1` },
+        },
+      },
+      model: "anthropic/claude-sonnet-4-6",
     }),
   );
   writeFileSync(
@@ -149,10 +197,28 @@ export async function run(provider: "claude" | "codex"): Promise<number> {
         await Bun.sleep(50);
       }
     }
-    child = Bun.spawn(
-      [binary, ...(provider === "claude" ? ["--bare", "--model", "claude-sonnet-4-6"] : ["--no-alt-screen"])],
-      { env, cwd, stdin: "inherit", stdout: "inherit", stderr: "inherit" },
-    );
+    const args =
+      provider === "claude"
+        ? ["--bare", "--model", "claude-sonnet-4-6"]
+        : provider === "codex"
+          ? ["--no-alt-screen"]
+          : provider === "pi"
+            ? [
+                "--no-extensions",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-mcp",
+                "--no-session",
+                "--no-tools",
+                "--agent-dir",
+                env.PI_CODING_AGENT_DIR!,
+                "--provider",
+                "sandbox",
+                "--model",
+                "claude-sonnet-4-6",
+              ]
+            : ["--standalone", cwd];
+    child = Bun.spawn([binary, ...args], { env, cwd, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
     return await child.exited;
   } finally {
     await stop();
@@ -162,6 +228,7 @@ export async function run(provider: "claude" | "codex"): Promise<number> {
 
 if (import.meta.main) {
   const provider = process.argv[2];
-  if (provider !== "claude" && provider !== "codex") throw Error("Usage: remote_agent.ts claude|codex");
+  if (provider !== "claude" && provider !== "codex" && provider !== "pi" && provider !== "opencode")
+    throw Error("Usage: remote_agent.ts claude|codex|pi|opencode");
   process.exitCode = await run(provider);
 }

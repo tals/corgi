@@ -116,3 +116,62 @@ test("Claude wrapping and logical-line edits handle overflowing spaces and trail
   const trailing = { text: "first\n", cursor: 6 };
   expect(composer.edit(trailing, "\x0b", true, { width: 20, provider: "claude" })).toEqual(trailing);
 });
+
+test("Pi composer detects painted caret at col 0, grows upward, and wraps at cols - 1", () => {
+  const inverse = "\x1b[0;38;2;40;44;52;48;2;255;255;255m";
+  const piRule = "\x1b[0;38;2;108;108;108;48;2;0;0;0m" + "─".repeat(40) + "\x1b[0m";
+  const emptyRow = inverse + " " + white + " ".repeat(39) + "\x1b[0m";
+  const s = surface([row(""), row(""), piRule, emptyRow, piRule, row("~/proj"), row("0.0%  model")], null, 40);
+  const shape = composer.inspect(s, "pi")!;
+  expect(shape).not.toBeNull();
+  expect(shape.left).toBe(0);
+  expect(shape.width).toBe(39);
+  expect(shape.cursor).toEqual({ x: 0, y: 0 });
+  expect(composer.seed(shape)).toEqual({ text: "", cursor: 0 });
+
+  const grown = composer.project(shape, { text: "hello\nworld", cursor: 11 })!;
+  expect(grown.cursor).toEqual({ x: 5, y: 3 });
+  expect(plain(grown).slice(1, 5)).toEqual(["─".repeat(40), "hello", "world", "─".repeat(40)]);
+});
+
+test("OpenCode composer derives box geometry, recognizes placeholder, and shifts centered vs anchored boxes", () => {
+  const bg = "\x1b[0;38;2;255;255;255;48;2;8;8;8m";
+  const bar = "\x1b[0;38;2;118;153;254;48;2;8;8;8m";
+  const boxInk = "\x1b[0;38;2;255;255;255;48;2;32;32;32m";
+  const muted = "\x1b[0;38;2;128;128;128;48;2;32;32;32m";
+  const ocRow = (content: string, cols = 60, mutedText = false) =>
+    bg +
+    "  " +
+    bar +
+    "┃" +
+    boxInk +
+    "  " +
+    (mutedText ? muted + content + boxInk + " ".repeat(53 - content.length) : content.padEnd(53)) +
+    bg +
+    "  \x1b[0m";
+  const ocBot = bg + "  " + bar + "╹" + "\x1b[0;38;2;32;32;32;48;2;8;8;8m" + "▀".repeat(55) + bg + "  \x1b[0m";
+  const blank = bg + " ".repeat(60) + "\x1b[0m";
+  const lines = [
+    ...Array.from({ length: 10 }, () => blank),
+    bg + "           LOGO".padEnd(60) + "\x1b[0m",
+    ...Array.from({ length: 6 }, () => blank),
+    ocRow(""),
+    ocRow('Ask anything… "Fix a TODO"', 60, true),
+    ocRow(""),
+    ocRow("Build · Claude Sonnet 4.6"),
+    ocBot,
+    bg + "  hint".padEnd(60) + "\x1b[0m",
+    ...Array.from({ length: 9 }, () => blank),
+  ];
+  const shape = composer.inspect(surface(lines, { x: 5, y: 18 }, 60), "opencode2")!;
+  expect(shape).not.toBeNull();
+  expect(shape.left).toBe(5);
+  expect(shape.width).toBe(51);
+  expect(shape.lines).toEqual([""]);
+  expect(shape.box?.anchor).toBe("center");
+
+  // Centered growth by 1 line when free=19 keeps top at 18 and shifts footer down to 22.
+  const two = composer.project(shape, { text: "alpha\nbeta", cursor: 10 })!;
+  expect(two.cursor).toEqual({ x: 9, y: 19 });
+  expect(composer.inspect(two, "opencode2")!.lines).toEqual(["alpha", "beta"]);
+});

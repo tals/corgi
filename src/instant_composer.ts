@@ -22,6 +22,8 @@ export interface Composer {
   top: number;
   height: number;
   width: number;
+  left: number;
+  box?: { bar_col: number; bar_len: number; pad: number; bot: number; anchor: "center" | "up"; block_top: number };
   lines: string[];
   cursor: { x: number; y: number };
   surface: Surface;
@@ -30,16 +32,101 @@ export interface Composer {
 /** These adapters deliberately exclude Unicode line-breaking, rich input elements,
  * custom prompts and completion menus. A changed agent UI falls back to remote echo. */
 export function inspect(surface: Surface, provider: Provider): Composer | null {
-  if (provider !== "codex" && provider !== "claude") return null;
+  if (provider !== "codex" && provider !== "claude" && provider !== "pi" && provider !== "opencode2") return null;
   const { cols } = surface;
   let cursor = surface.cursor;
-  if (cols < 12 || (!cursor && provider !== "claude")) return null;
+  if (cols < 12 || (!cursor && provider !== "claude" && provider !== "pi")) return null;
   const rows = surface.lines.map(line => Bun.stripANSI(line));
+  const rule = (row: string) => /^─{10,}$/.test(row.trim());
+  const modal = /enter to (?:select|confirm|submit)|esc to cancel|\b(?:NORMAL|VISUAL|INSERT)\b/;
+
+  if (provider === "pi") {
+    const end = rows.findLastIndex(row => rule(row));
+    if (end < 2) return null;
+    const topRule = rows.slice(0, end).findLastIndex(row => rule(row));
+    if (topRule < 0) return null;
+    const top = topRule + 1;
+    if (end <= top || end - top > 8) return null;
+    cursor ??= paintedCaret(surface.lines, top, end, true);
+    if (!cursor || cursor.y < top || cursor.y >= end || cursor.x < 0) return null;
+    if (modal.test(rows.slice(end + 1).join("\n"))) return null;
+    const width = cols - 1;
+    if (cursor.x > width) return null;
+    const lines = rows.slice(top, end).map(row => row.trimEnd());
+    return {
+      provider,
+      top,
+      height: end - top,
+      width,
+      left: 0,
+      surface,
+      lines,
+      cursor: { x: cursor.x, y: cursor.y - top },
+    };
+  }
+
+  if (provider === "opencode2") {
+    if (cols < 20 || !cursor) return null;
+    const bot = rows.findLastIndex(row => /^\s*╹▀{10,}/.test(row));
+    if (bot < 4) return null;
+    const barCol = rows[bot].indexOf("╹");
+    const barLen = rows[bot].slice(barCol + 1).match(/^▀+/)?.[0].length ?? 0;
+    if (barLen < 10) return null;
+    const end = bot - 2;
+    if (rows[bot - 1]?.[barCol] !== "┃" || rows[end]?.[barCol] !== "┃") return null;
+    if (rows[end].slice(barCol + 1).trim()) return null;
+    let topPad = end - 1;
+    while (topPad > 0 && rows[topPad - 1]?.[barCol] === "┃") topPad--;
+    if (rows[topPad]?.[barCol] !== "┃" || rows[topPad].slice(barCol + 1).trim()) return null;
+    const top = topPad + 1;
+    if (end <= top || end - top > 8) return null;
+    const footerAfter = rows[bot - 1].slice(barCol + 1);
+    const pad = footerAfter.trim() ? /^ */.exec(footerAfter)![0].length : 2;
+    const left = barCol + 1 + pad;
+    const width = barLen - 2 * pad;
+    if (width < 8 || cursor.y < top || cursor.y >= end || cursor.x < left || cursor.x > left + width) return null;
+    if (modal.test(rows.slice(bot + 1).join("\n"))) return null;
+    for (let y = top; y < end; y++) {
+      if (rows[y]?.[barCol] !== "┃") return null;
+      if (rows[y].slice(barCol + 1, left) !== " ".repeat(pad)) return null;
+    }
+    const right = barCol + 1 + barLen - pad;
+    const lines = rows.slice(top, end).map(row => row.slice(left, right).trimEnd());
+    if (
+      end === top + 1 &&
+      cursor.y === top &&
+      cursor.x === left &&
+      lines[0].startsWith("Ask anything") &&
+      styleAt(surface.lines[top], left) !== styleAt(surface.lines[top], left - 1)
+    ) {
+      lines[0] = "";
+    }
+    const blockTop = rows.findIndex(row => row.trim().length > 0);
+    const centered = bot < surface.rows - 3 && blockTop >= 3;
+    return {
+      provider,
+      top,
+      height: end - top,
+      width,
+      left,
+      box: {
+        bar_col: barCol,
+        bar_len: barLen,
+        pad,
+        bot,
+        anchor: centered ? "center" : "up",
+        block_top: blockTop,
+      },
+      surface,
+      lines,
+      cursor: { x: cursor.x - left, y: cursor.y - top },
+    };
+  }
+
   const prompt = provider === "codex" ? "› " : "❯\u00a0";
   let top = -1;
   for (let y = 0; y <= (cursor?.y ?? rows.length - 1); y++) if (rows[y]?.startsWith(prompt)) top = y;
   if (top < 1) return null;
-  const rule = (row: string) => /^─{10,}$/.test(row.trim());
   let end = top + 1;
   if (provider === "claude") {
     if (!rule(rows[top - 1])) return null;
@@ -59,7 +146,7 @@ export function inspect(surface: Surface, provider: Provider): Composer | null {
   cursor ??= paintedCaret(surface.lines, top, end);
   if (!cursor || cursor.y < top || cursor.y >= end || cursor.x < 2) return null;
   const footer = rows.slice(end).join("\n");
-  if (/enter to (?:select|confirm|submit)|esc to cancel|\b(?:NORMAL|VISUAL|INSERT)\b/.test(footer)) return null;
+  if (modal.test(footer)) return null;
   const width = cols - (provider === "codex" ? 3 : 4);
   if (cursor.x > width + 2) return null;
   for (let y = top + 1; y < end; y++) if (!rows[y].startsWith("  ")) return null;
@@ -71,21 +158,39 @@ export function inspect(surface: Surface, provider: Provider): Composer | null {
     top,
     height: end - top,
     width,
+    left: 2,
     surface,
     lines,
     cursor: { x: cursor.x - 2, y: cursor.y - top },
   };
 }
 
-/** Claude hides the terminal cursor and paints one inverted cell in its box.
- * Surfaces serialize resolved colors, so inverse video appears as swapped RGBs. */
-function paintedCaret(lines: string[], top: number, end: number): Surface["cursor"] {
-  const colors = /^\x1b\[0;38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m/.exec(lines[top]);
-  if (!colors || colors[1] === colors[2]) return null;
+/** Claude and Pi hide the terminal cursor and paint one inverted cell in their
+ * box. Surfaces serialize resolved colors, so inverse video appears as swapped RGBs. */
+function paintedCaret(lines: string[], top: number, end: number, fullRow = false): Surface["cursor"] {
+  let fg = "",
+    bg = "";
+  if (!fullRow) {
+    const colors = /^\x1b\[0;38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m/.exec(lines[top]);
+    if (!colors || colors[1] === colors[2]) return null;
+    [fg, bg] = [colors[1], colors[2]];
+  } else {
+    let best = 0;
+    for (let y = top; y < end; y++) {
+      for (const run of lines[y].matchAll(/\x1b\[0;38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m([^\x1b]*)/g)) {
+        if (run[1] === run[2]) continue;
+        if (run[3].length > best) {
+          best = run[3].length;
+          [fg, bg] = [run[1], run[2]];
+        }
+      }
+    }
+    if (best < 2) return null;
+  }
   let cursor: Surface["cursor"] = null;
   for (let y = top; y < end; y++) {
     for (const run of lines[y].matchAll(/\x1b\[0;38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m([^\x1b]*)/g)) {
-      if (run[1] !== colors[2] || run[2] !== colors[1]) continue;
+      if (run[1] !== bg || run[2] !== fg) continue;
       // Selections, multiple highlights, and rich input are not a caret.
       if (cursor || !/^[\x20-\x7e]$/.test(run[3])) return null;
       cursor = { x: text.displayWidth(Bun.stripANSI(lines[y].slice(0, run.index))), y };
@@ -253,8 +358,8 @@ export function edit(
       const layout = wrap(draft, geometry.width, geometry.provider);
       const row = layout.cursor.y + (operation === "up" ? -1 : 1);
       if (row < 0 || row >= layout.lines.length) {
-        if (layout.lines.length === 1) return null; // May navigate prompt history.
-        // Both apps discard the desired column when movement hits the boundary.
+        if (layout.lines.length === 1 && operation === "up") return null; // May navigate prompt history.
+        // Apps discard the desired column when movement hits a vertical boundary.
         return {
           text: draft.text,
           cursor: geometry.provider === "claude" ? draft.cursor : row < 0 ? 0 : draft.text.length,
@@ -327,6 +432,57 @@ export function project(composer: Composer, draft: Draft): Surface | null {
   let top = composer.top;
   const style = leadingStyle(surface.lines[composer.top]);
   const blank = style + " ".repeat(surface.cols) + "\x1b[0m";
+  if (provider === "pi") {
+    const painted = !surface.cursor && composer.cursor.y === 0 && composer.cursor.x === 0;
+    const ink = styleAt(surface.lines[composer.top], painted ? 1 : 0) + "\x1b[22m";
+    const piBlank = ink + " ".repeat(surface.cols) + "\x1b[0m";
+    const header = top - 1;
+    if (header < 0 || header - delta < 0) return null;
+    if (delta > 0 && lines.slice(header - delta, header).some(row => Bun.stripANSI(row).trim())) return null;
+    const topRule = lines[header];
+    for (let y = Math.min(header, header - delta); y < top + composer.height; y++) lines[y] = piBlank;
+    top -= delta;
+    lines[top - 1] = topRule;
+    for (const [i, line] of layout.lines.entries()) lines[top + i] = ink + line.padEnd(surface.cols) + "\x1b[0m";
+    return { ...surface, lines, cursor: { x: layout.cursor.x, y: top + layout.cursor.y } };
+  }
+  if (provider === "opencode2") {
+    const box = composer.box!;
+    const prefix = prefixCells(surface.lines[composer.top], composer.left);
+    const ink = styleAt(surface.lines[composer.top], composer.left - 1) + "\x1b[22m";
+    const suffix = suffixFrom(surface.lines[composer.top], box.bar_col + 1 + box.bar_len);
+    const innerWidth = box.bar_len - box.pad;
+    if (delta !== 0) {
+      const topPad = composer.top - 1;
+      const botStart = composer.top + composer.height;
+      if (box.anchor === "up") {
+        if (topPad - delta < 0) return null;
+        if (delta > 0 && lines.slice(topPad - delta, topPad).some(row => Bun.stripANSI(row).trim())) return null;
+        const padLine = lines[topPad];
+        const fill = emptyRow(lines[Math.max(0, topPad - 1)], surface.cols);
+        for (let y = Math.min(topPad, topPad - delta); y < botStart; y++) lines[y] = fill;
+        top -= delta;
+        lines[top - 1] = padLine;
+      } else {
+        const tailEnd = Math.min(surface.rows, box.bot + 2);
+        const free = box.block_top + Math.max(0, surface.rows - tailEnd);
+        const shiftUp = Math.floor(free / 2) - Math.floor((free - delta) / 2);
+        const shiftDown = delta - shiftUp;
+        if (box.block_top - shiftUp < 0 || tailEnd + shiftDown > surface.rows) return null;
+        const head = lines.slice(box.block_top, composer.top);
+        const tail = lines.slice(botStart, tailEnd);
+        const fill = emptyRow(lines[0], surface.cols);
+        const clearStart = Math.min(box.block_top, box.block_top - shiftUp);
+        const clearEnd = Math.max(tailEnd, tailEnd + shiftDown);
+        for (let y = clearStart; y < clearEnd; y++) lines[y] = fill;
+        for (let i = 0; i < head.length; i++) lines[box.block_top - shiftUp + i] = head[i];
+        top = composer.top - shiftUp;
+        for (let i = 0; i < tail.length; i++) lines[botStart + shiftDown + i] = tail[i];
+      }
+    }
+    for (const [i, line] of layout.lines.entries()) lines[top + i] = prefix + ink + line.padEnd(innerWidth) + suffix;
+    return { ...surface, lines, cursor: { x: layout.cursor.x + composer.left, y: top + layout.cursor.y } };
+  }
   // The draft's own color, not the prompt's; Claude paints its caret over the first cell of an empty box.
   const painted = !surface.cursor && composer.cursor.y === 0 && composer.cursor.x === 0;
   const ink = styleAt(surface.lines[composer.top], painted ? 3 : 2) + "\x1b[22m";
@@ -375,7 +531,7 @@ export function project(composer: Composer, draft: Draft): Surface | null {
     lines.length = surface.rows;
   }
   for (const [i, line] of layout.lines.entries()) {
-    const prefix = i === 0 ? promptStyle(surface.lines[composer.top]) : ink + "  ";
+    const prefix = i === 0 ? prefixCells(surface.lines[composer.top], 2) : ink + "  ";
     lines[top + i] = prefix + ink + line.padEnd(surface.cols - 2) + "\x1b[0m";
   }
   return { ...surface, lines, cursor: { x: layout.cursor.x + 2, y: top + layout.cursor.y } };
@@ -403,12 +559,30 @@ function styleAt(line: string, column: number): string {
   return style || "\x1b[0m";
 }
 
-function promptStyle(line: string): string {
+function prefixCells(line: string, count: number): string {
   let prefix = "",
     cells = 0;
   for (const [token] of line.matchAll(/\x1b\[[0-9;]*m|[^\x1b]/gu)) {
     prefix += token;
-    if (!token.startsWith("\x1b") && ++cells === 2) break;
+    if (!token.startsWith("\x1b")) {
+      cells += text.displayWidth(token);
+      if (cells >= count) break;
+    }
   }
   return prefix;
+}
+
+function suffixFrom(line: string, column: number): string {
+  let style = "",
+    cells = 0;
+  for (const match of line.matchAll(/\x1b\[[0-9;]*m|[^\x1b]/gu)) {
+    const token = match[0];
+    if (token.startsWith("\x1b")) {
+      style = /^\x1b\[0?[;m]/.test(token) ? token : style + token;
+      continue;
+    }
+    if (cells >= column) return (style || "\x1b[0m") + line.slice(match.index);
+    cells += text.displayWidth(token);
+  }
+  return "\x1b[0m";
 }
