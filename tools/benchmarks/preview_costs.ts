@@ -35,16 +35,20 @@ function listing(count: number, revision = 0) {
   writeFileSync(
     accounts.path(),
     JSON.stringify({
-      accounts: Array.from({ length: count }, (_, index) => ({
-        provider: index % 2 ? "claude" : "codex",
-        dir: join(fixtureRoot, `account-${index}`),
-        name: `account-${index}${revision ? "-renamed" : ""}`,
-        managed: false,
-      })),
-      defaults: { codex: revision ? "renamed" : "work" },
+      accounts: Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [
+          `account-${index}`,
+          {
+            provider: index % 2 ? "claude" : "codex",
+            dir: join(fixtureRoot, `account-${index}`),
+            label: `account-${index}${revision ? "-renamed" : ""}`,
+          },
+        ]),
+      ),
     }),
   );
   accounts.reset();
+  accounts.renameDefault("codex", revision ? "renamed" : "work");
 }
 function reading(index: number) {
   const option = new Option();

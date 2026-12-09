@@ -77,13 +77,13 @@ test("a checkout rejects sibling revisions even when only one branch is selected
   }
 });
 
-test("checkout heads must cover exactly five complete independent histories", () => {
+test("checkout heads must cover exactly six complete independent histories", () => {
   const next = "d".repeat(12),
     viewer = "f".repeat(12),
-    heads = { state: next, checkpoint: a, handoff: b, workspaces: c, viewer },
+    heads = { state: next, checkpoint: a, handoff: b, workspaces: c, viewer, accounts: "0".repeat(12) },
     revisions = [
       root.revision,
-      ...[a, b, c, viewer].map(id => ({ ...step(id, baseline, "historical root"), parent: null })),
+      ...[a, b, c, viewer, heads.accounts].map(id => ({ ...step(id, baseline, "historical root"), parent: null })),
       step(next, baseline, "metadata"),
     ];
   expect(histories(heads, revisions).state.ancestors).toEqual([next, baseline]);

@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import * as accounts from "./accounts";
+import * as accountFiles from "./account_files";
 import * as profiles from "./agent_profiles";
 import * as accountCommand from "./account_command";
 import * as signin from "./signin";
@@ -325,7 +326,7 @@ test("the default account's name stays with the default, whoever signs in to it"
   expect(accounts.defaultName("claude")).toBe("acme");
   accounts.renameDefault("claude", "");
   expect(accounts.defaultName("claude")).toBe("");
-  expect(JSON.parse(readFileSync(accounts.path(), "utf8")).defaults).toEqual({});
+  expect(JSON.parse(readFileSync(accountFiles.statePath(), "utf8")).defaults).toEqual({});
 });
 
 test("removing an account deletes a folder Corgi made, and only forgets another", async () => {
@@ -382,6 +383,7 @@ test("a replacement directory and an old record without creation identity are on
   writeFileSync(join(owned.dir, "keep"), "replacement");
   expect(await accounts.remove(owned)).toBe(false);
   expect(readFileSync(join(owned.dir, "keep"), "utf8")).toBe("replacement");
+  rmSync(accountFiles.statePath());
   writeFileSync(accounts.path(), JSON.stringify({ accounts: [owned] }));
   accounts.reset();
   expect(accounts.named("work")?.managed).toBe(false);
@@ -551,7 +553,7 @@ test("default launch options stay with their provider across renames and reset",
   expect(accounts.launchOptions("codex", "")).toEqual({ flags: "", env: [] });
 });
 
-test("invalid account edits are atomic, and old account files need no migration", () => {
+test("invalid account edits are atomic, and account files upgrade on first use", () => {
   accounts.renameDefault("claude", "home");
   const before = readFileSync(accounts.path(), "utf8");
   expect(() => accounts.configure("claude", "", "new", { flags: "'unfinished", env: [] })).toThrow(
@@ -563,6 +565,7 @@ test("invalid account edits are atomic, and old account files need no migration"
   expect(() => accounts.configure("claude", "", "bad\nname", { flags: "", env: [] })).toThrow("InvalidAccountName");
   expect(readFileSync(accounts.path(), "utf8")).toBe(before);
   expect(accounts.defaultName("claude")).toBe("home");
+  rmSync(accountFiles.statePath());
   writeFileSync(accounts.path(), JSON.stringify({ accounts: [], forgotten: [], defaults: { claude: "legacy" } }));
   accounts.reset();
   expect(accounts.defaultName("claude")).toBe("legacy");

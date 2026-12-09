@@ -29,7 +29,7 @@ export function structures(root: string): Record<string, string> {
   );
 }
 /** The formats a new revision can change; checkpoint and handoff histories are fixed. */
-export type Open = "state" | "workspaces" | "viewer";
+export type Open = "state" | "workspaces" | "viewer" | "accounts";
 const steps: Record<Open, { comment: string; up: string; down: string }> = {
   state: {
     comment: "Replace these resets to preserve auxiliary state across this revision.",
@@ -38,6 +38,11 @@ const steps: Record<Open, { comment: string; up: string; down: string }> = {
   },
   workspaces: {
     comment: "Preserve workspace identities while transforming their saved fields.",
+    up: "value => value",
+    down: "value => value",
+  },
+  accounts: {
+    comment: "Transform the account inventory and its private state together.",
     up: "value => value",
     down: "value => value",
   },
@@ -100,6 +105,7 @@ export const checkpoint = histories.checkpoint;
 export const handoff = histories.handoff;
 export const workspaces = histories.workspaces;
 export const viewer = histories.viewer;
+export const accounts = histories.accounts;
 `;
 }
 export async function create(root: string, description: string, kind: Open = "state") {
@@ -118,7 +124,7 @@ export async function create(root: string, description: string, kind: Open = "st
   const heads = Object.fromEntries(
     [
       ...readFileSync(join(root, "src/persist/state_formats.ts"), "utf8").matchAll(
-        /\b(state|checkpoint|handoff|workspaces|viewer): (\w+)\.revision\.id/g,
+        /\b(state|checkpoint|handoff|workspaces|viewer|accounts): (\w+)\.revision\.id/g,
       ),
     ].map(match => {
       const entry = entries.find(entry => binding(entry.name) === match[2]);
@@ -126,7 +132,7 @@ export async function create(root: string, description: string, kind: Open = "st
       return [match[1], entry.name];
     }),
   ) as Record<Kind, string>;
-  if (["state", "checkpoint", "handoff", "workspaces", "viewer"].some(kind => !heads[kind as Kind]))
+  if (["state", "checkpoint", "handoff", "workspaces", "viewer", "accounts"].some(kind => !heads[kind as Kind]))
     throw Error("MissingStateHead");
   const ids = Object.fromEntries(
     Object.entries(heads).map(([kind, name]) => {

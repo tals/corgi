@@ -257,11 +257,17 @@ aprofile export --format corgi | corgi account refresh -i -
 ```
 
 The second command illustrates an exporter that implements this format.
-The input is the complete replacement for the imported inventory. Corgi validates it
-before atomically installing it and refreshing the local daemon's launcher. Without a
-running daemon it installs the file for the next start. Plain `corgi account refresh`
-rereads `account-inventory.json` beside `accounts.json`. Accounts registered through
-the CLI or discovered through Omarchy retain their own registrations.
+Corgi validates the complete document, atomically replaces its machine-wide
+`accounts.json`, and refreshes the local daemon's launcher. With the daemon
+offline, the next start reads the replacement. If you edit `accounts.json` directly,
+run `corgi account refresh` to update an open launcher.
+
+The CLI and the launcher use this same file, normally
+`~/.local/state/corgi/accounts.json` (under `CORGI_ENV_BASE` or `XDG_STATE_HOME` when set).
+Corgi migrates existing registrations
+in place the first time it reads them. Omitting a registration removes it from the
+file and leaves its directory on disk. Provider defaults and accounts independently
+discovered through Omarchy can still appear in the launcher.
 
 ```json
 {
@@ -279,7 +285,11 @@ the CLI or discovered through Omarchy retain their own registrations.
 }
 ```
 
-The picker shows **private** and **deep**. Both use the same provider directory,
+Each account key is a unique ID. For example, `claude/private` and `codex/private`
+can coexist. The `provider` field selects the provider, and an optional `"label": "private"`
+sets the display name. Without a label, Corgi displays the key.
+
+The picker above shows **private** and **deep**. Both use the same provider directory,
 usage and history. The optional command is an executable and any fixed arguments.
 It must forward Corgi's arguments and use the supplied account environment.
 An omitted model lets the provider choose, and Corgi reads its model for the preview.

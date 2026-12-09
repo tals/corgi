@@ -96,7 +96,7 @@ exec ${quote(ordinary)} "$@"`,
   }
   listed() {
     const path = join(this.env.XDG_STATE_HOME!, "corgi", "accounts.json");
-    return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).accounts : [];
+    return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).accounts : {};
   }
   logouts() {
     const path = join(this.temp.name, "logouts");
@@ -148,9 +148,7 @@ exec ${quote(ordinary)} "$@"`,
     this.assertEqual(first.account, realpathSync(side));
     this.assertEqual(first.session, "", "it has not reported");
     await this.until(() => hooked(join(side, "settings.json")));
-    this.assertEqual(this.listed(), [
-      { provider: "claude", dir: realpathSync(side), name: "side-claude", managed: false },
-    ]);
+    this.assertEqual(this.listed(), { "side-claude": { provider: "claude", dir: realpathSync(side) } });
     const next = (await this.open_pane({ cwd: this.temp.name })).pane;
     await this.command("pane.input", { target: next, data: `${claude}\r` });
     await this.until(async () =>
@@ -163,6 +161,9 @@ exec ${quote(ordinary)} "$@"`,
       log = join(this.temp.name, "wrapper-invocation"),
       workspace = await this.workspace();
     signIn(dir, "me@private.example");
+    const previous = join(this.temp.name, "previous");
+    signIn(previous, "previous@work.example");
+    await this.run_cli("account", "add", "claude", "previous", "--dir", previous);
     const wrapper = writeExecutable(
       join(this.temp.name, "my wrapper"),
       `#!/bin/sh
@@ -181,6 +182,8 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     };
     writeFileSync(file, JSON.stringify({ accounts: { private: definition } }));
     await this.run_cli("account", "refresh", "-i", file);
+    this.assertEqual(this.listed(), { private: definition });
+    this.assertFalse((await this.run_cli("account", "list")).includes("previous@work.example"));
     const catalog = async () => (await this.rpc({ op: "launcher.catalog", workspace, preview: false })).agents;
     const initial = (await catalog()).filter((a: any) => a.account === realpathSync(dir));
     this.assertEqual(
@@ -257,7 +260,7 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     const { pane, dir } = await this.adding();
     this.assertTrue(lstatSync(dir).isSymbolicLink(), "until it signs in, the account is a link to a staging folder");
     this.assertTrue((await this.screen(pane)).includes("Add account · Claude Code"));
-    this.assertEqual(this.listed(), []);
+    this.assertEqual(this.listed(), {});
     await this.command("pane.input", { target: pane, data: "\r" });
     await this.shows(pane, "paste it here");
     await this.command("pane.input", { target: pane, data: "side\r" });
@@ -271,14 +274,10 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     this.assertEqual(readlinkSync(join(dir, "settings.json")), join(home, "settings.json"));
     this.assertTrue(hooked(join(home, "settings.json")), "its shared settings have the hooks");
     const folder = lstatSync(dir, { bigint: true });
-    this.assertEqual(this.listed(), [
-      {
-        provider: "claude",
-        dir,
-        name: "example",
-        managed: true,
-        created: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}`,
-      },
+    this.assertEqual(this.listed(), { example: { provider: "claude", dir } });
+    const state = JSON.parse(readFileSync(join(this.env.XDG_STATE_HOME!, "corgi", "account-state.json"), "utf8"));
+    this.assertEqual(state.owners, [
+      { provider: "claude", dir, created: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}` },
     ]);
   }
 
@@ -307,10 +306,7 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     // Input goes straight to the newly focused agent, without confirming anything.
     await view.input("work\r");
     await this.shows(pane.id, "Working");
-    this.assertEqual(
-      this.listed().map((a: any) => a.name),
-      ["example"],
-    );
+    this.assertEqual(Object.keys(this.listed()), ["example"]);
     await view.advance(3.1);
     const after = screen_text((await view.poll()).data, 160, 40);
     this.assertFalse(
@@ -335,7 +331,7 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     await this.command("pane.input", { target: twice.pane, data: "\x03" });
     await this.until(() => !this.lstat(twice.dir) && !existsSync(temp));
     this.assertEqual(this.logouts(), [twice.dir]);
-    this.assertEqual(this.listed(), []);
+    this.assertEqual(this.listed(), {});
     this.assertTrue(existsSync(join(this.env.CLAUDE_CONFIG_DIR!, ".claude.json")), "the default keeps its login");
   }
   async test_signin_link_hover_copies_the_wrapped_url_and_closes_with_signin() {
@@ -374,7 +370,7 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     });
     this.assertNotIn("Copy link", closed.data);
     this.assertNotIn("Copied", closed.data);
-    this.assertEqual(this.listed(), []);
+    this.assertEqual(this.listed(), {});
   }
   async test_cancelling_signin_returns_to_the_filtered_manager() {
     writeExecutable(this.env.CORGI_CLAUDE_BIN!, `#!/bin/sh\nexec ${quote(this.first_run)} "$@"\n`);
@@ -414,7 +410,7 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
         return state.data.includes("Manage agents") ? screen_text(state.data, 160, 40) : null;
       });
       this.assertEqual(card(after), card(before));
-      this.assertEqual(this.listed(), []);
+      this.assertEqual(this.listed(), {});
       this.assertFalse(this.lstat(dir));
       this.assertFalse(existsSync(temp));
     }

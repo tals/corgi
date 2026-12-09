@@ -40,7 +40,7 @@ function listed(names: string[]) {
   writeFileSync(
     accounts.path(),
     JSON.stringify({
-      accounts: names.map(name => ({ provider: "claude", dir: join(root, name), name, managed: false })),
+      accounts: Object.fromEntries(names.map(name => [name, { provider: "claude", dir: join(root, name) }])),
     }),
   );
   accounts.reset();
