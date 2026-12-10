@@ -4754,7 +4754,7 @@ export class Controller {
         const reply = await lane.call("launcher.catalog", { workspace, cwd, preview: false });
         if (profiles.generation !== generation) return;
         profiles.list = agentProfiles.fromCatalog(reply.agents);
-        profiles.data = launcherData.read(reply.data);
+        profiles.data = launcherData.read(reply.data, profiles.list);
         profiles.loaded = reply.data !== undefined;
         this.dirty = true;
       } catch (error) {

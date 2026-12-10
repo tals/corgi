@@ -282,40 +282,38 @@ account edits made on the older build.
 ```json
 {
   "accounts": {
-    "claude/private": {
-      "label": "_private_",
+    "claude/work": {
+      "label": "work",
       "provider": "claude",
-      "dir": "/home/me/.claude-private",
-      "command": ["claude-private"],
-      "yolo": true,
+      "dir": "/home/me/.claude-work",
+      "command": ["claude-work"],
       "launches": {
-        "quick": { "model": "sonnet", "effort": "low" },
+        "quick": { "model": "sonnet", "label": "**fast**", "effort": "low" },
         "deep": { "model": "opus", "effort": "high" }
       }
     },
-    "codex/private": {
-      "label": "**private**",
+    "codex/personal": {
+      "label": "_personal_",
       "provider": "codex",
-      "dir": "/home/me/.codex-private"
+      "dir": "/home/me/.codex-personal"
     }
   }
 }
 ```
 
-Each account key is a unique ID. For example, `claude/private` and `codex/private`
-can coexist. The `provider` field selects the provider. An optional label supports
-single-line Markdown in the launcher and Manage agents. Here `_private_` renders
-as *private* for Claude and `**private**` renders as **private** for Codex.
-The CLI uses `claude/private` and `codex/private`. Labels also support
-strikethrough, inline code, and link text. Without a label, Corgi displays the
-key literally.
+Each account key is a unique ID. Provider-qualified keys such as `claude/private` and
+`codex/private` can coexist. The `provider` field selects the provider.
+Account and launch labels support single-line Markdown in the launcher and Manage
+agents, including bold, italics, strikethrough, inline code and link text.
 
-Named launches can set their own `label`. For example, `"Codex Astra": { "label": "Astra **Deep**" }`
-appears as Astra **Deep** and can be selected from the CLI as `'Astra Deep'`.
+Here the Codex account appears as *personal*. The Claude account appears as work,
+and its `quick` launch appears as work · **fast** (Sonnet, low effort).
+Corgi joins the labels when both are set and their visible text differs.
+Matching labels appear once, using the launch’s formatting. With only a launch
+label, the launcher shows that label alone. Without a launch label, it shows the
+launch key, as with `deep` (Opus, high effort).
 
-Claude also has **quick** (Sonnet, low effort) and **deep** (Opus, high effort).
-All three Claude launches share the account directory, usage, history, wrapper
-and YOLO setting.
+All three Claude launches share the account directory, usage, history and wrapper.
 The wrapper command is an executable followed by any fixed arguments. It must
 forward Corgi’s arguments and use the supplied account environment.
 
@@ -326,15 +324,15 @@ let the provider choose even when the account sets a value. With no configured m
 Corgi reads it for the preview.
 
 The account's own launch is included automatically, even with `"launches": {}`.
-Add `"default": null` inside `launches` to show only **quick** and **deep**.
+Add `"default": null` inside `launches` to show only the two named launches.
 The account still works by name for a direct launch. To customize only the
 account's own launch, use an object such as `"default": { "effort": "medium" }`.
 Manage agents and `corgi launcher edit` edit the same presets in `accounts.json`.
 Replacing the file replaces UI-created presets as well.
 
-Use `corgi launcher hide codex/private --workspace 2` to hide the account and
+Use `corgi launcher hide claude/work --workspace 2` to hide the account and
 its inventory launches there, or `corgi launcher hide deep --workspace 2` to hide
 just **deep**. Hiding a provider’s default row, such as `codex`, leaves its named
-presets visible. `corgi account remove codex/private` forgets an external
+presets visible. `corgi account remove claude/work` forgets an external
 directory across refreshes. Manage agents can restore it. Run the import on each
 machine whose launcher should use it.

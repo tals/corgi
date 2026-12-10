@@ -73,18 +73,26 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
     ...savedProfiles.map((p): Agent => {
       const entry = accounts.inventoryAccount(p.provider, p.account),
         preset = entry?.launches?.find(l => !l.primary && l.name === p.name),
-        label = accountLabel.name(p.name, preset?.label),
-        names = label === p.name ? [p.name] : [label, p.name],
+        name = accountLabel.name(p.name, preset?.label),
+        label = accountLabel.launchName(
+          entry?.markdown !== undefined && preset?.label !== undefined ? entry.name : undefined,
+          name,
+        ),
+        names = name === p.name ? [p.name] : [name, p.name],
         model_name = learnedModelName(p.provider, p.options.model);
       return {
         agent: `profile/${p.id}`,
         names: entry
-          ? [...names.map(name => `${p.provider}/${entry.name}/${name}`), ...names.filter(name => name !== entry.name)]
+          ? [
+              ...names.map(name => `${p.provider}/${entry.name}/${name}`),
+              ...names.filter(name => name !== entry.name),
+              ...(label !== name && label !== p.name ? [label] : []),
+            ]
           : names,
         row: Row.ofProfile(p.id),
         label,
         launcher: !preview || !!entry?.command || visibility.saved(preview, p),
-        name: label,
+        name,
         ...(preset?.label !== undefined ? { markdown: preset.label } : {}),
         provider: p.provider,
         account: p.account,
@@ -154,7 +162,7 @@ export function configure(r: Runtime, q: Edit): Row {
   }
   const clean = options.read(settings);
   if (!clean) throw Error("InvalidAgentOptions");
-  const name = q.name ?? (q.clone ? `${agent.label} copy` : agent.name),
+  const name = q.name ?? (q.clone ? `${agent.name || agent.label} copy` : agent.name),
     yolo = q.yolo ?? agent.yolo,
     id = Row.profile(agent.row);
   if (q.clone || id) {

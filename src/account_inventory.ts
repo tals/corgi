@@ -140,7 +140,7 @@ export function decode(value: unknown): Account[] {
       return invalid(name + ".provider");
     const inherited = settings(item, name, provider);
     const account: Account = { key: id, name, provider, dir, options: inherited };
-    if (typeof item.label === "string" && label?.runs.some(run => run.marks.length)) account.markdown = item.label;
+    if (typeof item.label === "string") account.markdown = item.label;
     if (item.command !== undefined) {
       if (
         !Array.isArray(item.command) ||

@@ -302,24 +302,27 @@ test("Markdown styles the account row and its default launch while names and lau
   expect(accounts.named("codex/private")?.dir).toBe(dir);
   expect(inventory.list()[0].launches).toEqual(original);
   expect(Launch.in("codex", dir).agent?.model).toBe("fast");
-  const data = launcherData.read(JSON.parse(JSON.stringify(await accountService.data(r)))),
+  const data = launcherData.read(JSON.parse(JSON.stringify(await accountService.data(r))), profiles.list()),
     base = Row.of("codex", dir);
   const deep = profiles.list()[0];
   const presetRow = Row.ofProfile(deep.id);
   expect(data.labels![presetRow]).toEqual({
-    text: "Astra Deep",
+    text: "private · Astra Deep",
     runs: [
+      { text: "pri", marks: ["strong"] },
+      { text: "vate", marks: ["em"] },
+      { text: " · ", marks: [] },
       { text: "Astra ", marks: [] },
       { text: "Deep", marks: ["strong"] },
     ],
   });
   expect(catalog(r).find(a => a.row === presetRow)).toMatchObject({
-    label: "Astra Deep",
+    label: "private · Astra Deep",
     name: "Astra Deep",
     names: expect.arrayContaining(["codex/private/Astra Deep", "Astra Deep", "Codex Astra"]),
   });
   const picker = new Menu({ profiles: [deep], data });
-  expect(picker.label(presetRow)).toBe("Astra Deep");
+  expect(picker.label(presetRow)).toBe("private · Astra Deep");
   expect(catalog(r).find(a => a.name === "**literal**")?.label).toBe("**literal**");
   const out = new Writer();
   launchLabel.write(out, "private", data.labels![base], 6, "\x1b[0m");
@@ -335,6 +338,38 @@ test("Markdown styles the account row and its default launch while names and lau
   accounts.add("codex", "private", other);
   expect(accountService.restore(r, "codex", dir).name).toBe("private-2");
   expect(inventory.find("codex", dir)?.markdown).toBe("**pri**_vate_-2");
+});
+test.each([
+  ["work", "**fast**", "work · fast"],
+  ["work", "**work**", "work"],
+  ["_work_", "**work**", "work"],
+  [undefined, "**fast**", "fast"],
+  ["work", undefined, "quick"],
+  [undefined, undefined, "quick"],
+] as const)("launch row with account label %s and launch label %s displays %s", async (parent, child, expected) => {
+  using r = new Runtime();
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        work: {
+          provider: "claude",
+          dir,
+          label: parent,
+          launches: { quick: { model: "sonnet", label: child, effort: "low" } },
+        },
+      },
+    }),
+  );
+  const agents = catalog(r),
+    saved = profiles.fromCatalog(agents);
+  const row = Row.ofProfile(saved[0].id);
+  const preset = agents.find(a => a.row === row)!;
+  expect(preset.label).toBe(expected);
+  expect(preset.names).toContain("quick");
+  const data = launcherData.read(await accountService.data(r), saved);
+  const picker = new Menu({ profiles: saved, data });
+  expect(picker.label(row)).toBe(expected);
+  if (child) expect(data.labels?.[row].runs.at(-1)?.marks).toEqual(["strong"]);
 });
 test("inventory keys and names from older releases keep literal punctuation", () => {
   const legacy = {
@@ -361,7 +396,7 @@ test("inline code, links and strikethrough contribute their visible text to the 
   const [a] = inventory.parse(JSON.stringify({ accounts: { setup: { provider: "codex", dir, label } } }));
   expect(a.name).toBe("v2 team old");
   const row = Row.of("codex", dir),
-    data = launcherData.read({ labels: { [row]: label } });
+    data = launcherData.read({ labels: { [row]: label } }, []);
   expect(data.labels![row].runs.filter(r => r.marks.length).map(r => [r.text, ...r.marks])).toEqual([
     ["v2", "codespan"],
     ["team", "link"],
@@ -473,7 +508,7 @@ test("an account can have an implicit launch, a named default, alternatives only
     base = Row.of("codex", dir);
   const menu = new Menu({
     profiles: profiles.list(),
-    data: launcherData.read(await accountService.data(r)),
+    data: launcherData.read(await accountService.data(r), profiles.list()),
     preview: preview({ accounts: [{ provider: "codex", account: dir, name: "private" }] }),
   });
   expect(menu.shown(row)).toBe(true);
