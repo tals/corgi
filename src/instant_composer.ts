@@ -383,7 +383,12 @@ export function edit(
         case "line_start":
           return { text: draft.text, cursor: start };
         case "line_backspace": {
-          const from = start === draft.cursor ? Math.max(0, start - 1) : start;
+          const from =
+            start === draft.cursor
+              ? start > 0 && draft.text[start - 1] === "\n"
+                ? start - 1
+                : (layout.starts[row - 1] ?? 0)
+              : start;
           return { text: draft.text.slice(0, from) + draft.text.slice(draft.cursor), cursor: from };
         }
         case "line_delete": {
@@ -397,7 +402,7 @@ export function edit(
     if (operation === "newline" && !multiline) return null;
     if (multiline && operation !== "backspace" && !predictable(draft)) return null;
     if (
-      geometry?.provider === "opencode2" &&
+      (geometry?.provider === "opencode2" || geometry?.provider === "pi") &&
       operation === "word_backspace" &&
       draft.cursor > 0 &&
       draft.text[draft.cursor - 1] === "\n"
@@ -409,8 +414,20 @@ export function edit(
     }
     area.apply(operation);
     if (geometry?.provider === "codex" && area.caret === draft.cursor) {
-      if (operation === "line_start") area.caret = 0;
-      if (operation === "line_end") area.caret = draft.text.length;
+      if (operation === "line_start" && draft.cursor > 0) {
+        const prev = draft.text.lastIndexOf("\n", draft.cursor - 2);
+        area.caret = prev < 0 ? 0 : prev + 1;
+      }
+      if (operation === "line_end" && draft.cursor < draft.text.length) {
+        const next = draft.text.indexOf("\n", draft.cursor + 1);
+        area.caret = next < 0 ? draft.text.length : next;
+      }
+    }
+    if (geometry?.provider === "opencode2" && area.caret === draft.cursor) {
+      if (operation === "line_start" && draft.cursor > 0 && draft.text[draft.cursor - 1] === "\n")
+        area.caret = draft.cursor - 1;
+      if (operation === "line_end" && draft.cursor < draft.text.length && draft.text[draft.cursor] === "\n")
+        area.caret = draft.cursor + 1;
     }
     if (
       geometry?.provider === "opencode2" &&

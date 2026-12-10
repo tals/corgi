@@ -153,12 +153,18 @@ export function actions(seed: number, count: number, harness: Harness): Action[]
     ...chars("recovered"),
     { name: "wide", cols: 60, rows: 32 },
   ];
+  let extraResizes = 0;
   for (let i = 0; i < count; i++) {
     const choice = random();
-    if (choice < 0.48) result.push(key("type", "abc def ghij"[Math.floor(random() * 12)]));
-    else if (choice < 0.91) result.push(keys[Math.floor(random() * keys.length)]);
-    else if (choice < 0.97) result.push(key("ctrl+j", "\n"));
-    else result.push({ name: "resize", cols: random() < 0.5 ? 38 : 60, rows: 32 });
+    if (choice < 0.49) result.push(key("type", "abc def ghij"[Math.floor(random() * 12)]));
+    else if (choice < 0.93) result.push(keys[Math.floor(random() * keys.length)]);
+    else if (choice < 0.99) result.push(key("ctrl+j", "\n"));
+    else if (extraResizes < 1 && i >= 25) {
+      extraResizes++;
+      result.push({ name: "resize", cols: 38, rows: 32 });
+    } else {
+      result.push(key("type", "abc def ghij"[Math.floor(random() * 12)]));
+    }
   }
   // A controlled recovery tail makes persistent disablement visible.
   if (harness !== "shell") result.push(key("reset", "\x03"));

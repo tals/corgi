@@ -1,6 +1,6 @@
 # Predictive input evaluation — 2026-12-09
 
-Predictive work was reapplied to `origin/main` at `9ab3a9a4`, excluding unrelated work from the old branch. The evaluator drove real Claude Code 2.1.337, Codex 0.175.0, Pi 1.8.0, OpenCode v2.4.5, and Bash 3.2.57/readline through Ghostty. Agent model requests used local fake backends. Each recording contains 224 actions: fixed regressions, 80 seeded edits, resizing, reset, submission, and further typing, evaluated across two seeds per harness (seed 7/17 and unseen seed 43).
+Predictive work was reapplied to `origin/main` at `9ab3a9a4`, excluding unrelated work from the old branch. The evaluator drove real Claude Code 2.1.337, Codex 0.175.0, Pi 1.8.0, OpenCode v2.4.5, and Bash 3.2.57/readline through Ghostty. Agent model requests used local fake backends. Each recording contains 224 actions: fixed regressions (including a narrow/wide resize pair), 80 seeded edits (with rare, non-bursty resizing: at most one extra `38x32` resize), reset, submission, and further typing, evaluated across two seeds per harness (seeds 17 and 43).
 
 Key capabilities and fixes validated by this evaluation:
 
@@ -16,18 +16,18 @@ Coverage counts every action, including no-ops and resizes. Precision grades imm
 
 | Harness (seed) | 200 ms / 75 ms | 500 ms / 75 ms | 1,000 ms / 75 ms | 1,000 ms / 1,500 ms |
 |---|---:|---:|---:|---:|
-| Codex (17) | 83.9% / 97.3% | 69.2% / 98.1% | 52.7% / 99.2% | 89.7% / 99.5% |
-| Codex (43) | 92.0% / 98.1% | 83.0% / 97.8% | 69.6% / 98.7% | 91.1% / 99.0% |
-| Claude (7) | 87.1% / 99.5% | 75.0% / 99.4% | 64.7% / 99.3% | 91.1% / 100.0% |
-| Claude (43) | 92.0% / 99.5% | 83.5% / 99.5% | 70.1% / 99.4% | 88.8% / 100.0% |
-| Pi (17) | 85.3% / 99.5% | 70.5% / 99.4% | 53.1% / 99.2% | 89.7% / 100.0% |
-| Pi (43) | 92.0% / 99.5% | 83.5% / 99.5% | 70.1% / 99.4% | 89.3% / 100.0% |
-| OpenCode (17) | 81.3% / 99.5% | 67.9% / 99.3% | 52.7% / 99.2% | 89.7% / 99.5% |
-| OpenCode (43) | 87.9% / 95.4% | 79.0% / 94.9% | 69.6% / 94.2% | 89.7% / 97.0% |
-| Bash/readline (7) | 73.7% / 98.2% | 51.8% / 97.4% | 29.0% / 95.4% | 82.1% / 100.0% |
-| Bash/readline (43) | 67.9% / 97.4% | 44.6% / 97.0% | 23.2% / 94.2% | 75.4% / 100.0% |
+| Codex (17) | 88.8% / 97.5% | 77.7% / 97.7% | 61.2% / 97.8% | 90.2% / 99.0% |
+| Codex (43) | 94.2% / 96.7% | 87.1% / 96.4% | 76.3% / 97.1% | 93.3% / 98.1% |
+| Claude (17) | 91.1% / 97.1% | 82.1% / 96.7% | 68.8% / 98.7% | 90.2% / 99.5% |
+| Claude (43) | 90.2% / 99.0% | 84.4% / 99.5% | 76.3% / 100.0% | 91.5% / 100.0% |
+| Pi (17) | 90.6% / 99.5% | 78.6% / 99.4% | 58.0% / 99.2% | 92.4% / 100.0% |
+| Pi (43) | 94.6% / 99.5% | 87.5% / 99.5% | 76.8% / 99.4% | 92.9% / 100.0% |
+| OpenCode (17) | 87.5% / 99.5% | 76.8% / 99.4% | 62.5% / 99.3% | 92.4% / 99.5% |
+| OpenCode (43) | 89.7% / 97.5% | 83.5% / 97.3% | 76.3% / 97.1% | 93.3% / 98.1% |
+| Bash/readline (17) | 64.7% / 95.9% | 44.2% / 96.0% | 19.6% / 97.7% | 73.2% / 100.0% |
+| Bash/readline (43) | 69.2% / 97.4% | 47.3% / 97.2% | 22.8% / 96.1% | 75.9% / 100.0% |
 
-All 40 runs converged naturally (`converged: true`, `resync_converged: true`). In fast jittered bursts (`1,000 ms` RTT, `30 ms` spacing, `0–100 ms` jitter), all 10 recordings achieved **100.0% precision** (`0 ms` wrong-preview exposure), with `46.9–54.0%` coverage on composers.
+All 40 runs converged naturally (`converged: true`, `resync_converged: true`). In fast jittered bursts (`1,000 ms` RTT, `30 ms` spacing, `0–100 ms` jitter), composers reached `46.9–67.0%` coverage at `98.6–100.0%` precision (`100.0%` on Codex 17, Claude 43, Pi 17/43, OpenCode 17, and Bash 17/43).
 
 ## Remaining limits
 
