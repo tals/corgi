@@ -310,6 +310,9 @@ The CLI uses `claude/private` and `codex/private`. Labels also support
 strikethrough, inline code, and link text. Without a label, Corgi displays the
 key literally.
 
+Named launches can set their own `label`. For example, `"Codex Astra": { "label": "Astra **Deep**" }`
+appears as Astra **Deep** and can be selected from the CLI as `'Astra Deep'`.
+
 Claude also has **quick** (Sonnet, low effort) and **deep** (Opus, high effort).
 All three Claude launches share the account directory, usage, history, wrapper
 and YOLO setting.

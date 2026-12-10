@@ -1,4 +1,5 @@
 //! Shared launcher configuration, addressed by stable rows rather than display labels.
+import * as accountLabel from "./account_label";
 import * as accountLock from "./account_lock";
 import type { Runtime } from "./runtime";
 import { Provider, adapter } from "./providers";
@@ -16,6 +17,7 @@ export type Agent = {
   names: string[];
   row: Row;
   label: string;
+  markdown?: string;
   launcher: boolean;
   name: string;
   provider: Provider | null;
@@ -70,14 +72,20 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
     ...native,
     ...savedProfiles.map((p): Agent => {
       const entry = accounts.inventoryAccount(p.provider, p.account),
+        preset = entry?.launches?.find(l => !l.primary && l.name === p.name),
+        label = accountLabel.name(p.name, preset?.label),
+        names = label === p.name ? [p.name] : [label, p.name],
         model_name = learnedModelName(p.provider, p.options.model);
       return {
         agent: `profile/${p.id}`,
-        names: entry ? [`${p.provider}/${entry.name}/${p.name}`, ...(p.name === entry.name ? [] : [p.name])] : [p.name],
+        names: entry
+          ? [...names.map(name => `${p.provider}/${entry.name}/${name}`), ...names.filter(name => name !== entry.name)]
+          : names,
         row: Row.ofProfile(p.id),
-        label: p.name,
+        label,
         launcher: !preview || !!entry?.command || visibility.saved(preview, p),
-        name: p.name,
+        name: label,
+        ...(preset?.label !== undefined ? { markdown: preset.label } : {}),
         provider: p.provider,
         account: p.account,
         options: p.options,

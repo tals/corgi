@@ -27,7 +27,8 @@ export function overrides(base: agentOptions.Options, options: agentOptions.Opti
     ...(base.effort !== options.effort ? { effort: options.effort ?? null } : {}),
   };
 }
-export type Launch = { name: string; id: string; options: Settings; primary: boolean };
+export type LaunchSettings = Settings & { label?: string };
+export type Launch = { name: string; label?: string; id: string; options: Settings; primary: boolean };
 export type Account = {
   key: string;
   name: string;
@@ -43,7 +44,7 @@ export type Definition = Settings & {
   dir: string;
   label?: string;
   command?: string[];
-  launches?: Record<string, Settings | null>;
+  launches?: Record<string, LaunchSettings | null>;
 };
 export type Document = { accounts: Record<string, Definition> };
 export const launchId = (provider: Provider, key: string, launch: string) =>
@@ -161,9 +162,22 @@ export function decode(value: unknown): Account[] {
         if (!agentName.valid(label) || label === name) return invalid(name + ".launches." + label);
         const primary = label === "default";
         const field = name + "/" + label;
-        const options = { ...inherited, ...settings(object(raw, field, [...fields]), field, provider) };
+        const item = object(raw, field, primary ? [...fields] : ["label", ...fields]);
+        const source = item.label;
+        if (
+          source !== undefined &&
+          (!agentName.validLabel(source) || !agentName.valid(accountLabel.parse(source).text))
+        )
+          return invalid(field + ".label");
+        const options = { ...inherited, ...settings(item, field, provider) };
         if (primary) account.options = options;
-        return { id: launchId(provider, id, label), name: primary ? name : label, options, primary };
+        return {
+          id: launchId(provider, id, label),
+          name: primary ? name : label,
+          ...(typeof source === "string" ? { label: source } : {}),
+          options,
+          primary,
+        };
       });
     }
     return account;

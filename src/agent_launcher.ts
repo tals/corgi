@@ -300,7 +300,7 @@ export class Menu {
    * `room`, it shortens its provider's name first. */
   label(row: Row, room = Infinity): string {
     const profile = this.profileOf(row);
-    if (profile) return ellipsis(profile.name, room);
+    if (profile) return ellipsis(this.data.labels?.[row]?.text ?? profile.name, room);
     const l = this.launchOf(row)!,
       name = l.account ? (this.accountOf(row)?.name ?? "") : this.preview.names[l.provider],
       p = adapter(l.provider);

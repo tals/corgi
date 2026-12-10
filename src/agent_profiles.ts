@@ -120,7 +120,9 @@ function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrati
   const launches = (definition.launches ??= {});
   const taken = new Set([...Object.keys(launches), "default", accountLabel.name(key, definition.label)]);
   if (old) taken.delete(old.name);
-  const name = migrating ? agentName.available(profile.name, taken) : profile.name;
+  const source = old ? launches[old.name]?.label : undefined;
+  const name =
+    old && source !== undefined ? old.name : migrating ? agentName.available(profile.name, taken) : profile.name;
   if (taken.has(name)) throw Error("AgentNameInUse");
   const base =
     pair.state.launch.find(l => l.provider === profile.provider && l.account === profile.account)?.options ??
@@ -129,7 +131,14 @@ function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrati
     if (definition.model === undefined && base.model) definition.model = base.model;
     if (definition.effort === undefined && base.effort) definition.effort = base.effort;
   }
-  const settings = inventory.overrides(inventory.effective(base, definition), profile.options);
+  const settings: inventory.LaunchSettings = inventory.overrides(
+    inventory.effective(base, definition),
+    profile.options,
+  );
+  if (source !== undefined && old) {
+    const previous = migrating ? old.name : accountLabel.parse(source).text;
+    settings.label = profile.name === previous ? source : accountLabel.literal(profile.name);
+  }
   if (profile.yolo !== (definition.yolo ?? false)) settings.yolo = profile.yolo;
   if (old && old.name !== name) {
     delete launches[old.name];

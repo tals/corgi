@@ -287,7 +287,12 @@ test("Markdown styles the account row and its default launch while names and lau
     inventory.refresh(
       JSON.stringify({
         accounts: {
-          "codex/work": { provider: "codex", dir, label, launches: { default: { model: "fast" }, "**deep**": {} } },
+          "codex/work": {
+            provider: "codex",
+            dir,
+            label,
+            launches: { default: { model: "fast" }, "Codex Astra": { label: "Astra **Deep**" }, "**literal**": {} },
+          },
         },
       }),
     );
@@ -299,7 +304,23 @@ test("Markdown styles the account row and its default launch while names and lau
   expect(Launch.in("codex", dir).agent?.model).toBe("fast");
   const data = launcherData.read(JSON.parse(JSON.stringify(await accountService.data(r)))),
     base = Row.of("codex", dir);
-  expect(Object.keys(data.labels!)).toEqual([base]);
+  const deep = profiles.list()[0];
+  const presetRow = Row.ofProfile(deep.id);
+  expect(data.labels![presetRow]).toEqual({
+    text: "Astra Deep",
+    runs: [
+      { text: "Astra ", marks: [] },
+      { text: "Deep", marks: ["strong"] },
+    ],
+  });
+  expect(catalog(r).find(a => a.row === presetRow)).toMatchObject({
+    label: "Astra Deep",
+    name: "Astra Deep",
+    names: expect.arrayContaining(["codex/private/Astra Deep", "Astra Deep", "Codex Astra"]),
+  });
+  const picker = new Menu({ profiles: [deep], data });
+  expect(picker.label(presetRow)).toBe("Astra Deep");
+  expect(catalog(r).find(a => a.name === "**literal**")?.label).toBe("**literal**");
   const out = new Writer();
   launchLabel.write(out, "private", data.labels![base], 6, "\x1b[0m");
   expect(out.s).toBe("\x1b[1mpri\x1b[0m\x1b[3mva\x1b[0m…");

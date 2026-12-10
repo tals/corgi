@@ -135,7 +135,7 @@ type Item =
 type Tile = Provider | "custom";
 const foundKey = (provider: Provider, account: string) => `found:${provider}:${account}`;
 /** An account's name beside its agent's mark: the one it was given, else its agent's. */
-const title = (a: Agent) => a.name || adapter(a.provider).label;
+const title = (a: Agent) => a.markdown?.text || a.name || adapter(a.provider).label;
 /** The agent whose mark a row of the list wears; none for a command that
  * runs another program, nor under Add agent, whose strip has them. */
 function markOf(item: Item, model: Model): Provider | null {

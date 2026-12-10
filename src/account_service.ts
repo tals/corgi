@@ -13,7 +13,11 @@ import { Row } from "./launch/row";
 export async function data(r: Runtime): Promise<launcherData.Wire> {
   const labels: Record<string, string> = {};
   const rows = launcherConfig.catalog(r).flatMap(a => {
-    if (!a.provider || Row.profile(a.row)) return [];
+    if (!a.provider) return [];
+    if (Row.profile(a.row)) {
+      if (a.markdown !== undefined) labels[a.row] = a.markdown;
+      return [];
+    }
     const provider = a.provider,
       entry = accounts.inventoryAccount(provider, a.account);
     if (entry?.markdown) labels[a.row] = entry.markdown;
