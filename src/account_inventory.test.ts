@@ -268,11 +268,10 @@ test("Markdown styles the account row and its default launch while names and lau
   expect(inventory.list()[0].launches).toEqual(original);
   expect(Launch.in("codex", dir).agent?.model).toBe("fast");
   const data = launcherData.read(JSON.parse(JSON.stringify(await accountService.data(r)))),
-    base = Row.of("codex", dir),
-    primary = Row.ofProfile(original[0].id);
-  expect(Object.keys(data.labels!).sort()).toEqual([base, primary].sort());
+    base = Row.of("codex", dir);
+  expect(Object.keys(data.labels!)).toEqual([base]);
   const out = new Writer();
-  launchLabel.write(out, "private", data.labels![primary], 6, "\x1b[0m");
+  launchLabel.write(out, "private", data.labels![base], 6, "\x1b[0m");
   expect(out.s).toBe("\x1b[1mpri\x1b[0m\x1b[3mva\x1b[0m…");
   files.prepareRollback("older");
   expect(JSON.parse(readFileSync(files.path(), "utf8")).accounts[0].name).toBe("private");
@@ -340,9 +339,10 @@ test.each(["private", "profile-id"])(
     );
     const original = inventory.find("codex", dir)!.launches!,
       ws = new Workspace(1, root),
-      [primary, deep] = original.map(l => Row.ofProfile(l.id));
+      primary = Row.of("codex", dir),
+      deep = Row.ofProfile(original[1].id);
     r.workspaces.items.push(ws);
-    ws.launcher_hidden = [primary];
+    ws.launcher_hidden = [deep];
     ws.launcher_order = [deep, primary];
     await accountService.remove(r, "codex", dir);
     accounts.add("codex", "private", other);
@@ -355,7 +355,7 @@ test.each(["private", "profile-id"])(
     expect(accounts.named("codex/private")?.dir).toBe(other);
     const rows = arrange(r, ws.id).slice(0, 2);
     expect(rows).toEqual([deep, primary]);
-    expect(rows.filter(row => !ws.launcher_hidden.includes(row))).toEqual([deep]);
+    expect(rows.filter(row => !ws.launcher_hidden.includes(row))).toEqual([primary]);
   },
 );
 test("a republished account keeps its latest command and its named alternatives on restore", async () => {
@@ -418,7 +418,7 @@ test("an account can have an implicit launch, a named default, alternatives only
   expect(profiles.list().map(p => p.id)).toEqual(first.map(p => p.id));
   install({ deep: { model: "astra" }, default: null });
   expect(visible()).toEqual(["deep"]);
-  const row = Row.ofProfile(first[1].id),
+  const row = Row.ofProfile(first[0].id),
     base = Row.of("codex", dir);
   const menu = new Menu({
     profiles: profiles.list(),
@@ -427,8 +427,8 @@ test("an account can have an implicit launch, a named default, alternatives only
   });
   expect(menu.shown(row)).toBe(true);
   expect(menu.shown(base)).toBe(false);
-  expect(menu.canToggleYolo(row)).toBe(false);
-  expect(menu.cells(row)[1]).toBe("—");
+  expect(menu.canToggleYolo(row)).toBe(true);
+  expect(menu.cells(row)[1]).toBe("·");
   expect(menu.canToggleYolo(base)).toBe(true);
   menu.workspace_hidden = [base];
   expect(menu.shown(row)).toBe(false);
@@ -461,21 +461,20 @@ test("named launches inherit local flags and account defaults, even with the def
     );
   publish({ model: "primary" });
   expect(profiles.list().map(p => [p.name, p.options])).toEqual([
-    ["private", { ...local, model: "primary", effort: "high" }],
     ["quick", { ...local, model: "shared" }],
     ["deep", { ...local, model: "other", effort: "high" }],
   ]);
+  expect(accounts.launchOptions("codex", dir).model).toBe("primary");
   publish(null);
   expect(profiles.list().map(p => p.name)).toEqual(["quick", "deep"]);
   const base = accounts.launchOptions("codex", dir);
   expect(base).toEqual({ ...local, model: "shared", effort: "high" });
   expect(Launch.in("codex", dir).typed([])).toContain("wrapper");
-  expect(() => accounts.configure("codex", dir, "private", { ...base, model: "changed" })).toThrow(
-    "EditAccountInventory",
-  );
-  accounts.configure("codex", dir, "private", { ...base, flags: "--quiet" });
+  accounts.configure("codex", dir, "private", { ...base, model: "changed", flags: "--quiet" });
+  expect(accounts.launchOptions("codex", dir)).toEqual({ ...base, model: "changed", flags: "--quiet" });
+  expect(profiles.list()[0].options.model).toBe("changed");
   install();
-  expect(accounts.launchOptions("codex", dir)).toEqual({ ...local, flags: "--quiet" });
+  expect(accounts.launchOptions("codex", dir)).toEqual(local);
 });
 test("forgetting a directory wins over discovery and a later inventory move until restored", async () => {
   const omarchy = join(root, "omarchy", "agents", "accounts");

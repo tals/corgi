@@ -8,7 +8,25 @@ import * as accountLabel from "./account_label";
 import * as agentOptions from "./agent_options";
 import * as files from "./account_files";
 
-type Settings = Pick<agentOptions.Options, "model" | "effort">;
+export type Settings = Partial<Omit<agentOptions.Options, "model" | "effort">> & {
+  model?: string | null;
+  effort?: agentOptions.Options["effort"] | null;
+  yolo?: boolean;
+};
+export const fields = ["flags", "env", "model", "effort", "yolo"] as const;
+export function effective(base: agentOptions.Options, settings?: Settings): agentOptions.Options {
+  const { model, effort, flags, env } = { ...base, ...settings };
+  return { flags, env, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+}
+/** Store only differences from the account, including an explicit reset to Auto. */
+export function overrides(base: agentOptions.Options, options: agentOptions.Options): Settings {
+  return {
+    ...(base.flags !== options.flags ? { flags: options.flags } : {}),
+    ...(JSON.stringify(base.env) !== JSON.stringify(options.env) ? { env: options.env } : {}),
+    ...(base.model !== options.model ? { model: options.model ?? null } : {}),
+    ...(base.effort !== options.effort ? { effort: options.effort ?? null } : {}),
+  };
+}
 export type Launch = { name: string; id: string; options: Settings; primary: boolean };
 export type Account = {
   key: string;
@@ -28,7 +46,14 @@ export type Definition = Settings & {
   launches?: Record<string, Settings | null>;
 };
 export type Document = { accounts: Record<string, Definition> };
-export function setLabel(key: string, definition: Definition, name: string) {
+export const launchId = (provider: Provider, key: string, launch: string) =>
+  "inventory-" +
+  createHash("sha256")
+    .update(JSON.stringify([provider, key, launch]))
+    .digest("hex")
+    .slice(0, 32);
+export const hidesDefault = (a?: Account) => a?.launches !== undefined && !a.launches.some(l => l.primary);
+export function setLabel(key: string, definition: Definition, name: string, state: files.State) {
   const before = accountLabel.name(key, definition.label);
   if (before === name) return;
   const launches = definition.launches;
@@ -36,6 +61,11 @@ export function setLabel(key: string, definition: Definition, name: string) {
     // The default follows the account name. Keep a colliding alternative under a free name.
     const taken = new Set(Object.keys(launches));
     const alternative = agentName.available(name, taken);
+    const old = launchId(definition.provider, key, name),
+      fresh = launchId(definition.provider, key, alternative);
+    const ids = (state.preset_ids ??= {});
+    ids[fresh] = ids[old] ?? old;
+    delete ids[old];
     definition.launches = Object.fromEntries(
       Object.entries(launches).map(([label, options]) => [label === name ? alternative : label, options]),
     );
@@ -61,38 +91,53 @@ function object(value: unknown, field: string, keys?: string[]): Record<string, 
 export function parse(input: string): Account[] {
   return decode(JSON.parse(input));
 }
-function settings(item: Record<string, unknown>, field: string): Settings {
-  const options = agentOptions.read({ ...item, ...agentOptions.empty() });
-  if (!options || item.model === "") return invalid(field);
-  return { ...(options.model && { model: options.model }), ...(options.effort && { effort: options.effort }) };
+function settings(item: Record<string, unknown>, field: string, provider: Provider): Settings {
+  const { model, effort, yolo, ...rest } = item;
+  const options = agentOptions.read({
+    ...agentOptions.empty(),
+    ...rest,
+    ...(model != null ? { model } : {}),
+    ...(effort != null ? { effort } : {}),
+  });
+  if (
+    !options ||
+    model === "" ||
+    (yolo !== undefined && typeof yolo !== "boolean") ||
+    options.env.some(([key]) => key === adapter(provider).accounts.env)
+  )
+    return invalid(field);
+  return {
+    ...(item.flags !== undefined ? { flags: options.flags } : {}),
+    ...(item.env !== undefined ? { env: options.env } : {}),
+    ...(model !== undefined ? { model: options.model ?? null } : {}),
+    ...(effort !== undefined ? { effort: options.effort ?? null } : {}),
+    ...(typeof yolo === "boolean" ? { yolo } : {}),
+  };
 }
 export function decode(value: unknown): Account[] {
   const root = object(value, "document", ["accounts"]);
   const dirs = new Set<string>();
   return Object.entries(object(root.accounts, "accounts")).map(([id, value]) => {
     if (!id.trim() || /[\x00-\x1f\x7f-\x9f]/.test(id)) return invalid(id);
-    const item = object(value, id, ["provider", "dir", "label", "command", "model", "effort", "launches"]);
+    const item = object(value, id, ["provider", "dir", "label", "command", "launches", ...fields]);
     if (item.label !== undefined && !agentName.validLabel(item.label)) return invalid(id + ".label");
     const label = item.label === undefined ? undefined : accountLabel.parse(item.label);
     const name = label?.text ?? id;
     if (!accounts.valid(name)) return invalid(id + ".label");
     const provider = Provider.parse(item.provider);
-    // Some providers can identify a running account but have no guided sign-in.
-    if (
-      !provider ||
-      (!adapter(provider).accounts.signin &&
-        (item.launches !== undefined ||
-          item.command !== undefined ||
-          item.model !== undefined ||
-          item.effort !== undefined))
-    )
-      return invalid(name + ".provider");
+    if (!provider) return invalid(name + ".provider");
     if (typeof item.dir !== "string" || !isAbsolute(item.dir) || item.dir.includes("\0")) return invalid(name + ".dir");
     const dir = accounts.normalize(provider, item.dir),
       key = provider + "\0" + dir;
     if (dirs.has(key)) return invalid("duplicate directory " + item.dir);
     dirs.add(key);
-    const inherited = settings(item, name);
+    if (
+      dir &&
+      !adapter(provider).accounts.signin &&
+      (item.launches !== undefined || item.command !== undefined || fields.some(f => f in item))
+    )
+      return invalid(name + ".provider");
+    const inherited = settings(item, name, provider);
     const account: Account = { key: id, name, provider, dir, options: inherited };
     if (typeof item.label === "string" && label?.runs.some(run => run.marks.length)) account.markdown = item.label;
     if (item.command !== undefined) {
@@ -116,15 +161,9 @@ export function decode(value: unknown): Account[] {
         if (!agentName.valid(label) || label === name) return invalid(name + ".launches." + label);
         const primary = label === "default";
         const field = name + "/" + label;
-        const options = { ...inherited, ...settings(object(raw, field, ["model", "effort"]), field) };
+        const options = { ...inherited, ...settings(object(raw, field, [...fields]), field, provider) };
         if (primary) account.options = options;
-        const launchId =
-          "inventory-" +
-          createHash("sha256")
-            .update(JSON.stringify([provider, id, label]))
-            .digest("hex")
-            .slice(0, 32);
-        return { id: launchId, name: primary ? name : label, options, primary };
+        return { id: launchId(provider, id, label), name: primary ? name : label, options, primary };
       });
     }
     return account;

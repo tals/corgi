@@ -13,6 +13,7 @@ export type Account = {
   model_name?: string;
   launches?: boolean;
   wrapped?: boolean;
+  yolo?: boolean;
 };
 export type Removed = { provider: Provider; account: string; name: string };
 export type Data = { accounts: Account[]; removed: Removed[]; labels?: Record<string, accountLabel.Label> };
@@ -43,6 +44,7 @@ export function read(value: unknown): Data {
               suggest: a.suggest,
               options: settings,
               ...(model_name ? { model_name } : {}),
+              ...(typeof a.yolo === "boolean" ? { yolo: a.yolo } : {}),
               ...(a.launches === true ? { launches: true } : {}),
               ...(a.wrapped === true ? { wrapped: true } : {}),
             },

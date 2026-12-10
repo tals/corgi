@@ -155,7 +155,7 @@ test("a removed agent's sessions leave the list, and come back when it's added b
     );
     await w.sync();
     expect(w.snapshot().entries.map(e => e.session)).toEqual([session]);
-    rmSync(profiles.path());
+    profiles.remove("claude-fast");
     await w.sync();
     expect(w.snapshot().entries).toEqual([]);
     // So does a saved command.

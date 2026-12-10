@@ -104,7 +104,7 @@ function registration(doc: inventory.Document, provider: Provider, dir: string) 
 }
 function register(pair: files.Files, a: Known) {
   const existing = registration(pair.inventory, a.provider, a.dir);
-  if (existing) inventory.setLabel(existing[0], existing[1], a.name);
+  if (existing) inventory.setLabel(existing[0], existing[1], a.name, pair.state);
   else files.put(pair, a.name, { provider: a.provider, dir: a.dir });
 }
 
@@ -146,7 +146,7 @@ export function known(): Known[] {
   const accounts: Known[] = [];
   for (const provider of Provider.all) {
     if (!adapter(provider).accounts.signin) continue;
-    const name = value.defaults[provider],
+    const name = entries.find(a => a.provider === provider && !a.dir)?.name ?? value.defaults[provider],
       taken = new Set<string>(name ? [name] : []),
       add = (dir: string, name: string, managed: boolean) => {
         const account = normalize(provider, dir);
@@ -251,11 +251,10 @@ export function unused(provider: Provider, name: string, except: string | null =
 /** What `provider`'s default account is called; "" while it goes by its
  * agent's name. */
 export function defaultName(provider: Provider): string {
-  return load().defaults[provider] ?? "";
+  return inventoryAccount(provider, "")?.name ?? load().defaults[provider] ?? "";
 }
 export function defaultNames(): Record<Provider, string> {
-  const value = load();
-  return byProvider(provider => value.defaults[provider] ?? "");
+  return byProvider(defaultName);
 }
 /** Evidence of setup: someone signed in to the default account
  * (`signed_in`), a named default, saved launch options, or the provider's own
@@ -274,8 +273,10 @@ export async function configured(provider: Provider, cwd: string, signed_in: boo
 /** Calls `provider`'s default account `name`, or nothing for "". The name
  * stays with the default, whoever signs in to it. */
 export function renameDefault(provider: Provider, name: string) {
-  files.update(({ state }) => {
+  files.update(({ state, inventory: doc }) => {
     if (name) unused(provider, name, "");
+    const entry = registration(doc, provider, "");
+    if (entry) inventory.setLabel(entry[0], entry[1], name || adapter(provider).label, state);
     if (name) state.defaults[provider] = name;
     else delete state.defaults[provider];
   });
@@ -286,26 +287,28 @@ export function privateLaunchOptions(provider: Provider, account: string): agent
 }
 /** Inventory model and effort override the account's local launch preferences. */
 export function launchOptions(provider: Provider, account: string): agentOptions.Options {
-  return { ...privateLaunchOptions(provider, account), ...inventoryAccount(provider, account)?.options };
+  return inventory.effective(privateLaunchOptions(provider, account), inventoryAccount(provider, account)?.options);
+}
+export function setInventoryYolo(provider: Provider, account: string, enabled: boolean) {
+  if (!inventoryAccount(provider, account)) return;
+  files.update(pair => {
+    const entry = registration(pair.inventory, provider, account)?.[1];
+    if (entry) (entry.launches?.default?.yolo !== undefined ? entry.launches.default : entry).yolo = enabled;
+  });
 }
 /** Save the account name and its private launch options together. */
-export function configure(provider: Provider, account: string, name: string, options: agentOptions.Options): void {
+export function configure(
+  provider: Provider,
+  account: string,
+  name: string,
+  options: agentOptions.Options,
+  yolo?: boolean,
+): void {
   const clean = agentOptions.read(options);
   if (!clean) throw Error("InvalidAgentOptions");
   if (clean.env.some(([key]) => key === adapter(provider).accounts.env)) throw Error("AccountEnvironmentOverride");
   files.update(pair => {
     const { state } = pair;
-    const imported = inventoryAccount(provider, account)?.options;
-    if (imported?.model || imported?.effort) {
-      const previous = state.launch.find(a => a.provider === provider && a.account === account)?.options;
-      for (const field of ["model", "effort"] as const) {
-        if (!imported[field]) continue;
-        if (clean[field] !== imported[field]) throw Error("EditAccountInventory");
-        // Editing another field must not copy an imported value into the private preferences.
-        if (previous?.[field] === undefined) delete clean[field];
-        else Object.assign(clean, { [field]: previous[field] });
-      }
-    }
     if (account || name) unused(provider, name, account);
     if (account) {
       const known = find(provider, account);
@@ -313,6 +316,17 @@ export function configure(provider: Provider, account: string, name: string, opt
       register(pair, { ...known, name });
     } else if (name) state.defaults[provider] = name;
     else delete state.defaults[provider];
+    const entry = registration(pair.inventory, provider, account);
+    if (entry && (entry[1].launches !== undefined || inventory.fields.some(k => k in entry[1]))) {
+      const [key, def] = entry;
+      inventory.setLabel(key, def, name || adapter(provider).label, state);
+      const changes = inventory.overrides(launchOptions(provider, account), clean);
+      const primary = def.launches?.default;
+      for (const [key, value] of Object.entries(changes))
+        Object.assign(primary && Object.hasOwn(primary, key) ? primary : def, { [key]: value });
+      if (yolo !== undefined) (primary && primary.yolo !== undefined ? primary : def).yolo = yolo;
+      return;
+    }
     state.launch = state.launch.filter(a => a.provider !== provider || a.account !== account);
     if (clean.flags || clean.env.length || clean.model || clean.effort)
       state.launch.push({ provider, account, options: clean });
@@ -632,7 +646,7 @@ export function restore(provider: Provider, dir: string): Known {
     // Keep the restored account name distinct from its named launches.
     for (const launch of Object.keys(definition.launches ?? {})) if (launch !== "default") taken.add(launch);
     const name = agentName.available(wanted, taken);
-    inventory.setLabel(key, definition, name);
+    inventory.setLabel(key, definition, name, pair.state);
     if (!entry) files.put(pair, key, definition);
     Object.assign(pair.state, unforget(pair.state, provider, dir));
     return { ...gone, name };

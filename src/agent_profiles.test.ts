@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import * as profiles from "./agent_profiles";
 import * as accounts from "./accounts";
+import * as files from "./account_files";
+import * as inventory from "./account_inventory";
 import { Launch } from "./runtime";
 import { scopedEnv } from "./fixtures/env";
 
@@ -29,8 +31,7 @@ const source = () => ({
 
 test("clones persist independent options while sharing an account", () => {
   accounts.configure("claude", "", "", source().options);
-  const before = readFileSync(accounts.path(), "utf8"),
-    draft = source(),
+  const draft = source(),
     first = profiles.save(draft);
   draft.options.env[0][1] = "changed";
   const second = profiles.save({
@@ -44,8 +45,10 @@ test("clones persist independent options while sharing an account", () => {
   expect(profiles.find(second.id)?.options.model).toBe("sonnet");
   profiles.remove(first.id);
   expect(profiles.list().map(p => p.id)).toEqual([second.id]);
-  expect(readFileSync(accounts.path(), "utf8")).toBe(before);
-  expect(statSync(profiles.path()).mode & 0o777).toBe(0o600);
+  expect(Object.keys(JSON.parse(readFileSync(accounts.path(), "utf8")).accounts["claude/default"].launches)).toEqual([
+    "Second",
+  ]);
+  expect(statSync(accounts.path()).mode & 0o777).toBe(0o600);
 });
 
 test("profile writes reject invalid settings and account overrides", () => {
@@ -56,9 +59,88 @@ test("profile writes reject invalid settings and account overrides", () => {
   ).toThrow("AccountEnvironmentOverride");
   const p = profiles.save(source());
   writeFileSync(profiles.path(), JSON.stringify([null, {}, p, { ...p, id: "bad:id" }]));
+  const sourceText = readFileSync(profiles.path(), "utf8");
   expect(profiles.list()).toEqual([p]);
+  expect(readFileSync(profiles.path() + ".unreadable-" + Bun.hash(sourceText).toString(16), "utf8")).toBe(sourceText);
 });
 
+test("migrating profiles keeps their exact models, YOLO and workspace row IDs across edits and refresh", () => {
+  const legacy = [
+    { ...source(), id: "old-review", yolo: true },
+    { ...source(), id: "old-auto", name: "Auto", options: { flags: "", env: [] } },
+  ];
+  mkdirSync(dirname(profiles.path()), { recursive: true });
+  writeFileSync(
+    accounts.path(),
+    JSON.stringify({
+      accounts: [],
+      defaults: { claude: "Opus" },
+      launch: [{ provider: "claude", account: "", options: { flags: "", env: [], model: "base" } }],
+    }),
+  );
+  writeFileSync(profiles.path(), JSON.stringify(legacy));
+  expect(profiles.list()).toEqual(legacy);
+  const doc = JSON.parse(readFileSync(accounts.path(), "utf8"));
+  expect(doc.accounts["claude/default"]).toMatchObject({
+    label: "Opus",
+    model: "base",
+    launches: {
+      Reviewer: { model: "opus", yolo: true },
+      Auto: { model: null },
+    },
+  });
+  expect(existsSync(profiles.path())).toBe(false);
+  const renamed = profiles.save({ ...legacy[0], name: "Deep" });
+  expect(renamed.id).toBe("old-review");
+  expect(profiles.find(renamed.id)?.name).toBe("Deep");
+  inventory.refresh('{"accounts":{}}');
+  accounts.reset();
+  expect(profiles.list()).toEqual([]);
+  expect(existsSync(profiles.path())).toBe(false);
+});
+test("one account inventory imports and preserves preset changes made on rollback", () => {
+  const prior = profiles.save(source());
+  const second = profiles.save({ ...source(), name: "Second", yolo: true });
+  expect(files.prepareRollback("previous")).toBe(true);
+  expect(JSON.parse(readFileSync(profiles.path(), "utf8"))).toEqual([prior, second]);
+  const third = { ...second, name: "Added", id: "old-release-added" };
+  writeFileSync(profiles.path(), JSON.stringify([{ ...prior, name: "Renamed" }, third]));
+  accounts.renameDefault("codex", "Personal");
+  expect(JSON.parse(readFileSync(profiles.path(), "utf8"))).toEqual([{ ...prior, name: "Renamed" }, third]);
+  files.finishRollback("previous");
+  expect(profiles.list()).toEqual([{ ...prior, name: "Renamed" }, third]);
+  expect(existsSync(profiles.path())).toBe(false);
+});
+test("a new preset inherits account settings and retains its row on rename", () => {
+  const dir = accounts.directory("codex", "");
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        main: {
+          provider: "codex",
+          dir,
+          model: "gpt-6.2-sol",
+          effort: "high",
+          flags: "--verbose",
+          env: [["LANG", "C"]],
+          yolo: true,
+          launches: { quick: { effort: "low" } },
+        },
+      },
+    }),
+  );
+  const [quick] = profiles.list();
+  expect(quick.options).toEqual({ model: "gpt-6.2-sol", effort: "low", flags: "--verbose", env: [["LANG", "C"]] });
+  expect(quick.yolo).toBe(true);
+  profiles.save({ ...quick, name: "Fast", yolo: false });
+  expect(profiles.find(quick.id)?.name).toBe("Fast");
+  const raw = JSON.parse(readFileSync(accounts.path(), "utf8")).accounts.main;
+  expect(raw.launches).toEqual({ Fast: { effort: "low", yolo: false } });
+  inventory.refresh(JSON.stringify({ accounts: { main: { ...raw, launches: { ...raw.launches, quick: {} } } } }));
+  const both = profiles.list();
+  expect(new Set(both.map(p => p.id)).size).toBe(2);
+  expect(profiles.find(quick.id)?.name).toBe("Fast");
+});
 test("explicit model overrides flags; Auto passes no model and preserves CLI configuration", () => {
   const flags = "--model old --verbose -m=older";
   expect(Launch.in("claude", "", false, { flags, env: [], model: "sonnet" }).typed()).toBe(

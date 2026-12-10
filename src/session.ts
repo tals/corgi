@@ -248,6 +248,7 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
       const { provider } = request.payload,
         enabled = adapter(provider).bypass !== false && request.payload.enabled,
         account = named(provider, request.payload.account);
+      accounts.setInventoryYolo(provider, account, enabled);
       if (!account) r.agent_yolo[provider] = enabled;
       else r.account_yolo = [...r.account_yolo.filter(a => a !== account), ...(enabled ? [account] : [])];
       r.changed();

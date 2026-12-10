@@ -1,18 +1,22 @@
 //! accounts.json is the replaceable inventory. Ownership and local preferences
 //! stay in account-state.json, outside documents supplied by external tools.
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { flock } from "./native_bridge";
 import * as os from "./os";
 import * as formats from "./persist/state_formats";
 import * as inventory from "./account_inventory";
+import * as profiles from "./agent_profiles";
 import { Provider } from "./providers";
 import * as options from "./agent_options";
 import * as agentName from "./agent_name";
 import * as accountLabel from "./account_label";
 
 export type State = {
+  preset_ids?: Record<string, string>;
+  presets_imported?: true;
   owners: { provider: Provider; dir: string; created: string }[];
   // A running agent cannot re-register a directory omitted by a later replacement.
   seen: Partial<Record<Provider, string[]>>;
@@ -35,10 +39,26 @@ function track(state: State, rows: inventory.Account[]) {
     (state.seen[provider] ??= []).push(dir);
     changed = true;
   }
+  // A renamed preset can retain the hash of a name an exporter later reuses.
+  const reserved = new Set(Object.values(state.preset_ids ?? {}));
+  if (reserved.size)
+    for (const account of rows)
+      for (const launch of account.launches ?? []) {
+        if (launch.primary || state.preset_ids?.[launch.id] || !reserved.has(launch.id)) continue;
+        state.preset_ids![launch.id] = randomUUID();
+        changed = true;
+      }
   return changed;
 }
 function privateState(raw: Partial<State> | null): State {
   const state = empty().state;
+  if (raw?.presets_imported === true) state.presets_imported = true;
+  if (raw?.preset_ids)
+    state.preset_ids = Object.fromEntries(
+      Object.entries(raw.preset_ids).filter(
+        ([key, id]) => key.startsWith("inventory-") && typeof id === "string" && profiles.validId(id),
+      ),
+    );
   if (Array.isArray(raw?.forgotten)) state.forgotten = raw.forgotten.filter(d => typeof d === "string");
   const dir = (value: unknown) => typeof value === "string" && isAbsolute(value);
   if (Array.isArray(raw?.owners))
@@ -76,6 +96,24 @@ function json(file: string) {
     throw error;
   }
 }
+/** Older launchers skipped malformed rows. Keep their original bytes when importing the readable ones. */
+function legacyProfiles(previous: profiles.Profile[] = []): profiles.Profile[] {
+  const path = profiles.path();
+  if (!stamp(path)) return [];
+  const source = readFileSync(path, "utf8");
+  let raw: unknown;
+  try {
+    raw = JSON.parse(source);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  const rows = Array.isArray(raw) ? profiles.parse(raw) : previous;
+  if (!Array.isArray(raw) || rows.length !== raw.length) {
+    const backup = path + ".unreadable-" + Bun.hash(source).toString(16);
+    if (!stamp(backup)) os.atomicWrite(backup, source, 0o600, false);
+  }
+  return rows;
+}
 function stamp(file: string) {
   const s = statSync(file, { throwIfNoEntry: false });
   return s ? `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}` : "";
@@ -103,7 +141,7 @@ function withLock<T>(body: () => T): T {
   }
 }
 function version() {
-  return [path(), stamp(path()), stamp(statePath()), stamp(rollbackPath())].join("\0");
+  return [path(), stamp(path()), stamp(statePath()), stamp(rollbackPath()), stamp(profiles.path())].join("\0");
 }
 // When both files change, the private file records the outstanding public
 // write. A newer externally installed inventory takes precedence on recovery.
@@ -147,10 +185,12 @@ function fromLegacy(raw: unknown, saved?: Files): Files {
     const old = prior.get(identity(a));
     if (!old) added.push([key, a]);
     else {
-      inventory.setLabel(old[0], old[1], accountLabel.name(key, a.label));
+      inventory.setLabel(old[0], old[1], accountLabel.name(key, a.label), files.state);
       kept.push(old);
     }
   }
+  // Provider default directories are implicit in an older release.
+  for (const entry of Object.entries(saved.inventory.accounts)) if (!inventory.directory(entry[1])) kept.push(entry);
   files.inventory = { accounts: Object.fromEntries(kept) };
   for (const [key, a] of added) put(files, key, a);
   return files;
@@ -160,14 +200,19 @@ function fromLegacy(raw: unknown, saved?: Files): Files {
  * it first so either public file can be recovered after an interruption. */
 function exportLegacy(files: Files, sockets: string[]) {
   const accounts = Object.fromEntries(
-    Object.entries(files.inventory.accounts).map(([key, a]) => [key, { ...a, label: accountLabel.name(key, a.label) }]),
+    Object.entries(files.inventory.accounts)
+      .filter(([, a]) => inventory.directory(a))
+      .map(([key, a]) => [key, { ...a, label: accountLabel.name(key, a.label) }]),
   );
   const legacy = formats.accounts.down({ ...files, inventory: { accounts } }, null) as { inventory: unknown };
+  const legacyProfiles = profiles.projection(files);
   write(rollbackPath(), {
     sockets,
+    profiles: legacyProfiles,
     inventory: files.inventory,
     state: { ...files.state, format: formats.accounts.current },
   });
+  write(profiles.path(), legacyProfiles);
   write(path(), legacy.inventory);
   rmSync(statePath(), { force: true });
   cache = null;
@@ -222,10 +267,27 @@ export function finishRollback(socket: string): void {
     }
     const files = readDisk(false);
     commit(files, true, true);
+    rmSync(profiles.path(), { force: true });
     rmSync(rollbackPath(), { force: true });
   });
 }
 function readDisk(replace: boolean): Snapshot {
+  if (!stamp(profiles.path()) || stamp(rollbackPath())) return readAccounts(replace);
+  if (!locked) return withLock(() => readDisk(replace));
+  const before = readAccounts(replace);
+  if (!before.state.presets_imported) {
+    const legacy = legacyProfiles();
+    const migrated = { inventory: before.inventory, state: before.state };
+    profiles.migrate(migrated, [], legacy);
+    migrated.state.presets_imported = true;
+    const value = snapshot(migrated);
+    track(value.state, value.rows);
+    commit(migrated, true, true);
+  }
+  rmSync(profiles.path(), { force: true });
+  return readAccounts(replace);
+}
+function readAccounts(replace: boolean): Snapshot {
   const meta = json(statePath());
   if (
     meta !== undefined &&
@@ -264,6 +326,10 @@ function readDisk(replace: boolean): Snapshot {
       ? fromLegacy(raw, backup)
       : (formats.accounts.up({ inventory: raw ?? { accounts: {} }, state: meta }, from) as Files);
     const files = { inventory: migrated.inventory, state: privateState(migrated.state) };
+    if (legacy && backup) {
+      const previous = profiles.parse(json(rollbackPath()).profiles);
+      profiles.migrate(files, previous, legacyProfiles(previous));
+    }
     const result = snapshot(files);
     track(files.state, result.rows);
     if (!backup) commit(files, true, true);

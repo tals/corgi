@@ -29,7 +29,14 @@ export const revision: Revision = {
   },
   down(value) {
     const { inventory, state } = values.object(value),
-      { owners = [], seen: _seen, format: _format, ...settings } = values.object(state);
+      {
+        owners = [],
+        seen: _seen,
+        format: _format,
+        preset_ids: _presetIds,
+        presets_imported: _imported,
+        ...settings
+      } = values.object(state);
     const accounts = Object.entries(values.object(inventory.accounts)).map(([key, definition]) => {
       const { provider, dir, label } = values.object(definition),
         owner = owners.find((a: { provider: string; dir: string }) => a.provider === provider && a.dir === dir);

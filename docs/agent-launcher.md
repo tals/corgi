@@ -265,8 +265,9 @@ run `corgi account refresh` to update an open launcher.
 
 The CLI and the launcher use this same file, normally
 `~/.local/state/corgi/accounts.json` (under `CORGI_ENV_BASE` or `XDG_STATE_HOME` when set).
-On first read, Corgi migrates existing account registrations in place. Saved
-launcher profiles keep their IDs and settings in `agents.json`. Omitting a registration removes it from the
+On first read, Corgi migrates existing registrations and moves saved profiles
+from `agents.json` into their account’s `launches`. Workspace order and visibility
+continue to refer to the same presets. Omitting a registration removes it from the
 file and leaves its directory on disk. Provider defaults and accounts independently
 discovered through Omarchy can still appear in the launcher.
 
@@ -307,16 +308,18 @@ account directory, usage, history and optional wrapper command. The command is
 an executable followed by any fixed arguments. It must forward Corgi's arguments
 and use the supplied account environment.
 
-Set `model` and `effort` on the account once. Each launch inherits both values
-and can override either. With no configured model, the provider chooses one and
+Set `model`, `effort`, `yolo`, `flags` and `env` on the account once. Each launch
+inherits these settings and can override individual fields. An `env` value is an
+array of name/value pairs. Use `null` on a launch’s `model` or `effort` to
+let the provider choose even when the account sets a value. With no configured model, the provider chooses one and
 Corgi reads it for the preview.
 
 The account's own launch is included automatically, even with `"launches": {}`.
 Add `"default": null` inside `launches` to show only **quick** and **deep**.
 The account still works by name for a direct launch. To customize only the
 account's own launch, use an object such as `"default": { "effort": "medium" }`.
-Edit inventory-defined settings in `accounts.json`, or clone the launch in Manage
-agents for a copy you can edit in Corgi.
+Manage agents and `corgi launcher edit` edit the same presets in `accounts.json`.
+Replacing the file replaces UI-created presets as well.
 
 Use `corgi launcher hide codex/private --workspace 2` to hide the account and
 its inventory launches there, or `corgi launcher hide deep --workspace 2` to hide

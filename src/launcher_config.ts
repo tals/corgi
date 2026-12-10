@@ -2,8 +2,9 @@
 import * as accountLock from "./account_lock";
 import type { Runtime } from "./runtime";
 import { Provider, adapter } from "./providers";
-import { Row, hidden, inventoryProfile } from "./launch/row";
+import { Row, hidden } from "./launch/row";
 import * as accounts from "./accounts";
+import * as inventory from "./account_inventory";
 import * as visibility from "./launch/visibility";
 import * as profiles from "./agent_profiles";
 import * as options from "./agent_options";
@@ -51,7 +52,7 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
         row: Row.of(provider, account),
         label: name || adapter(provider).label,
         launcher:
-          !entry?.launches &&
+          !inventory.hidesDefault(entry) &&
           !hidden(r, { provider, account }) &&
           (!preview ||
             !!entry?.command ||
@@ -68,7 +69,7 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
   return [
     ...native,
     ...savedProfiles.map((p): Agent => {
-      const entry = inventoryProfile(p.id) ? accounts.inventoryAccount(p.provider, p.account) : undefined,
+      const entry = accounts.inventoryAccount(p.provider, p.account),
         model_name = learnedModelName(p.provider, p.options.model);
       return {
         agent: `profile/${p.id}`,
@@ -159,7 +160,7 @@ export function configure(r: Runtime, q: Edit): Row {
     });
     return Row.ofProfile(saved.id);
   }
-  accounts.configure(agent.provider, agent.account, name, clean);
+  accounts.configure(agent.provider, agent.account, name, clean, q.yolo ?? undefined);
   if (agent.account)
     r.account_yolo = [...r.account_yolo.filter(a => a !== agent.account), ...(yolo ? [agent.account] : [])];
   else r.agent_yolo[agent.provider] = adapter(agent.provider).bypass !== false && yolo;

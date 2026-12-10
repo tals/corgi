@@ -11885,6 +11885,11 @@ function showYolo(launch: LauncherMenu, row: LauncherRow, enabled: boolean): voi
   }
   const target = Row.launch(row);
   if (!target) return;
+  if (launch.data.accounts.some(a => a.row === row && a.yolo !== undefined))
+    launch.data = {
+      ...launch.data,
+      accounts: launch.data.accounts.map(a => (a.row === row ? { ...a, yolo: enabled } : a)),
+    };
   if (target.account) launch.account_yolo = toggled(launch.account_yolo, target.account, enabled);
   else launch.yolo = { ...launch.yolo, [target.provider]: enabled };
 }

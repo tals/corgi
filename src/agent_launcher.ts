@@ -35,7 +35,7 @@ import * as dropdown from "./dropdown";
 import * as worktrees from "./worktrees";
 import type { View as SidebarView } from "./sidebar";
 import { Writer, displayWidth, ellipsis, writeEllipsis, sat } from "./text";
-import { Row, customs, inventoryProfile, type Launch } from "./launch/row";
+import { Row, customs, type Launch } from "./launch/row";
 import { writeMark, type Marks } from "./provider_mark";
 export { Row, type Launch };
 
@@ -267,14 +267,17 @@ export class Menu {
   }
   canToggleYolo(row: Row): boolean {
     const launch = this.launchOf(row);
-    return launch !== null && !inventoryProfile(Row.profile(row)) && adapter(launch.provider).bypass !== false;
+    return launch !== null && adapter(launch.provider).bypass !== false;
   }
   /** Whether a provider's or an account's row starts its agent with YOLO. */
   yoloOf(row: Row): boolean {
     const profile = this.profileOf(row);
     if (profile) return profile.yolo;
     const l = this.launchOf(row);
-    return l === null ? false : l.account ? this.account_yolo.includes(l.account) : this.yolo[l.provider];
+    return (
+      this.data.accounts.find(a => a.row === row)?.yolo ??
+      (l === null ? false : l.account ? this.account_yolo.includes(l.account) : this.yolo[l.provider])
+    );
   }
   /** Whether Manage agents took a provider's or an account's row out of the picker. */
   hiddenOf(row: Row): boolean {
@@ -413,12 +416,7 @@ export class Menu {
   shown(row: Row): boolean {
     if (this.workspace_hidden.includes(row)) return false;
     const profile = this.profileOf(row);
-    if (
-      profile &&
-      inventoryProfile(profile.id) &&
-      this.workspace_hidden.includes(Row.of(profile.provider, profile.account))
-    )
-      return false;
+    if (profile && this.workspace_hidden.includes(Row.of(profile.provider, profile.account))) return false;
     const index = Row.custom(row);
     if (index !== null) return this.commands[index].command.length > 0 && !this.commands[index].hidden;
     if (row === "terminal") return true;

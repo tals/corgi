@@ -727,7 +727,10 @@ export class Runtime {
   /** Whether `provider`'s agent in `account` starts with YOLO: the provider's
    * own for the default, else the account's. */
   yolo(provider: Provider, account: string) {
-    return account ? this.account_yolo.includes(account) : this.agent_yolo[provider];
+    return (
+      accounts.inventoryAccount(provider, account)?.options.yolo ??
+      (account ? this.account_yolo.includes(account) : this.agent_yolo[provider])
+    );
   }
   rememberAgent(id: number, p: Provider) {
     this.last_agent = p;

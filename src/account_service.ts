@@ -1,6 +1,7 @@
 //! Account mutations belong to the daemon that owns their files and processes.
 import * as accountLock from "./account_lock";
 import * as accounts from "./accounts";
+import * as inventory from "./account_inventory";
 import * as profiles from "./agent_profiles";
 import * as signin from "./signin";
 import * as launcherConfig from "./launcher_config";
@@ -15,18 +16,15 @@ export async function data(r: Runtime): Promise<launcherData.Wire> {
     if (!a.provider || Row.profile(a.row)) return [];
     const provider = a.provider,
       entry = accounts.inventoryAccount(provider, a.account);
-    if (entry?.markdown) {
-      labels[a.row] = entry.markdown;
-      const primary = entry.launches?.find(l => l.primary);
-      if (primary) labels[Row.ofProfile(primary.id)] = entry.markdown;
-    }
+    if (entry?.markdown) labels[a.row] = entry.markdown;
     return [
       accounts.identity(provider, a.account).then(login => ({
         row: a.row,
         folder: accounts.folder(provider, a.account),
         suggest: accounts.suggest(provider, login, a.account),
         options: a.options,
-        ...(entry?.launches ? { launches: true } : {}),
+        ...(inventory.hidesDefault(entry) ? { launches: true } : {}),
+        ...(entry?.options.yolo !== undefined ? { yolo: a.yolo } : {}),
         ...(entry?.command ? { wrapped: true } : {}),
         ...(a.model_name ? { model_name: a.model_name } : {}),
       })),
