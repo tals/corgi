@@ -43,6 +43,32 @@ function spawnPooled(): PooledProcess {
   return entry;
 }
 
+function spawnDedicated(test: any): PooledProcess {
+  const proc = Bun.spawn([EXE, "__viewer-test"], {
+    env: test.env,
+    cwd: test.temp.name,
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const stderr = new Response(proc.stderr).text();
+  const lines = new Lines();
+  const entry: PooledProcess = { proc, stderr, lines, reader: Promise.resolve(), dead: false, dirty: true };
+  entry.reader = (async () => {
+    const decoder = new TextDecoder();
+    try {
+      for await (const chunk of proc.stdout) lines.feed(decoder.decode(chunk, { stream: true }));
+      lines.feed(decoder.decode());
+      entry.dead = true;
+      lines.end(new Error(`Viewer exited: ${await stderr}`));
+    } catch (error) {
+      entry.dead = true;
+      lines.end(error as Error);
+    }
+  })();
+  return entry;
+}
+
 function acquirePooled(): PooledProcess {
   while (idleViewers.length) {
     const entry = idleViewers.pop()!;
@@ -93,23 +119,33 @@ export class Viewer {
   proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   readonly stderr: Promise<string>;
   private poolEntry: PooledProcess;
+  private pooled: boolean;
   private lines: Lines;
   private queue = Promise.resolve();
   private inFlight = 0;
-  private constructor(public test: any) {
-    const entry = (this.poolEntry = acquirePooled());
+  private constructor(
+    public test: any,
+    pooled: boolean,
+  ) {
+    this.pooled = pooled;
+    const entry = (this.poolEntry = pooled ? acquirePooled() : spawnDedicated(test));
     this.proc = entry.proc;
     this.stderr = entry.stderr;
     this.lines = entry.lines;
     test.viewers.push(this);
   }
   static async create(test: any, cols = 100, rows = 30) {
-    const viewer = new Viewer(test);
+    // Tests that customize PATH (e.g. fake `cmux`/`tmux`/shims) run in a dedicated
+    // viewer so Bun.which() and child lookups see the test's exact startup PATH.
+    const pooled = test.env.PATH === process.env.PATH;
+    const viewer = new Viewer(test, pooled);
     try {
-      const socket = test.env.CORGI_SOCKET ?? test.path;
-      const { CORGI_PROCESS_SCOPE: _, ...viewerEnv } = test.env;
-      const open = JSON.stringify({ op: "open", socket, cwd: test.temp.name, env: viewerEnv }) + "\n";
-      (viewer.proc.stdin as Bun.FileSink).write(open);
+      if (pooled) {
+        const socket = test.env.CORGI_SOCKET ?? test.path;
+        const { CORGI_PROCESS_SCOPE: _, ...viewerEnv } = test.env;
+        const open = JSON.stringify({ op: "open", socket, cwd: test.temp.name, env: viewerEnv }) + "\n";
+        (viewer.proc.stdin as Bun.FileSink).write(open);
+      }
       await viewer.request({ op: "size", cols, rows });
       return viewer;
     } catch (error) {
@@ -170,7 +206,7 @@ export class Viewer {
     if (this.closed) return;
     this.closed = true;
     const entry = this.poolEntry;
-    if (entry.dead || entry.dirty || this.inFlight > 0 || entry.proc.exitCode !== null) {
+    if (!this.pooled || entry.dead || entry.dirty || this.inFlight > 0 || entry.proc.exitCode !== null) {
       await killPooled(entry);
       return;
     }

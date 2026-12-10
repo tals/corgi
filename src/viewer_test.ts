@@ -15,6 +15,7 @@ import * as hostImages from "./host_images";
 import * as dockingGrip from "./docking_grip";
 import * as hostBackground from "./host_background";
 import * as breadcrumbs from "./breadcrumbs";
+import * as importCatalog from "./import/catalog";
 import { parse as parseAction } from "./action";
 import { advance, milliTimestamp, reset as resetClock } from "./clock";
 import { Parser } from "./terminal_input";
@@ -62,6 +63,7 @@ export async function runTestPool(): Promise<void> {
       dockingGrip.clearCache();
       hostBackground.reset();
       breadcrumbs.clear();
+      importCatalog.refreshAvailableSources();
       localeHost.initialize(preferences.load().language);
       const conn = new Connection(String(value.socket));
       try {
