@@ -47,10 +47,14 @@ export class Parser {
 export class Editor {
   text = "";
   caret = 0;
+  private goal: number | undefined;
+
+  constructor(private readonly provider: "claude" | "codex" = "claude") {}
 
   clear(): void {
     this.text = "";
     this.caret = 0;
+    this.goal = undefined;
   }
   insert(value: string): void {
     this.text = this.text.slice(0, this.caret) + value + this.text.slice(this.caret);
@@ -58,6 +62,7 @@ export class Editor {
   }
   key(data: string): "submit" | "exit" | "edit" | "ignore" {
     const named = keys.parse(data);
+    if (named !== "up" && named !== "down") this.goal = undefined;
     const before = this.text.slice(0, this.caret),
       after = this.text.slice(this.caret);
     const previous = before.length - (Array.from(before).at(-1)?.length ?? 0);
@@ -76,19 +81,30 @@ export class Editor {
         break;
       case "home":
       case "\x01":
-        this.caret = before.lastIndexOf("\n") + 1;
+        this.caret =
+          this.provider === "codex" && this.caret === before.lastIndexOf("\n") + 1 ? 0 : before.lastIndexOf("\n") + 1;
         break;
       case "end":
       case "\x05":
-        this.caret += after.indexOf("\n") < 0 ? after.length : after.indexOf("\n");
+        this.caret +=
+          this.provider === "codex" && after.startsWith("\n")
+            ? after.length
+            : after.indexOf("\n") < 0
+              ? after.length
+              : after.indexOf("\n");
         break;
       case "up":
       case "down": {
         const rows = this.text.split("\n"),
           row = before.split("\n").length - 1;
         const destination = row + (named === "up" ? -1 : 1);
-        if (destination < 0 || destination >= rows.length) break;
-        const column = this.caret - (before.lastIndexOf("\n") + 1);
+        if (destination < 0 || destination >= rows.length) {
+          this.goal = undefined;
+          if (this.provider === "codex") this.caret = destination < 0 ? 0 : this.text.length;
+          break;
+        }
+        const column = this.goal ?? this.caret - (before.lastIndexOf("\n") + 1);
+        this.goal = column;
         this.caret =
           rows.slice(0, destination).reduce((n, line) => n + line.length + 1, 0) +
           Math.min(column, rows[destination].length);

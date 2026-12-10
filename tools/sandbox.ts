@@ -79,7 +79,18 @@ export async function open(name: string, root: string, exe: string, fresh: boole
 }
 
 /** The settings preferences.ts keeps in config.json. */
-const settings = ["preset", "prefix", "keys", "language", "theme", "corgi_intensity", "resources", "worktree_folder"];
+const settings = [
+  "preset",
+  "prefix",
+  "keys",
+  "language",
+  "theme",
+  "corgi_intensity",
+  "resources",
+  "worktree_folder",
+  "instant_typing",
+  "dim_predictions",
+];
 export class Sandbox {
   readonly dir: string;
   readonly home: string;
@@ -403,7 +414,7 @@ function event(name) {
     ? { type: 'event_msg', timestamp: new Date().toISOString(), payload: { type: 'task_complete', turn_id: String(turn) } }
     : { type: 'system', subtype: 'turn_duration', sessionId: session, timestamp: new Date().toISOString() }) + '\n');
 }
-const input = new Editor(), parser = new Parser();
+const input = new Editor(provider), parser = new Parser();
 let history = '', ready = false, initializing = false;
 const raw = s => process.stdout.write(s);
 const out = s => {

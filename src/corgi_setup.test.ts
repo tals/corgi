@@ -140,9 +140,9 @@ test("setup keeps its options while aiming diagonally across list rows and gaps"
   expect(await menu.poll(no_setup_rpc, 100, 30, 2000)).toBe(false);
   expect(menu.item).toBe("ui_style");
   // Up and to the right, toward Resources' options, crosses Shell.
-  hover(25, 13, 2100);
+  hover(25, 14, 2100);
   expect(menu.item).toBe("readings");
-  hover(28, 11, 2200);
+  hover(28, 12, 2200);
   expect(menu.item).toBe("readings");
   hover(36, 7, 2300);
   expect(menu.item).toBe("readings");
@@ -198,31 +198,31 @@ test("setup tells a column of drift down the list from a turn toward the options
     // Drifting a column right on the way down the list keeps browsing.
     [
       [
-        [16, 8, 45],
-        [16, 9, 60],
+        [16, 9, 45],
+        [16, 10, 60],
       ],
       "agents",
     ],
     // Pausing on the row first, or moving two columns right, turns toward the options.
     [
       [
-        [16, 8, 500],
-        [16, 9, 516],
+        [16, 9, 500],
+        [16, 10, 516],
       ],
       "clever_corgi",
     ],
     [
       [
-        [16, 8, 40],
-        [17, 8, 50],
-        [17, 9, 60],
+        [16, 9, 40],
+        [17, 9, 50],
+        [17, 10, 60],
       ],
       "clever_corgi",
     ],
   ] as const) {
     const menu = Menu.open();
     menu.hover(100, 30, 15, 6, s, prefs, 0);
-    menu.hover(100, 30, 15, 8, s, prefs, 30);
+    menu.hover(100, 30, 15, 9, s, prefs, 30);
     for (const [x, y, now] of steps) menu.hover(100, 30, x, y, s, prefs, now);
     expect(menu.item).toBe(item);
   }
@@ -272,8 +272,8 @@ test("setup aims only at the options a click acts on", () => {
   }
   // Terminal capabilities has nothing to click, so nothing guards it.
   const menu = Menu.open();
-  menu.hover(100, 30, 15, 15, s, prefs, 0);
-  menu.hover(100, 30, 22, 11, s, prefs, 100);
+  menu.hover(100, 30, 15, 16, s, prefs, 0);
+  menu.hover(100, 30, 22, 12, s, prefs, 100);
   expect(menu.item).toBe("shell");
 });
 
@@ -1973,4 +1973,50 @@ test("a setup choice or provider the viewer doesn't know reads as auto and none"
     "off",
     "codex",
   ]);
+});
+
+test("predictive rendering dropdown selects all three modes and cancels without applying", () => {
+  const s = status(),
+    prefs = new Preferences(),
+    menu = Menu.open();
+  menu.item = "remote";
+  menu.openOptions(s, prefs);
+  expect(menu.enter(s, prefs)).toBeNull();
+  const rows = draw(menu, 100, 30, 0, s, prefs);
+  expect(rows.join("\n")).toContain("On (dim unacknowledged typing)");
+  expect(hits(menu, 100, 30, s, prefs).filter(hit => "prediction" in hit)).toEqual([
+    { prediction: 0 },
+    { prediction: 1 },
+    { prediction: 2 },
+  ]);
+  menu.move(true, s, prefs);
+  expect(menu.enter(s, prefs)).toEqual({ kind: "instant_typing", mode: "off", dim: false });
+  prefs.instant_typing = "off";
+  menu.enter(s, prefs);
+  menu.move(true, s, prefs);
+  expect(menu.enter(s, prefs)).toEqual({ kind: "instant_typing", mode: "auto", dim: false });
+  prefs.instant_typing = "auto";
+  prefs.dim_predictions = false;
+  menu.click({ option: 0 }, s, prefs);
+  expect(menu.click({ prediction: 2 }, s, prefs)).toEqual({ kind: "instant_typing", mode: "auto", dim: true });
+  menu.enter(s, prefs);
+  menu.move(true, s, prefs);
+  expect(menu.escape(s, prefs)).toBe(true);
+  expect(hits(menu, 100, 30, s, prefs).some(hit => "prediction" in hit)).toBe(false);
+  expect(prefs.dim_predictions).toBe(false);
+  menu.enter(s, prefs);
+  expect(menu.click({ item: "theme" }, s, prefs)).toBeNull();
+  expect(menu.item).toBe("remote");
+  expect(menu.focus).toBe("options");
+  for (const [cols, height] of [
+    [44, 12],
+    [70, 24],
+    [100, 30],
+  ]) {
+    menu.enter(s, prefs);
+    const screen = draw(menu, cols, height, 0, s, prefs);
+    expect(screen.join("\n")).toContain("On (dim unacknowledged typing)");
+    expect(hits(menu, cols, height, s, prefs).filter(hit => "prediction" in hit)).toHaveLength(3);
+    menu.back();
+  }
 });
