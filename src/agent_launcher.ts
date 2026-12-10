@@ -414,9 +414,7 @@ export class Menu {
     return expired(o.usage_fetched_at, at) ? Cell.status("—") : Cell.init(limits.windows as any, at);
   }
   shown(row: Row): boolean {
-    if (this.workspace_hidden.includes(row)) return false;
-    const profile = this.profileOf(row);
-    if (profile && this.workspace_hidden.includes(Row.of(profile.provider, profile.account))) return false;
+    if (Row.hiddenIn(this.workspace_hidden, row, this.profileOf(row))) return false;
     const index = Row.custom(row);
     if (index !== null) return this.commands[index].command.length > 0 && !this.commands[index].hidden;
     if (row === "terminal") return true;
@@ -874,7 +872,7 @@ export class Menu {
                 : this.accountCell(row),
         signed_out: out,
         shown: this.listed(row),
-        here: !this.workspace_hidden.includes(row),
+        here: !Row.hiddenIn(this.workspace_hidden, row, this.profileOf(row)),
         managed: a?.managed ?? false,
         usage: !installed || out || o.usage_needs_consent ? Cell.status("—") : this.usageCell(row),
       });

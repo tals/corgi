@@ -323,6 +323,7 @@ Replacing the file replaces UI-created presets as well.
 
 Use `corgi launcher hide codex/private --workspace 2` to hide the account and
 its inventory launches there, or `corgi launcher hide deep --workspace 2` to hide
-just **deep**. `corgi account remove codex/private` forgets an external directory
-across refreshes. Manage agents can restore it. Run the import on each machine
-whose launcher should use it.
+just **deep**. Hiding a provider’s default row, such as `codex`, leaves its named
+presets visible. `corgi account remove codex/private` forgets an external
+directory across refreshes. Manage agents can restore it. Run the import on each
+machine whose launcher should use it.

@@ -44,6 +44,16 @@ export const Row = {
   profile(row: string): string | null {
     return /^profile:[a-z0-9-]{1,64}$/.test(row) ? row.slice(8) : null;
   },
+  /** Hiding a named account hides its presets. The provider row can be hidden on its own. */
+  hiddenIn(
+    hidden: readonly string[],
+    row: Row,
+    owner?: { provider?: Provider | null; account?: string } | null,
+  ): boolean {
+    if (hidden.includes(row)) return true;
+    if (!Row.profile(row) || !owner?.provider || !owner.account) return false;
+    return hidden.includes(Row.of(owner.provider, owner.account));
+  },
   ofProfile(id: string): Row {
     return `profile:${id}`;
   },

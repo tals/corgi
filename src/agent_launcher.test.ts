@@ -65,6 +65,28 @@ afterEach(() => {
   accounts.reset();
   rmSync(state, { recursive: true, force: true });
 });
+test("hiding a provider row on a workspace leaves its saved presets visible", () => {
+  const row = Row.ofProfile("astra"),
+    m = menu({
+      profiles: [
+        {
+          id: "astra",
+          provider: "codex",
+          account: "",
+          name: "Codex Astra",
+          options: { flags: "", env: [] },
+          yolo: false,
+        },
+      ],
+    });
+  expect(m.shown("codex")).toBe(true);
+  m.workspace_hidden = ["codex"];
+  expect(m.shown("codex")).toBe(false);
+  expect(m.shown(row)).toBe(true);
+  expect(m.manageModel().agents.find(a => a.profile === "astra")?.here).toBe(true);
+  m.workspace_hidden.push(row);
+  expect(m.shown(row)).toBe(false);
+});
 test("an explicit clone model uses its display name in the launcher", () => {
   const m = menu({
     profiles: [

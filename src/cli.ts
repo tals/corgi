@@ -774,14 +774,7 @@ export function launcher(snapshot: any, workspace = 0, names: string[] = []): La
         agent: a.agent,
         label: a.label,
         launcher: a.launcher,
-        hidden:
-          strings(w.launcher_hidden).includes(a.row) ||
-          !!(
-            a.provider &&
-            a.account !== undefined &&
-            Row.profile(a.row) &&
-            strings(w.launcher_hidden).includes(Row.of(a.provider, a.account))
-          ),
+        hidden: Row.hiddenIn(strings(w.launcher_hidden), a.row, a),
         ...(a.options ? { options: a.options, yolo: a.yolo } : {}),
       })),
   }));
