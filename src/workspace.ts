@@ -39,6 +39,8 @@ export class Workspace {
   starting = new Set<string>();
   /** The live slots that have held an agent, so one that drops its provider keeps its place. */
   agent_slots = new Set<string>();
+  /** Live slots currently listed by companion pane status rather than an agent provider. */
+  companion_panes = new Set<string>();
   last_agent: string | null = null;
   /** The launcher rows hidden in this workspace only. */
   launcher_hidden: string[] = [];

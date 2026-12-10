@@ -38,6 +38,7 @@ import type { Session } from "./headless";
 import { Briefs } from "./worktree_briefs";
 import * as worktreeAgents from "./worktree_agents";
 import { getLogger } from "./log";
+import * as paneStatus from "./pane_status";
 import { WantedEffort } from "./agent_effort";
 import * as effort from "./providers/effort";
 import type { PreparedFork } from "./providers/adapter";
@@ -295,6 +296,10 @@ export class Pane {
   pending_fork = false;
   /** Recovered with nothing running: its old screen, faded, until `Runtime.wake`. */
   dormant = false;
+  /** Companion program status set through `pane.status`, cleared when its owner or pane exits. */
+  status: paneStatus.Status | null = null;
+  /** Strictly monotonic stamp for `status.changed_at`, in µs. */
+  last_status_at = 0;
   /** The file `corgi __view` asks this pane's viewers to show in its place,
    * while the connection that named it, `owner`, stays open; its process
    * names it again after a reload. */
@@ -477,6 +482,7 @@ export class Pane {
     t.read();
     this.dropGhost();
     this.attachment.detach();
+    this.status = null;
     t.feed(ending(t.exit_status));
     t.stop();
     return true;
@@ -486,7 +492,7 @@ export class Pane {
    * so the shell holds the foreground only while nothing runs in front. */
   idleShell() {
     const t = this.terminal;
-    if (t.exited || t.runs_command || t.pid <= 0 || this.ghost) return false;
+    if (t.exited || t.runs_command || t.pid <= 0 || this.ghost || this.status !== null) return false;
     return tcgetpgrp(t.fd) === t.pid;
   }
   refreshCwd() {
@@ -866,6 +872,7 @@ export class Runtime {
       )
         actor.state = actor.state.historical();
       p.detection = new Tracker();
+      this.clearStatus(p);
       p.command = "";
       p.brand = null;
     }
@@ -1249,6 +1256,30 @@ export class Runtime {
     };
     return { done: finish(), cancel: () => abort.abort() };
   }
+  /** Clears `pane.status` and any companion-only sidebar pin left on its pane. */
+  clearStatus(pane: Pane): boolean {
+    if (pane.status === null) return false;
+    pane.status = null;
+    const ws = this.workspaces.owner(pane.id);
+    if (ws) {
+      const target = { pane: pane.id },
+        key = agentKey(target);
+      if (ws.pinned_agents.has(target) && !ws.star_bindings.has(key))
+        ws.pinned_agents.unpin(this.agentTargets(ws), target);
+    }
+    return true;
+  }
+  /** Drops any stale pin an exited real agent left on `pane` before a companion uses it. */
+  prepareCompanion(pane: Pane): void {
+    const ws = this.workspaces.owner(pane.id);
+    if (!ws) return;
+    const target = { pane: pane.id },
+      key = agentKey(target);
+    if (ws.star_bindings.has(key)) {
+      ws.star_bindings.delete(key);
+      ws.pinned_agents.unpin(this.agentTargets(ws), target);
+    }
+  }
   /** Changes the star on an agent and remembers its conversation for history. */
   starAgent(ws: Workspace, target: Target, starred: boolean, before: Target | null = null): void {
     const live = this.agentTargets(ws);
@@ -1260,6 +1291,8 @@ export class Runtime {
     if (starred) ws.pinned_agents.pin(live, target, before);
     else ws.pinned_agents.unpin(live, target);
     const agent = this.targetAgent(target);
+    // Companion status panes pin locally and never alter saved conversation stars.
+    if ("pane" in target && !agent?.provider && this.pane(target.pane)?.status) return;
     const key = agentKey(target);
     let conversation =
       agent?.provider && agent.session.len ? { provider: agent.provider, session: agent.sessionId() } : null;
@@ -1317,7 +1350,14 @@ export class Runtime {
         seen = new Set<string>();
       for (const target of live) {
         const key = agentKey(target),
-          last = ws.sections.get(key),
+          companion = "pane" in target && !this.pane(target.pane)?.agent().provider && !!this.pane(target.pane)?.status,
+          was_companion = ws.companion_panes.has(key);
+        if (companion) ws.companion_panes.add(key);
+        else if (was_companion) {
+          ws.companion_panes.delete(key);
+          ws.agent_slots.delete(key);
+        }
+        const last = !companion && was_companion ? undefined : ws.sections.get(key),
           // Every move fills the order with all live agents, so being in it
           // doesn't mean an agent had a place there.
           restored = ws.restored.delete(key) && last === undefined,
@@ -1347,6 +1387,7 @@ export class Runtime {
       for (const key of ws.starting) if (!seen.has(key)) ws.starting.delete(key);
       for (const key of ws.star_bindings.keys()) if (!seen.has(key)) ws.star_bindings.delete(key);
       for (const key of ws.agent_slots) if (!seen.has(key)) ws.agent_slots.delete(key);
+      for (const key of ws.companion_panes) if (!seen.has(key)) ws.companion_panes.delete(key);
       for (const key of ws.restored) if (!seen.has(key)) ws.restored.delete(key);
     }
     return changed;
@@ -1382,8 +1423,11 @@ export class Runtime {
   }
   private agentStart(target: Target) {
     if ("pane" in target) {
-      const agent = this.pane(target.pane)?.agent();
-      return agent ? { state: agent.state, finished: agent.hasFinished() } : null;
+      const p = this.pane(target.pane);
+      if (!p) return null;
+      const agent = p.agent();
+      if (agent.provider) return { state: agent.state, finished: agent.hasFinished() };
+      return p.status ? { state: p.status.state, finished: true } : null;
     }
     const s = this.sessions.find(s => s.id === target.headless);
     return s ? { state: s.status(), finished: s.hasFinished() } : null;
@@ -1394,8 +1438,11 @@ export class Runtime {
   }
   private agentSection(target: Target) {
     if ("pane" in target) {
-      const agent = this.pane(target.pane)?.agent();
-      return agent?.provider ? section(agent.state, agent.attention, agent.paused) : null;
+      const p = this.pane(target.pane);
+      if (!p) return null;
+      const agent = p.agent();
+      if (agent.provider) return section(agent.state, agent.attention, agent.paused);
+      return p.status ? section(p.status.state, p.status.attention) : null;
     }
     const s = this.sessions.find(s => s.id === target.headless);
     return s ? section(s.status(), s.attention()) : null;

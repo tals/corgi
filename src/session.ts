@@ -20,6 +20,7 @@ import * as worktreeAgents from "./worktree_agents";
 import * as agentRetry from "./agent_retry";
 import * as agentMessage from "./agent_message";
 import * as dockingSession from "./docking_session";
+import * as paneStatus from "./pane_status";
 import { Row } from "./launch/row";
 import type { Provider } from "./providers";
 export type Context = { socket: string; executable: string; theme: any; defer?: (task: CommandWait) => void };
@@ -752,6 +753,7 @@ function build(r: Runtime, viewer: boolean) {
       restoring: p.restoring(),
       forking: p.ghost?.fork !== null && p.ghost !== null,
       dormant: p.dormant,
+      status: paneStatus.view(p.status),
       view: p.view && {
         path: p.view.path,
         line: p.view.line,

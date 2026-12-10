@@ -28,6 +28,9 @@ Agent controls (--json prints the daemon's reply as JSON):
   corgi message ID|current|pane:ID|headless:ID|PROVIDER:SESSION TEXT|--stdin
     prompt through the agent's own channel, or type it and press Enter
   corgi pane idle [--workspace ID] [--cwd DIR] [--first]  shells at their prompt
+  corgi pane status ID|current [--state idle|working|blocked] [--attention none|finished|needs_input]
+    [--text TEXT] [--name NAME] [--owner PID]
+  corgi pane status ID|current --clear [--owner PID]
   corgi claim PROVIDER [--pane ID|current] [--owner PID]
   corgi claim --clear [--pane ID|current] [--owner PID]
   corgi focus ID|current --viewer ID  select in exactly one viewer

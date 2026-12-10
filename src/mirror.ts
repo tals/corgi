@@ -23,6 +23,7 @@ import * as errors from "./errors";
 import * as effort from "./providers/effort";
 import type { Effort } from "./providers/effort";
 import * as processName from "./process_name";
+import * as paneStatus from "./pane_status";
 import * as archiveSummary from "./archive_summary";
 import type { GitCommit, GitDiff } from "./sidebar";
 import {
@@ -547,6 +548,8 @@ export interface Pane {
   forking: boolean;
   /** Nothing runs yet: focusing it starts `restoring` here. */
   dormant: boolean;
+  /** Companion program status set through `pane.status`, or null. */
+  status: paneStatus.View | null;
   /** The file this viewer shows in its place, which `corgi __view` named. */
   view: FileView | null;
   /** When this viewer first saw it restoring, which its animation starts from. */
@@ -832,6 +835,7 @@ export class Runtime {
           restoring: info.restoring ?? "",
           forking: info.forking === true,
           dormant: info.dormant === true,
+          status: paneStatus.parseView(info.status),
           view: fileView(info.view),
           restoring_since: was_restoring ? previous!.restoring_since : now,
         });

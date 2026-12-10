@@ -251,6 +251,8 @@ $.requests|pane.acknowledge.conversation: optional
 $.requests|pane.acknowledge.conversation?: u32
 $.requests|pane.acknowledge.attention_at: optional
 $.requests|pane.acknowledge.attention_at?: i64
+$.requests|pane.acknowledge.status_at: optional
+$.requests|pane.acknowledge.status_at?: i64
 $.requests|pane.mark_unread.pane: u32
 $.requests|pane.mark_unread.session: string
 $.requests|pane.mark_unread.binding: optional
@@ -270,6 +272,15 @@ $.requests|pane.agent.pane: u32
 $.requests|pane.agent.provider: optional
 $.requests|pane.agent.provider?: provider
 $.requests|pane.agent.owner: i32
+$.requests|pane.status.pane: u32
+$.requests|pane.status.clear: bool
+$.requests|pane.status.state: optional
+$.requests|pane.status.state?: enum idle working blocked
+$.requests|pane.status.attention: optional
+$.requests|pane.status.attention?: enum none finished needs_input
+$.requests|pane.status.text: string
+$.requests|pane.status.name: string
+$.requests|pane.status.owner: i32
 $.requests|pane.view.pane: u32
 $.requests|pane.view.path: optional
 $.requests|pane.view.path?: string
@@ -943,6 +954,13 @@ $.snapshot.panes[].account: string
 $.snapshot.panes[].restoring: string
 $.snapshot.panes[].forking: bool
 $.snapshot.panes[].dormant: bool
+$.snapshot.panes[].status: optional
+$.snapshot.panes[].status?.state: enum idle working blocked
+$.snapshot.panes[].status?.attention: enum none finished needs_input
+$.snapshot.panes[].status?.text: string
+$.snapshot.panes[].status?.name: string
+$.snapshot.panes[].status?.changed_at: i64
+$.snapshot.panes[].status?.unread: bool
 $.snapshot.panes[].view: optional
 $.snapshot.panes[].view?.path: string
 $.snapshot.panes[].view?.line: optional

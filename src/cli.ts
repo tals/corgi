@@ -17,6 +17,7 @@ import helpText from "../assets/cli-help.txt" with { type: "text" };
 import * as i18n from "./i18n";
 import * as cli_help from "./cli_help";
 import * as agentOrder from "./agent_order";
+import * as paneStatus from "./pane_status";
 import skill from "../assets/corgi-skill.md" with { type: "text" };
 export const help = helpText;
 export function localizedHelp(): string {
@@ -52,6 +53,9 @@ const options = new Set([
   "viewer",
   "pane",
   "owner",
+  "state",
+  "attention",
+  "text",
   "workspace",
   "name",
   "command",
@@ -89,6 +93,7 @@ const actions = new Set([
   "pane.send",
   "pane.keys",
   "pane.idle",
+  "pane.status",
   "claim",
   "message",
   "workspace.new",
@@ -315,6 +320,15 @@ export async function parse(words: string[], caller = 0, input?: () => Promise<s
       name?: string;
     } | null = null,
     claim: { pane: number; provider: Provider | null; owner: number } | null = null,
+    status: {
+      pane: number;
+      clear: boolean;
+      state: paneStatus.State | null;
+      attention: paneStatus.Attention | null;
+      text: string;
+      name: string;
+      owner: number;
+    } | null = null,
     history: { limit: number } | null = null,
     open: Open | null = null;
   const set = (op: string, payload: any) => {
@@ -417,6 +431,35 @@ export async function parse(words: string[], caller = 0, input?: () => Promise<s
         first: args.flag("first"),
       };
       break;
+    case "pane.status": {
+      const clear = args.flag("clear"),
+        rawState = args.option("state"),
+        rawAttention = args.option("attention"),
+        text = args.option("text"),
+        name = args.option("name"),
+        owner = id(args.option("owner") ?? String(process.ppid));
+      if (owner <= 1 || owner > 0x7fffffff) throw Error("Usage");
+      if (clear) {
+        if (rawState !== null || rawAttention !== null || text !== null || name !== null) throw Error("Usage");
+        status = { pane: target, clear: true, state: null, attention: null, text: "", name: "", owner };
+        break;
+      }
+      if (rawState === null && rawAttention === null && text === null && name === null) throw Error("Usage");
+      const state = rawState === null ? null : paneStatus.parseState(rawState);
+      if (rawState !== null && state === null) throw Error("Usage");
+      const attention = rawAttention === null ? null : paneStatus.parseAttention(rawAttention);
+      if (rawAttention !== null && attention === null) throw Error("Usage");
+      status = {
+        pane: target,
+        clear: false,
+        state,
+        attention,
+        text: text ?? "",
+        name: name ?? "",
+        owner,
+      };
+      break;
+    }
     case "workspace.new":
       set("workspace.create", { name: args.next(), cwd: args.directory(args.option("cwd") ?? ".") });
       break;
@@ -526,6 +569,7 @@ export async function parse(words: string[], caller = 0, input?: () => Promise<s
     idle,
     launcher,
     ...(claim ? { claim } : {}),
+    ...(status ? { status } : {}),
     ...(history ? { history } : {}),
     ...(open ? { open } : {}),
   };
@@ -668,7 +712,12 @@ export function list(reply: any): string {
 function pane(p: any): string {
   const a = p.agent,
     exited = p.dormant ? " hibernated" : p.exited ? " exited" : "";
-  if (!a?.provider) return exited;
+  if (!a?.provider) {
+    const s = p.status;
+    if (!s) return exited;
+    const attention = s.attention && s.attention !== "none" ? ", " + s.attention.replace("_", " ") : "";
+    return `${exited} status ${s.state}${attention}${quote(s.name)}${s.text ? ` (${s.text})` : ""}`;
+  }
   const attention = a.attention && a.attention !== "none" ? ", " + a.attention.replace("_", " ") : "",
     activity = a.activity || a.recent_activity;
   return `${exited} ${a.provider} ${a.state}${attention}${quote(a.name)}${activity ? ` (${activity})` : ""}`;
@@ -1049,6 +1098,11 @@ export async function run(daemon: rpc_http.Daemon, args: string[], agent = false
   if (reading) reading.lines = Math.min(lines + 1, 10000);
   if (inv.claim) {
     const reply = await daemon.call("pane.agent", inv.claim);
+    process.stdout.write(inv.json ? stringify(reply) + "\n" : words(reply));
+    return;
+  }
+  if (inv.status) {
+    const reply = await daemon.call("pane.status", inv.status);
     process.stdout.write(inv.json ? stringify(reply) + "\n" : words(reply));
     return;
   }

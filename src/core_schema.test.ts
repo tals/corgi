@@ -191,13 +191,34 @@ test("the runtime wire matches protocol.version", () => {
   // `hello` and `server.reload` stay on 1 so new clients find old daemons; see HACKING.md.
   expect(protocol.management_version).toBe(1);
   expect(createHash("sha256").update(schemas.protocol).digest("hex")).toBe(
-    "d12cf7dc7f3aaaf915281a724a03dd2d9336463ad99f649b19aa99f4da7ac23d",
+    "c662d06c92b736b733c1a2c42e15ff55a3233f7d178e11128208d3adfa1ff92f",
   );
   const { server, client, dispose } = fixture();
   try {
     validate(schemas.protocol, { envelope: { request_id: 42 } }, "partial");
     const snapshot = json.parse(json.stringify(session.snapshot(server.runtime)));
     validate(schemas.protocol, { snapshot }, "partial");
+    server.runtime.panes[0].status = {
+      owner: process.pid,
+      parent: process.ppid,
+      state: "blocked",
+      attention: "needs_input",
+      text: "3 questions",
+      name: "Whistle",
+      changed_at: 1000,
+      unread: false,
+    };
+    const withStatus = json.parse(json.stringify(session.snapshot(server.runtime)));
+    validate(schemas.protocol, { snapshot: withStatus }, "partial");
+    expect(withStatus.panes[0].status).toEqual({
+      state: "blocked",
+      attention: "needs_input",
+      text: "3 questions",
+      name: "Whistle",
+      changed_at: 1000,
+      unread: false,
+    });
+    server.runtime.panes[0].status = null;
     const preview = json.parse(json.stringify(client.launch_preview!.preview));
     validate(schemas.protocol, { launch_preview: preview }, "partial");
     expect(restorePreview(preview).on_demand.pi).toBe(false);
@@ -338,6 +359,22 @@ test("saved handoff format matches its version", async () => {
     expect(captured.start_lock).toBe(5);
     validateCheckpoint(captured.runtime);
     validate(schemas.checkpoint, captured.runtime);
+    server.runtime.panes[0].status = {
+      owner: process.pid,
+      parent: process.ppid,
+      state: "blocked",
+      attention: "needs_input",
+      text: "3 questions",
+      name: "Whistle",
+      changed_at: 1000,
+      unread: false,
+    };
+    const capturedWithStatus = json.parse(json.stringify(captureManifest(server, 9, null, 5)));
+    validate(schemas.handoff, capturedWithStatus);
+    validateCheckpoint(capturedWithStatus.runtime);
+    validate(schemas.checkpoint, capturedWithStatus.runtime);
+    expect(capturedWithStatus.runtime.panes[0].status).toEqual(server.runtime.panes[0].status);
+    server.runtime.panes[0].status = null;
     expect(captured.runtime.panes[0].binding.actor).toBe(1);
     expect(captured.summaries.pool.slots).toHaveLength(4);
     expect(captured.usage[0].position.offset).toBe(42);

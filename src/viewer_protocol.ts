@@ -368,12 +368,28 @@ function shownPane(s: Server, q: Request<"pane.mark_unread">) {
 export function acknowledge(s: Server, cl: Client, q: Request<"pane.acknowledge">, reply = new Reply(cl)) {
   const p = shownPane(s, q),
     agent = p.agent();
+  let dirty = false;
   if (agent.attention !== "none" || agent.observation.unread()) {
     if (p.attachment.actor) p.attachment.actor.acknowledge(q.through, q.attention_at);
     else {
       if (q.attention_at === BigInt(agent.changed_at)) agent.attention = "none";
       agent.readThrough(q.through);
     }
+    dirty = true;
+  }
+  if (agent.provider === null && p.status && q.status_at !== null && q.status_at === BigInt(p.status.changed_at)) {
+    const focused = q.attention_at === null || q.attention_at >= 0n;
+    if (focused && (p.status.attention !== "none" || p.status.unread)) {
+      p.status.attention = "none";
+      p.status.unread = false;
+      dirty = true;
+    } else if (!focused && p.status.unread) {
+      p.status.unread = false;
+      if (p.status.attention === "finished") p.status.attention = "none";
+      dirty = true;
+    }
+  }
+  if (dirty) {
     s.runtime.changed();
     s.dirty = true;
   }

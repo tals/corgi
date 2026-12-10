@@ -8814,6 +8814,102 @@ test("model catalogs belong to the selected machine even when account paths matc
   }
 });
 
+test("companion pane status appears in sidebar, workspace counts, jump to attention, and acknowledges on focus", async () => {
+  const sent: [string, any][] = [];
+  const s = controller(async (op, fields) => {
+    sent.push([op, fields]);
+    if (op === "session.command") return { result: protocol.emptyResult() };
+    return { ok: true };
+  });
+  const snapshot: any = folders("/a", "/b");
+  snapshot.workspaces[1].model.tabs[0].title = "Whistle";
+  snapshot.panes[1].status = {
+    state: "blocked",
+    attention: "needs_input",
+    text: "3 questions",
+    name: "",
+    changed_at: 1234,
+    unread: false,
+  };
+  s.receiveSnapshot(snapshot);
+  try {
+    expect(s.workspaceEntries()[1]).toMatchObject({ agents: 1, attention: 1, working: 0, unread: 0 });
+    s.prefs.agents = "all";
+    const rows = s.agentEntries();
+    const row = rows.find((e: any) => e.name === "Whistle");
+    expect(row).toMatchObject({
+      provider: null,
+      state: "blocked",
+      attention: "needs_input",
+      activity: "3 questions",
+    });
+    expect(sidebar.rowDetail(row!)).toBe("3 questions");
+    expect(sidebar.corgiMode(row!, 50)).toBe("content");
+    expect(sidebar.activityKind(row!, 0)).toBe("none");
+
+    // Jump to attention switches to Whistle's workspace and pane.
+    expect(s.focused()!.id).toBe(1);
+    await s.perform({ name: "attention" });
+    expect(s.focused()!.id).toBe(2);
+
+    // Presenting the focused pane acknowledges status_at and clears attention while keeping blocked state.
+    s.input_state.watched = true;
+    await viewer.presented(s);
+    expect(sent).toContainEqual([
+      "pane.acknowledge",
+      expect.objectContaining({ pane: 2, status_at: 1234, attention_at: 0 }),
+    ]);
+    expect(s.runtime.pane(2)!.status!.attention).toBe("none");
+    expect(s.runtime.pane(2)!.status!.state).toBe("blocked");
+
+    // Companion rows stay in their "ready" section across snapshots, open their menu immediately without
+    // agent-only actions, rename via pane.rename, and serialize into breadcrumbs cleanly.
+    s.prefs.agent_sort = "activity";
+    const readySnapshot: any = structuredClone(snapshot);
+    readySnapshot.panes[1].status = {
+      state: "idle",
+      attention: "finished",
+      text: "Ready",
+      name: "Whistle",
+      changed_at: 1235,
+      unread: true,
+    };
+    s.receiveSnapshot(readySnapshot);
+    s.agentEntries();
+    const idleSnapshot: any = structuredClone(readySnapshot);
+    idleSnapshot.panes[1].cwd = "/b";
+    idleSnapshot.panes[1].status = {
+      state: "idle",
+      attention: "none",
+      text: "Ready",
+      name: "Whistle",
+      changed_at: 1236,
+      unread: false,
+    };
+    s.receiveSnapshot(idleSnapshot);
+    expect(s.agent_since.shown(viewerRef.pane(s.machine.id, 2), "idle", true)).toBe("ready");
+
+    sent.length = 0;
+    s.openAgentMenu(2, 4, 4);
+    expect(s.tab_menu).not.toBeNull();
+    expect(s.menu_pending).toBeNull();
+    expect(s.tab_menu.hidden.has("fork")).toBe(true);
+    expect(s.tab_menu.hidden.has("mark-unread")).toBe(true);
+    expect(sent.filter(([op]) => op === "session.command")).toEqual([]);
+
+    const crumb = breadcrumbs(s.runtime.pane(2)!);
+    expect(crumb).toBe("pane: 2\nname: Whistle\nstatus: Ready\ncwd: /b");
+
+    expect(await s.applyName(viewerRef.pane(s.machine.id, 2), "Inbox")).toBeNull();
+    expect(sent).toContainEqual([
+      "session.command",
+      expect.objectContaining({ command: { "pane.rename": { target: 2, name: "Inbox" } } }),
+    ]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("coalesced wheel bursts scroll panes and the sidebar by the full delta and forward every tick to mouse apps", async () => {
   const s = controller();
   s.width = 120;

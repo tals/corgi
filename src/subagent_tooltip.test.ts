@@ -1309,3 +1309,24 @@ test("an agent in another account names it beside its model, its email fainter",
   expect(default_lines[subtitle]).not.toContain("side");
   expect(default_lines.filter((_, i) => i !== subtitle)).toEqual(lines.filter((_, i) => i !== subtitle));
 });
+
+test("companion pane status tooltip shows title, status, detail and folder without token columns", () => {
+  const e = entry({
+    conversation: 0,
+    provider: null,
+    companion: true,
+    name: "Whistle",
+    state: "blocked",
+    attention: "needs_input",
+    activity: "3 questions waiting for review",
+    cwd: "/tmp/whistle",
+  });
+  const lines = screenLines([], e, 80);
+  const text = lines.join("\n");
+  expect(text).toContain("Whistle");
+  expect(text).toContain("● Needs input");
+  expect(text).toContain("3 questions waiting for review");
+  expect(text).toContain("/tmp/whistle");
+  expect(text).not.toContain("Total");
+  expect(text).not.toContain("agent");
+});

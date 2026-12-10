@@ -260,6 +260,7 @@ export function processJob(pid: number): ProcessJob | null {
         .trim()
         .split(/ +/),
       numbers = fields.slice(1, 6).map(Number);
+    if (fields[0] === "Z" || fields[0] === "X") return null;
     if (numbers.length !== 5 || numbers.some(v => !Number.isInteger(v) || v < -2147483648 || v > 2147483647))
       return null;
     return { ppid: numbers[0], pgid: numbers[1], tpgid: numbers[4] };

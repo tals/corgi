@@ -55,6 +55,8 @@ export function validateCheckpoint(value: any): void {
     requireFields(pane.screen, ["cols", "rows", "data"]);
     if (pane.detection?.claim !== undefined && pane.detection.claim !== null)
       requireFields(pane.detection.claim, ["provider", "owner", "parent"]);
+    if (pane.status !== undefined && pane.status !== null)
+      requireFields(pane.status, ["owner", "parent", "state", "attention", "text", "name", "changed_at", "unread"]);
   }
   for (const closed of value.closed) {
     requireFields(closed, ["cwd", "screen", "tab", "workspace_id"]);

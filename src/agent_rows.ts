@@ -5,6 +5,7 @@ import * as agentOrder from "./agent_order";
 import * as startup from "./startup";
 import * as sidebar from "./sidebar";
 import * as mirror from "./mirror";
+import * as paneStatus from "./pane_status";
 import * as subagentTooltip from "./subagent_tooltip";
 
 export type Entry = sidebar.Entry<agentOrder.Target, number>;
@@ -52,38 +53,58 @@ export function rows(
 ): Row[] {
   const starred = (target: agentOrder.Target) => ws.pinned_agents.some(t => agentOrder.equal(t, target)),
     starting = (target: agentOrder.Target) => ws.starting_agents.some(t => agentOrder.equal(t, target));
-  const tabs: mirror.Pane[][] = Array.from({ length: ws.model.count }, () => []);
+  const tabs: { pane: mirror.Pane; tab: number }[][] = Array.from({ length: ws.model.count }, () => []);
   for (const p of runtime.panes) {
-    if (p.agent.provider === null) continue;
+    if (p.agent.provider === null && p.status === null) continue;
     const tab = ws.model.tabForPane(p.id);
-    if (tab !== null) tabs[tab].push(p);
+    if (tab !== null) tabs[tab].push({ pane: p, tab });
   }
-  const rows: Row[] = tabs.flat().map(p => ({
-    entry: sidebar.entry<agentOrder.Target, number>({
-      conversation: p.agent.conversation,
-      target: { pane: p.id },
-      starred: starred({ pane: p.id }),
-      starting: starting({ pane: p.id }),
-      name: p.label.length > 0 ? p.label : p.agent.name,
-      provider: p.agent.provider,
-      state: p.agent.state,
-      attention: p.agent.attention,
-      cwd: p.agent.cwd.length > 0 ? p.agent.cwd : p.cwd,
-      tool_active: p.agent.tool_active,
-      compacting: p.agent.compacting,
-      compacting_since: p.agent.compacting_since,
-      paused: p.agent.paused,
-      retry_at: p.agent.retry_at,
-      subagents: { ...p.agent.subagents },
-      unread: mirror.unread(p.agent.observation),
-      activity: (() => {
-        const wait = runtime.startup_waits.find(w => w.pane === p.id);
-        return wait ? startup.label(wait) : p.agent.activity;
-      })(),
-      reopened: p.restoring.length > 0 && !p.dormant,
-    }),
-    start: stateStart(p.agent),
-  }));
+  const rows: Row[] = tabs.flat().map(({ pane: p, tab }) => {
+    if (p.agent.provider === null) {
+      const status = p.status!;
+      return {
+        entry: sidebar.entry<agentOrder.Target, number>({
+          target: { pane: p.id },
+          starred: starred({ pane: p.id }),
+          companion: true,
+          name: paneStatus.title(p, ws.model.tabs[tab]?.title ?? ""),
+          provider: null,
+          state: status.state,
+          attention: status.attention,
+          cwd: p.cwd,
+          unread: status.unread,
+          activity: status.text,
+        }),
+        start: status.changed_at / 1000,
+      };
+    }
+    return {
+      entry: sidebar.entry<agentOrder.Target, number>({
+        conversation: p.agent.conversation,
+        target: { pane: p.id },
+        starred: starred({ pane: p.id }),
+        starting: starting({ pane: p.id }),
+        name: p.label.length > 0 ? p.label : p.agent.name,
+        provider: p.agent.provider,
+        state: p.agent.state,
+        attention: p.agent.attention,
+        cwd: p.agent.cwd.length > 0 ? p.agent.cwd : p.cwd,
+        tool_active: p.agent.tool_active,
+        compacting: p.agent.compacting,
+        compacting_since: p.agent.compacting_since,
+        paused: p.agent.paused,
+        retry_at: p.agent.retry_at,
+        subagents: { ...p.agent.subagents },
+        unread: mirror.unread(p.agent.observation),
+        activity: (() => {
+          const wait = runtime.startup_waits.find(w => w.pane === p.id);
+          return wait ? startup.label(wait) : p.agent.activity;
+        })(),
+        reopened: p.restoring.length > 0 && !p.dormant,
+      }),
+      start: stateStart(p.agent),
+    };
+  });
   for (const session of sessions(runtime)) {
     if (session.workspace !== ws.id) continue;
     const entry = sidebar.entry<agentOrder.Target, number>({

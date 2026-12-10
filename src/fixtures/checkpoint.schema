@@ -338,6 +338,15 @@ $.panes[].detection.confirmations: u8
 $.panes[].detection.ready: bool
 $.panes[].detection.idle_since: i64
 $.panes[].detection.interrupt_key_at: i64
+$.panes[].status: optional
+$.panes[].status?.owner: i32
+$.panes[].status?.parent: i32
+$.panes[].status?.state: enum idle working blocked
+$.panes[].status?.attention: enum none finished needs_input
+$.panes[].status?.text: string
+$.panes[].status?.name: string
+$.panes[].status?.changed_at: i64
+$.panes[].status?.unread: bool
 $.panes[].resume_hint.name: custom bounded_text.BoundedText(160)
 $.panes[].resume_hint.touched_at: i64
 $.panes[].resume_hint.provider: optional

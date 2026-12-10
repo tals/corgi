@@ -200,7 +200,11 @@ export class Server {
     if (this.bell && this.bell_kind === "finished") {
       const unread =
         this.runtime.conversations.items.some(actor => actor.state.observation.unread() && !actor.state.paused) ||
-        this.runtime.panes.some(pane => pane.agent().observation.unread() && !pane.agent().paused) ||
+        this.runtime.panes.some(
+          pane =>
+            (pane.agent().observation.unread() && !pane.agent().paused) ||
+            (pane.agent().provider === null && pane.status?.unread === true),
+        ) ||
         this.runtime.sessions.some(session => !session.corgi && session.attention() === "finished");
       if (!unread) {
         this.bell = false;
@@ -684,7 +688,10 @@ export class Server {
       p.terminal.compressIdle();
       if (p.watchGhost(now)) this.runtime.changed();
       if (p.failed()) {
-        if (p.keepFailed()) this.dirty = true;
+        if (p.keepFailed()) {
+          this.runtime.changed();
+          this.dirty = true;
+        }
       } else if (p.terminal.exited && !p.dormant) this.runtime.close(p.id);
     }
     for (const closed of this.runtime.closed) closed.terminal.compressIdle();
@@ -1055,6 +1062,10 @@ export class Server {
         return;
       case "pane.agent":
         observers.claimPane(this, request.payload);
+        reply.ok({});
+        return;
+      case "pane.status":
+        observers.setPaneStatus(this, request.payload);
         reply.ok({});
         return;
       case "pane.view": {
