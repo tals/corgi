@@ -265,8 +265,8 @@ run `corgi account refresh` to update an open launcher.
 
 The CLI and the launcher use this same file, normally
 `~/.local/state/corgi/accounts.json` (under `CORGI_ENV_BASE` or `XDG_STATE_HOME` when set).
-Corgi migrates existing registrations
-in place the first time it reads them. Omitting a registration removes it from the
+On first read, Corgi migrates existing account registrations in place. Saved
+launcher profiles keep their IDs and settings in `agents.json`. Omitting a registration removes it from the
 file and leaves its directory on disk. Provider defaults and accounts independently
 discovered through Omarchy can still appear in the launcher.
 
@@ -284,9 +284,11 @@ account edits made on the older build.
       "provider": "codex",
       "dir": "/home/me/profiles/private",
       "command": ["codex-private"],
+      "model": "gpt-6.1-sol",
+      "effort": "high",
       "launches": {
-        "_": {},
-        "deep": { "model": "gpt-6.1-astra", "effort": "high" }
+        "quick": { "effort": "low" },
+        "deep": { "model": "gpt-6.1-astra" }
       }
     }
   }
@@ -296,19 +298,25 @@ account edits made on the older build.
 Each account key is a unique ID. For example, `claude/private` and `codex/private`
 can coexist. The `provider` field selects the provider. An optional label supports
 single-line Markdown in the launcher and Manage agents. For example,
-`"label": "**private**"` displays **private**. The CLI uses `codex/private`,
-and either `private` or `_` can name its default launch. You can use bold,
+`"label": "**private**"` displays **private**. The CLI uses `codex/private`. You can use bold,
 italics, strikethrough, inline code, and link text. Without a label, Corgi
 displays the key literally.
 
-The picker above shows **private** and **deep**. Both use the same provider directory,
-usage and history. The optional command is an executable and any fixed arguments.
-It must forward Corgi's arguments and use the supplied account environment.
-An omitted model lets the provider choose, and Corgi reads its model for the preview.
-A launch named `_` or the account's own name supplies the default launch. Omit
-that entry to show only the other named launches. Omitting `launches` gives the
-account one ordinary row, while an empty object gives it none.
-Edit named launches in the inventory, or clone one in Manage agents for a copy you can edit in Corgi.
+The picker shows **private**, **quick** and **deep**. All three use the same
+account directory, usage, history and optional wrapper command. The command is
+an executable followed by any fixed arguments. It must forward Corgi's arguments
+and use the supplied account environment.
+
+Set `model` and `effort` on the account once. Each launch inherits both values
+and can override either. With no configured model, the provider chooses one and
+Corgi reads it for the preview.
+
+The account's own launch is included automatically, even with `"launches": {}`.
+Add `"default": null` inside `launches` to show only **quick** and **deep**.
+The account still works by name for a direct launch. To customize only the
+account's own launch, use an object such as `"default": { "effort": "medium" }`.
+Edit inventory-defined settings in `accounts.json`, or clone the launch in Manage
+agents for a copy you can edit in Corgi.
 
 Use `corgi launcher hide codex/private --workspace 2` to hide the account and
 its inventory launches there, or `corgi launcher hide deep --workspace 2` to hide

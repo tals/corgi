@@ -52,12 +52,17 @@ const install = (launches?: object, folder = dir) =>
   );
 
 test("invalid replacements and failed rereads keep the previous inventory", () => {
-  install({ _: {} });
+  install({});
   const original = readFileSync(inventory.path(), "utf8");
   for (const input of [
     "{",
     '{"accounts":[]}',
-    JSON.stringify({ accounts: { private: { provider: "codex", dir, launches: { _: {}, private: {} } } } }),
+    ...[
+      { launches: { deep: null } },
+      { effort: "sometimes" },
+      { model: "" },
+      { launches: { default: { model: 4 } } },
+    ].map(fields => JSON.stringify({ accounts: { private: { provider: "codex", dir, ...fields } } })),
     JSON.stringify({ accounts: { private: { provider: "codex", dir, command: "codex-private" } } }),
   ]) {
     expect(() => inventory.refresh(input)).toThrow();
@@ -119,7 +124,7 @@ test("first read migrates both private registrations in place and retains local 
   expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toEqual(next);
 });
 test("a shared account file stays readable to each downgraded runtime until the last returns", () => {
-  install({ _: {}, deep: { model: "first" } });
+  install({ deep: { model: "first" } });
   accounts.renameDefault("claude", "original");
   expect(files.prepareRollback("one")).toBe(true);
   expect(files.prepareRollback("two")).toBe(true);
@@ -135,35 +140,38 @@ test("a shared account file stays readable to each downgraded runtime until the 
   const doc = JSON.parse(readFileSync(accounts.path(), "utf8"));
   expect(doc.accounts.private).toMatchObject({
     command: ["codex-private", "fixed argument"],
-    launches: { _: {}, deep: { model: "first" } },
+    launches: { deep: { model: "first" } },
   });
   expect(doc.accounts.other).toMatchObject({ provider: "claude", dir: join(root, "other") });
   expect(accounts.defaultName("claude")).toBe("edited");
   expect(accounts.defaultName("codex")).toBe("newer");
 });
-test.each(["_", "private", null])("an older release can rename an account to a launch name (default %s)", primary => {
-  install({ ...(primary ? { [primary]: { model: "fast" } } : {}), deep: { model: "opus" }, "deep-2": {} });
-  const before = inventory.list()[0];
-  files.prepareRollback("older");
-  const legacy = JSON.parse(readFileSync(accounts.path(), "utf8"));
-  legacy.accounts[0].name = "deep";
-  legacy.accounts.push({ provider: "claude", name: "other", dir: join(root, "other"), managed: false });
-  writeFileSync(accounts.path(), JSON.stringify(legacy));
-  files.finishRollback("older");
-  accounts.reset();
-  expect(inventory.list().map(a => a.name)).toEqual(["deep", "other"]);
-  const restored = inventory.find("codex", dir)!;
-  expect(restored.key).toBe(before.key);
-  expect(restored.command).toEqual(before.command);
-  expect(restored.launches!.map(l => [l.name, l.primary, l.options.model])).toEqual([
-    ...(primary ? [["deep", true, "fast"]] : []),
-    ["deep-3", false, "opus"],
-    ["deep-2", false, undefined],
-  ]);
-  expect(restored.launches!.filter(l => l.name !== "deep-3").map(l => l.id)).toEqual(
-    before.launches!.filter(l => l.name !== "deep").map(l => l.id),
-  );
-});
+test.each([{}, { model: "fast" }, null])(
+  "an older release can rename an account to a launch name (default %s)",
+  primary => {
+    install({ default: primary, deep: { model: "opus" }, "deep-2": {} });
+    const before = inventory.list()[0];
+    files.prepareRollback("older");
+    const legacy = JSON.parse(readFileSync(accounts.path(), "utf8"));
+    legacy.accounts[0].name = "deep";
+    legacy.accounts.push({ provider: "claude", name: "other", dir: join(root, "other"), managed: false });
+    writeFileSync(accounts.path(), JSON.stringify(legacy));
+    files.finishRollback("older");
+    accounts.reset();
+    expect(inventory.list().map(a => a.name)).toEqual(["deep", "other"]);
+    const restored = inventory.find("codex", dir)!;
+    expect(restored.key).toBe(before.key);
+    expect(restored.command).toEqual(before.command);
+    expect(restored.launches!.map(l => [l.name, l.primary, l.options.model])).toEqual([
+      ...(primary ? [["deep", true, "model" in primary ? primary.model : undefined]] : []),
+      ["deep-3", false, "opus"],
+      ["deep-2", false, undefined],
+    ]);
+    expect(restored.launches!.filter(l => l.name !== "deep-3").map(l => l.id)).toEqual(
+      before.launches!.filter(l => l.name !== "deep").map(l => l.id),
+    );
+  },
+);
 test("refresh repairs a damaged rollback file while older runtimes still need it", () => {
   install();
   accounts.renameDefault("claude", "personal");
@@ -233,8 +241,8 @@ test.each([false, true])("an interrupted migration recovers and respects a newer
   expect(accounts.defaultName("codex")).toBe("work");
   expect(JSON.parse(readFileSync(files.statePath(), "utf8")).pending).toBeUndefined();
 });
-test("renaming a label keeps a wrapper and its launch IDs, including an explicitly named default", () => {
-  install({ private: { model: "quick" }, deep: {} });
+test("renaming a label keeps a wrapper and its launch IDs, including the default", () => {
+  install({ default: { model: "quick" }, deep: {} });
   const before = inventory.list()[0].launches!.map(l => l.id);
   accounts.rename(accounts.find("codex", dir)!, "home");
   const after = inventory.list()[0];
@@ -249,7 +257,7 @@ test("Markdown styles the account row and its default launch while names and lau
     inventory.refresh(
       JSON.stringify({
         accounts: {
-          "codex/work": { provider: "codex", dir, label, launches: { private: { model: "fast" }, "**deep**": {} } },
+          "codex/work": { provider: "codex", dir, label, launches: { default: { model: "fast" }, "**deep**": {} } },
         },
       }),
     );
@@ -325,7 +333,7 @@ test.each(["private", "profile-id"])(
             dir,
             label: "private",
             command,
-            launches: { private: { model: "fast" }, deep: { model: "thorough" } },
+            launches: { default: { model: "fast" }, deep: { model: "thorough" } },
           },
         },
       }),
@@ -351,7 +359,7 @@ test.each(["private", "profile-id"])(
   },
 );
 test("a republished account keeps its latest command and its named alternatives on restore", async () => {
-  install({ private: { model: "old" } });
+  install({ default: { model: "old" } });
   await accounts.remove(accounts.find("codex", dir)!);
   const other = join(root, "other");
   mkdirSync(other);
@@ -365,7 +373,7 @@ test("a republished account keeps its latest command and its named alternatives 
           provider: "codex",
           dir,
           command: ["updated"],
-          launches: { private: { model: "new" }, "private-2": { model: "alternate" } },
+          launches: { default: { model: "new" }, "private-2": { model: "alternate" } },
         },
       },
     }),
@@ -399,13 +407,16 @@ test("an account can have an implicit launch, a named default, alternatives only
       .map(a => a.label);
   install();
   expect(visible()).toEqual(["private"]);
-  install({ private: { model: "sol" }, deep: { model: "astra" } });
+  install({ default: { model: "sol" }, deep: { model: "astra" } });
   expect(visible()).toEqual(["private", "deep"]);
   const first = profiles.list();
-  install({ _: { model: "changed" }, deep: { model: "astra" } });
+  install({ default: { model: "changed" }, deep: { model: "astra" } });
   expect(profiles.list().map(p => p.id)).toEqual(first.map(p => p.id));
   expect(Launch.in("codex", dir).agent?.model).toBe("changed");
   install({ deep: { model: "astra" } });
+  expect(visible()).toEqual(["private", "deep"]);
+  expect(profiles.list().map(p => p.id)).toEqual(first.map(p => p.id));
+  install({ deep: { model: "astra" }, default: null });
   expect(visible()).toEqual(["deep"]);
   const row = Row.ofProfile(first[1].id),
     base = Row.of("codex", dir);
@@ -424,8 +435,47 @@ test("an account can have an implicit launch, a named default, alternatives only
   menu.workspace_hidden = [];
   expect(menu.shown(row)).toBe(true);
   install({});
+  expect(visible()).toEqual(["private"]);
+  install({ default: null });
   expect(visible()).toEqual([]);
   expect(accounts.find("codex", dir)?.name).toBe("private");
+});
+test("named launches inherit local flags and account defaults, even with the default row hidden", () => {
+  install();
+  const local: Options = { flags: "--verbose", env: [["LANG", "C"]], model: "local", effort: "low" };
+  accounts.configure("codex", dir, "private", local);
+  const publish = (primary: object | null) =>
+    inventory.refresh(
+      JSON.stringify({
+        accounts: {
+          private: {
+            provider: "codex",
+            dir,
+            command: ["wrapper"],
+            model: "shared",
+            effort: "high",
+            launches: { default: primary, quick: { effort: "low" }, deep: { model: "other" } },
+          },
+        },
+      }),
+    );
+  publish({ model: "primary" });
+  expect(profiles.list().map(p => [p.name, p.options])).toEqual([
+    ["private", { ...local, model: "primary", effort: "high" }],
+    ["quick", { ...local, model: "shared" }],
+    ["deep", { ...local, model: "other", effort: "high" }],
+  ]);
+  publish(null);
+  expect(profiles.list().map(p => p.name)).toEqual(["quick", "deep"]);
+  const base = accounts.launchOptions("codex", dir);
+  expect(base).toEqual({ ...local, model: "shared", effort: "high" });
+  expect(Launch.in("codex", dir).typed([])).toContain("wrapper");
+  expect(() => accounts.configure("codex", dir, "private", { ...base, model: "changed" })).toThrow(
+    "EditAccountInventory",
+  );
+  accounts.configure("codex", dir, "private", { ...base, flags: "--quiet" });
+  install();
+  expect(accounts.launchOptions("codex", dir)).toEqual({ ...local, flags: "--quiet" });
 });
 test("forgetting a directory wins over discovery and a later inventory move until restored", async () => {
   const omarchy = join(root, "omarchy", "agents", "accounts");
@@ -460,7 +510,7 @@ for await(const line of createInterface({input:process.stdin})) {
   inventory.refresh(
     JSON.stringify({
       accounts: {
-        private: { provider: "codex", dir, command: [process.execPath, file, "fixed"], launches: { _: {} } },
+        private: { provider: "codex", dir, command: [process.execPath, file, "fixed"], launches: {} },
       },
     }),
   );

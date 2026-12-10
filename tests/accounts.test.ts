@@ -178,7 +178,9 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
       provider: "claude",
       dir,
       command: [wrapper, "fixed argument"],
-      launches: { _: {}, deep: { model: "opus" } },
+      model: "sonnet",
+      effort: "high",
+      launches: { deep: { model: "opus" } },
     };
     writeFileSync(file, JSON.stringify({ accounts: { private: definition } }));
     await this.run_cli("account", "refresh", "-i", file);
@@ -196,6 +198,7 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     const args = readFileSync(log, "utf8").trim().split("\n");
     this.assertEqual(args[0], realpathSync(dir));
     this.assertTrue(args.includes("opus"), JSON.stringify(args));
+    this.assertEqual(args.slice(args.indexOf("--effort"), args.indexOf("--effort") + 2), ["--effort", "high"]);
     writeFileSync(this.path + ".viewer.json", JSON.stringify({ onboarding_complete: true }));
     const view = await Viewer.create(this, 160, 40);
     await view.input("\x02A");
@@ -213,7 +216,9 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     this.assertEqual(await replace('{"accounts":{"bad":{"provider":"claude"}}}'), 1);
     this.assertTrue((await catalog()).some((a: any) => a.row === deep.row));
     this.assertEqual(
-      await replace(JSON.stringify({ accounts: { private: { ...definition, launches: { quick: {} } } } })),
+      await replace(
+        JSON.stringify({ accounts: { private: { ...definition, launches: { default: null, quick: {} } } } }),
+      ),
       0,
     );
     this.assertEqual(

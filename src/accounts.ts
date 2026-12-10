@@ -280,12 +280,13 @@ export function renameDefault(provider: Provider, name: string) {
     else delete state.defaults[provider];
   });
 }
-/** Extra launch settings for an account, shared by every workspace and environment. */
-export function launchOptions(provider: Provider, account: string): agentOptions.Options {
-  const primary = inventoryAccount(provider, account)?.launches?.find(l => l.primary);
-  if (primary) return { ...primary.options, env: [] };
+export function privateLaunchOptions(provider: Provider, account: string): agentOptions.Options {
   const options = load().launch.find(a => a.provider === provider && a.account === account)?.options;
   return options ? { ...options, env: options.env.map(([key, value]) => [key, value]) } : agentOptions.empty();
+}
+/** Inventory model and effort override the account's local launch preferences. */
+export function launchOptions(provider: Provider, account: string): agentOptions.Options {
+  return { ...privateLaunchOptions(provider, account), ...inventoryAccount(provider, account)?.options };
 }
 /** Save the account name and its private launch options together. */
 export function configure(provider: Provider, account: string, name: string, options: agentOptions.Options): void {
@@ -294,6 +295,17 @@ export function configure(provider: Provider, account: string, name: string, opt
   if (clean.env.some(([key]) => key === adapter(provider).accounts.env)) throw Error("AccountEnvironmentOverride");
   files.update(pair => {
     const { state } = pair;
+    const imported = inventoryAccount(provider, account)?.options;
+    if (imported?.model || imported?.effort) {
+      const previous = state.launch.find(a => a.provider === provider && a.account === account)?.options;
+      for (const field of ["model", "effort"] as const) {
+        if (!imported[field]) continue;
+        if (clean[field] !== imported[field]) throw Error("EditAccountInventory");
+        // Editing another field must not copy an imported value into the private preferences.
+        if (previous?.[field] === undefined) delete clean[field];
+        else Object.assign(clean, { [field]: previous[field] });
+      }
+    }
     if (account || name) unused(provider, name, account);
     if (account) {
       const known = find(provider, account);
@@ -617,9 +629,8 @@ export function restore(provider: Provider, dir: string): Known {
       before = accountLabel.name(key, definition.label),
       wanted = entry ? before : gone.name;
     const taken = new Set([...known().flatMap(a => (a.provider === provider ? [a.name] : [])), defaultName(provider)]);
-    // A numbered account name must not turn an alternative launch into the default.
-    for (const launch of Object.keys(definition.launches ?? {}))
-      if (launch !== "_" && launch !== before) taken.add(launch);
+    // Keep the restored account name distinct from its named launches.
+    for (const launch of Object.keys(definition.launches ?? {})) if (launch !== "default") taken.add(launch);
     const name = agentName.available(wanted, taken);
     inventory.setLabel(key, definition, name);
     if (!entry) files.put(pair, key, definition);

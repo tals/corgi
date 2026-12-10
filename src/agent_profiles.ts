@@ -32,13 +32,14 @@ export function list(): Profile[] {
   const rows = local();
   for (const a of inventory.list()) {
     if (!a.launches || accounts.forgotten(a.dir)) continue;
+    const base = accounts.privateLaunchOptions(a.provider, a.dir);
     for (const launch of a.launches)
       rows.push({
         id: launch.id,
         provider: a.provider,
         account: a.dir,
         name: launch.name,
-        options: launch.options,
+        options: { ...base, ...launch.options },
         yolo: false,
       });
   }

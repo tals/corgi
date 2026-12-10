@@ -8,7 +8,8 @@ import * as accountLabel from "./account_label";
 import * as agentOptions from "./agent_options";
 import * as files from "./account_files";
 
-export type Launch = { name: string; id: string; options: agentOptions.Options; primary: boolean };
+type Settings = Pick<agentOptions.Options, "model" | "effort">;
+export type Launch = { name: string; id: string; options: Settings; primary: boolean };
 export type Account = {
   key: string;
   name: string;
@@ -16,30 +17,27 @@ export type Account = {
   provider: Provider;
   dir: string;
   command?: string[];
+  options: Settings;
   launches?: Launch[];
 };
-export type Definition = {
+export type Definition = Settings & {
   provider: Provider;
   dir: string;
   label?: string;
   command?: string[];
-  launches?: Record<string, { model?: string; effort?: string }>;
+  launches?: Record<string, Settings | null>;
 };
 export type Document = { accounts: Record<string, Definition> };
 export function setLabel(key: string, definition: Definition, name: string) {
   const before = accountLabel.name(key, definition.label);
   if (before === name) return;
   const launches = definition.launches;
-  if (launches) {
-    // An explicit rename keeps the default and gives a colliding alternative the next free name.
+  if (launches && Object.hasOwn(launches, name)) {
+    // The default follows the account name. Keep a colliding alternative under a free name.
     const taken = new Set(Object.keys(launches));
-    taken.delete(before);
-    const alternative = name === "_" ? "_" : agentName.available(name, taken);
+    const alternative = agentName.available(name, taken);
     definition.launches = Object.fromEntries(
-      Object.entries(launches).map(([label, options]) => {
-        if (label === before) return ["_", options];
-        return [label === name ? alternative : label, options];
-      }),
+      Object.entries(launches).map(([label, options]) => [label === name ? alternative : label, options]),
     );
   }
   const suffix = name.slice(before.length);
@@ -63,12 +61,17 @@ function object(value: unknown, field: string, keys?: string[]): Record<string, 
 export function parse(input: string): Account[] {
   return decode(JSON.parse(input));
 }
+function settings(item: Record<string, unknown>, field: string): Settings {
+  const options = agentOptions.read({ ...item, ...agentOptions.empty() });
+  if (!options || item.model === "") return invalid(field);
+  return { ...(options.model && { model: options.model }), ...(options.effort && { effort: options.effort }) };
+}
 export function decode(value: unknown): Account[] {
   const root = object(value, "document", ["accounts"]);
   const dirs = new Set<string>();
   return Object.entries(object(root.accounts, "accounts")).map(([id, value]) => {
     if (!id.trim() || /[\x00-\x1f\x7f-\x9f]/.test(id)) return invalid(id);
-    const item = object(value, id, ["provider", "dir", "label", "command", "launches"]);
+    const item = object(value, id, ["provider", "dir", "label", "command", "model", "effort", "launches"]);
     if (item.label !== undefined && !agentName.validLabel(item.label)) return invalid(id + ".label");
     const label = item.label === undefined ? undefined : accountLabel.parse(item.label);
     const name = label?.text ?? id;
@@ -77,7 +80,11 @@ export function decode(value: unknown): Account[] {
     // Some providers can identify a running account but have no guided sign-in.
     if (
       !provider ||
-      (!adapter(provider).accounts.signin && (item.launches !== undefined || item.command !== undefined))
+      (!adapter(provider).accounts.signin &&
+        (item.launches !== undefined ||
+          item.command !== undefined ||
+          item.model !== undefined ||
+          item.effort !== undefined))
     )
       return invalid(name + ".provider");
     if (typeof item.dir !== "string" || !isAbsolute(item.dir) || item.dir.includes("\0")) return invalid(name + ".dir");
@@ -85,7 +92,8 @@ export function decode(value: unknown): Account[] {
       key = provider + "\0" + dir;
     if (dirs.has(key)) return invalid("duplicate directory " + item.dir);
     dirs.add(key);
-    const account: Account = { key: id, name, provider, dir };
+    const inherited = settings(item, name);
+    const account: Account = { key: id, name, provider, dir, options: inherited };
     if (typeof item.label === "string" && label?.runs.some(run => run.marks.length)) account.markdown = item.label;
     if (item.command !== undefined) {
       if (
@@ -101,19 +109,19 @@ export function decode(value: unknown): Account[] {
       account.command = item.command as string[];
     }
     if (item.launches !== undefined) {
-      let hasPrimary = false;
-      account.launches = Object.entries(object(item.launches, name + ".launches")).map(([label, raw]) => {
-        if (!agentName.valid(label)) return invalid(name + ".launches");
-        const primary = label === "_" || label === name;
-        if (primary && hasPrimary) return invalid(name + " has two default launches");
-        hasPrimary ||= primary;
-        const fields = object(raw, name + "/" + label, ["model", "effort"]);
-        const options = agentOptions.read({ flags: "", env: [], ...fields });
-        if (!options || fields.model === "") return invalid(name + "/" + label);
+      const { default: own = {}, ...alternatives } = object(item.launches, name + ".launches");
+      const entries = Object.entries(alternatives);
+      if (own !== null) entries.unshift(["default", own]);
+      account.launches = entries.map(([label, raw]) => {
+        if (!agentName.valid(label) || label === name) return invalid(name + ".launches." + label);
+        const primary = label === "default";
+        const field = name + "/" + label;
+        const options = { ...inherited, ...settings(object(raw, field, ["model", "effort"]), field) };
+        if (primary) account.options = options;
         const launchId =
           "inventory-" +
           createHash("sha256")
-            .update(JSON.stringify([provider, id, primary ? "_" : label]))
+            .update(JSON.stringify([provider, id, label]))
             .digest("hex")
             .slice(0, 32);
         return { id: launchId, name: primary ? name : label, options, primary };
