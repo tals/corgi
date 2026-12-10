@@ -1148,8 +1148,7 @@ class Remote extends runtime.Runtime {
     const agent = await mark(this.remote!, "REMOTE_AGENT");
     // Focus starts elsewhere on the remote machine.
     const other = (await this.remote!.command("pane.create", { workspace: 1, command: "cat" })).pane;
-    const preferences = join(this.env.XDG_STATE_HOME!, "corgi/viewer.json");
-    fs.writeFileSync(preferences, JSON.stringify({ onboarding_complete: true, agents: "all" }));
+    this.writeConfig({ sidebar_render: "dual_all", sidebar_sort: "manual" });
     await this.startViewer("local");
     await this.online("local");
     await this.until(() => this.text().includes("REMOTE_AGENT") && this.text().includes("LOCAL_AGENT"));

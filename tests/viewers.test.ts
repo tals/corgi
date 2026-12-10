@@ -153,7 +153,6 @@ process.stdout.write("PREFIX_READY");
   }
 
   async test_dual_workspace_manual_is_the_default_and_only_confirmed_previews_survive_reopen() {
-    writeFileSync(this.configFile(), "{}");
     const first = await this.new();
     await this.mark_agent(first, "Alpha");
     const homeWs = (await this.session()).workspaces[0];
@@ -161,15 +160,15 @@ process.stdout.write("PREFIX_READY");
     const rows = () => screen_text(viewer.state.data, 100, 30);
     this.assertIn("agents: " + homeWs.name.slice(0, 5), rows()[14]);
     this.assertIn("Alpha", rows()[16]);
-    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")), {});
-    // Preview Unified View and dismiss with Esc without writing config.json.
+    this.assertFalse(existsSync(this.configFile()));
+    // Preview Unified View and dismiss with Esc without creating config.json.
     await viewer.input("\x1b[<0;11;15M\x1b[<0;11;15m\x1b[B");
     this.assertTrue(rows().some(row => /✓ By Workspace +manual/.test(row)));
     this.assertIn("agents: all", rows()[14]);
-    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")), {});
+    this.assertFalse(existsSync(this.configFile()));
     await viewer.input("\x1b[27u");
     this.assertIn("agents: " + homeWs.name.slice(0, 5), rows()[14]);
-    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")), {});
+    this.assertFalse(existsSync(this.configFile()));
     // Confirm Unified View -> By Workspace and verify it survives reopen.
     await viewer.input("\x1b[<0;11;15M\x1b[<0;11;15m\x1b[A\x1b[A\x1b[A\r");
     await viewer.close();

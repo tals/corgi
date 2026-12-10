@@ -1,5 +1,6 @@
 /** Isolated real Corgi runtime used by the integration scenarios. */
 import { colors } from "../src/palette";
+import * as preferences from "../src/preferences";
 import { adapter, Provider } from "../src/providers";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -179,11 +180,7 @@ export class Runtime extends TestCase {
     // A developer environment's own files must not stand in for the test's.
     delete this.env.CORGI_ENV_DIR;
     Object.assign(this.env, this.extraEnv);
-    const preferences = join(this.env.XDG_STATE_HOME!, "corgi/viewer.json");
-    mkdirSync(join(preferences, ".."), { recursive: true });
-    // Mouse scenarios address rows of the split layout.
-    this.writeConfig({ sidebar_render: "dual_workspace", sidebar_sort: "manual" });
-    writeFileSync(preferences, JSON.stringify({ onboarding_complete: true }));
+    preferences.update({ onboarding_complete: true }, preferences.paths(this.env));
     this.client = null;
     this.viewers = [];
     this.proc = null;
@@ -193,17 +190,11 @@ export class Runtime extends TestCase {
   }
   /** config.json, where viewers keep shortcuts and the other settings a person chooses. */
   configFile(): string {
-    return join(this.env.XDG_CONFIG_HOME!, "corgi/config.json");
+    return preferences.configPath(this.env);
   }
-  /** Sets `changes` in config.json, as a hand edit would, keeping the rest. */
-  writeConfig(changes: Record<string, unknown>): void {
-    const file = this.configFile();
-    let saved: Record<string, unknown> = {};
-    try {
-      saved = JSON.parse(readFileSync(file, "utf8"));
-    } catch {}
-    mkdirSync(join(file, ".."), { recursive: true });
-    writeFileSync(file, JSON.stringify({ ...saved, ...changes }));
+  /** Updates preferences through the preferences subsystem, writing each setting to its file. */
+  writeConfig(changes: Partial<preferences.Preferences>): void {
+    preferences.update(changes, preferences.paths(this.env));
   }
   async tearDown() {
     const errors: unknown[] = [];
