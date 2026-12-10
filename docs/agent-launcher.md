@@ -282,7 +282,7 @@ account edits made on the older build.
 {
   "accounts": {
     "claude/private": {
-      "label": "private",
+      "label": "_private_",
       "provider": "claude",
       "dir": "/home/me/.claude-private",
       "command": ["claude-private"],
@@ -303,14 +303,15 @@ account edits made on the older build.
 
 Each account key is a unique ID. For example, `claude/private` and `codex/private`
 can coexist. The `provider` field selects the provider. An optional label supports
-single-line Markdown in the launcher and Manage agents. For example,
-`"label": "**private**"` displays **private**. The CLI uses `codex/private`. You can use bold,
-italics, strikethrough, inline code, and link text. Without a label, Corgi
-displays the key literally.
+single-line Markdown in the launcher and Manage agents. Here `_private_` renders
+as *private* for Claude and `**private**` renders as **private** for Codex.
+The CLI uses `claude/private` and `codex/private`. Labels also support
+strikethrough, inline code, and link text. Without a label, Corgi displays the
+key literally.
 
-The picker shows **private** for each provider. Claude also has **quick**
-(Sonnet, low effort) and **deep** (Opus, high effort). All three Claude
-launches share the account directory, usage, history, wrapper and YOLO setting.
+Claude also has **quick** (Sonnet, low effort) and **deep** (Opus, high effort).
+All three Claude launches share the account directory, usage, history, wrapper
+and YOLO setting.
 The wrapper command is an executable followed by any fixed arguments. It must
 forward Corgi’s arguments and use the supplied account environment.
 
