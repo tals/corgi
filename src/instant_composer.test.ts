@@ -107,7 +107,8 @@ test("Claude wrapping and logical-line edits handle overflowing spaces and trail
   expect(composer.wrap({ text: full, cursor: 29 }, 28, "claude").cursor).toEqual({ x: 0, y: 1 });
   expect(composer.wrap({ text: full, cursor: 28 }, 28, "claude").cursor).toEqual({ x: 0, y: 1 });
 
-  // Ctrl+E reaches the logical paragraph end across soft wraps; Ctrl+K on a trailing empty line is a no-op.
+  // Ctrl+E reaches the logical paragraph end across soft wraps; Ctrl+K on a trailing empty line is a no-op;
+  // Ctrl+U on an overflowing-space soft-wrap continuation clears the wrapped row.
   const soft = { text: "alpha bravo charlie delta echo", cursor: 1 };
   expect(composer.edit(soft, "\x05", true, { width: 15, provider: "claude" })).toEqual({
     text: soft.text,
@@ -115,6 +116,21 @@ test("Claude wrapping and logical-line edits handle overflowing spaces and trail
   });
   const trailing = { text: "first\n", cursor: 6 };
   expect(composer.edit(trailing, "\x0b", true, { width: 20, provider: "claude" })).toEqual(trailing);
+  expect(composer.edit({ text: full, cursor: 29 }, "\x15", true, { width: 28, provider: "claude" })).toEqual({
+    text: "",
+    cursor: 0,
+  });
+
+  // Codex Ctrl+A / Ctrl+E at a line edge step one line at a time rather than jumping across the whole draft.
+  const fourLines = "c\nc\nei\n";
+  expect(composer.edit({ text: fourLines, cursor: 3 }, "\x05", true, { width: 40, provider: "codex" })).toEqual({
+    text: fourLines,
+    cursor: 6,
+  });
+  expect(composer.edit({ text: "c\nc\n", cursor: 4 }, "\x01", true, { width: 40, provider: "codex" })).toEqual({
+    text: "c\nc\n",
+    cursor: 2,
+  });
 });
 
 test("Pi composer detects painted caret at col 0, grows upward, and wraps at cols - 1", () => {
@@ -132,6 +148,9 @@ test("Pi composer detects painted caret at col 0, grows upward, and wraps at col
   const grown = composer.project(shape, { text: "hello\nworld", cursor: 11 })!;
   expect(grown.cursor).toEqual({ x: 5, y: 3 });
   expect(plain(grown).slice(1, 5)).toEqual(["─".repeat(40), "hello", "world", "─".repeat(40)]);
+
+  // Pi Ctrl+W at column 0 right after a newline deletes only that newline.
+  expect(composer.edit({ text: "edb\nbfg", cursor: 4 }, "\x17", true, shape)).toEqual({ text: "edbbfg", cursor: 3 });
 });
 
 test("OpenCode composer derives box geometry, recognizes placeholder, and shifts centered vs anchored boxes", () => {
@@ -175,10 +194,19 @@ test("OpenCode composer derives box geometry, recognizes placeholder, and shifts
   expect(two.cursor).toEqual({ x: 9, y: 19 });
   expect(composer.inspect(two, "opencode2")!.lines).toEqual(["alpha", "beta"]);
 
-  // OpenCode Ctrl+W consumes a preceding hard newline when erasing the first word on a line.
+  // OpenCode Ctrl+W consumes a preceding hard newline when erasing the first word on a line,
+  // and Ctrl+A / Ctrl+E at a line edge step across the adjacent newline.
   expect(composer.edit({ text: "abc\ndef", cursor: 7 }, "\x17", true, shape)).toEqual({ text: "abc", cursor: 3 });
   expect(composer.edit({ text: "abc \ndef ", cursor: 9 }, "\x17", true, shape)).toEqual({ text: "abc ", cursor: 4 });
   expect(composer.edit({ text: "abc\n def", cursor: 8 }, "\x17", true, shape)).toEqual({ text: "abc\n ", cursor: 5 });
   expect(composer.edit({ text: "abc\n", cursor: 4 }, "\x17", true, shape)).toEqual({ text: "abc", cursor: 3 });
   expect(composer.edit({ text: "abc\n\ndef", cursor: 8 }, "\x17", true, shape)).toEqual({ text: "abc\n", cursor: 4 });
+  expect(composer.edit({ text: "ab\ncd\nef", cursor: 5 }, "\x05", true, shape)).toEqual({
+    text: "ab\ncd\nef",
+    cursor: 6,
+  });
+  expect(composer.edit({ text: "ab\ncd\nef", cursor: 6 }, "\x01", true, shape)).toEqual({
+    text: "ab\ncd\nef",
+    cursor: 5,
+  });
 });
