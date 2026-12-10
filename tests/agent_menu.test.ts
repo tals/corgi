@@ -328,4 +328,4 @@ class AgentMenu extends Viewers {
     this.assertEqual((await this.session()).workspaces[0].model.tabs, tabs);
   }
 }
-registerCase("Agent menu", AgentMenu);
+registerCase("Agent menu", AgentMenu, { concurrent: true });

@@ -151,6 +151,8 @@ export class Server {
   /** The folder holding the Omarchy plugin that installed this Corgi, watched
    * so that removing the plugin removes Corgi too. */
   private pluginWatch: FSWatcher | null = null;
+  /** Set for long-running daemon processes so finished shutdown doesn't wait on detached workers. */
+  onShutdown?: () => void;
   constructor(
     readonly socket: string,
     readonly executable: string,
@@ -1586,10 +1588,11 @@ export class Server {
     const until = performance.now() + 1000;
     while (this.answering() && performance.now() < until) await Bun.sleep(5);
     void this.listening?.stop(true);
-    this.runtime.destroy();
+    this.runtime.destroy(this.onShutdown !== undefined);
     this.loop.close();
     closeReadiness();
     this.socketPath?.release();
+    this.onShutdown?.();
   }
 }
 /** XXX: Remove for next protocol bump. Settles once the release the install

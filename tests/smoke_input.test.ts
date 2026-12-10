@@ -449,4 +449,4 @@ class SmokeInput extends Runtime {
     }
   }
 }
-registerCase("SmokeInput", SmokeInput, { inherited: false });
+registerCase("SmokeInput", SmokeInput, { inherited: false, concurrent: true });

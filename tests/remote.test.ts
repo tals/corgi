@@ -1,10 +1,11 @@
+import { afterAll } from "bun:test";
 import * as fs from "node:fs";
 import { userInfo } from "node:os";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import * as runtime from "./runtime";
-import { registerCase, run, quote, writeExecutable, deadline } from "./support";
+import { registerCase, run, quote, writeExecutable, deadline, tempDir } from "./support";
 import { Terminal } from "../src/pane/terminal";
 import { TcpFault } from "./tcp_fault";
 import { Connection } from "../src/rpc";
@@ -13,6 +14,105 @@ import type { Surface } from "../src/pane/surface";
 
 const b64 = (value: string | Buffer) => Buffer.from(value).toString("base64");
 const clipboardPacket = (status: string, rest: string) => `\x1b]5522;type=read:status=${status}${rest}\x1b\\`;
+const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+let sharedKeyDir: ReturnType<typeof tempDir> | null = null;
+let sharedKeysPromise: Promise<string> | null = null;
+function sharedSshKeys(): Promise<string> {
+  return (sharedKeysPromise ??= (async () => {
+    const dir = tempDir("corgi-ssh-keys-");
+    try {
+      await Promise.all(
+        ["host", "client"].map(name =>
+          run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(dir.name, name)]),
+        ),
+      );
+      sharedKeyDir = dir;
+      return dir.name;
+    } catch (error) {
+      dir.cleanup();
+      sharedKeysPromise = null;
+      throw error;
+    }
+  })());
+}
+
+let sharedDevDir: ReturnType<typeof tempDir> | null = null;
+const sharedDevBinaries = new Map<string, Promise<string>>();
+let sharedRemoteInfo: Promise<{ bridge: string }> | null = null;
+function cachedDevBinary(env: Record<string, string | undefined>, delta: boolean, slot: "a" | "b"): Promise<string> {
+  const key = `${delta ? "d" : "n"}:${slot}`;
+  let entry = sharedDevBinaries.get(key);
+  if (!entry) {
+    entry = (async () => {
+      sharedDevDir ??= tempDir("corgi-dev-bins-");
+      const info = await (sharedRemoteInfo ??= run([runtime.EXE, "__remote-info"], { env })
+        .then(r => JSON.parse(r.stdout))
+        .catch(error => {
+          sharedRemoteInfo = null;
+          throw error;
+        }));
+      const native = dirname(dirname(info.bridge));
+      const file = join(sharedDevDir.name, `${delta ? "delta" : "full"}-${slot}`);
+      const commit = (slot === "a" ? (delta ? "a" : "c") : "b").repeat(40);
+      const config = fs
+        .readFileSync(join(runtime.ROOT, "src/build_config.ts"), "utf8")
+        .replace(
+          'export const buildId = ""',
+          `export const buildId = ${JSON.stringify(new Date().toISOString().replace(/[-:]/g, "") + "-" + commit + "-dirty")}`,
+        )
+        .replace('"bun-port"', JSON.stringify(commit + "-dirty"))
+        .replace(
+          'export const sourceHash = ""',
+          `export const sourceHash = "${createHash("sha256").update(`slot-${slot}`).digest("hex")}"`,
+        );
+      const result = await Bun.build({
+        entrypoints: ["src/main.ts", "src/providers/codex/files_worker.ts", "src/trackers/resources_worker.ts"].map(p =>
+          join(runtime.ROOT, p),
+        ),
+        target: "bun",
+        compile: { outfile: file },
+        plugins: [
+          {
+            name: "dev-deployment-fixture",
+            setup(build) {
+              // These real compiled variants share the test binary's already extracted native code.
+              build.onLoad({ filter: /\/native_paths\.ts$/ }, () => ({
+                contents: `export const nativeRoot = ${JSON.stringify(native)};`,
+                loader: "ts",
+              }));
+              build.onLoad({ filter: /\/build_config\.ts$/ }, () => ({ contents: config, loader: "ts" }));
+              if (!delta)
+                build.onLoad({ filter: /\/machine_build\.ts$/ }, () => ({
+                  contents: fs
+                    .readFileSync(join(runtime.ROOT, "src/machine_build.ts"), "utf8")
+                    .replace('delta_transfer: "rsync-zstd-v1",', 'delta_transfer: "",'),
+                  loader: "ts",
+                }));
+            },
+          },
+        ],
+      });
+      if (!result.success) throw new Error(result.logs.map(String).join("\n"));
+      return file;
+    })().catch(error => {
+      if (sharedDevBinaries.get(key) === entry) sharedDevBinaries.delete(key);
+      throw error;
+    });
+    sharedDevBinaries.set(key, entry);
+  }
+  return entry;
+}
+
+afterAll(() => {
+  sharedKeyDir?.cleanup();
+  sharedKeyDir = null;
+  sharedKeysPromise = null;
+  sharedDevDir?.cleanup();
+  sharedDevDir = null;
+  sharedDevBinaries.clear();
+  sharedRemoteInfo = null;
+});
 
 /** Real OpenSSH, a temporary host key and known_hosts, and two isolated daemons. */
 class Remote extends runtime.Runtime {
@@ -26,12 +126,14 @@ class Remote extends runtime.Runtime {
   ui: ReturnType<typeof Bun.spawn> | null = null;
   network: TcpFault | null = null;
   async setUp() {
-    await super.setUp();
     this.remote = new runtime.Runtime();
-    await this.remote.setUp();
+    this.remote.usePooledScope = this.usePooledScope;
+    const [, , keyDir] = await Promise.all([super.setUp(), this.remote.setUp(), sharedSshKeys()]);
     const dir = this.temp.name;
-    for (const name of ["host", "client"])
-      await run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(dir, name)]);
+    for (const name of ["host", "host.pub", "client", "client.pub"]) {
+      fs.copyFileSync(join(keyDir, name), join(dir, name));
+      if (!name.endsWith(".pub")) fs.chmodSync(join(dir, name), 0o600);
+    }
     const reserve = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
     const port = reserve.port;
     reserve.stop(true);
@@ -47,9 +149,10 @@ class Remote extends runtime.Runtime {
       stderr: "pipe",
     });
     this.sshlog = new Response(this.sshd.stderr).text();
-    await this.until(async () => {
+    const sshDeadline = performance.now() + 4000;
+    while (performance.now() < sshDeadline) {
       if (this.sshd!.exitCode !== null) throw Error(await this.sshlog);
-      return new Promise<boolean>(resolve => {
+      const ok = await new Promise<boolean>(resolve => {
         const socket = createConnection({ host: "127.0.0.1", port: port! });
         socket.once("error", () => resolve(false));
         socket.once("connect", () => {
@@ -57,7 +160,9 @@ class Remote extends runtime.Runtime {
           resolve(true);
         });
       });
-    });
+      if (ok) break;
+      await pause(10);
+    }
     this.network = new TcpFault(port!);
     await this.network.start();
     this.hostkey = `[127.0.0.1]:${this.network.port} ${fs.readFileSync(join(dir, "host.pub"), "utf8")}`;
@@ -74,9 +179,11 @@ class Remote extends runtime.Runtime {
       join(dir, "remote-corgi"),
       `#!/bin/sh\nexport CORGI_SOCKET=${quote(this.remote.path)}\nexport HOME=${quote(this.remote.temp.name)}\nexport CORGI_APP_EXE=${quote(runtime.EXE)}\nexec ${quote(runtime.EXE)} "$@"\n`,
     );
-    await this.cli(["machine", "add", "work", "corgi-test-host", "--executable", remote_exe]);
-    await this.command("workspace.edit", { target: 1, name: "LOCAL_WORKSPACE" });
-    await this.remote.command("workspace.edit", { target: 1, name: "REMOTE_WORKSPACE" });
+    await Promise.all([
+      this.cli(["machine", "add", "work", "corgi-test-host", "--executable", remote_exe]),
+      this.command("workspace.edit", { target: 1, name: "LOCAL_WORKSPACE" }),
+      this.remote.command("workspace.edit", { target: 1, name: "REMOTE_WORKSPACE" }),
+    ]);
   }
   async test_cold_remote_listing_allows_ssh_authentication_on_a_slow_link() {
     // A new state directory gives this CLI its own SSH master namespace.
@@ -221,49 +328,12 @@ class Remote extends runtime.Runtime {
     // The shells survived a handoff to the installed binary, not the absence of one.
     this.assertEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).executable, fs.realpathSync(destination));
   }
-  async developmentBinary(name: string, delta = true, source = name) {
-    const info = JSON.parse((await run([runtime.EXE, "__remote-info"], { env: this.env })).stdout);
-    const native = dirname(dirname(info.bridge));
+  async developmentBinary(name: string, delta = true, _source = name) {
+    const slot: "a" | "b" = name.endsWith("-b") ? "b" : "a";
+    const cached = await cachedDevBinary(this.env, delta, slot);
     const file = join(this.temp.name, name);
-    const config = fs
-      .readFileSync(join(runtime.ROOT, "src/build_config.ts"), "utf8")
-      .replace(
-        'export const buildId = ""',
-        `export const buildId = ${JSON.stringify(new Date().toISOString().replace(/[-:]/g, "") + "-" + "a".repeat(40) + "-dirty")}`,
-      )
-      .replace('"bun-port"', JSON.stringify("a".repeat(40) + "-dirty"))
-      .replace(
-        'export const sourceHash = ""',
-        `export const sourceHash = "${createHash("sha256").update(source).digest("hex")}"`,
-      );
-    const result = await Bun.build({
-      entrypoints: ["src/main.ts", "src/providers/codex/files_worker.ts", "src/trackers/resources_worker.ts"].map(p =>
-        join(runtime.ROOT, p),
-      ),
-      target: "bun",
-      compile: { outfile: file },
-      plugins: [
-        {
-          name: "dev-deployment-fixture",
-          setup(build) {
-            // These real compiled variants share the test binary's already extracted native code.
-            build.onLoad({ filter: /\/native_paths\.ts$/ }, () => ({
-              contents: `export const nativeRoot = ${JSON.stringify(native)};`,
-              loader: "ts",
-            }));
-            build.onLoad({ filter: /\/build_config\.ts$/ }, () => ({ contents: config, loader: "ts" }));
-            if (!delta)
-              build.onLoad({ filter: /\/machine_build\.ts$/ }, () => ({
-                contents: fs
-                  .readFileSync(join(runtime.ROOT, "src/machine_build.ts"), "utf8")
-                  .replace('delta_transfer: "rsync-zstd-v1",', 'delta_transfer: "",'),
-                loader: "ts",
-              }));
-          },
-        },
-      ],
-    });
-    this.assertTrue(result.success, result.logs);
+    fs.copyFileSync(cached, file);
+    fs.chmodSync(file, 0o700);
     return file;
   }
   async test_dev_deploy_negotiates_delta_and_full_upload_and_preserves_live_shells() {
@@ -695,9 +765,8 @@ class Remote extends runtime.Runtime {
       await this.network?.close();
       this.sshd?.kill();
       if (this.sshd) await this.sshd.exited;
-      if (this.remote) await this.remote.tearDown();
     } finally {
-      await super.tearDown();
+      await Promise.all([this.remote ? this.remote.tearDown() : Promise.resolve(), super.tearDown()]);
     }
   }
   async cli(args: string[], input?: string) {
@@ -1991,7 +2060,9 @@ process.stdin.on("data", chunk => {
     this.assertFalse(this.text().includes("All workspaces"));
   }
 }
+const remoteSkip = !Bun.which("sshd") || !Bun.which("ssh-keygen") ? "OpenSSH server tools are required" : false;
 registerCase("SSH machines", Remote, {
   timeout: 60_000,
-  skip: !Bun.which("sshd") || !Bun.which("ssh-keygen") ? "OpenSSH server tools are required" : false,
+  concurrent: true,
+  skip: remoteSkip,
 });
