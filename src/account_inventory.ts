@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { Provider, adapter } from "./providers";
 import * as accounts from "./accounts";
 import * as agentName from "./agent_name";
+import * as accountLabel from "./account_label";
 import * as agentOptions from "./agent_options";
 import * as files from "./account_files";
 
@@ -11,6 +12,7 @@ export type Launch = { name: string; id: string; options: agentOptions.Options; 
 export type Account = {
   key: string;
   name: string;
+  markdown?: string;
   provider: Provider;
   dir: string;
   command?: string[];
@@ -25,7 +27,7 @@ export type Definition = {
 };
 export type Document = { accounts: Record<string, Definition> };
 export function setLabel(key: string, definition: Definition, name: string) {
-  const before = definition.label ?? key;
+  const before = accountLabel.name(key, definition.label);
   if (before === name) return;
   const launches = definition.launches;
   if (launches) {
@@ -40,7 +42,13 @@ export function setLabel(key: string, definition: Definition, name: string) {
       }),
     );
   }
-  definition.label = name;
+  const suffix = name.slice(before.length);
+  const numbered =
+    definition.label && name.startsWith(before) && /^-\d+$/.test(suffix) ? definition.label + suffix : null;
+  definition.label =
+    agentName.validLabel(numbered) && accountLabel.parse(numbered).text === name
+      ? numbered
+      : accountLabel.literal(name);
 }
 export const path = () => files.path();
 export const directory = (a: Definition) => accounts.normalize(a.provider, a.dir);
@@ -61,7 +69,9 @@ export function decode(value: unknown): Account[] {
   return Object.entries(object(root.accounts, "accounts")).map(([id, value]) => {
     if (!id.trim() || /[\x00-\x1f\x7f-\x9f]/.test(id)) return invalid(id);
     const item = object(value, id, ["provider", "dir", "label", "command", "launches"]);
-    const name = item.label === undefined ? id : item.label;
+    if (item.label !== undefined && !agentName.validLabel(item.label)) return invalid(id + ".label");
+    const label = item.label === undefined ? undefined : accountLabel.parse(item.label);
+    const name = label?.text ?? id;
     if (!accounts.valid(name)) return invalid(id + ".label");
     const provider = Provider.parse(item.provider);
     // Some providers can identify a running account but have no guided sign-in.
@@ -76,6 +86,7 @@ export function decode(value: unknown): Account[] {
     if (dirs.has(key)) return invalid("duplicate directory " + item.dir);
     dirs.add(key);
     const account: Account = { key: id, name, provider, dir };
+    if (typeof item.label === "string" && label?.runs.some(run => run.marks.length)) account.markdown = item.label;
     if (item.command !== undefined) {
       if (
         !Array.isArray(item.command) ||

@@ -19,6 +19,9 @@ import * as formats from "./persist/state_formats";
 import * as accounts from "./accounts";
 import * as profiles from "./agent_profiles";
 import * as accountService from "./account_service";
+import * as launcherData from "./launcher_data";
+import * as launchLabel from "./launch/label";
+import { Writer } from "./text";
 import { Row } from "./launch/row";
 import { arrange, catalog } from "./launcher_config";
 import { Menu, preview } from "./agent_launcher";
@@ -240,6 +243,73 @@ test("renaming a label keeps a wrapper and its launch IDs, including an explicit
   expect(after.command).toEqual(["codex-private", "fixed argument"]);
   expect(Launch.in("codex", dir).agent?.model).toBe("quick");
 });
+test("Markdown styles the account row and its default launch while names and launch IDs stay plain", async () => {
+  using r = new Runtime();
+  const replace = (label: string) =>
+    inventory.refresh(
+      JSON.stringify({
+        accounts: {
+          "codex/work": { provider: "codex", dir, label, launches: { private: { model: "fast" }, "**deep**": {} } },
+        },
+      }),
+    );
+  replace("private");
+  const original = inventory.list()[0].launches!;
+  replace("**pri**_vate_");
+  expect(accounts.named("codex/private")?.dir).toBe(dir);
+  expect(inventory.list()[0].launches).toEqual(original);
+  expect(Launch.in("codex", dir).agent?.model).toBe("fast");
+  const data = launcherData.read(JSON.parse(JSON.stringify(await accountService.data(r)))),
+    base = Row.of("codex", dir),
+    primary = Row.ofProfile(original[0].id);
+  expect(Object.keys(data.labels!).sort()).toEqual([base, primary].sort());
+  const out = new Writer();
+  launchLabel.write(out, "private", data.labels![primary], 6, "\x1b[0m");
+  expect(out.s).toBe("\x1b[1mpri\x1b[0m\x1b[3mva\x1b[0m…");
+  files.prepareRollback("older");
+  expect(JSON.parse(readFileSync(files.path(), "utf8")).accounts[0].name).toBe("private");
+  files.finishRollback("older");
+  expect(JSON.parse(readFileSync(files.path(), "utf8")).accounts["codex/work"].label).toBe("**pri**_vate_");
+  expect(inventory.list()[0].launches).toEqual(original);
+  await accountService.remove(r, "codex", dir);
+  const other = join(root, "other");
+  mkdirSync(other);
+  accounts.add("codex", "private", other);
+  expect(accountService.restore(r, "codex", dir).name).toBe("private-2");
+  expect(inventory.find("codex", dir)?.markdown).toBe("**pri**_vate_-2");
+});
+test("inventory keys and names from older releases keep literal punctuation", () => {
+  const legacy = {
+    accounts: [
+      { provider: "codex", dir, name: "**work**", managed: false },
+      { provider: "claude", dir, name: "**work**", managed: false },
+    ],
+  };
+  mkdirSync(join(root, "corgi"));
+  writeFileSync(files.path(), JSON.stringify(legacy));
+  expect(inventory.list().map(a => a.name)).toEqual(["**work**", "**work**"]);
+  files.prepareRollback("older");
+  expect(JSON.parse(readFileSync(files.path(), "utf8")).accounts).toEqual(legacy.accounts);
+  files.finishRollback("older");
+  expect(inventory.parse(JSON.stringify({ accounts: { "**key**": { provider: "codex", dir } } }))[0].name).toBe(
+    "**key**",
+  );
+  expect(() =>
+    inventory.parse(JSON.stringify({ accounts: { key: { provider: "codex", dir, label: "**default**" } } })),
+  ).toThrow();
+});
+test("inline code, links and strikethrough contribute their visible text to the CLI name", () => {
+  const label = "`v2` [team](https://example.com) ~~old~~";
+  const [a] = inventory.parse(JSON.stringify({ accounts: { setup: { provider: "codex", dir, label } } }));
+  expect(a.name).toBe("v2 team old");
+  const row = Row.of("codex", dir),
+    data = launcherData.read({ labels: { [row]: label } });
+  expect(data.labels![row].runs.filter(r => r.marks.length).map(r => [r.text, ...r.marks])).toEqual([
+    ["v2", "codespan"],
+    ["team", "link"],
+    ["old", "del"],
+  ]);
+});
 test.each(["private", "profile-id"])(
   "restoring inventory key %s keeps its launches when another account takes its name",
   async key => {
@@ -341,7 +411,7 @@ test("an account can have an implicit launch, a named default, alternatives only
     base = Row.of("codex", dir);
   const menu = new Menu({
     profiles: profiles.list(),
-    data: await accountService.data(r),
+    data: launcherData.read(await accountService.data(r)),
     preview: preview({ accounts: [{ provider: "codex", account: dir, name: "private" }] }),
   });
   expect(menu.shown(row)).toBe(true);

@@ -19,6 +19,7 @@ import * as effort from "./providers/effort";
 import { Model } from "./providers/model";
 import type { Profile } from "./agent_profiles";
 import * as launcherOrder from "./launch/order";
+import * as launchLabel from "./launch/label";
 import * as agentManager from "./agent_manager";
 import { Slide } from "./card_transition";
 import { milliTimestamp } from "./clock";
@@ -860,6 +861,7 @@ export class Menu {
         account: l.account,
         name: this.profileOf(row)?.name ?? (l.account ? (a?.name ?? "") : this.preview.names[l.provider]),
         label: this.label(row),
+        markdown: this.data.labels?.[row],
         available: installed || this.preview.on_demand[l.provider],
         who: this.preview.on_demand[l.provider]
           ? this.accountCell(row)
@@ -1035,7 +1037,8 @@ export class Menu {
         if (column === 5 && m.trackable(current)) w.write("\x1b[4m");
         if (column === 1 && yolo) w.write("\x1b[1m" + palette.fg("strong"));
         const room = sat(width, column === 0 ? 6 + mark_w : column === 5 ? 1 : 2);
-        if (column === 5) m.usageCell(current).write(w, grid, room, style, selected);
+        if (column === 0 && custom === null) launchLabel.write(w, values[0], m.data.labels?.[current], room, style);
+        else if (column === 5) m.usageCell(current).write(w, grid, room, style, selected);
         else if (column === 2 && custom === null) {
           const model = m.modelCell(current);
           writeModel(w, model.name, model.effort, room, style);

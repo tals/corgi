@@ -10,6 +10,7 @@ import * as inventory from "./account_inventory";
 import { Provider } from "./providers";
 import * as options from "./agent_options";
 import * as agentName from "./agent_name";
+import * as accountLabel from "./account_label";
 
 export type State = {
   owners: { provider: Provider; dir: string; created: string }[];
@@ -118,6 +119,9 @@ function commit(value: Files, publicChange: boolean, stateChange: boolean, forma
  * additions, removals, names and account preferences come from its file. */
 function fromLegacy(raw: unknown, saved?: Files): Files {
   const migrated = formats.accounts.up({ inventory: raw, state: saved?.state ?? {} }, null) as Files;
+  // Names entered on the older release are literal, including any Markdown punctuation.
+  for (const a of Object.values(migrated.inventory.accounts))
+    if (a.label !== undefined) a.label = accountLabel.literal(a.label);
   const files = { inventory: migrated.inventory, state: privateState(migrated.state) };
   if (!saved) return files;
   const identity = (a: { provider: Provider; dir: string }) => a.provider + "\0" + a.dir;
@@ -143,7 +147,7 @@ function fromLegacy(raw: unknown, saved?: Files): Files {
     const old = prior.get(identity(a));
     if (!old) added.push([key, a]);
     else {
-      inventory.setLabel(old[0], old[1], a.label ?? key);
+      inventory.setLabel(old[0], old[1], accountLabel.name(key, a.label));
       kept.push(old);
     }
   }
@@ -155,7 +159,10 @@ function fromLegacy(raw: unknown, saved?: Files): Files {
 /** A private copy retains fields an unversioned writer cannot carry. Write
  * it first so either public file can be recovered after an interruption. */
 function exportLegacy(files: Files, sockets: string[]) {
-  const legacy = formats.accounts.down(files, null) as { inventory: unknown };
+  const accounts = Object.fromEntries(
+    Object.entries(files.inventory.accounts).map(([key, a]) => [key, { ...a, label: accountLabel.name(key, a.label) }]),
+  );
+  const legacy = formats.accounts.down({ ...files, inventory: { accounts } }, null) as { inventory: unknown };
   write(rollbackPath(), {
     sockets,
     inventory: files.inventory,
@@ -324,7 +331,10 @@ export function put(files: Files, wanted: string, definition: inventory.Definiti
     for (let i = 2; taken.has(key); i++) key = definition.provider + "/" + wanted + "-" + i;
   }
   Object.defineProperty(doc.accounts, key, {
-    value: { ...definition, ...(key !== wanted && definition.label === undefined ? { label: wanted } : {}) },
+    value: {
+      ...definition,
+      ...(key !== wanted && definition.label === undefined ? { label: accountLabel.literal(wanted) } : {}),
+    },
     enumerable: true,
     writable: true,
     configurable: true,

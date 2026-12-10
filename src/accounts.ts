@@ -28,6 +28,7 @@ import type { Login } from "./providers/adapter";
 import * as files from "./account_files";
 import * as inventory from "./account_inventory";
 import * as agentName from "./agent_name";
+import * as accountLabel from "./account_label";
 import * as agentOptions from "./agent_options";
 
 /** An account Corgi knows. `managed` when Corgi made its folder. */
@@ -613,7 +614,7 @@ export function restore(provider: Provider, dir: string): Known {
       prior = pair.state.removed.find(r => r.provider === provider && r.dir === dir),
       key = entry?.[0] ?? prior?.inventory ?? gone.name,
       definition = entry?.[1] ?? prior?.definition ?? { provider, dir },
-      before = definition.label ?? key,
+      before = accountLabel.name(key, definition.label),
       wanted = entry ? before : gone.name;
     const taken = new Set([...known().flatMap(a => (a.provider === provider ? [a.name] : [])), defaultName(provider)]);
     // A numbered account name must not turn an alternative launch into the default.

@@ -2,6 +2,8 @@
 import { Provider } from "./providers";
 import { Row } from "./launch/row";
 import * as options from "./agent_options";
+import * as accountLabel from "./account_label";
+import * as agentName from "./agent_name";
 
 export type Account = {
   row: Row;
@@ -13,12 +15,22 @@ export type Account = {
   wrapped?: boolean;
 };
 export type Removed = { provider: Provider; account: string; name: string };
-export type Data = { accounts: Account[]; removed: Removed[] };
+export type Data = { accounts: Account[]; removed: Removed[]; labels?: Record<string, accountLabel.Label> };
+export type Wire = Omit<Data, "labels"> & { labels?: Record<string, string> };
 export const empty = (): Data => ({ accounts: [], removed: [] });
 export function read(value: unknown): Data {
   if (!value || typeof value !== "object") return empty();
   const raw = value as Record<string, unknown>;
   return {
+    ...(raw.labels && typeof raw.labels === "object"
+      ? {
+          labels: Object.fromEntries(
+            Object.entries(raw.labels).flatMap(([row, source]) =>
+              Row.parse(row) && agentName.validLabel(source) ? [[row, accountLabel.parse(source)]] : [],
+            ),
+          ),
+        }
+      : {}),
     accounts: (Array.isArray(raw.accounts) ? raw.accounts : []).flatMap((a: Record<string, unknown>) => {
       const row = typeof a?.row === "string" ? Row.parse(a.row) : null,
         settings = options.read(a?.options),

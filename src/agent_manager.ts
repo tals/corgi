@@ -29,6 +29,8 @@ import * as agentModels from "./agent_models";
 import * as agentName from "./agent_name";
 import { Row, inventoryProfile } from "./launch/row";
 import * as launcherOrder from "./launch/order";
+import * as launchLabel from "./launch/label";
+import type { Label } from "./account_label";
 import { Model as AgentModel } from "./providers/model";
 import { Preview, writeExit, writeTint } from "./sidebar";
 import type * as hostImages from "./host_images";
@@ -46,6 +48,7 @@ export type Agent = {
   name: string;
   /** Its row's name, such as `Claude Code · work`. */
   label: string;
+  markdown?: Label;
   /** Who signed in, or why that's unknown. */
   who: string;
   signed_out: boolean;
@@ -1596,7 +1599,7 @@ export class View {
           break;
         case "found": {
           const a = item.agent;
-          writeEllipsis(w, title(a), columns.who - columns.name - 2);
+          launchLabel.write(w, title(a), a.markdown, columns.who - columns.name - 2, style);
           View.writeFound(
             w,
             b,
@@ -1626,7 +1629,7 @@ export class View {
         }
         case "agent": {
           const a = item.agent;
-          writeEllipsis(w, title(a), Math.min(columns.who, columns.key) - columns.name - 2);
+          launchLabel.write(w, title(a), a.markdown, Math.min(columns.who, columns.key) - columns.name - 2, style);
           if (columns.who < columns.model) {
             w.write(at(columns.who, y) + palette.fg(a.signed_out ? "warm" : on ? "muted" : "faint"));
             writeEllipsis(w, cleanControls(a.who), (usage ?? columns.key) - columns.who - 2);

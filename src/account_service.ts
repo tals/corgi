@@ -9,25 +9,32 @@ import type { Runtime } from "./runtime";
 import type { Provider } from "./providers";
 import { Row } from "./launch/row";
 
-export async function data(r: Runtime): Promise<launcherData.Data> {
+export async function data(r: Runtime): Promise<launcherData.Wire> {
+  const labels: Record<string, string> = {};
+  const rows = launcherConfig.catalog(r).flatMap(a => {
+    if (!a.provider || Row.profile(a.row)) return [];
+    const provider = a.provider,
+      entry = accounts.inventoryAccount(provider, a.account);
+    if (entry?.markdown) {
+      labels[a.row] = entry.markdown;
+      const primary = entry.launches?.find(l => l.primary);
+      if (primary) labels[Row.ofProfile(primary.id)] = entry.markdown;
+    }
+    return [
+      accounts.identity(provider, a.account).then(login => ({
+        row: a.row,
+        folder: accounts.folder(provider, a.account),
+        suggest: accounts.suggest(provider, login, a.account),
+        options: a.options,
+        ...(entry?.launches ? { launches: true } : {}),
+        ...(entry?.command ? { wrapped: true } : {}),
+        ...(a.model_name ? { model_name: a.model_name } : {}),
+      })),
+    ];
+  });
   return {
-    accounts: await Promise.all(
-      launcherConfig.catalog(r).flatMap(a =>
-        a.provider && !Row.profile(a.row)
-          ? [
-              (async provider => ({
-                row: a.row,
-                folder: accounts.folder(provider, a.account),
-                suggest: accounts.suggest(provider, await accounts.identity(provider, a.account), a.account),
-                options: a.options,
-                ...(accounts.inventoryAccount(provider, a.account)?.launches ? { launches: true } : {}),
-                ...(accounts.inventoryAccount(provider, a.account)?.command ? { wrapped: true } : {}),
-                ...(a.model_name ? { model_name: a.model_name } : {}),
-              }))(a.provider),
-            ]
-          : [],
-      ),
-    ),
+    accounts: await Promise.all(rows),
+    ...(Object.keys(labels).length ? { labels } : {}),
     removed: accounts.removed().map(a => ({ provider: a.provider, account: a.dir, name: a.name })),
   };
 }

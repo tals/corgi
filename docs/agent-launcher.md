@@ -294,8 +294,12 @@ account edits made on the older build.
 ```
 
 Each account key is a unique ID. For example, `claude/private` and `codex/private`
-can coexist. The `provider` field selects the provider, and an optional `"label": "private"`
-sets the display name. Without a label, Corgi displays the key.
+can coexist. The `provider` field selects the provider. An optional label supports
+single-line Markdown in the launcher and Manage agents. For example,
+`"label": "**private**"` displays **private**. The CLI uses `codex/private`,
+and either `private` or `_` can name its default launch. You can use bold,
+italics, strikethrough, inline code, and link text. Without a label, Corgi
+displays the key literally.
 
 The picker above shows **private** and **deep**. Both use the same provider directory,
 usage and history. The optional command is an executable and any fixed arguments.
