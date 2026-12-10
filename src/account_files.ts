@@ -9,7 +9,7 @@ import * as os from "./os";
 import * as formats from "./persist/state_formats";
 import * as inventory from "./account_inventory";
 import * as profiles from "./agent_profiles";
-import { Provider } from "./providers";
+import { Provider, adapter } from "./providers";
 import * as options from "./agent_options";
 import * as agentName from "./agent_name";
 import * as accountLabel from "./account_label";
@@ -190,7 +190,16 @@ function fromLegacy(raw: unknown, saved?: Files): Files {
     }
   }
   // Provider default directories are implicit in an older release.
-  for (const entry of Object.entries(saved.inventory.accounts)) if (!inventory.directory(entry[1])) kept.push(entry);
+  for (const [key, definition] of Object.entries(saved.inventory.accounts)) {
+    if (inventory.directory(definition)) continue;
+    const provider = definition.provider,
+      current = files.state.defaults[provider],
+      exported = accountLabel.name(key, definition.label);
+    if (current !== exported) inventory.setLabel(key, definition, current ?? adapter(provider).label, files.state);
+    else if (saved.state.defaults[provider] === undefined) delete files.state.defaults[provider];
+    else files.state.defaults[provider] = saved.state.defaults[provider];
+    kept.push([key, definition]);
+  }
   files.inventory = { accounts: Object.fromEntries(kept) };
   for (const [key, a] of added) put(files, key, a);
   return files;
@@ -199,12 +208,17 @@ function fromLegacy(raw: unknown, saved?: Files): Files {
 /** A private copy retains fields an unversioned writer cannot carry. Write
  * it first so either public file can be recovered after an interruption. */
 function exportLegacy(files: Files, sockets: string[]) {
-  const accounts = Object.fromEntries(
-    Object.entries(files.inventory.accounts)
-      .filter(([, a]) => inventory.directory(a))
-      .map(([key, a]) => [key, { ...a, label: accountLabel.name(key, a.label) }]),
-  );
-  const legacy = formats.accounts.down({ ...files, inventory: { accounts } }, null) as { inventory: unknown };
+  const defaults = { ...files.state.defaults },
+    registrations: [string, inventory.Definition][] = [];
+  for (const [key, account] of Object.entries(files.inventory.accounts)) {
+    const label = accountLabel.name(key, account.label);
+    if (inventory.directory(account)) registrations.push([key, { ...account, label }]);
+    else defaults[account.provider] = label;
+  }
+  const legacy = formats.accounts.down(
+    { state: { ...files.state, defaults }, inventory: { accounts: Object.fromEntries(registrations) } },
+    null,
+  ) as { inventory: unknown };
   const legacyProfiles = profiles.projection(files);
   write(rollbackPath(), {
     sockets,

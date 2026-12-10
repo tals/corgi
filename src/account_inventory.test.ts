@@ -146,6 +146,36 @@ test("a shared account file stays readable to each downgraded runtime until the 
   expect(accounts.defaultName("claude")).toBe("edited");
   expect(accounts.defaultName("codex")).toBe("newer");
 });
+test.each(["Personal", null, "Research"])("a default account keeps a rollback-era rename or reset (%s)", newName => {
+  const home = process.env.CODEX_HOME!;
+  accounts.renameDefault("codex", "local");
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "codex/default": {
+          provider: "codex",
+          dir: home,
+          label: "**Research**",
+          launches: { Personal: { model: "pinned" } },
+        },
+      },
+    }),
+  );
+  const id = profiles.list()[0].id;
+  expect(files.prepareRollback("old")).toBe(true);
+  const legacy = JSON.parse(readFileSync(accounts.path(), "utf8"));
+  expect(legacy.defaults.codex).toBe("Research");
+  if (newName === null) delete legacy.defaults.codex;
+  else legacy.defaults.codex = newName;
+  writeFileSync(accounts.path(), JSON.stringify(legacy));
+  files.finishRollback("old");
+  const def = JSON.parse(readFileSync(accounts.path(), "utf8")).accounts["codex/default"];
+  expect(accounts.defaultName("codex")).toBe(newName ?? "Codex");
+  expect(def.label).toBe(newName === "Research" ? "**Research**" : (newName ?? "Codex"));
+  expect(profiles.find(id)?.options.model).toBe("pinned");
+  inventory.refresh('{"accounts":{}}');
+  expect(accounts.defaultName("codex")).toBe(newName === "Research" ? "local" : (newName ?? ""));
+});
 test.each([{}, { model: "fast" }, null])(
   "an older release can rename an account to a launch name (default %s)",
   primary => {
