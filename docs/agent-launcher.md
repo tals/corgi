@@ -281,16 +281,21 @@ account edits made on the older build.
 ```json
 {
   "accounts": {
-    "private": {
-      "provider": "codex",
-      "dir": "/home/me/profiles/private",
-      "command": ["codex-private"],
-      "model": "gpt-6.1-sol",
-      "effort": "high",
+    "claude/private": {
+      "label": "private",
+      "provider": "claude",
+      "dir": "/home/me/.claude-private",
+      "command": ["claude-private"],
+      "yolo": true,
       "launches": {
-        "quick": { "effort": "low" },
-        "deep": { "model": "gpt-6.1-astra" }
+        "quick": { "model": "sonnet", "effort": "low" },
+        "deep": { "model": "opus", "effort": "high" }
       }
+    },
+    "codex/private": {
+      "label": "**private**",
+      "provider": "codex",
+      "dir": "/home/me/.codex-private"
     }
   }
 }
@@ -303,10 +308,11 @@ single-line Markdown in the launcher and Manage agents. For example,
 italics, strikethrough, inline code, and link text. Without a label, Corgi
 displays the key literally.
 
-The picker shows **private**, **quick** and **deep**. All three use the same
-account directory, usage, history and optional wrapper command. The command is
-an executable followed by any fixed arguments. It must forward Corgi's arguments
-and use the supplied account environment.
+The picker shows **private** for each provider. Claude also has **quick**
+(Sonnet, low effort) and **deep** (Opus, high effort). All three Claude
+launches share the account directory, usage, history, wrapper and YOLO setting.
+The wrapper command is an executable followed by any fixed arguments. It must
+forward Corgi’s arguments and use the supplied account environment.
 
 Set `model`, `effort`, `yolo`, `flags` and `env` on the account once. Each launch
 inherits these settings and can override individual fields. An `env` value is an
