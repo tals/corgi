@@ -238,7 +238,8 @@ console.log('LAUNCH FIXTURE READY'); await Bun.sleep(120000);
     this.assertEqual(preset.model, "fixture-fast");
     this.assertEqual(preset.effort, "high");
     const entries = (await this.rpc({ op: "launcher.catalog", workspace: this.ws, preview: false })).agents;
-    const row = entries.find((a: any) => a.label === "Reviewer").row,
+    this.assertEqual(preset.label, "Reviewer");
+    const row = entries.find((a: any) => a.label === "Codex · Reviewer").row,
       id = row.slice(8);
     this.assertFalse(existsSync(this.launches));
     await view.advance(0.3);

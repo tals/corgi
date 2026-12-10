@@ -21,7 +21,11 @@ export type Profile = {
 };
 export const path = () => join(dirname(accounts.path()), "agents.json");
 export const validId = (id: string) => /^[a-z0-9-]{1,64}$/.test(id);
-function rows(pair: files.Files, entries: inventory.Account[]): Profile[] {
+function rows(
+  pair: files.Files,
+  names: "key" | "label" = "key",
+  entries = inventory.decode(pair.inventory),
+): Profile[] {
   const rows: Profile[] = [];
   for (const a of entries) {
     if (
@@ -38,7 +42,7 @@ function rows(pair: files.Files, entries: inventory.Account[]): Profile[] {
         id: pair.state.preset_ids?.[launch.id] ?? launch.id,
         provider: a.provider,
         account: a.dir,
-        name: launch.name,
+        name: names === "label" ? accountLabel.parse(launch.label).text : launch.name,
         options: inventory.effective(base, launch.options),
         yolo: launch.options.yolo ?? false,
       });
@@ -47,11 +51,11 @@ function rows(pair: files.Files, entries: inventory.Account[]): Profile[] {
   return rows;
 }
 export function projection(pair: files.Files) {
-  return rows(pair, inventory.decode(pair.inventory));
+  return rows(pair, "label");
 }
 export function list(): Profile[] {
   const pair = files.read();
-  return rows(pair, pair.rows);
+  return rows(pair, "key", pair.rows);
 }
 /** The saved agents in a daemon's `launcher.catalog`, which another
  * computer's launcher lists. */
@@ -121,8 +125,7 @@ function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrati
   const taken = new Set([...Object.keys(launches), "default", accountLabel.name(key, definition.label)]);
   if (old) taken.delete(old.name);
   const source = old ? launches[old.name]?.label : undefined;
-  const name =
-    old && source !== undefined ? old.name : migrating ? agentName.available(profile.name, taken) : profile.name;
+  const name = old?.name ?? (migrating ? agentName.available(profile.name, taken) : profile.name);
   if (taken.has(name)) throw Error("AgentNameInUse");
   const base =
     pair.state.launch.find(l => l.provider === profile.provider && l.account === profile.account)?.options ??
@@ -131,19 +134,14 @@ function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrati
     if (definition.model === undefined && base.model) definition.model = base.model;
     if (definition.effort === undefined && base.effort) definition.effort = base.effort;
   }
-  const settings: inventory.LaunchSettings = inventory.overrides(
-    inventory.effective(base, definition),
-    profile.options,
-  );
-  if (source !== undefined && old) {
-    const previous = migrating ? old.name : accountLabel.parse(source).text;
-    settings.label = profile.name === previous ? source : accountLabel.literal(profile.name);
-  }
+  const settings: inventory.LaunchSettings = {
+    ...inventory.overrides(inventory.effective(base, definition), profile.options),
+    label:
+      source !== undefined && accountLabel.parse(source).text === profile.name
+        ? source
+        : accountLabel.literal(profile.name),
+  };
   if (profile.yolo !== (definition.yolo ?? false)) settings.yolo = profile.yolo;
-  if (old && old.name !== name) {
-    delete launches[old.name];
-    if (pair.state.preset_ids) delete pair.state.preset_ids[inventory.launchId(profile.provider, key, old.name)];
-  }
   Object.defineProperty(launches, name, { value: settings, writable: true, enumerable: true, configurable: true });
   const derived = inventory.launchId(profile.provider, key, name);
   if (derived !== profile.id) (pair.state.preset_ids ??= {})[derived] = profile.id;
@@ -157,7 +155,7 @@ function removePreset(pair: files.Files, p: Profile) {
 
 /** Replay edits made by a release that stored presets in agents.json. */
 export function migrate(pair: files.Files, oldRows: Profile[], newRows: Profile[]) {
-  const current = new Map(projection(pair).map(p => [p.id, p]));
+  const current = new Map(rows(pair).map(p => [p.id, p]));
   const old = new Map(oldRows.map(p => [p.id, p]));
   const next = new Set(newRows.map(p => p.id));
   for (const p of oldRows) if (!next.has(p.id) && current.has(p.id)) removePreset(pair, current.get(p.id)!);
@@ -179,7 +177,7 @@ export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
     throw Error("AccountEnvironmentOverride");
   return files.update(pair => {
     if (profile.account && !accounts.find(profile.provider, profile.account)) throw Error("AccountNotFound");
-    const old = profile.id ? projection(pair).find(p => p.id === profile.id) : undefined;
+    const old = profile.id ? rows(pair).find(p => p.id === profile.id) : undefined;
     if (profile.id && (!old || old.provider !== profile.provider || old.account !== profile.account))
       throw Error("UnknownAgent");
     return writePreset(
@@ -191,7 +189,7 @@ export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
 }
 export function remove(id: string): void {
   files.update(pair => {
-    const profile = projection(pair).find(p => p.id === id);
+    const profile = rows(pair).find(p => p.id === id);
     if (profile) removePreset(pair, profile);
   });
 }

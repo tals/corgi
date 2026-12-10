@@ -85,14 +85,15 @@ test("migrating profiles keeps their exact models, YOLO and workspace row IDs ac
     label: "Opus",
     model: "base",
     launches: {
-      Reviewer: { model: "opus", yolo: true },
-      Auto: { model: null },
+      Reviewer: { label: "Reviewer", model: "opus", yolo: true },
+      Auto: { label: "Auto", model: null },
     },
   });
   expect(existsSync(profiles.path())).toBe(false);
   const renamed = profiles.save({ ...legacy[0], name: "Deep" });
   expect(renamed.id).toBe("old-review");
-  expect(profiles.find(renamed.id)?.name).toBe("Deep");
+  expect(profiles.find(renamed.id)?.name).toBe("Reviewer");
+  expect(inventory.list()[0].launches?.find(l => l.name === "Reviewer")?.label).toBe("Deep");
   inventory.refresh('{"accounts":{}}');
   accounts.reset();
   expect(profiles.list()).toEqual([]);
@@ -108,7 +109,7 @@ test("one account inventory imports and preserves preset changes made on rollbac
   accounts.renameDefault("codex", "Personal");
   expect(JSON.parse(readFileSync(profiles.path(), "utf8"))).toEqual([{ ...prior, name: "Renamed" }, third]);
   files.finishRollback("previous");
-  expect(profiles.list()).toEqual([{ ...prior, name: "Renamed" }, third]);
+  expect(profiles.projection(files.read())).toEqual([{ ...prior, name: "Renamed" }, third]);
   expect(existsSync(profiles.path())).toBe(false);
 });
 test("a new preset inherits account settings and retains its row on rename", () => {
@@ -124,7 +125,7 @@ test("a new preset inherits account settings and retains its row on rename", () 
           flags: "--verbose",
           env: [["LANG", "C"]],
           yolo: true,
-          launches: { quick: { effort: "low" } },
+          launches: { quick: { label: "quick", effort: "low" } },
         },
       },
     }),
@@ -133,13 +134,15 @@ test("a new preset inherits account settings and retains its row on rename", () 
   expect(quick.options).toEqual({ model: "gpt-6.2-sol", effort: "low", flags: "--verbose", env: [["LANG", "C"]] });
   expect(quick.yolo).toBe(true);
   profiles.save({ ...quick, name: "Fast", yolo: false });
-  expect(profiles.find(quick.id)?.name).toBe("Fast");
+  expect(profiles.find(quick.id)?.name).toBe("quick");
   const raw = JSON.parse(readFileSync(accounts.path(), "utf8")).accounts.main;
-  expect(raw.launches).toEqual({ Fast: { effort: "low", yolo: false } });
-  inventory.refresh(JSON.stringify({ accounts: { main: { ...raw, launches: { ...raw.launches, quick: {} } } } }));
+  expect(raw.launches).toEqual({ quick: { label: "Fast", effort: "low", yolo: false } });
+  inventory.refresh(
+    JSON.stringify({ accounts: { main: { ...raw, launches: { ...raw.launches, Fast: { label: "another" } } } } }),
+  );
   const both = profiles.list();
   expect(new Set(both.map(p => p.id)).size).toBe(2);
-  expect(profiles.find(quick.id)?.name).toBe("Fast");
+  expect(profiles.find(quick.id)?.name).toBe("quick");
 });
 test("explicit model overrides flags; Auto passes no model and preserves CLI configuration", () => {
   const flags = "--model old --verbose -m=older";

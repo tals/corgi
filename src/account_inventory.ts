@@ -27,8 +27,10 @@ export function overrides(base: agentOptions.Options, options: agentOptions.Opti
     ...(base.effort !== options.effort ? { effort: options.effort ?? null } : {}),
   };
 }
-export type LaunchSettings = Settings & { label?: string };
-export type Launch = { name: string; label?: string; id: string; options: Settings; primary: boolean };
+export type LaunchSettings = Settings & { label: string };
+export type Launch = { name: string; id: string; options: Settings } & (
+  { primary: true; label?: never } | { primary: false; label: string }
+);
 export type Account = {
   key: string;
   name: string;
@@ -44,7 +46,8 @@ export type Definition = Settings & {
   dir: string;
   label?: string;
   command?: string[];
-  launches?: Record<string, LaunchSettings | null>;
+  // Only the reserved default may omit its label or be null.
+  launches?: Record<string, LaunchSettings | (Settings & { label?: never }) | null>;
 };
 export type Document = { accounts: Record<string, Definition> };
 export const launchId = (provider: Provider, key: string, launch: string) =>
@@ -158,26 +161,21 @@ export function decode(value: unknown): Account[] {
       const { default: own = {}, ...alternatives } = object(item.launches, name + ".launches");
       const entries = Object.entries(alternatives);
       if (own !== null) entries.unshift(["default", own]);
-      account.launches = entries.map(([label, raw]) => {
-        if (!agentName.valid(label) || label === name) return invalid(name + ".launches." + label);
-        const primary = label === "default";
-        const field = name + "/" + label;
+      account.launches = entries.map(([key, raw]): Launch => {
+        const field = id + ".launches." + key;
+        if (!agentName.valid(key) || key === name) return invalid(field);
+        const primary = key === "default";
         const item = object(raw, field, primary ? [...fields] : ["label", ...fields]);
-        const source = item.label;
-        if (
-          source !== undefined &&
-          (!agentName.validLabel(source) || !agentName.valid(accountLabel.parse(source).text))
-        )
-          return invalid(field + ".label");
         const options = { ...inherited, ...settings(item, field, provider) };
-        if (primary) account.options = options;
-        return {
-          id: launchId(provider, id, label),
-          name: primary ? name : label,
-          ...(typeof source === "string" ? { label: source } : {}),
-          options,
-          primary,
-        };
+        const launch = { id: launchId(provider, id, key), options };
+        if (primary) {
+          account.options = options;
+          return { ...launch, primary: true, name };
+        }
+        if (item.label === undefined) return invalid(field + ".label is required");
+        if (!agentName.validLabel(item.label) || !agentName.valid(accountLabel.parse(item.label).text))
+          return invalid(field + ".label");
+        return { ...launch, primary: false, name: key, label: item.label };
       });
     }
     return account;

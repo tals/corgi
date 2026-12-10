@@ -69,6 +69,11 @@ test("invalid replacements and failed rereads keep the previous inventory", () =
     expect(readFileSync(inventory.path(), "utf8")).toBe(original);
   }
   expect(inventory.list()[0].name).toBe("private");
+  for (const label of [undefined, null, "", "   "]) {
+    const input = JSON.stringify({ accounts: { work: { provider: "codex", dir, launches: { deep: { label } } } } });
+    expect(() => inventory.refresh(input)).toThrow("work.launches.deep.label");
+    expect(readFileSync(inventory.path(), "utf8")).toBe(original);
+  }
   writeFileSync(inventory.path(), "invalid");
   expect(() => inventory.refresh(null)).toThrow();
   expect(inventory.list()[0].name).toBe("private");
@@ -124,7 +129,7 @@ test("first read migrates both private registrations in place and retains local 
   expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toEqual(next);
 });
 test("a shared account file stays readable to each downgraded runtime until the last returns", () => {
-  install({ deep: { model: "first" } });
+  install({ deep: { label: "deep", model: "first" } });
   accounts.renameDefault("claude", "original");
   expect(files.prepareRollback("one")).toBe(true);
   expect(files.prepareRollback("two")).toBe(true);
@@ -140,7 +145,7 @@ test("a shared account file stays readable to each downgraded runtime until the 
   const doc = JSON.parse(readFileSync(accounts.path(), "utf8"));
   expect(doc.accounts.private).toMatchObject({
     command: ["codex-private", "fixed argument"],
-    launches: { deep: { model: "first" } },
+    launches: { deep: { label: "deep", model: "first" } },
   });
   expect(doc.accounts.other).toMatchObject({ provider: "claude", dir: join(root, "other") });
   expect(accounts.defaultName("claude")).toBe("edited");
@@ -156,7 +161,7 @@ test.each(["Personal", null, "Research"])("a default account keeps a rollback-er
           provider: "codex",
           dir: home,
           label: "**Research**",
-          launches: { Personal: { model: "pinned" } },
+          launches: { Personal: { label: "Personal", model: "pinned" } },
         },
       },
     }),
@@ -179,7 +184,7 @@ test.each(["Personal", null, "Research"])("a default account keeps a rollback-er
 test.each([{}, { model: "fast" }, null])(
   "an older release can rename an account to a launch name (default %s)",
   primary => {
-    install({ default: primary, deep: { model: "opus" }, "deep-2": {} });
+    install({ default: primary, deep: { label: "deep", model: "opus" }, "deep-2": { label: "deep-2" } });
     const before = inventory.list()[0];
     files.prepareRollback("older");
     const legacy = JSON.parse(readFileSync(accounts.path(), "utf8"));
@@ -207,7 +212,9 @@ test("refresh repairs a damaged rollback file while older runtimes still need it
   accounts.renameDefault("claude", "personal");
   files.prepareRollback("older");
   writeFileSync(accounts.path(), "{");
-  const replacement = { accounts: { work: { provider: "codex", dir, command: ["wrapper"], launches: { deep: {} } } } };
+  const replacement = {
+    accounts: { work: { provider: "codex", dir, command: ["wrapper"], launches: { deep: { label: "deep" } } } },
+  };
   inventory.refresh(JSON.stringify(replacement));
   const legacy = JSON.parse(readFileSync(accounts.path(), "utf8"));
   expect(legacy.accounts).toEqual([{ provider: "codex", dir, name: "work", managed: false }]);
@@ -272,7 +279,7 @@ test.each([false, true])("an interrupted migration recovers and respects a newer
   expect(JSON.parse(readFileSync(files.statePath(), "utf8")).pending).toBeUndefined();
 });
 test("renaming a label keeps a wrapper and its launch IDs, including the default", () => {
-  install({ default: { model: "quick" }, deep: {} });
+  install({ default: { model: "quick" }, deep: { label: "deep" } });
   const before = inventory.list()[0].launches!.map(l => l.id);
   accounts.rename(accounts.find("codex", dir)!, "home");
   const after = inventory.list()[0];
@@ -291,7 +298,11 @@ test("Markdown styles the account row and its default launch while names and lau
             provider: "codex",
             dir,
             label,
-            launches: { default: { model: "fast" }, "Codex Astra": { label: "Astra **Deep**" }, "**literal**": {} },
+            launches: {
+              default: { model: "fast" },
+              "Codex Astra": { label: "Astra **Deep**" },
+              "**literal**": { label: "literal key" },
+            },
           },
         },
       }),
@@ -323,7 +334,7 @@ test("Markdown styles the account row and its default launch while names and lau
   });
   const picker = new Menu({ profiles: [deep], data });
   expect(picker.label(presetRow)).toBe("private · Astra Deep");
-  expect(catalog(r).find(a => a.name === "**literal**")?.label).toBe("**literal**");
+  expect(catalog(r).find(a => a.names.includes("**literal**"))?.label).toBe("private · literal key");
   const out = new Writer();
   launchLabel.write(out, "private", data.labels![base], 6, "\x1b[0m");
   expect(out.s).toBe("\x1b[1mpri\x1b[0m\x1b[3mva\x1b[0m…");
@@ -344,8 +355,6 @@ test.each([
   ["work", "**work**", "work"],
   ["_work_", "**work**", "work"],
   [undefined, "**fast**", "fast"],
-  ["work", undefined, "quick"],
-  [undefined, undefined, "quick"],
 ] as const)("launch row with account label %s and launch label %s displays %s", async (parent, child, expected) => {
   using r = new Runtime();
   inventory.refresh(
@@ -369,7 +378,7 @@ test.each([
   const data = launcherData.read(await accountService.data(r), saved);
   const picker = new Menu({ profiles: saved, data });
   expect(picker.label(row)).toBe(expected);
-  if (child) expect(data.labels?.[row].runs.at(-1)?.marks).toEqual(["strong"]);
+  expect(data.labels?.[row].runs.at(-1)?.marks).toEqual(["strong"]);
 });
 test("inventory keys and names from older releases keep literal punctuation", () => {
   const legacy = {
@@ -418,7 +427,7 @@ test.each(["private", "profile-id"])(
             dir,
             label: "private",
             command,
-            launches: { default: { model: "fast" }, deep: { model: "thorough" } },
+            launches: { default: { model: "fast" }, deep: { label: "deep", model: "thorough" } },
           },
         },
       }),
@@ -459,7 +468,7 @@ test("a republished account keeps its latest command and its named alternatives 
           provider: "codex",
           dir,
           command: ["updated"],
-          launches: { default: { model: "new" }, "private-2": { model: "alternate" } },
+          launches: { default: { model: "new" }, "private-2": { label: "private-2", model: "alternate" } },
         },
       },
     }),
@@ -493,16 +502,16 @@ test("an account can have an implicit launch, a named default, alternatives only
       .map(a => a.label);
   install();
   expect(visible()).toEqual(["private"]);
-  install({ default: { model: "sol" }, deep: { model: "astra" } });
+  install({ default: { model: "sol" }, deep: { label: "deep", model: "astra" } });
   expect(visible()).toEqual(["private", "deep"]);
   const first = profiles.list();
-  install({ default: { model: "changed" }, deep: { model: "astra" } });
+  install({ default: { model: "changed" }, deep: { label: "deep", model: "astra" } });
   expect(profiles.list().map(p => p.id)).toEqual(first.map(p => p.id));
   expect(Launch.in("codex", dir).agent?.model).toBe("changed");
-  install({ deep: { model: "astra" } });
+  install({ deep: { label: "deep", model: "astra" } });
   expect(visible()).toEqual(["private", "deep"]);
   expect(profiles.list().map(p => p.id)).toEqual(first.map(p => p.id));
-  install({ deep: { model: "astra" }, default: null });
+  install({ deep: { label: "deep", model: "astra" }, default: null });
   expect(visible()).toEqual(["deep"]);
   const row = Row.ofProfile(first[0].id),
     base = Row.of("codex", dir);
@@ -540,7 +549,11 @@ test("named launches inherit local flags and account defaults, even with the def
             command: ["wrapper"],
             model: "shared",
             effort: "high",
-            launches: { default: primary, quick: { effort: "low" }, deep: { model: "other" } },
+            launches: {
+              default: primary,
+              quick: { label: "quick", effort: "low" },
+              deep: { label: "deep", model: "other" },
+            },
           },
         },
       }),
@@ -566,13 +579,13 @@ test("forgetting a directory wins over discovery and a later inventory move unti
   const omarchy = join(root, "omarchy", "agents", "accounts");
   mkdirSync(omarchy, { recursive: true });
   writeFileSync(join(omarchy, "codex.json"), JSON.stringify({ accounts: [{ home: dir, label: "Omarchy" }] }));
-  install({ deep: {} });
+  install({ deep: { label: "deep" } });
   expect(accounts.known().filter(a => a.provider === "codex")).toHaveLength(1);
   await accounts.remove(accounts.find("codex", dir)!);
   expect(profiles.list()).toHaveLength(0);
   const moved = join(root, "moved");
   mkdirSync(moved);
-  install({ deep: {} }, moved);
+  install({ deep: { label: "deep" } }, moved);
   expect(accounts.find("codex", moved)).toBeNull();
   expect(accounts.find("codex", dir)).toBeNull();
   expect(accounts.restore("codex", moved).dir).toBe(moved);

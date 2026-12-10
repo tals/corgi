@@ -34,7 +34,12 @@ ${reject ? "printf 'InvalidHandoffCore\\n' >&4; exit 1" : `exec ${support.quote(
       file = join(this.env.XDG_STATE_HOME!, "corgi/accounts.json"),
       doc = {
         accounts: {
-          work: { provider: "codex", dir, command: ["codex-work"], launches: { deep: { model: "opus" } } },
+          work: {
+            provider: "codex",
+            dir,
+            command: ["codex-work"],
+            launches: { deep: { label: "deep", model: "opus" } },
+          },
         },
       };
     mkdirSync(dir);
@@ -116,7 +121,9 @@ exec ${support.quote(EXE)} "$@"
     );
     await this.rpc({ op: "server.reload", executable: back });
     this.assertEqual(JSON.parse(readFileSync(file, "utf8")), {
-      accounts: { work: { ...doc.accounts.work, label: "deep", launches: { "deep-2": { model: "opus" } } } },
+      accounts: {
+        work: { ...doc.accounts.work, label: "deep", launches: { "deep-2": { label: "deep", model: "opus" } } },
+      },
     });
   }
   async pane() {

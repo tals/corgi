@@ -180,7 +180,7 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
       command: [wrapper, "fixed argument"],
       model: "sonnet",
       effort: "high",
-      launches: { deep: { model: "opus" } },
+      launches: { deep: { label: "deep", model: "opus" } },
     };
     writeFileSync(file, JSON.stringify({ accounts: { private: definition } }));
     await this.run_cli("account", "refresh", "-i", file);
@@ -205,11 +205,17 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     await this.until(async () => (await view.poll()).data.includes("deep"), 12);
     const replace = (input: string) =>
       run([EXE, "account", "refresh", "-i", "-"], { env: this.env, cwd: this.temp.name, input, check: false });
-    const invalid = await replace('{"accounts":{"bad":{"provider":"claude"}}}');
+    const invalid = await replace(
+      JSON.stringify({ accounts: { private: { ...definition, launches: { deep: { model: "opus" } } } } }),
+    );
     this.assertEqual(invalid.code, 1);
+    this.assertIn("private.launches.deep.label is required", invalid.stderr);
+    this.assertEqual(this.listed(), { private: definition });
     this.assertNotIn("Wrote ", invalid.stderr);
     this.assertTrue((await catalog()).some((a: any) => a.row === deep.row));
-    const replacement = { accounts: { private: { ...definition, launches: { default: null, quick: {} } } } };
+    const replacement = {
+      accounts: { private: { ...definition, launches: { default: null, quick: { label: "quick" } } } },
+    };
     const installed = await replace(JSON.stringify(replacement));
     const path = join(this.env.XDG_STATE_HOME!, "corgi", "accounts.json");
     this.assertEqual(installed, { code: 0, stdout: "", stderr: `Wrote ${path}\n${readFileSync(path, "utf8")}` });
