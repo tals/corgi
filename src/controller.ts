@@ -5543,8 +5543,13 @@ export class Controller {
       try {
         await this.execute(command, lane);
         sent = true;
-        // A remote machine's list is read again only as a launcher opens.
-        if (id) for (const p of machine.profiles.list) if (p.id === id) p.yolo = enabled;
+        if (id) {
+          for (const p of machine.profiles.list) if (p.id === id) p.yolo = enabled;
+        } else {
+          machine.profiles.data = launcherData.withYolo(machine.profiles.data, row, enabled);
+          // A parent edit can also change the YOLO inherited by its presets.
+          machine.profiles.invalidate();
+        }
       } finally {
         if (this.yolo_pending.get(row) === pending && --pending.out === 0) {
           this.yolo_pending.delete(row);
@@ -11885,11 +11890,7 @@ function showYolo(launch: LauncherMenu, row: LauncherRow, enabled: boolean): voi
   }
   const target = Row.launch(row);
   if (!target) return;
-  if (launch.data.accounts.some(a => a.row === row && a.yolo !== undefined))
-    launch.data = {
-      ...launch.data,
-      accounts: launch.data.accounts.map(a => (a.row === row ? { ...a, yolo: enabled } : a)),
-    };
+  launch.data = launcherData.withYolo(launch.data, row, enabled);
   if (target.account) launch.account_yolo = toggled(launch.account_yolo, target.account, enabled);
   else launch.yolo = { ...launch.yolo, [target.provider]: enabled };
 }

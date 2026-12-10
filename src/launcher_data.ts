@@ -19,6 +19,10 @@ export type Removed = { provider: Provider; account: string; name: string };
 export type Data = { accounts: Account[]; removed: Removed[]; labels?: Record<string, accountLabel.Label> };
 export type Wire = Omit<Data, "labels"> & { labels?: Record<string, string> };
 export const empty = (): Data => ({ accounts: [], removed: [] });
+export function withYolo(data: Data, row: Row, yolo: boolean): Data {
+  if (!data.accounts.some(a => a.row === row && a.yolo !== undefined && a.yolo !== yolo)) return data;
+  return { ...data, accounts: data.accounts.map(a => (a.row === row ? { ...a, yolo } : a)) };
+}
 export function read(value: unknown): Data {
   if (!value || typeof value !== "object") return empty();
   const raw = value as Record<string, unknown>;
