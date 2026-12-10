@@ -125,6 +125,7 @@ import * as panel from "./review/panel";
 import * as reviewReader from "./review/reader";
 import * as summaries from "./review/summaries";
 import * as subagentTooltip from "./subagent_tooltip";
+import * as paneStatus from "./pane_status";
 import * as viewerNative from "./viewer_native";
 import * as signin from "./signin";
 import * as signinClient from "./signin_client";
@@ -2127,9 +2128,14 @@ export class Controller {
         entry.remote_links = machine.remote_links;
         entry.link_forwards = machine.remote ? machine.forwards : null;
         for (const p of runtime.panes) {
-          if (p.agent.provider === null || ws.model.tabForPane(p.id) === null) continue;
-          sidebar.tally(entry, p.agent.state, p.agent.attention, p.agent.paused);
-          if (unread(p.agent.observation) && !p.agent.paused) entry.unread += 1;
+          if (ws.model.tabForPane(p.id) === null) continue;
+          if (p.agent.provider !== null) {
+            sidebar.tally(entry, p.agent.state, p.agent.attention, p.agent.paused);
+            if (unread(p.agent.observation) && !p.agent.paused) entry.unread += 1;
+          } else if (p.status !== null) {
+            sidebar.tally(entry, p.status.state, p.status.attention, false);
+            if (p.status.unread) entry.unread += 1;
+          }
         }
         for (const session of agentRows.sessions(runtime)) {
           if (session.workspace !== ws.id) continue;
@@ -2329,14 +2335,12 @@ export class Controller {
       ws = runtime.workspaces.items.find(ws => ws.id === workspace);
     if (!ws) return null;
     for (let tab_index = 0; tab_index < ws.model.count; tab_index++)
-      for (const p of runtime.panes)
-        if (
-          p.agent.provider !== null &&
-          ws.model.tabForPane(p.id) === tab_index &&
-          unread(p.agent.observation) &&
-          !p.agent.paused
-        )
-          return viewerRef.pane(machine.id, p.id);
+      for (const p of runtime.panes) {
+        if (ws.model.tabForPane(p.id) !== tab_index) continue;
+        const has_unread =
+          p.agent.provider !== null ? unread(p.agent.observation) && !p.agent.paused : p.status?.unread === true;
+        if (has_unread) return viewerRef.pane(machine.id, p.id);
+      }
     for (const session of agentRows.sessions(runtime))
       if (session.workspace === ws.id && unread(session.observation) && !session.agent?.paused)
         return viewerRef.headless(machine.id, session.id);
@@ -2435,7 +2439,7 @@ export class Controller {
           return viewerRef.headless(this.machine.id, id);
     }
     const p = this.focused();
-    if (p && p.agent.provider !== null) return viewerRef.pane(this.machine.id, p.id);
+    if (p && (p.agent.provider !== null || p.status !== null)) return viewerRef.pane(this.machine.id, p.id);
     return null;
   }
   private rememberAgent(): void {
@@ -2622,6 +2626,16 @@ export class Controller {
     // Review changes says what it would show: the line read ahead, checked
     // again now, or placeholder bars until git answers.
     this.review_summaries.ask(this.agentFolder(p));
+    if (p.agent.provider === null && p.status !== null) {
+      opened.hidden.add("fork");
+      opened.hidden.add("mark-unread");
+      if (this.reviewMissing(this.agentFolder(p))) opened.hidden.add("review");
+      opened.setDetail("review", this.summary(this.agentFolder(p)));
+      opened.highlightFirst();
+      this.tab_menu = opened;
+      this.dirty = true;
+      return;
+    }
     if (p.agent.observation.completed === 0n || unread(p.agent.observation)) opened.off.add("mark-unread");
     // The menu opens once the daemon answers, unless another click or Esc came first.
     this.menu_pending = opened;
@@ -3355,7 +3369,8 @@ export class Controller {
     const owner = this.rowOf(target);
     if (!owner) return i18n.t`No daemon connection`;
     const { machine, id } = owner;
-    const agent = viewerRef.isPane(target) ? machine.runtime.pane(id)?.agent : undefined;
+    const pane = viewerRef.isPane(target) ? machine.runtime.pane(id) : undefined,
+      agent = pane?.agent;
     if (viewerRef.isWorkspace(target)) {
       try {
         await this.edit({ "workspace.edit": { target: id, name } }, lane, machine);
@@ -3363,6 +3378,15 @@ export class Controller {
       } catch (error) {
         if (errors.unreachable(error)) return i18n.t`No daemon connection`;
         return errors.is(error, "NoWorkspace") ? i18n.t`No such workspace` : i18n.t`Could not rename this workspace`;
+      }
+    }
+    if (pane && pane.agent.provider === null && pane.status !== null) {
+      try {
+        await this.edit({ "pane.rename": { target: id, name } }, lane, machine);
+        return null;
+      } catch (error) {
+        if (errors.unreachable(error)) return i18n.t`No daemon connection`;
+        return i18n.t`Could not rename this pane`;
       }
     }
     try {
@@ -3404,7 +3428,11 @@ export class Controller {
       if (!p || index === null) return false;
       this.agentOffset().set(this.sidebarView(entries).reveal(index));
       text = this.renameText(p);
-      fallback = providerName(p.agent);
+      if (p.agent.provider === null && p.status !== null) {
+        const ws = this.runtime.workspaces.owner(p.id),
+          tab = ws?.model.tabForPane(p.id) ?? null;
+        fallback = paneStatus.title(p, tab !== null ? (ws!.model.tabs[tab]?.title ?? "") : "");
+      } else fallback = providerName(p.agent);
     }
     if (this.sidebarView(this.sidebarEntries()).fieldRect(target, this.workspaceRows()) === null) {
       if (drawer) this.leaveSidebar();
@@ -3492,6 +3520,11 @@ export class Controller {
   }
   /** Opens the field once the daemon allows it, while the user stays here. */
   private doubleClickAgent(id: number): void {
+    const p = this.pane(id);
+    if (p && p.agent.provider === null && p.status !== null) {
+      if (this.beginInlineRename(viewerRef.pane(this.machine.id, id))) this.agent_drag = null;
+      return;
+    }
     const pending = {},
       here = this.here();
     this.rename_pending = pending;
@@ -3624,17 +3657,21 @@ export class Controller {
     }
   }
   private attention(): void {
-    for (const priority of ["needs_input", "finished"]) {
-      let best: Pane | null = null;
-      for (const p of this.runtime.panes)
+    for (const priority of ["needs_input", "finished"] as const) {
+      let best: { pane: Pane; at: number } | null = null;
+      for (const p of this.runtime.panes) {
+        const status = p.agent.provider === null ? p.status : null,
+          att = status ? status.attention : p.agent.attention,
+          at = status ? status.changed_at : p.agent.changed_at;
         if (
-          p.agent.attention === priority &&
+          att === priority &&
           !this.archivedAway(this.runtime.workspaces.owner(p.id)?.id ?? 0) &&
-          (best === null || p.agent.changed_at < best.agent.changed_at)
+          (best === null || at < best.at)
         )
-          best = p;
+          best = { pane: p, at };
+      }
       if (best) {
-        this.focusPane(best.id);
+        this.focusPane(best.pane.id);
         this.dirty = true;
         return;
       }
@@ -4130,7 +4167,10 @@ export class Controller {
           owner = this.agentWorkspace(ref),
           ws = this.resolveWorkspace(owner)?.workspace;
         if (!ws) break;
-        if ("pane" in target && !this.pane(id)?.agent.provider) break;
+        if ("pane" in target) {
+          const p = this.pane(id);
+          if (!p || (p.agent.provider === null && p.status === null)) break;
+        }
         const starred = !ws.pinned_agents.some(t => agentOrder.equal(t, target));
         await this.edit({ "agent.pin": { workspace: ws.id, target, pinned: starred } });
         if (starred && this.prefs.agentSort() === "activity") {
@@ -6358,7 +6398,14 @@ export class Controller {
       workspace: ws.name,
       workspace_id: ws.id,
       branch: checkout ? worktreeAgents.label(checkout) : "",
-      focus: p ? { title: paneName(p), provider: p.agent.provider, activity: p.agent.activity, pane: p.id } : null,
+      focus: p
+        ? {
+            title: paneName(p),
+            provider: p.agent.provider,
+            activity: p.agent.provider !== null ? p.agent.activity : (p.status?.text ?? ""),
+            pane: p.id,
+          }
+        : null,
       herd: this.machineAgents(ws.id)
         .map(({ entry }) => entry)
         .slice(0, 16)
@@ -6447,7 +6494,8 @@ export class Controller {
         const conversation = p ? this.runtime.conversations.find(c => c.id === p.agent.conversation) : undefined,
           phases = (conversation?.timeline.points ?? []).slice(-5).map(point => point.activity),
           lines = [screen];
-        if (p?.agent.activity) lines.push("", `Now: ${clean(p.agent.activity)}`);
+        const activity = p && (p.agent.provider !== null ? p.agent.activity : (p.status?.text ?? ""));
+        if (activity) lines.push("", `Now: ${clean(activity)}`);
         if (phases.length) lines.push(`Recently: ${phases.map(phase => clean(phase)).join(" · ")}`);
         return lines.join("\n");
       }
@@ -6471,7 +6519,9 @@ export class Controller {
     const ws = this.runtime.workspaces.items.find(w => w.id === id);
     if (!ws) return "(That workspace is gone.)";
     const agents = this.machineAgents(ws.id).map(({ entry }) => entry),
-      shells = this.runtime.panes.filter(p => ws.model.tabForPane(p.id) !== null && p.agent.provider === null),
+      shells = this.runtime.panes.filter(
+        p => ws.model.tabForPane(p.id) !== null && p.agent.provider === null && p.status === null,
+      ),
       lines = [`Workspace ${clean(ws.name)} (id ${ws.id}), in ${ws.cwd}.`];
     if (agents.length) lines.push("Agents:");
     for (const e of agents.slice(0, 24)) {
@@ -9930,7 +9980,7 @@ export class Controller {
     this.trackRunning();
     const live = new Set<string>();
     for (const p of this.runtime.panes) {
-      if (p.agent.provider === null) continue;
+      if (p.agent.provider === null && p.status === null) continue;
       const key = viewerRef.pane(this.machine.id, p.id);
       live.add(key);
     }
@@ -11702,7 +11752,7 @@ export class Controller {
             ? agent.name
             : agent.provider !== null
               ? providerName(agent)
-              : basename(p.cwd) || "terminal",
+              : p.status?.name || basename(p.cwd) || "terminal",
     };
   }
   /** Opens the panel, gives it the keyboard, and then closes it. */
@@ -11819,6 +11869,16 @@ export function forkName(title: string): string {
 /** What Copy details puts on the clipboard: enough for another agent to find
  * this conversation. Unknown fields are left out. */
 export function breadcrumbs(p: Pane): string {
+  if (p.agent.provider === null && p.status !== null)
+    return [
+      ["pane", String(p.id)],
+      ["name", p.label || p.status.name || p.command],
+      ["status", p.status.text],
+      ["cwd", p.cwd],
+    ]
+      .filter(([, value]) => value.length > 0)
+      .map(([key, value]) => `${key}: ${value}`)
+      .join("\n");
   const name = p.label.length > 0 ? p.label : p.agent.name;
   return [
     ["harness", p.agent.provider ? adapter(p.agent.provider).label : ""],
@@ -11929,7 +11989,7 @@ function gitPushMessage(err: string): string {
 }
 /** What the prompt calls a pane: its label, its agent, or what runs in it. */
 function paneName(p: Pane): string {
-  return p.label || p.agent.name || (p.agent.provider ? providerName(p.agent) : p.command || "shell");
+  return p.label || p.agent.name || (p.agent.provider ? providerName(p.agent) : p.status?.name || p.command || "shell");
 }
 /** An agent's state as the prompt tells its model. */
 function herdState(e: sidebar.Data): string {

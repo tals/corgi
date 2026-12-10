@@ -512,6 +512,33 @@ commands. Clearing a
 claim or losing its owner does not complete a turn or erase existing unread
 receipts.
 
+### Companion programs in a pane
+
+A program running in an ordinary pane can publish its own sidebar row,
+attention state, and one-line detail without pretending to be an agent:
+
+```sh
+corgi pane status current --attention needs_input --text "3 questions"
+corgi pane status current --state working --text "Running suite"
+corgi pane status current --attention finished --text "All checks passed"
+corgi pane status current --clear
+```
+
+Each call replaces the pane's status; omitted `--text` or `--name` resets them
+to empty. `--state` (`idle`, `working`, `blocked`) and `--attention` (`none`,
+`finished`, `needs_input`) default from each other (`needs_input` implies
+`blocked`, `blocked` implies `needs_input`, and `--text` alone defaults to
+quiet `idle`). The sidebar title uses the pane label, `--name`, tab title,
+foreground command, or folder name in that order. The status belongs to its
+`--owner` PID, defaulting to the CLI's parent process (pass `--owner PID` if
+calling through a short-lived subshell such as `sh -c`): only that owner can
+update or clear it while alive, and it clears automatically when the owner or
+pane exits, when the pane hibernates, or when an agent starts in the pane.
+Companion statuses appear in the sidebar, workspace tallies,
+`corgi watch --json`, `corgi list`, and Jump to attention, and ring on
+transitions into attention on an unwatched pane. They survive live reload, not
+cold recovery.
+
 For multiple machines, use `corgi machine add HOST` and `corgi --machine HOST list`. The terminal viewer lists all workspaces together; its **all** dropdown filters by machine and shows connection status. See [Machines over SSH](remote.md) for setup, authentication and reconnect behavior. You can also run Corgi directly through SSH (`ssh -t host corgi`); the runtime persists there when the connection drops. Corgi itself does not expose a TCP listener.
 
 ## Settings and troubleshooting

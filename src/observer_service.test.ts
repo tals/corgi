@@ -26,6 +26,7 @@ import {
   reattachFromTitle,
   retitled,
   claimPane,
+  setPaneStatus,
   detectPane,
   hook,
   stop,
@@ -805,4 +806,85 @@ test("Antigravity live screen progress feeds summaries without ping-ponging with
   show(`⠸ Thinking...\r\n${composer}\r\nesc to cancel`);
   await pollTranscript();
   expect(slot.commentary.text()).toBe("Latest agent update: Earlier transcript summary.");
+});
+
+test("companion pane status rings when unwatched, enforces owner, and clears on owner or pane exit", async () => {
+  const { server, pane } = fixture();
+  pane.attachment.provisional.provider = null;
+  const base = { pane: 1, clear: false, state: null, attention: null, text: "", name: "", owner: process.pid } as const;
+  setPaneStatus(server, { ...base, attention: "needs_input", text: "3 questions", name: "Whistle" });
+  expect(pane.status).toMatchObject({
+    owner: process.pid,
+    parent: process.ppid,
+    state: "blocked",
+    attention: "needs_input",
+    text: "3 questions",
+    name: "Whistle",
+    unread: false,
+  });
+  const bell = () => ({ bell: server.bell, kind: server.bell_kind });
+  expect(bell()).toEqual({ bell: true, kind: "needs_input" });
+
+  // Repeat identical status is idempotent and does not re-ring.
+  server.bell = false;
+  server.bell_kind = "none";
+  const stamp = pane.status!.changed_at;
+  setPaneStatus(server, { ...base, attention: "needs_input", text: "3 questions", name: "Whistle" });
+  expect(pane.status!.changed_at).toBe(stamp);
+  expect(bell().bell).toBe(false);
+
+  // Another live owner cannot overwrite or clear it.
+  expect(() => setPaneStatus(server, { ...base, owner: process.ppid, text: "hijack" })).toThrow("StatusClaimed");
+  expect(() => setPaneStatus(server, { ...base, owner: process.ppid, clear: true })).toThrow("StatusClaimed");
+
+  // Updating text while already needing input advances changed_at monotonically without re-ringing.
+  server.bell = false;
+  server.bell_kind = "none";
+  setPaneStatus(server, { ...base, attention: "needs_input", text: "4 questions", name: "Whistle" });
+  expect(pane.status!.changed_at).toBeGreaterThan(stamp);
+  expect(bell().bell).toBe(false);
+
+  // Finished attention sets unread and rings, surviving flushBell while unread.
+  setPaneStatus(server, { ...base, attention: "finished", text: "All done" });
+  expect(pane.status).toMatchObject({ state: "idle", attention: "finished", unread: true, text: "All done" });
+  expect(bell()).toEqual({ bell: true, kind: "finished" });
+  (server as any).flushBell(Date.now() + 5000);
+  expect(server.last_bell_kind).toBe("finished");
+
+  // Watching the pane suppresses ringing while updating.
+  server.bell = false;
+  server.bell_kind = "none";
+  server.clients.push({
+    dead: false,
+    viewer: true,
+    watched: true,
+    view_focus: 1,
+    touched: Date.now(),
+  } as any);
+  setPaneStatus(server, { ...base, attention: "needs_input", text: "4 questions" });
+  expect(pane.status!.text).toBe("4 questions");
+  expect(bell().bell).toBe(false);
+
+  // Losing the owner clears the status automatically on the next tick.
+  pane.status!.parent = -1;
+  start(server).detected = 0;
+  await tick(server);
+  expect(pane.status).toBeNull();
+
+  // An active agent in the pane clears companion status and rejects new status updates.
+  setPaneStatus(server, { ...base, state: "working", text: "Syncing" });
+  expect(pane.status).not.toBeNull();
+  detectPane(server, pane, { provider: "codex", pid: 42 });
+  expect(pane.status).toBeNull();
+  expect(() => setPaneStatus(server, { ...base, state: "working", text: "While agent runs" })).toThrow("PaneHasAgent");
+  pane.attachment.provisional.provider = null;
+
+  // Pane exit also clears the status automatically and rejects further updates.
+  setPaneStatus(server, { ...base, state: "working", text: "Building" });
+  expect(pane.status).not.toBeNull();
+  pane.terminal.exited = true;
+  start(server).detected = 0;
+  await tick(server);
+  expect(pane.status).toBeNull();
+  expect(() => setPaneStatus(server, { ...base, text: "after exit" })).toThrow("PaneExited");
 });

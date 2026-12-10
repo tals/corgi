@@ -21,7 +21,7 @@ import * as palette from "./palette";
 import * as releaseLabel from "./release_label";
 import { type Agent, type Pane, agent as agentValue, providerName } from "./mirror";
 import { type Data, type Entry, type Subagents, contextColor } from "./sidebar";
-import { Writer, byteSlice, directoryLabel, displayWidth, ellipsis, writeEllipsis, sat } from "./text";
+import { Writer, byteSlice, directoryLabel, displayWidth, ellipsis, shortPath, writeEllipsis, sat } from "./text";
 import { Rect } from "./layout";
 
 let base: string;
@@ -1431,6 +1431,7 @@ export function draw(
     compacting: entry.compacting,
     subagents: { ...entry.subagents },
   });
+  if (entry.companion) return drawPaneStatus(w, entry, provisional.agent, cols, rows, px, py);
   const root = find(all, parent) ?? provisional;
   const root_agent: Agent = { ...root.agent, subagents: { ...root.agent.subagents } };
   root_agent.state = entry.state;
@@ -1566,6 +1567,43 @@ export function draw(
         : "";
   if (footer) card.line(footer_row, footer, "", "faint", "faint");
   if (todo_budget) card.checklist(todo_top, root.checklist, fitted_todos);
+  w.write("\x1b[0m\x1b8");
+  return new Rect(x, y, width, height);
+}
+
+/** Compact hover card for a companion pane status row (no provider or token table). */
+function drawPaneStatus(
+  w: Writer,
+  entry: Entry,
+  agent: Agent,
+  cols: number,
+  rows: number,
+  px: number,
+  py: number,
+): Rect {
+  const width = Math.min(72, cols),
+    detail = entry.activity,
+    folder = entry.cwd.length > 0 ? shortPath(directoryLabel(entry.cwd, process.env.HOME ?? null, 512), width - 6) : "",
+    height = Math.min(3 + Number(detail.length > 0) + Number(folder.length > 0), rows - 2),
+    x = Math.min(px + 2, cols - width),
+    y = Math.min(py + 1, rows - 1 - height);
+  w.write("\x1b7\x1b]8;;\x1b\\");
+  for (let row = 0; row < height; row++) {
+    w.write(`\x1b[${y + row + 1};${x + 1}H${base}${Tone.ansi("border")}`);
+    w.write(row === 0 ? "╭" : row === height - 1 ? "╰" : "│");
+    w.write((row === 0 || row === height - 1 ? "─" : " ").repeat(width - 2));
+    w.write(row === 0 ? "╮" : row === height - 1 ? "╯" : "│");
+  }
+  const card = new Card(w, x, width),
+    top = y + 1,
+    shown = status(agent, false),
+    status_text = `${shown.icon} ${shown.label}`,
+    right = ellipsis(status_text, sat(width, 6));
+  card.line(top, entry.name, status_text, "title", "text");
+  w.write(`\x1b[${top + 1};${x + width - 2 - displayWidth(right)}H${base}${Tone.ansi(shown.tone)}${shown.icon}`);
+  let row = top + 1;
+  if (detail.length > 0 && row < y + height - 1) card.line(row++, detail, "", "text", "text");
+  if (folder.length > 0 && row < y + height - 1) card.line(row++, folder, "", "muted", "muted");
   w.write("\x1b[0m\x1b8");
   return new Rect(x, y, width, height);
 }

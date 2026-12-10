@@ -429,6 +429,7 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
 export function untitledTab(p: Pane): string {
   if (p.label.length > 0) return p.label;
   if (p.agent.provider !== null) return printable(p.agent.name || providerName(p.agent));
+  if (p.status?.name) return printable(p.status.name);
   if (p.command.length > 0) return cleanLabel(p.command);
   const folder = directoryLabel(p.cwd, process.env.HOME ?? null);
   return cleanLabel(folder === "/" ? folder : folder.slice(folder.lastIndexOf("/") + 1));
@@ -1731,7 +1732,10 @@ export function drawGhost(w: Writer, g: Ghost, left = g.area.x, half: "top" | "b
   const cut = area.y + Math.floor(area.h / 2);
   if (cut === area.y || area.w === 0) return null;
   const top = half === "top",
-    name = pane.label || pane.agent.name || providerName(pane.agent);
+    name =
+      pane.label ||
+      pane.agent.name ||
+      (pane.agent.provider !== null ? providerName(pane.agent) : pane.status?.name || pane.command || "pane");
   w.write("\x1b[0m" + ghost_band);
   for (let y = top ? area.y : cut; y < (top ? cut : area.y + area.h); y++) {
     w.write(`\x1b[${y + 1};${area.x + 1}H`);

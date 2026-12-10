@@ -24,6 +24,7 @@ import { Tokens, View } from "../usage/live";
 import * as common from "../providers/common";
 import * as checklist from "../activity/checklist";
 import { FakeClient } from "../fixtures/headless_client";
+import { revision as paneStatusRevision } from "./revisions/20261210_061459_5f31cbdbd879_add_pane_status_for_companion_programs";
 const fixtures = resolve(import.meta.dir, "../fixtures");
 const fresh = () => {
   const r = new Runtime(),
@@ -1031,4 +1032,95 @@ test("the Corgi prompt's sessions survive a handoff but never a cold recovery", 
   expect(recovered.sessions.map(s => s.id)).toEqual([2]);
   // The prompt's session, still running when saved, opens no recovered pane.
   expect(recovered.panes).toEqual([]);
+});
+
+test("companion pane status survives live handoff and clears on cold recovery", async () => {
+  using original = fresh();
+  const ws = original.workspaces.items[0];
+  const pane = new Pane(ws.model.newTab("Whistle"), Terminal.create(20, 4), "/tmp");
+  original.panes.push(pane);
+  original.workspaces.next_pane_id = ws.model.next_id;
+  pane.status = {
+    owner: process.pid,
+    parent: process.ppid,
+    state: "blocked",
+    attention: "needs_input",
+    text: "3 questions",
+    name: "Whistle",
+    changed_at: 42000,
+    unread: false,
+  };
+  const live = cp.capture(original, true);
+  validateCheckpoint(roundtrip(live));
+  using handed = new Runtime();
+  await restore(handed, live, true);
+  expect(handed.panes[0].status).toEqual(pane.status);
+
+  // Live restore drops status on exited or dormant panes even if saved in a checkpoint.
+  const exitedState = roundtrip(live);
+  exitedState.panes[0].screen.exited = true;
+  using exitedRestored = new Runtime();
+  await restore(exitedRestored, exitedState, true);
+  expect(exitedRestored.panes[0].status).toBeNull();
+
+  // Revision down strips status from both checkpoint and handoff shapes.
+  const downgradedCheckpoint = paneStatusRevision.down!(roundtrip(live)) as any;
+  expect("status" in downgradedCheckpoint.panes[0]).toBe(false);
+  const downgradedHandoff = paneStatusRevision.down!({ runtime: roundtrip(live) }) as any;
+  expect("status" in downgradedHandoff.runtime.panes[0]).toBe(false);
+
+  const cold = cp.capture(original, false);
+  validateCheckpoint(roundtrip(cold));
+  expect(cold.panes[0].status).toBeNull();
+  using recovered = new Runtime();
+  await restore(recovered, cold, false);
+  expect(recovered.panes[0].status).toBeNull();
+});
+
+test("companion pane stars and section transitions stay isolated from real agents", () => {
+  using r = fresh();
+  const ws = r.workspaces.items[0];
+  const pane = new Pane(ws.model.newTab("shell"), Terminal.create(20, 4), "/tmp");
+  r.panes.push(pane);
+  r.workspaces.next_pane_id = ws.model.next_id;
+
+  // Star a real agent in this pane, then let it leave.
+  const actor = r.conversations.get("codex", "real-session");
+  pane.attachment.select(actor);
+  r.raiseEntered();
+  r.starAgent(ws, { pane: pane.id }, true);
+  expect(ws.starred_sessions.has("codex", "real-session")).toBe(true);
+  pane.attachment.detach();
+  r.raiseEntered();
+
+  // Companion claims the pane: stale star binding is cleared, and pinning/unpinning the companion
+  // never unstars the earlier real conversation.
+  r.prepareCompanion(pane);
+  pane.status = {
+    owner: process.pid,
+    parent: process.ppid,
+    state: "idle",
+    attention: "none",
+    text: "Waiting",
+    name: "Whistle",
+    changed_at: 1000,
+    unread: false,
+  };
+  r.raiseEntered();
+  expect(ws.pinned_agents.has({ pane: pane.id })).toBe(false);
+  expect(ws.companion_panes.has(`pane:${pane.id}`)).toBe(true);
+  expect(ws.starting.has(`pane:${pane.id}`)).toBe(false);
+  r.starAgent(ws, { pane: pane.id }, true);
+  expect(ws.pinned_agents.has({ pane: pane.id })).toBe(true);
+  r.starAgent(ws, { pane: pane.id }, false);
+  expect(ws.starred_sessions.has("codex", "real-session")).toBe(true);
+
+  // Starting a fresh real agent on the same pane treats it as a new agent entry (entering starting).
+  r.clearStatus(pane);
+  const nextActor = r.conversations.get("claude", "fresh-session");
+  nextActor.state.state = "idle";
+  pane.attachment.select(nextActor);
+  r.raiseEntered();
+  expect(ws.companion_panes.has(`pane:${pane.id}`)).toBe(false);
+  expect(ws.starting.has(`pane:${pane.id}`)).toBe(true);
 });

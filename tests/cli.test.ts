@@ -679,5 +679,51 @@ class AgentCli extends Runtime {
       await watch.exited;
     }
   }
+  async test_pane_status_updates_rings_acknowledges_and_clears_when_owner_exits() {
+    const other = await this.new("viewer"),
+      whistle = await this.new("Whistle"),
+      viewer = await Viewer.create(this);
+    await viewer.focus(other.pane);
+    await viewer.poll();
+    const bell = viewer.state.bell_seq;
+    const status = async () => (await this.snapshot()).panes.find((p: any) => p.id === whistle.pane).status;
+    // A companion process running in its own pane sets status and exits when signalled.
+    const companion = Bun.spawn(
+      [
+        "/bin/sh",
+        "-c",
+        `"${EXE}" pane status current --attention needs_input --text "3 questions" --owner "$$" && exec sleep 30`,
+      ],
+      { env: { ...this.env, CORGI_PANE: String(whistle.pane) }, stdout: "ignore", stderr: "pipe" },
+    );
+    try {
+      await this.until(async () => (await status())?.text === "3 questions");
+      this.assertEqual(await status(), {
+        state: "blocked",
+        attention: "needs_input",
+        text: "3 questions",
+        name: "",
+        changed_at: (await status()).changed_at,
+        unread: false,
+      });
+      this.assertIn("status blocked, needs input (3 questions)", await this.run_cli("list"));
+      await this.advance(2);
+      await this.until(async () => {
+        await viewer.poll();
+        return viewer.state.bell_seq > bell && viewer.state.bell_kind === "needs_input";
+      });
+      // Another live process cannot overwrite or clear it.
+      await this.cli(["pane", "status", whistle.pane, "--clear"], { error: "StatusClaimed" });
+      // Focusing the pane acknowledges attention while preserving its blocked status.
+      await viewer.focus(whistle.pane);
+      await this.until(async () => (await status())?.attention === "none");
+      this.assertEqual((await status()).state, "blocked");
+    } finally {
+      companion.kill();
+      await companion.exited;
+    }
+    // Exiting the owning companion process clears the status automatically.
+    await this.until(async () => (await status()) === null);
+  }
 }
 registerCase("AgentCli", AgentCli, { inherited: false });

@@ -374,6 +374,71 @@ test("external agent claims default to the caller pane and parent owner", async 
     await expect(parse(args, 7)).rejects.toThrow("Usage");
 });
 
+test("pane status parses state, attention, text, name, clear and owner", async () => {
+  expect(handles(["pane", "status", "current", "--text", "hi"])).toBe(true);
+  expect(
+    await parse(["pane", "status", "current", "--attention", "needs_input", "--text", "3 questions"], 7),
+  ).toMatchObject({
+    action: "pane.status",
+    status: {
+      pane: 7,
+      clear: false,
+      state: null,
+      attention: "needs_input",
+      text: "3 questions",
+      name: "",
+      owner: process.ppid,
+    },
+  });
+  expect(
+    await parse([
+      "pane",
+      "status",
+      "9",
+      "--state",
+      "working",
+      "--text",
+      "Building",
+      "--name",
+      "Watch",
+      "--owner",
+      "123",
+      "--json",
+    ]),
+  ).toMatchObject({
+    json: true,
+    status: {
+      pane: 9,
+      clear: false,
+      state: "working",
+      attention: null,
+      text: "Building",
+      name: "Watch",
+      owner: 123,
+    },
+  });
+  expect(await parse(["pane", "status", "current", "--clear", "--owner", "123"], 7)).toMatchObject({
+    status: { pane: 7, clear: true, state: null, attention: null, text: "", name: "", owner: 123 },
+  });
+  expect(usage(help, ["pane", "status"]).map(line => line.trim())).toEqual([
+    "corgi pane status ID|current [--state idle|working|blocked] [--attention none|finished|needs_input]",
+    "[--text TEXT] [--name NAME] [--owner PID]",
+    "corgi pane status ID|current --clear [--owner PID]",
+  ]);
+  await expect(parse(["pane", "status", "current", "--text", "hi"])).rejects.toThrow("NoCallerPane");
+  for (const args of [
+    ["pane", "status"],
+    ["pane", "status", "current"],
+    ["pane", "status", "current", "--clear", "--text", "hi"],
+    ["pane", "status", "current", "--clear", "--attention", "needs_input"],
+    ["pane", "status", "current", "--state", "bogus"],
+    ["pane", "status", "current", "--attention", "bogus"],
+    ["pane", "status", "current", "--text", "hi", "--owner", "1"],
+    ["pane", "status", "current", "--text", "hi", "--owner", "2147483648"],
+  ])
+    await expect(parse(args, 7)).rejects.toThrow("Usage");
+});
+
 test("a tab's layout names each split's sides", () => {
   const nodes = [
     { split: { axis: "horizontal", first: 1, second: 2, ratio: 500 } },
@@ -409,7 +474,21 @@ test("list outlines workspaces, tabs, panes, headless agents and viewers", () =>
       ],
       panes: [
         { id: 9, name: "", cwd: "/src", exited: false, agent: idle },
-        { id: 10, name: "", cwd: "/tmp", exited: false, agent: idle },
+        {
+          id: 10,
+          name: "",
+          cwd: "/tmp",
+          exited: false,
+          agent: idle,
+          status: {
+            state: "blocked",
+            attention: "needs_input",
+            text: "3 questions",
+            name: "Whistle",
+            changed_at: 1,
+            unread: false,
+          },
+        },
         {
           id: 15,
           name: "tail",
@@ -444,7 +523,7 @@ test("list outlines workspaces, tabs, panes, headless agents and viewers", () =>
       'workspace 2 "Corgi" /src',
       "  tab 20: 9 left of 10",
       "    pane 9",
-      "    pane 10 /tmp",
+      '    pane 10 /tmp status blocked, needs input "Whistle" (3 questions)',
       '  tab 21 "Logs"',
       '    pane 15 "tail" exited claude blocked, needs input (used: Bash)',
       '  headless:4 codex blocked "Triage"',

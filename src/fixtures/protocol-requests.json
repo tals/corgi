@@ -77,7 +77,8 @@
     "through": 2,
     "binding": 1,
     "conversation": 0,
-    "attention_at": -1
+    "attention_at": -1,
+    "status_at": 3
   },
   "pane.mark_unread": {
     "pane": 1,
@@ -101,6 +102,15 @@
   "pane.agent": {
     "pane": 1,
     "provider": "claude",
+    "owner": 123
+  },
+  "pane.status": {
+    "pane": 1,
+    "clear": false,
+    "state": "blocked",
+    "attention": "needs_input",
+    "text": "3 questions",
+    "name": "Whistle",
     "owner": 123
   },
   "pane.view": {

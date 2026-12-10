@@ -23,6 +23,7 @@ import * as json from "../json";
 import * as worktrees from "../worktrees";
 import { getLogger } from "../log";
 import * as breadcrumbs from "../breadcrumbs";
+import * as paneStatus from "../pane_status";
 import * as agentEffort from "../agent_effort";
 import * as discovery from "../discovery";
 import { adapter } from "../providers";
@@ -242,6 +243,7 @@ export function capture(r: Runtime, live: boolean) {
         screen: Screen.capture(p.terminal, live),
         binding,
         detection: live ? p.detection : new Tracker(),
+        status: live ? p.status : null,
         resume_hint: p.resume_hint,
         launch: p.launch,
         dormant: p.dormant,
@@ -488,6 +490,8 @@ export async function restore(
     pane.resume_hint = hydrate(new ResumeHint(), p.resume_hint);
     pane.launch = p.launch ? Launch.from(p.launch) : null;
     pane.dormant = p.dormant === true;
+    pane.status = live && !pane.terminal.exited && !pane.dormant && p.status ? paneStatus.restore(p.status) : null;
+    pane.last_status_at = pane.status?.changed_at ?? 0;
     pane.manual_resume = p.manual_resume === true || r.workspaces.owner(p.id)!.archived;
     pane.manual_command = pane.manual_resume && typeof p.manual_command === "string" ? p.manual_command : null;
     pane.recovery_command = typeof p.recovery_command === "string" ? p.recovery_command : null;

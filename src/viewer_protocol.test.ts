@@ -21,6 +21,7 @@ import {
   image,
   start,
   receipt,
+  acknowledge,
 } from "./viewer_protocol";
 import { Pane, Ghost } from "./runtime";
 import { Terminal } from "./pane/terminal";
@@ -545,4 +546,44 @@ test("a stream forgets the screens of panes its viewer stopped watching", async 
   expect(retained()).toEqual(panes);
   await sync(s, client, protocol.decode("viewer.sync", { workspace: 1, focus: panes[0], interests: [interests[0]] }));
   expect(retained()).toEqual([panes[0]]);
+});
+
+test("pane.acknowledge clears companion pane status attention by status_at and focus", () => {
+  const s = fixture(),
+    ws = new Workspace(1, "/tmp");
+  s.runtime.workspaces.items.push(ws);
+  const id = ws.model.newTab("Whistle"),
+    pane = new Pane(id, new Terminal(80, 24), "/tmp");
+  pane.status = {
+    owner: process.pid,
+    parent: process.ppid,
+    state: "blocked",
+    attention: "needs_input",
+    text: "3 questions",
+    name: "Whistle",
+    changed_at: 500,
+    unread: false,
+  };
+  s.runtime.panes.push(pane);
+  const client = peer(s);
+  spyOn(client, "queue").mockImplementation(() => {});
+
+  // Unfocused split does not clear needs_input.
+  acknowledge(s, client, protocol.decode("pane.acknowledge", { pane: id, attention_at: -1, status_at: 500 }));
+  expect(pane.status.attention).toBe("needs_input");
+
+  // Stale status_at is ignored.
+  acknowledge(s, client, protocol.decode("pane.acknowledge", { pane: id, attention_at: 0, status_at: 499 }));
+  expect(pane.status.attention).toBe("needs_input");
+
+  // Focused matching status_at clears attention while leaving state intact.
+  acknowledge(s, client, protocol.decode("pane.acknowledge", { pane: id, attention_at: 0, status_at: 500 }));
+  expect(pane.status.attention).toBe("none");
+  expect(pane.status.state).toBe("blocked");
+
+  // Unfocused visible split clears finished unread when status_at matches.
+  pane.status = { ...pane.status, state: "idle", attention: "finished", unread: true, changed_at: 600 };
+  acknowledge(s, client, protocol.decode("pane.acknowledge", { pane: id, attention_at: -1, status_at: 600 }));
+  expect(pane.status.attention).toBe("none");
+  expect(pane.status.unread).toBe(false);
 });

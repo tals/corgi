@@ -12,6 +12,7 @@ import { ResumeHint } from "./resume_hint";
 import { Counts } from "./usage/tokens";
 import * as setup from "./inference/setup";
 import * as detection from "./detection";
+import * as paneStatus from "./pane_status";
 import * as clock from "./clock";
 import { stringify } from "./json";
 import type { Server } from "./server";
@@ -247,12 +248,56 @@ export function claimPane(server: Server, query: Request<"pane.agent">) {
   const claim = query.provider === null ? null : detection.claim(query.provider, query.owner);
   if (claim && previous && detection.claimAlive(previous) && claim.provider === previous.provider) return;
   pane.releaseDetection();
+  if (claim) server.runtime.clearStatus(pane);
   pane.detection.claim = claim;
   pane.resume_hint = new ResumeHint();
   if (pane.launch?.agent || pane.recovery_command !== null) pane.launch = null;
   pane.recovery_command = null;
   detectPane(server, pane);
   changed(server);
+}
+/** Companion status owned by a local process, cleared when its owner or pane exits. */
+export function setPaneStatus(server: Server, query: Request<"pane.status">) {
+  const pane = server.runtime.pane(query.pane);
+  if (!pane) throw Error("NoPane");
+  if (pane.terminal.exited) throw Error("PaneExited");
+  if (query.owner <= 1) throw Error("InvalidOwner");
+  if (pane.status && !paneStatus.alive(pane.status)) {
+    server.runtime.clearStatus(pane);
+    changed(server);
+  }
+  const active = pane.status;
+  if (active && active.owner !== query.owner) throw Error("StatusClaimed");
+  if (query.clear) {
+    if (!active) return;
+    server.runtime.clearStatus(pane);
+    changed(server);
+    return;
+  }
+  if (pane.agent().provider !== null) throw Error("PaneHasAgent");
+  const resolved = paneStatus.resolve(query.state, query.attention),
+    text = paneStatus.cleanText(query.text),
+    name = paneStatus.cleanName(query.name),
+    now = Math.max(clock.microTimestamp(), pane.last_status_at + 1),
+    next = paneStatus.create(query.owner, { ...resolved, text, name }, now);
+  if (
+    active &&
+    active.state === next.state &&
+    active.attention === next.attention &&
+    active.text === next.text &&
+    active.name === next.name &&
+    active.unread === next.unread
+  )
+    return;
+  const ding =
+    !paneWatched(server, pane.id) &&
+    next.attention !== active?.attention &&
+    (next.attention === "needs_input" || next.attention === "finished");
+  server.runtime.prepareCompanion(pane);
+  pane.last_status_at = now;
+  pane.status = next;
+  changed(server);
+  if (ding) attention(server, true, next.attention === "needs_input" ? "blocked" : "idle");
 }
 export function detectPane(server: Server, pane: Pane, observedJob?: detection.Job | null) {
   const telemetry_started = telemetry.begin();
@@ -268,6 +313,10 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
     worker = workers.summaries;
   const before = pane.agent().comparison();
   const generation = pane.attachment.generation;
+  if (observedJob === undefined && pane.status && (pane.terminal.exited || !paneStatus.alive(pane.status))) {
+    runtime.clearStatus(pane);
+    changed(server);
+  }
   if (pane.detection.claim && (pane.terminal.exited || !detection.claimAlive(pane.detection.claim))) {
     pane.releaseDetection();
   }
@@ -283,6 +332,7 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
     title = claim || job ? pane.terminal.titleInfo() : null;
   if (!claim) pane.resume_hint.observe(pane.agent());
   if (job) {
+    if (runtime.clearStatus(pane)) changed(server);
     running(server, pane);
     found(server, job.provider, job.pid);
     if ((previous && previous !== job.pid) || (pane.attachment.actor && pane.agent().provider !== job.provider))
@@ -560,6 +610,12 @@ export async function tick(server: Server) {
     now = clock.milliTimestamp();
   if (workers.settling || now - workers.detected >= 250) {
     workers.detected = now;
+    for (const pane of runtime.panes) {
+      if (pane.status && (pane.terminal.exited || !paneStatus.alive(pane.status))) {
+        runtime.clearStatus(pane);
+        changed(server);
+      }
+    }
     const panes = runtime.panes.filter(pane => !pane.terminal.exited && (workers.settling || pane.detectionDue(now)));
     const foregrounds_started = telemetry.begin();
     const fronts = detection.foregrounds(

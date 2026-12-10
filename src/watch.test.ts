@@ -348,6 +348,45 @@ test("archived workspaces and their agents stay out, as in the sidebar", () => {
   }
 });
 
+test("companion pane status appears in watch summaries with its custom detail and no corgi", () => {
+  const { r, api } = daemon();
+  try {
+    const pane = addPane(r, api),
+      id = pane.id;
+    api.model.tabs[api.model.tabForPane(id)!].rename("Whistle");
+    pane.status = {
+      owner: process.pid,
+      parent: process.ppid,
+      state: "blocked",
+      attention: "needs_input",
+      text: "3 questions",
+      name: "",
+      changed_at: 1000,
+      unread: false,
+    };
+    const s = watch.summary(received(snapshot(r)));
+    if (!s.running) throw Error("not running");
+    expect(s.workspaces[0].agents.find(a => a.pane === id)).toEqual({
+      pane: id,
+      headless: null,
+      title: "Whistle",
+      provider: null,
+      starred: false,
+      section: "working",
+      needs_input: true,
+      unread: false,
+      status: "needs_input",
+      detail: "3 questions",
+      glyph: "none",
+      corgi: "content",
+      compacting_since: 0,
+      retry_at: 0,
+    });
+  } finally {
+    r.destroy();
+  }
+});
+
 test("the printer writes only summaries that changed", () => {
   const lines: string[] = [],
     printer = new watch.Printer(line => lines.push(line));

@@ -342,7 +342,10 @@ export async function presented(view: Controller): Promise<void> {
       }
       view.marked_unread.delete(p.id);
     }
-    if (!unread(p.agent.observation) && (p.agent.attention === "none" || !focused)) continue;
+    const agent_attention = unread(p.agent.observation) || (p.agent.attention !== "none" && focused);
+    const status = p.agent.provider === null ? p.status : null;
+    const status_attention = status !== null && (status.unread || (status.attention !== "none" && focused));
+    if (!agent_attention && !status_attention) continue;
     await call(view.connection, "pane.acknowledge", {
       pane: p.id,
       binding: p.binding,
@@ -350,9 +353,16 @@ export async function presented(view: Controller): Promise<void> {
       session: p.agent.session,
       through: p.agent.observation.completed,
       attention_at: focused ? p.agent.changed_at : -1,
+      ...(status_attention ? { status_at: status!.changed_at } : {}),
     });
-    acknowledge(p.agent.observation, p.agent.observation.completed);
-    if (focused || p.agent.attention !== "needs_input") p.agent.attention = "none";
+    if (agent_attention) {
+      acknowledge(p.agent.observation, p.agent.observation.completed);
+      if (focused || p.agent.attention !== "needs_input") p.agent.attention = "none";
+    }
+    if (status_attention) {
+      status!.unread = false;
+      if (focused || status!.attention !== "needs_input") status!.attention = "none";
+    }
   }
   for (const id of view.marked_unread.keys()) if (!shown.has(id)) view.marked_unread.delete(id);
 }
