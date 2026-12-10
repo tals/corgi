@@ -948,14 +948,14 @@ export class Server {
         reply.ok({});
         return;
       case "account.refresh": {
-        inventory.refresh(request.payload.input);
+        const written = inventory.refresh(request.payload.input);
         const service = launch.service(this);
         service.launch_previews.refreshInventory();
         void service.launch_history?.sync();
         this.runtime.account_inventory_revision++;
         this.runtime.refreshed();
         this.publish();
-        reply.ok({});
+        reply.ok(written ? { written } : {});
         return;
       }
       case "account.restore":

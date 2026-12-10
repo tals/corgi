@@ -1065,7 +1065,7 @@ export interface ReplyPayloads {
   "account.signin.open": Ok;
   "account.signin.sync": Ok & { state: import("./signin_service").Snapshot | null };
   "account.signin.close": Ok;
-  "account.refresh": Ok;
+  "account.refresh": Ok & { written?: { path: string; contents: string } };
   "account.restore": Ok & { account: import("./accounts").Known };
   "account.remove": Ok & { deleted: boolean };
   "launcher.models": Ok & { models: import("./agent_models").Choice[] };

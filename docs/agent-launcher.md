@@ -259,9 +259,10 @@ aprofile export --format corgi | corgi account refresh -i -
 
 The second command illustrates an exporter that implements this format.
 Corgi validates the complete document, atomically replaces its machine-wide
-`accounts.json`, and refreshes the local daemon's launcher. With the daemon
-offline, the next start reads the replacement. If you edit `accounts.json` directly,
-run `corgi account refresh` to update an open launcher.
+`accounts.json`, and refreshes the local daemon's launcher. After a successful
+replacement, the CLI prints the destination path and the installed JSON to stderr.
+With the daemon offline, the next start reads the replacement. If you edit
+`accounts.json` directly, run `corgi account refresh` to update an open launcher.
 
 The CLI and the launcher use this same file, normally
 `~/.local/state/corgi/accounts.json` (under `CORGI_ENV_BASE` or `XDG_STATE_HOME` when set).

@@ -143,13 +143,15 @@ async function run(args: string[]): Promise<number> {
     if (args.length !== 1 && !(args.length === 3 && args[1] === "-i")) throw Error("Usage");
     const file = args[2],
       input = file === undefined ? null : readFileSync(file === "-" ? 0 : file, "utf8");
+    let written;
     try {
-      await new Client(os.socketPath()).call("account.refresh", { input });
+      ({ written } = await new Client(os.socketPath()).call("account.refresh", { input }));
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
-      inventory.refresh(input);
+      written = inventory.refresh(input);
     }
+    if (written) process.stderr.write(`Wrote ${written.path}\n${written.contents}`);
     return 0;
   }
   const [op, ...rest] = args,

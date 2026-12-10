@@ -397,6 +397,16 @@ export function update<T>(edit: (files: Files) => T, replace = false): T {
     return result;
   });
 }
+/** Read the public bytes before another writer can replace them, including during rollback. */
+export function replaceInventory(document: inventory.Document) {
+  return withLock(() => {
+    update(pair => {
+      pair.inventory = document;
+    }, true);
+    const destination = path();
+    return { path: destination, contents: readFileSync(destination, "utf8") };
+  });
+}
 /** Removed accounts keep their keys so their launcher rows can be restored. */
 export function put(files: Files, wanted: string, definition: inventory.Definition): void {
   const doc = files.inventory,

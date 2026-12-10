@@ -2,7 +2,7 @@
  * guided sign-in and `corgi account`. */
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { EXE, ROOT, registerCase, quote, writeExecutable, deadline } from "./support";
+import { EXE, ROOT, registerCase, quote, writeExecutable, deadline, run } from "./support";
 import { Runtime, screen_text } from "./runtime";
 import { Viewer } from "./viewer_client";
 import { write_ordinary_agent } from "./provider_sim";
@@ -203,24 +203,16 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     const view = await Viewer.create(this, 160, 40);
     await view.input("\x02A");
     await this.until(async () => (await view.poll()).data.includes("deep"), 12);
-    const replace = async (input: string) => {
-      const child = Bun.spawn([EXE, "account", "refresh", "-i", "-"], {
-        env: this.env,
-        cwd: this.temp.name,
-        stdin: new Blob([input]),
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      return child.exited;
-    };
-    this.assertEqual(await replace('{"accounts":{"bad":{"provider":"claude"}}}'), 1);
+    const replace = (input: string) =>
+      run([EXE, "account", "refresh", "-i", "-"], { env: this.env, cwd: this.temp.name, input, check: false });
+    const invalid = await replace('{"accounts":{"bad":{"provider":"claude"}}}');
+    this.assertEqual(invalid.code, 1);
+    this.assertNotIn("Wrote ", invalid.stderr);
     this.assertTrue((await catalog()).some((a: any) => a.row === deep.row));
-    this.assertEqual(
-      await replace(
-        JSON.stringify({ accounts: { private: { ...definition, launches: { default: null, quick: {} } } } }),
-      ),
-      0,
-    );
+    const replacement = { accounts: { private: { ...definition, launches: { default: null, quick: {} } } } };
+    const installed = await replace(JSON.stringify(replacement));
+    const path = join(this.env.XDG_STATE_HOME!, "corgi", "accounts.json");
+    this.assertEqual(installed, { code: 0, stdout: "", stderr: `Wrote ${path}\n${readFileSync(path, "utf8")}` });
     this.assertEqual(
       (await catalog()).filter((a: any) => a.account === realpathSync(dir) && a.launcher).map((a: any) => a.label),
       ["quick"],
@@ -230,7 +222,7 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
       return rows.some(r => r.includes("quick")) && !rows.some(r => r.includes("deep"));
     }, 12);
     await this.run_cli("account", "refresh");
-    this.assertEqual(await replace('{"accounts":{}}'), 0);
+    this.assertEqual((await replace('{"accounts":{}}')).code, 0);
     this.assertFalse((await catalog()).some((a: any) => a.row === deep.row));
   }
 

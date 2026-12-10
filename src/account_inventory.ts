@@ -171,14 +171,13 @@ export function decode(value: unknown): Account[] {
 }
 export const list = () => files.read().rows;
 export function refresh(input: string | null) {
-  if (input === null) files.read(true);
-  else {
-    const document = JSON.parse(input);
-    decode(document);
-    files.update(pair => {
-      pair.inventory = document;
-    }, true);
+  if (input === null) {
+    files.read(true);
+    return;
   }
+  const document = JSON.parse(input);
+  decode(document);
+  return files.replaceInventory(document);
 }
 export function find(provider: Provider, dir: string) {
   return list().find(a => a.provider === provider && a.dir === dir);
