@@ -19,6 +19,8 @@ const LATENESS = 200;
 const GIVE_UP = 3000;
 /** How many ticks to buffer before flushing to ffmpeg. */
 const FLUSH_EVERY = 15;
+/** Upper bound on queued raw RGBA frames waiting for ffmpeg, in bytes. */
+const MAX_PENDING_BYTES = 128 * 1024 * 1024;
 
 const [socket, rate, out] = process.argv.slice(2);
 const fps = Number(rate);
@@ -93,20 +95,34 @@ async function fill(t: number, through = false) {
   if (written % FLUSH_EVERY !== 0) await sink.flush();
 }
 
-// Decouple reading /frames from ffmpeg writes so slow encodes never stall the
-// host socket, and idle ticks never run ahead of frames already queued.
+// Decouple reading /frames from ffmpeg writes so short bursts never stall the
+// host socket, idle ticks never run ahead of queued frames, and sustained slow
+// encodes stay within MAX_PENDING_BYTES via same-tick coalescing + backpressure.
+const frameBytes = Math.max(1, width * height * 4);
+const maxPending = Math.max(2, Math.floor(MAX_PENDING_BYTES / frameBytes));
+const tickOf = (t: number) => Math.floor(((t - start) * fps) / 1000);
 const pending: { time: number; pixels: Uint8Array }[] = [];
 let pumping: Promise<void> | null = null;
+let wakeReader: (() => void) | null = null;
+const notifyReader = () => {
+  if (wakeReader && pending.length < maxPending) {
+    const wake = wakeReader;
+    wakeReader = null;
+    wake();
+  }
+};
 function pump(): Promise<void> {
   if (pumping) return pumping;
   pumping = (async () => {
     while (pending.length) {
       const next = pending.shift()!;
+      notifyReader();
       await fill(next.time);
       current = next.pixels;
     }
   })().finally(() => {
     pumping = null;
+    notifyReader();
     if (pending.length) void pump();
   });
   return pumping;
@@ -169,7 +185,17 @@ try {
       }
       // A frame of another size can't go into this recording.
       if (done.width === width && done.height === height) {
-        pending.push({ time: done.time, pixels: pack(pixels, width, height, done.stride) });
+        const entry = { time: done.time, pixels: pack(pixels, width, height, done.stride) };
+        const last = pending.at(-1);
+        if (last && tickOf(last.time) === tickOf(done.time)) {
+          pending[pending.length - 1] = entry;
+        } else {
+          if (pending.length >= maxPending) {
+            void pump();
+            await new Promise<void>(resolve => (wakeReader = resolve));
+          }
+          pending.push(entry);
+        }
         void pump();
       }
       recorded = done.seq;

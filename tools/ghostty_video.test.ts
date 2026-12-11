@@ -528,6 +528,18 @@ describe("pointerTiles", () => {
     expect(opaque(tiles.frame(12))).toBeGreaterThan(opaque(tiles.frame(41)));
   });
 
+  test("finishes a pointerLag-delayed final glide during the closing hold", () => {
+    const glide: video.PointerEvent[] = [
+      { t: 1000, x: 20, y: 20, action: "move", moving: true },
+      { t: 1100, x: 120, y: 20, action: "move", moving: false },
+    ];
+    // Last kept frame is 1100 ms; 40 ms lag shifts arrival to 1140 ms (3 frames into hold).
+    const at = [...times(1000, 7), ...Array(10).fill(1100)];
+    const tiles = video.pointerTiles({ ...take(glide), from: 1000, to: 1100, pointerLag: 40 }, at, 1, 20);
+    expect(tiles.x[6]).toBeLessThan(tiles.x.at(-1)!);
+    expect(tiles.x.at(-1)).toBe(120 - tiles.size / 2);
+  });
+
   // Frames four apart: a speed-up of 4, or cuts at real time.
   const strided = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i * 4 * frame);
 
@@ -967,6 +979,15 @@ describe("highlightTiles", () => {
     // Card sits cleanly below the rail around y = 195.
     const card = pixel(345, 195);
     expect(card[3]).toBeGreaterThan(230);
+  });
+
+  test("rasterizeFallbackText renders visible colored text and wraps when maxWidth is narrow", () => {
+    const one = video.rasterizeFallbackText("Workspace bars", "#7bf1a8", 18, true, 0);
+    const wrapped = video.rasterizeFallbackText("Workspace bars", "#7bf1a8", 18, false, 100);
+    let mint = 0;
+    for (let i = 0; i < one.rgba.length; i += 4) if (one.rgba[i + 3] > 0 && one.rgba[i + 1] > 200) mint++;
+    expect(mint).toBeGreaterThan(50);
+    expect(wrapped.height).toBeGreaterThan(one.height);
   });
 
   test("crossfades smoothly when one spotlight immediately replaces another", () => {

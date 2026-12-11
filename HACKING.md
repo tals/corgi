@@ -410,7 +410,9 @@ spot clear
 ```
 
 `spot dim` (the default) dims the rest of the screen with rounded cutouts;
-`spot nodim` leaves the surrounding screen bright for live interaction. Back-to-back
+`spot nodim` leaves the surrounding screen bright for live interaction. Label
+cards use ImageMagick (`magick`) for system fonts when installed and fall back
+to a built-in bitmap font otherwise. Back-to-back
 `spot` calls crossfade smoothly. Prefer short, single-line titles (1–4 words);
 only add a subtitle (`-- "Title" "Subtitle" MS`) when a second line genuinely
 adds context, and keep durations tight (~1.2–2.1 s) so labels fade as each

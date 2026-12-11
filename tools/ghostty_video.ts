@@ -1299,15 +1299,25 @@ export function pointerTiles(
   // A frame's speed as it follows the one before: the faster of the two, so
   // the gap on leaving a speed-up counts at its pace.
   const pace = (i: number) => Math.max(speeds[i] ?? 1, speeds[i - 1] ?? 1);
-  // Closing hold repeats the last kept timestamp: keep the video clock ticking
-  // there so any in-flight press ring finishes cleanly instead of freezing.
+  // Closing hold repeats the last kept timestamp: keep both the video clock
+  // and pointer sampling time ticking there so any in-flight press ring or
+  // pointerLag-delayed final glide finishes cleanly instead of freezing short.
   const closingHold = times.findIndex((t, i) => i > 0 && t === times.at(-1) && times[i - 1] < t);
+  const frameMs = 1000 / fps;
   // Time as the video plays it: the wall time between frames over that pace.
   const clock: number[] = [];
+  const sampleTimes: number[] = [];
   times.forEach((t, i) => {
-    if (!i) clock.push(t);
-    else if (closingHold > 0 && i > closingHold && t === times[i - 1]) clock.push(clock[i - 1] + 1000 / fps);
-    else clock.push(clock[i - 1] + (t - times[i - 1]) / pace(i));
+    if (!i) {
+      clock.push(t);
+      sampleTimes.push(t);
+    } else if (closingHold > 0 && i > closingHold && t === times[i - 1]) {
+      clock.push(clock[i - 1] + frameMs);
+      sampleTimes.push(sampleTimes[i - 1] + frameMs);
+    } else {
+      clock.push(clock[i - 1] + (t - times[i - 1]) / pace(i));
+      sampleTimes.push(t);
+    }
   });
   const clockAt = (t: number) => {
     const j = times.findIndex(time => time >= t);
@@ -1319,9 +1329,9 @@ export function pointerTiles(
   const [x, y]: [number[], number[]] = [[], []];
   let grow = 1,
     last: [number, number] | null = null;
-  const frameMs = 1000 / fps;
-  times.forEach((t, i) => {
-    const at = positionAt(pointer, t);
+  times.forEach((_t, i) => {
+    const st = sampleTimes[i];
+    const at = positionAt(pointer, st);
     if (!at) {
       looks.push(null);
       x.push(-10000);
@@ -1332,7 +1342,7 @@ export function pointerTiles(
     // Motion only between frames next to each other in time, a speed-up's
     // stride apart at most; a cut is not a move. Normalized by video time so
     // growth is consistent across frame rates and speed-ups.
-    const next = i > 0 && t > times[i - 1] && t - times[i - 1] < (Math.ceil(pace(i)) * 1000) / fps + 2;
+    const next = i > 0 && st > sampleTimes[i - 1] && st - sampleTimes[i - 1] < (Math.ceil(pace(i)) * 1000) / fps + 2;
     const videoDt = i > 0 ? Math.max(1, clock[i] - clock[i - 1]) : frameMs;
     const speed = next && last ? Math.hypot(px - last[0], py - last[1]) / height / (videoDt / 1000) : 0;
     last = [px, py];
@@ -1348,7 +1358,7 @@ export function pointerTiles(
       rings.push([press.x * scale - cx + size / 2, press.y * scale - cy + size / 2, since / 450]);
     }
     looks.push({
-      shape: shapeAt(shapes, t),
+      shape: shapeAt(shapes, st),
       hx: px - cx + size / 2,
       hy: py - cy + size / 2,
       height: height * zoom,
@@ -1578,7 +1588,179 @@ let magickChecked = false;
 let hasMagick = false;
 let systemFont: string | null = null;
 
-/** Rasterizes text into a cached RGBA bitmap via ImageMagick (`magick`), or null if unavailable. */
+/** Compact 5x7 fallback glyphs for printable ASCII + common symbols when ImageMagick isn't installed. */
+const FALLBACK_FONT: Record<string, readonly number[]> = {
+  " ": [0, 0, 0, 0, 0, 0, 0],
+  "!": [4, 4, 4, 4, 4, 0, 4],
+  '"': [10, 10, 0, 0, 0, 0, 0],
+  "#": [10, 31, 10, 10, 31, 10, 0],
+  $: [4, 15, 20, 14, 5, 30, 4],
+  "%": [25, 26, 4, 4, 11, 19, 0],
+  "&": [12, 18, 20, 8, 21, 18, 13],
+  "'": [4, 4, 0, 0, 0, 0, 0],
+  "(": [2, 4, 8, 8, 8, 4, 2],
+  ")": [8, 4, 2, 2, 2, 4, 8],
+  "*": [0, 4, 21, 14, 21, 4, 0],
+  "+": [0, 4, 4, 31, 4, 4, 0],
+  ",": [0, 0, 0, 0, 0, 4, 8],
+  "-": [0, 0, 0, 31, 0, 0, 0],
+  ".": [0, 0, 0, 0, 0, 12, 12],
+  "/": [1, 2, 2, 4, 8, 8, 16],
+  "0": [14, 17, 19, 21, 25, 17, 14],
+  "1": [4, 12, 4, 4, 4, 4, 14],
+  "2": [14, 17, 1, 6, 8, 16, 31],
+  "3": [30, 1, 1, 14, 1, 1, 30],
+  "4": [2, 6, 10, 18, 31, 2, 2],
+  "5": [31, 16, 30, 1, 1, 17, 14],
+  "6": [6, 8, 16, 30, 17, 17, 14],
+  "7": [31, 1, 2, 4, 8, 8, 8],
+  "8": [14, 17, 17, 14, 17, 17, 14],
+  "9": [14, 17, 17, 15, 1, 2, 12],
+  ":": [0, 4, 4, 0, 4, 4, 0],
+  ";": [0, 4, 4, 0, 4, 4, 8],
+  "<": [2, 4, 8, 16, 8, 4, 2],
+  "=": [0, 0, 31, 0, 31, 0, 0],
+  ">": [8, 4, 2, 1, 2, 4, 8],
+  "?": [14, 17, 1, 2, 4, 0, 4],
+  "@": [14, 17, 23, 21, 23, 16, 14],
+  A: [14, 17, 17, 31, 17, 17, 17],
+  B: [30, 17, 17, 30, 17, 17, 30],
+  C: [14, 17, 16, 16, 16, 17, 14],
+  D: [30, 17, 17, 17, 17, 17, 30],
+  E: [31, 16, 16, 30, 16, 16, 31],
+  F: [31, 16, 16, 30, 16, 16, 16],
+  G: [14, 17, 16, 19, 17, 17, 15],
+  H: [17, 17, 17, 31, 17, 17, 17],
+  I: [14, 4, 4, 4, 4, 4, 14],
+  J: [7, 2, 2, 2, 2, 18, 12],
+  K: [17, 18, 20, 24, 20, 18, 17],
+  L: [16, 16, 16, 16, 16, 16, 31],
+  M: [17, 27, 21, 21, 17, 17, 17],
+  N: [17, 25, 21, 19, 17, 17, 17],
+  O: [14, 17, 17, 17, 17, 17, 14],
+  P: [30, 17, 17, 30, 16, 16, 16],
+  Q: [14, 17, 17, 17, 21, 18, 13],
+  R: [30, 17, 17, 30, 20, 18, 17],
+  S: [15, 16, 16, 14, 1, 1, 30],
+  T: [31, 4, 4, 4, 4, 4, 4],
+  U: [17, 17, 17, 17, 17, 17, 14],
+  V: [17, 17, 17, 17, 17, 10, 4],
+  W: [17, 17, 17, 21, 21, 27, 17],
+  X: [17, 17, 10, 4, 10, 17, 17],
+  Y: [17, 17, 10, 4, 4, 4, 4],
+  Z: [31, 1, 2, 4, 8, 16, 31],
+  "[": [14, 8, 8, 8, 8, 8, 14],
+  "\\": [16, 8, 8, 4, 2, 2, 1],
+  "]": [14, 2, 2, 2, 2, 2, 14],
+  "^": [4, 10, 17, 0, 0, 0, 0],
+  _: [0, 0, 0, 0, 0, 0, 31],
+  "`": [8, 4, 0, 0, 0, 0, 0],
+  a: [0, 0, 14, 1, 15, 17, 15],
+  b: [16, 16, 30, 17, 17, 17, 30],
+  c: [0, 0, 14, 16, 16, 17, 14],
+  d: [1, 1, 15, 17, 17, 17, 15],
+  e: [0, 0, 14, 17, 31, 16, 14],
+  f: [6, 8, 28, 8, 8, 8, 8],
+  g: [0, 0, 15, 17, 15, 1, 14],
+  h: [16, 16, 30, 17, 17, 17, 17],
+  i: [4, 0, 12, 4, 4, 4, 14],
+  j: [2, 0, 6, 2, 2, 18, 12],
+  k: [16, 16, 18, 20, 24, 20, 18],
+  l: [12, 4, 4, 4, 4, 4, 14],
+  m: [0, 0, 26, 21, 21, 21, 17],
+  n: [0, 0, 30, 17, 17, 17, 17],
+  o: [0, 0, 14, 17, 17, 17, 14],
+  p: [0, 0, 30, 17, 30, 16, 16],
+  q: [0, 0, 15, 17, 15, 1, 1],
+  r: [0, 0, 22, 24, 16, 16, 16],
+  s: [0, 0, 15, 16, 14, 1, 30],
+  t: [8, 8, 28, 8, 8, 9, 6],
+  u: [0, 0, 17, 17, 17, 17, 15],
+  v: [0, 0, 17, 17, 17, 10, 4],
+  w: [0, 0, 17, 17, 21, 21, 10],
+  x: [0, 0, 17, 10, 4, 10, 17],
+  y: [0, 0, 17, 17, 15, 1, 14],
+  z: [0, 0, 31, 2, 4, 8, 31],
+  "{": [6, 8, 8, 16, 8, 8, 6],
+  "|": [4, 4, 4, 4, 4, 4, 4],
+  "}": [12, 2, 2, 1, 2, 2, 12],
+  "~": [0, 0, 10, 21, 0, 0, 0],
+  "·": [0, 0, 0, 4, 0, 0, 0],
+  "–": [0, 0, 0, 31, 0, 0, 0],
+  "—": [0, 0, 0, 31, 0, 0, 0],
+  "→": [0, 4, 2, 31, 2, 4, 0],
+  "▾": [0, 0, 31, 14, 4, 0, 0],
+  "▸": [0, 8, 12, 14, 12, 8, 0],
+  "…": [0, 0, 0, 0, 0, 21, 0],
+};
+
+function parseHexColor(color: string): [number, number, number] {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color.trim());
+  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [230, 237, 243];
+}
+
+/** Pure-TS fallback bitmap text rasterizer so spot labels remain readable without ImageMagick. */
+export function rasterizeFallbackText(
+  text: string,
+  color: string,
+  pointSize: number,
+  bold: boolean,
+  maxWidth: number,
+): TextBitmap {
+  const rgb = parseHexColor(color);
+  const cell = Math.max(1, Math.round(pointSize / 7));
+  const charW = 6 * cell;
+  const lineH = 9 * cell;
+  const maxCols = maxWidth > 0 ? Math.max(4, Math.floor(maxWidth / charW)) : Infinity;
+  const lines: string[] = [];
+  for (const raw of text.split("\n")) {
+    let cur = "";
+    for (const word of raw.split(/\s+/)) {
+      if (!word) continue;
+      if (!cur) cur = word;
+      else if (cur.length + 1 + word.length <= maxCols) cur += " " + word;
+      else {
+        lines.push(cur);
+        cur = word;
+      }
+    }
+    if (cur || !lines.length) lines.push(cur);
+  }
+  const width = Math.max(1, Math.max(...lines.map(l => l.length)) * charW);
+  const height = Math.max(1, lines.length * lineH);
+  const rgba = new Uint8Array(width * height * 4);
+  const extra = bold ? Math.max(1, Math.floor(cell * 0.35)) : 0;
+  lines.forEach((line, li) => {
+    const oy = li * lineH + cell;
+    for (let ci = 0; ci < line.length; ci++) {
+      const ch = line[ci];
+      const rows = FALLBACK_FONT[ch] ?? FALLBACK_FONT[ch.toUpperCase()] ?? FALLBACK_FONT["?"];
+      const ox = ci * charW;
+      for (let gy = 0; gy < 7; gy++) {
+        const bits = rows[gy];
+        for (let gx = 0; gx < 5; gx++) {
+          if (!((bits >> (4 - gx)) & 1)) continue;
+          const x0 = ox + gx * cell;
+          const y0 = oy + gy * cell;
+          const x1 = Math.min(width, x0 + cell + extra);
+          const y1 = Math.min(height, y0 + cell);
+          for (let py = y0; py < y1; py++) {
+            for (let px = x0; px < x1; px++) {
+              const o = (py * width + px) * 4;
+              rgba[o] = rgb[0];
+              rgba[o + 1] = rgb[1];
+              rgba[o + 2] = rgb[2];
+              rgba[o + 3] = 255;
+            }
+          }
+        }
+      }
+    }
+  });
+  return { width, height, rgba };
+}
+
+/** Rasterizes text into a cached RGBA bitmap via ImageMagick (`magick`), falling back to built-in glyphs if absent. */
 function rasterizeText(
   text: string,
   color: string,
@@ -1592,9 +1774,13 @@ function rasterizeText(
     hasMagick = Boolean(Bun.which("magick"));
     if (existsSync("/System/Library/Fonts/SFNS.ttf")) systemFont = "/System/Library/Fonts/SFNS.ttf";
   }
-  if (!hasMagick) return null;
-  const key = `${text}\0${color}\0${pointSize}\0${bold ? 1 : 0}\0${maxWidth}`;
+  const key = `${text}\0${color}\0${pointSize}\0${bold ? 1 : 0}\0${maxWidth}\0${hasMagick ? 1 : 0}`;
   if (textCache.has(key)) return textCache.get(key)!;
+  if (!hasMagick) {
+    const fallback = rasterizeFallbackText(text, color, pointSize, bold, maxWidth);
+    textCache.set(key, fallback);
+    return fallback;
+  }
   // Escape ImageMagick % format escapes and leading @ file references.
   const safe = text.replaceAll("%", "%%").replace(/^@/, "\\@");
   const strokeArgs = bold ? ["-stroke", color, "-strokewidth", Math.max(0.4, pointSize * 0.028).toFixed(2)] : [];
@@ -1631,8 +1817,9 @@ function rasterizeText(
   if (bmp && maxWidth > 0 && bmp.width > maxWidth) {
     bmp = run(["-size", `${maxWidth}x`, `caption:${safe}`]) ?? bmp;
   }
-  textCache.set(key, bmp);
-  return bmp;
+  const result = bmp ?? rasterizeFallbackText(text, color, pointSize, bold, maxWidth);
+  textCache.set(key, result);
+  return result;
 }
 
 /** Alpha-blits an RGBA bitmap onto dst at integer pixel offset (dx, dy). */

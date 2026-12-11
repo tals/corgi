@@ -18,6 +18,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "
 import { dirname, join, resolve } from "node:path";
 import * as terminal from "../src/pane/terminal";
 import * as terminal_info from "../src/terminal_info";
+import * as text from "../src/text";
 import * as ghostty_host from "./ghostty_host";
 import * as video from "./ghostty_video";
 import * as ui_driver from "./ui_driver";
@@ -44,6 +45,8 @@ class Relay extends ui_driver.Driver {
   private running = 0;
   /** Where the pointer is in the frame, once a script has moved it. */
   private at: [number, number] | null = null;
+  /** Whether any real mouse input has ever occurred (distinct from synthetic center rest). */
+  private hasRealPointer = false;
   /** Whether the current recording has received any real mouse input. */
   private hadMouse = false;
   /** Active motion curve profile for pointer glides. */
@@ -195,6 +198,7 @@ class Relay extends ui_driver.Driver {
     await this.host().mouse({ action: "move", x, y });
     this.lastInput = Date.now();
     this.at = [x, y];
+    this.hasRealPointer = true;
     this.hadMouse = true;
     this.log(stamp, { action: "move", moving });
   }
@@ -202,6 +206,7 @@ class Relay extends ui_driver.Driver {
     const action = down ? "press" : "release";
     await this.host().mouse({ action, button: buttons[button] });
     this.lastInput = Date.now();
+    this.hasRealPointer = true;
     this.hadMouse = true;
     if (down) this.pressed = { t: this.lastInput, at: this.at! };
     this.log(this.lastInput, { action, button: buttons[button], moving: false });
@@ -215,13 +220,15 @@ class Relay extends ui_driver.Driver {
     const dy = up ? 1 : -1;
     await this.host().mouse({ action: "scroll", dy });
     this.lastInput = Date.now();
+    this.hasRealPointer = true;
     this.hadMouse = true;
     this.log(this.lastInput, { action: "scroll", dy, moving: false });
   }
-  /** Aims near the middle of matched text rather than its leftmost cell. */
-  private aim(text: string, nth = 1): [number, number] {
-    const [col, row] = this.find(text, nth);
-    const offset = Math.floor(Math.max(0, [...text].length - 1) / 2);
+  /** Aims near the middle of matched text (measured in terminal display cells) rather than its leftmost cell. */
+  private aim(target: string, nth = 1): [number, number] {
+    const [col, row] = this.find(target, nth);
+    const width = Math.max(1, text.displayWidth(target));
+    const offset = Math.floor((width - 1) / 2);
     return [Math.min(this.where().cols, col + offset), row];
   }
   /** Finds text on screen, noting its cell for the step's timeline entry. */
@@ -455,13 +462,13 @@ class Relay extends ui_driver.Driver {
         throw Error(`record start takes frames a second, not ${args[2]}`);
       // A pointer that hasn't moved is drawn resting in the middle, as a
       // desktop's does, so a mouse video shows its first glide from frame 0.
-      // Keyboard-only takes drop this synthetic anchor on stop.
-      const hadAt = this.at !== null;
+      // Keyboard-only takes drop this synthetic anchor on stop, even across
+      // repeated keyboard-only takes in the same session.
       if (!this.at) {
         this.at = [Math.round(this.where().width / 2), Math.round(this.where().height / 2)];
         this.log(Date.now(), { action: "move", moving: false });
       }
-      this.hadMouse = hadAt;
+      this.hadMouse = this.hasRealPointer;
       // Where the pointer rests as the recording begins is all it needs from before.
       [this.pointer, this.shapes, this.keys, this.opens, this.steps, this.paces, this.highlights] = [
         this.pointer.slice(-1),
@@ -551,13 +558,13 @@ class Relay extends ui_driver.Driver {
     let box: [number, number, number, number];
     let ms = 2800;
     if (args[0] === "text") {
-      const text = args[1] ?? "";
-      if (!text) throw Error("highlight text needs a target");
+      const target = args[1] ?? "";
+      if (!target) throw Error("highlight text needs a target");
       const nth = args[2] && Number(args[2]) <= 20 ? Number(args[2]) : 1;
       if (args[3] && /^\d+$/.test(args[3])) ms = Number(args[3]);
       else if (args[2] && Number(args[2]) > 20) ms = Number(args[2]);
-      const [col, row] = this.find(text, nth);
-      const width = Math.max(1, [...text].length);
+      const [col, row] = this.find(target, nth);
+      const width = Math.max(1, text.displayWidth(target));
       box = video.cellBox(this.where(), col, row, Math.min(this.where().cols, col + width - 1), row);
     } else {
       const [c1, r1, c2, r2] = args.slice(0, 4).map(Number);
