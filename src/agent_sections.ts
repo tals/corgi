@@ -1,8 +1,8 @@
-//! The agent list by activity: the starred agents at the top, in the order they
-//! were put there, then a section for each activity, in the order the user
-//! put it in, the agent that entered it last on top. Neighbours in one linked
-//! worktree share a subhead, as do neighbours in one workspace in "all"; the
-//! subheads follow the order rather than making it.
+//! The agent list by activity: the starred agents at the top, each new star
+//! first, then a section for each activity, in the order the user put it in,
+//! the agent that entered it last on top. Neighbours in one linked worktree
+//! share a subhead, as do neighbours in one workspace in "all"; the subheads
+//! follow the order rather than making it.
 import type * as viewerRef from "./viewer_ref";
 import * as sidebar from "./sidebar";
 import * as agentOrder from "./agent_order";
@@ -76,14 +76,29 @@ export class Since {
   }
   /** Settles each item's place in the section order. One `held` among the
    * ready stays between its neighbours; one that leaves gives way to the
-   * nearest that stayed. Its neighbours wait while it is away itself. */
-  place<T, W>(items: Item<T, W>[], held: ReadonlySet<string>): void {
+   * nearest that stayed. When a held ready agent is released into idle, it
+   * moves ahead of any idle agent that arrived while it was held; the pairs
+   * returned let the viewer persist that raise to the daemon. */
+  place<T, W>(items: Item<T, W>[], held: ReadonlySet<string>): { item: Item<T, W>; before: Item<T, W> }[] {
     const byKey = new Map(items.map(item => [item.key, item])),
-      away = new Set<string>();
+      away = new Set<string>(),
+      released: { item: Item<T, W>; before: Item<T, W> }[] = [];
     for (const item of items) {
       if (!held.has(item.key)) {
-        this.anchors.delete(item.key);
+        const wasHeld = this.anchors.delete(item.key) || this.drops.has(item.key);
         this.drops.delete(item.key);
+        if (wasHeld && item.pin === null && item.section === "idle") {
+          let top: Item<T, W> | null = null;
+          for (const other of items) {
+            if (other === item || other.pin !== null || other.workspace !== item.workspace || other.section !== "idle")
+              continue;
+            if (top === null || other.rank < top.rank) top = other;
+          }
+          if (top && item.rank > top.rank) {
+            item.rank = top.rank - 0.5;
+            released.push({ item, before: top });
+          }
+        }
         continue;
       }
       const rank = (key: string | null) => {
@@ -117,6 +132,7 @@ export class Since {
           rank: item.rank,
           at: { workspace: item.workspace, pin: item.pin, section: item.section },
         });
+    return released;
   }
   /** `item`'s neighbours in its workspace's section, by where they were last.
    * One that just entered it has no place there yet. */
@@ -133,6 +149,16 @@ export class Since {
       if (at > was && (below === null || at < last(below))) below = other;
     }
     return { above: above?.key ?? null, below: below?.key ?? null };
+  }
+  /** Workspaces that currently hold a read agent in ready. */
+  heldWorkspaces(): Set<unknown> {
+    const out = new Set<unknown>();
+    for (const anchor of this.anchors.values()) out.add(anchor.at.workspace);
+    for (const drops of this.drops.values()) {
+      const last = drops.at(-1);
+      if (last) out.add(last.at.workspace);
+    }
+    return out;
   }
   /** Forgets agents that are gone. */
   keep(keys: ReadonlySet<string>): void {

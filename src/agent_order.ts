@@ -114,16 +114,23 @@ export class Pins {
   private without(live: Target[], target: Target) {
     return this.items.filter(x => index(live, x) !== null && !equal(x, target));
   }
-  /** Pins `target` just above the pinned `before`, or last. */
+  /** Pins `target` first among the workspace's stars. */
+  raise(live: Target[], target: Target) {
+    if (index(live, target) === null) throw Error("NoAgent");
+    this.items = [target, ...this.without(live, target)];
+  }
+  /** Pins `target` just above the pinned `before`; with `before` null, a new
+   * pin goes first and an existing pin moves last. */
   pin(live: Target[], target: Target, before: Target | null) {
     if (index(live, target) === null) throw Error("NoAgent");
-    // Above itself: a pinned agent stays put; one not pinned yet goes last.
+    const pinned = this.has(target);
+    // Above itself: a pinned agent stays put; one not pinned yet goes first.
     if (before && equal(target, before)) {
-      if (this.has(target)) return;
+      if (pinned) return;
       before = null;
     }
     const next = this.without(live, target);
-    const at = before ? index(next, before) : next.length;
+    const at = before ? index(next, before) : pinned ? next.length : 0;
     if (at === null) throw Error("InvalidDestination");
     next.splice(at, 0, target);
     this.items = next;
@@ -133,9 +140,11 @@ export class Pins {
   }
   /** Pins `target` right below `other`, when `other` is pinned. */
   pinAfter(live: Target[], target: Target, other: Target) {
+    if (index(live, target) === null) throw Error("NoAgent");
     const next = this.without(live, target),
       i = index(next, other);
     if (i === null) return;
-    this.pin(live, target, next[i + 1] ?? null);
+    next.splice(i + 1, 0, target);
+    this.items = next;
   }
 }

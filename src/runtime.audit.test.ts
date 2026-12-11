@@ -488,3 +488,116 @@ test("unstarring an agent that is gone does nothing", async () => {
     r.destroy();
   }
 });
+test("starring puts an agent on top of starred and unstarring raises it to the top of its section", async () => {
+  const { r, ws, opts } = fixture();
+  try {
+    const a = await r.create(opts),
+      b = await r.create(opts),
+      c = await r.create(opts);
+    for (const [id, session] of [
+      [a, "s-a"],
+      [b, "s-b"],
+      [c, "s-c"],
+    ] as const) {
+      const actor = r.conversations.get("claude", session);
+      actor.state.state = "idle";
+      actor.state.observation.completed = 1n;
+      r.pane(id)!.attachment.select(actor);
+    }
+    r.raiseEntered();
+    // Put a at the bottom of activity_order: [c, b, a].
+    ws.activity_order.items = [{ pane: c }, { pane: b }, { pane: a }];
+    r.starAgent(ws, { pane: a }, true);
+    r.raiseEntered();
+    expect(ws.pinned_agents.slice()).toEqual([{ pane: a }]);
+    // Starring b puts b on top of starred, ahead of a.
+    r.starAgent(ws, { pane: b }, true);
+    r.raiseEntered();
+    expect(ws.pinned_agents.slice()).toEqual([{ pane: b }, { pane: a }]);
+    // State changes while starred do not churn activity_order.
+    r.pane(a)!.agent().state = "working";
+    expect(r.raiseEntered()).toBe(false);
+    expect(ws.activity_order.slice()).toEqual([{ pane: c }, { pane: b }, { pane: a }]);
+    r.pane(a)!.agent().state = "idle";
+    expect(r.raiseEntered()).toBe(false);
+    // Unstarring a raises it to the top of idle (ahead of c).
+    r.starAgent(ws, { pane: a }, false);
+    expect(r.raiseEntered()).toBe(true);
+    expect(ws.pinned_agents.slice()).toEqual([{ pane: b }]);
+    expect(ws.activity_order.slice()[0]).toEqual({ pane: a });
+    // Reopening a previously-starred conversation puts it on top of starred.
+    r.starAgent(ws, { pane: a }, true);
+    r.raiseEntered();
+    expect(ws.pinned_agents.slice()).toEqual([{ pane: a }, { pane: b }]);
+    r.close(a);
+    r.raiseEntered();
+    const reopened = await r.create(opts);
+    r.pane(reopened)!.attachment.select(r.conversations.get("claude", "s-a"));
+    r.raiseEntered();
+    expect(ws.pinned_agents.slice()).toEqual([{ pane: reopened }, { pane: b }]);
+    // Switching a starred pane to an unstarred conversation raises it into its destination section.
+    r.pane(reopened)!.attachment.select(r.conversations.get("claude", "s-other"));
+    r.pane(reopened)!.agent().state = "idle";
+    r.pane(reopened)!.agent().observation.completed = 1n;
+    ws.activity_order.items = [{ pane: c }, { pane: b }, { pane: reopened }];
+    expect(r.raiseEntered()).toBe(true);
+    expect(ws.pinned_agents.slice()).toEqual([{ pane: b }]);
+    expect(ws.activity_order.slice()[0]).toEqual({ pane: reopened });
+  } finally {
+    r.destroy();
+  }
+});
+test("hibernating, waking, and archiving preserve saved activity and starred order", async () => {
+  const { r, ws, opts } = fixture();
+  r.workspaces.items.push(new Workspace(2, "/tmp", "Other"));
+  try {
+    const a = await r.create(opts),
+      b = await r.create(opts),
+      c = await r.create(opts);
+    for (const id of [a, b, c]) {
+      const actor = r.conversations.get("claude", `sess-${id}`);
+      actor.state.state = id === b ? "working" : "idle";
+      actor.state.observation.completed = 1n;
+      r.pane(id)!.attachment.select(actor);
+    }
+    r.raiseEntered();
+    ws.activity_order.items = [{ pane: a }, { pane: b }, { pane: c }];
+    // Hibernating working agent b turns it historical (idle) without raising it above a.
+    r.hibernate([b]);
+    r.raiseEntered();
+    expect(ws.activity_order.slice().filter(t => "pane" in t && [a, b, c].includes(t.pane))).toEqual([
+      { pane: a },
+      { pane: b },
+      { pane: c },
+    ]);
+    // Waking b preserves its place until it actually moves to a new section.
+    await r.wake(b, { socket: opts.socket, executable: opts.executable, theme: opts.theme }, true);
+    r.raiseEntered();
+    expect(ws.activity_order.slice().filter(t => "pane" in t && [a, b, c].includes(t.pane))).toEqual([
+      { pane: a },
+      { pane: b },
+      { pane: c },
+    ]);
+    // Starting work after wake DOES raise b to the top of working.
+    r.pane(b)!.agent().state = "working";
+    r.raiseEntered();
+    expect(ws.activity_order.slice()[0]).toEqual({ pane: b });
+    // Archiving and unarchiving keeps saved activity and star order.
+    r.starAgent(ws, { pane: c }, true);
+    r.starAgent(ws, { pane: a }, true);
+    r.raiseEntered();
+    ws.activity_order.items = [{ pane: a }, { pane: c }, { pane: b }];
+    r.archiveWorkspace(ws.id);
+    r.raiseEntered();
+    r.unarchiveWorkspace(ws.id);
+    r.raiseEntered();
+    expect(ws.pinned_agents.slice()).toEqual([{ pane: a }, { pane: c }]);
+    expect(ws.activity_order.slice().filter(t => "pane" in t && [a, b, c].includes(t.pane))).toEqual([
+      { pane: a },
+      { pane: c },
+      { pane: b },
+    ]);
+  } finally {
+    r.destroy();
+  }
+});

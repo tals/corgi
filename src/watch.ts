@@ -125,7 +125,7 @@ function arranged(
         workspace: ws.id,
         checkout: null,
         section,
-        since: since.observe(key, section, start, now_ms),
+        since: since.observe(key, pin < 0 ? section : "starred", start, now_ms),
         pin: pin < 0 ? null : pin,
         rank: rank < 0 ? ws.activity_order.length : rank,
       };
