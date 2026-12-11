@@ -61,6 +61,7 @@ import {
   rule_underline,
   dotted_underline,
   dashed_underline,
+  star_trim,
   lists_x,
   spotlight_dim,
   unlit,
@@ -432,6 +433,239 @@ test("a paused agent takes the pause glyph, green while unread and gray once rea
   e.state = "working";
   out = draw(view, [e], []);
   expect(has(out, "‖")).toBe(false);
+});
+
+test("a card has no machine tag and a list no active section unless given", () => {
+  expect(workspaceEntry({ id: viewerRef.workspace(1, 1), name: "alpha", cwd: "/tmp", active: false }).tag).toBe("");
+  const view = View.init(100, 30, true, 0, 0);
+  expect(view.workspace_section).toBeNull();
+  expect(view.withWorkspaces(2, 0, ["", "home"], [false, false]).workspace_section).toBeNull();
+  expect(view.withWorkspaces(2, 0, ["", "home"], [false, false], 1).workspace_section).toBe(1);
+});
+
+/** The 0-based row the cursor was last moved to before `needle`. */
+const rowOf = (bytes: string, needle: string) => {
+  const moves = [...bytes.slice(0, bytes.indexOf(needle)).matchAll(/\x1b\[(\d+);\d+H/g)];
+  return Number(moves.at(-1)![1]) - 1;
+};
+const card = (id: number, name: string, stale_step = 0, machine = "", fields: Partial<WorkspaceEntry> = {}) =>
+  workspaceEntry({ id: viewerRef.workspace(1, id), name, cwd: "/tmp", active: false, stale_step, machine, ...fields });
+
+test("the active heading takes the line above the section's first shown row, which no click or machine header claims", () => {
+  const machines = ["", "", "home", "lab"],
+    folded = machines.map(() => false);
+  const view = View.init(100, 50, true, 0, 0, 24).withWorkspaces(4, 0, machines, folded, 2);
+  expect(machines.map((_, i) => view.workspaceY(i))).toEqual([3, 6, 10, 14]);
+  expect(view.hit(3, 2)).toEqual({ tag: "none" });
+  expect(view.workspaceAt(2, 0)).toBeNull();
+  expect(machineHeaderAt(view, 10, 2)).toBeNull();
+  for (let i = 0; i < machines.length; i++) {
+    const y = view.workspaceY(i);
+    expect(view.hit(3, y)).toEqual({ tag: "workspace", workspace: i });
+    expect(view.workspaceAt(y + 2, 2)).toBe(i);
+    expect(machineHeaderAt(view, 10, y - 1)?.machine ?? "").toBe(machines[i]);
+    expect(view.workspaceDrop(3, y)?.index).toBe(i);
+  }
+  // Scrolled within the section the heading stays on top; past it, a machine header is.
+  const longer = ["", "", "", "home", "home", "lab"],
+    at = (offset: number) =>
+      View.init(100, 20, true, 0, 0, 24).withWorkspaces(
+        6,
+        offset,
+        longer,
+        longer.map(() => false),
+        3,
+      );
+  expect(at(1).workspaceY(1)).toBe(3);
+  expect(at(1).hit(3, 2)).toEqual({ tag: "none" });
+  expect(at(3).workspace_offset).toBe(3);
+  expect(at(3).workspaceY(3)).toBe(3);
+  expect(machineHeaderAt(at(3), 10, 2)?.machine).toBe("home");
+  // An empty section's heading sits above the first block's machine header.
+  const blocks = ["home", "home", "home", "lab"],
+    empty = (offset: number) =>
+      View.init(100, 20, true, 0, 0, 24).withWorkspaces(
+        4,
+        offset,
+        blocks,
+        blocks.map(() => false),
+        0,
+      );
+  expect(blocks.slice(0, 3).map((_, i) => empty(0).workspaceY(i))).toEqual([4, 7, 10]);
+  expect(empty(0).hit(3, 2)).toEqual({ tag: "none" });
+  expect(machineHeaderAt(empty(0), 10, 2)).toBeNull();
+  expect(machineHeaderAt(empty(0), 10, 3)?.machine).toBe("home");
+  expect(empty(1).workspace_offset).toBe(1);
+  expect(empty(1).workspaceY(1)).toBe(3);
+  // A machine whose rows all sit in the section keeps only its header line below it.
+  const header_only = View.init(100, 50, true, 0, 0, 24).withWorkspaces(
+    3,
+    0,
+    ["", "home", "lab"],
+    [false, true, false],
+    1,
+  );
+  expect([0, 1, 2].map(i => header_only.workspaceY(i))).toEqual([3, 7, 8]);
+  expect(machineHeaderAt(header_only, 10, 6)?.machine).toBe("home");
+  expect(machineHeaderAt(header_only, 10, 7)?.machine).toBe("lab");
+  expect(header_only.hit(3, 7)).toEqual({ tag: "none" });
+  expect(header_only.hit(3, 8)).toEqual({ tag: "workspace", workspace: 2 });
+  // Without a section nothing moves.
+  expect(View.init(100, 50, true, 0, 0, 24).withWorkspaces(2, 0, ["", ""], [false, false]).workspaceY(0)).toBe(2);
+});
+
+test("workspace capacity, scroll limits and reveal count the active heading, with or without machine headers", () => {
+  const layouts: [string[], boolean[], number][] = [
+    [["", "", "", "home", "home", "lab", "lab"], [], 3],
+    [["home", "home", "lab", "lab", "lab"], [], 0],
+    [["", "", "", "", "", ""], [], 6],
+    [["", "", "home", "lab", "lab"], [false, false, true], 2],
+  ];
+  for (const rows of [13, 16, 20, 24, 30, 50])
+    for (const [machines, given, section] of layouts) {
+      const folded = machines.map((_, i) => given[i] ?? false),
+        at = (offset: number) =>
+          View.init(100, rows, true, 0, 0, 24).withWorkspaces(machines.length, offset, machines, folded, section);
+      const end = at(999);
+      expect(end.workspace_offset + end.workspaceCapacity()).toBe(machines.length);
+      for (let offset = 0; offset <= end.workspace_offset; offset++) {
+        const view = at(offset),
+          last = offset + view.workspaceCapacity() - 1;
+        // Each row counted fits above the rule, its header alone for a folded one; the next doesn't.
+        expect(view.workspaceY(last) + (folded[last] ? -1 : 1)).toBeLessThan(view.workspaceEnd());
+        if (last + 1 < machines.length && !folded[last + 1])
+          expect(view.workspaceY(last + 1) + 1).toBeGreaterThanOrEqual(view.workspaceEnd());
+      }
+      for (let i = 0; i < machines.length; i++) {
+        const shown = at(at(0).workspaceReveal(i));
+        expect(i).toBeGreaterThanOrEqual(shown.workspace_offset);
+        expect(i).toBeLessThan(shown.workspace_offset + shown.workspaceCapacity());
+      }
+    }
+});
+
+test("the active heading gives way where it would leave no room for the card under it", () => {
+  const machines = ["", "", "home", "lab"],
+    folded = [false, false, true, true],
+    at = (rows: number) =>
+      View.init(100, rows, true, 0, 0).withArchives(1, false, 0, false).withWorkspaces(4, 0, machines, folded, 2);
+  // One card fits: it shows, without the heading.
+  const short = at(13);
+  expect([short.workspaceHeading(0), short.workspaceY(0), short.workspaceCapacity()]).toEqual([false, 2, 1]);
+  // With a line to spare, the heading is back.
+  const tall = at(15);
+  expect([tall.workspaceHeading(0), tall.workspaceY(0), tall.workspaceCapacity()]).toEqual([true, 3, 1]);
+  // An empty section's heading gives way to the first block's card the same way.
+  const empty = View.init(100, 13, true, 0, 0).withWorkspaces(2, 0, ["home", "home"], [true, false], 0);
+  expect([empty.workspaceHeading(0), empty.workspaceY(1), empty.workspaceCapacity()]).toEqual([false, 3, 2]);
+});
+test("the active heading takes Starred's gold rules, label and count, without a chevron", () => {
+  const rows = [card(1, "alpha"), card(2, "bravo"), card(3, "charlie", 2, "home")];
+  const view = View.init(100, 30, true, 0, 0).withWorkspaces(3, 0, ["", "", "home"], [false, false, false], 2);
+  const out = draw(view, [], rows),
+    lines = screen.lines(out, 100, 30);
+  expect(lines[2].slice(0, view.width)).toMatch(/^  ━+ ▶ active 2 ━+│$/);
+  expect(has(out, `\x1b[1m${fg("gold")}▶ ${fg("gold")}active\x1b[22m ${star_trim}2 ${star_trim}━`)).toBe(true);
+  expect(lines[view.workspaceY(0)]).toContain("alpha");
+  expect(lines[view.workspaceY(2) - 1]).toMatch(/▾ +home/);
+  // An empty section keeps its heading, the first machine's header below it.
+  const empty = View.init(100, 30, true, 0, 0).withWorkspaces(1, 0, ["home"], [false], 0),
+    shown = screen.lines(draw(empty, [], [card(3, "charlie", 2, "home")]), 100, 30);
+  expect(shown[2]).toMatch(/━ ▶ active 0 ━/);
+  expect(shown[3]).toMatch(/▾ +home/);
+  // A machine whose rows all sit in the section shows its header, unfolded, and no card.
+  const header_only = View.init(100, 30, true, 0, 0).withWorkspaces(2, 0, ["", "home"], [false, true], 1),
+    drawn = screen.lines(draw(header_only, [], [card(1, "alpha"), card(2, "hidden", 0, "home")]), 100, 30);
+  expect(drawn[header_only.workspaceY(1) - 1]).toMatch(/▾ +home/);
+  expect(drawn.join("\n")).not.toContain("hidden");
+  // Scrolled past the section, there's no heading.
+  const past = View.init(100, 13, true, 0, 0).withWorkspaces(3, 2, ["", "", "home"], [false, false, false], 2);
+  expect(past.workspace_offset).toBe(2);
+  expect(screen.text(draw(past, [], rows), 100, 13)).not.toContain("active");
+});
+
+test("with an active section, the dashed divider runs under its last row or its heading, and blocks keep plain rules", () => {
+  // home's active card above its stale one would take the divider without a section.
+  const rows = [card(1, "alpha"), card(2, "bravo"), card(3, "charlie", 0, "home"), card(4, "delta", 3, "home")];
+  const machines = rows.map(r => r.machine),
+    folded = rows.map(() => false);
+  const plain = View.init(100, 60, true, 0, 0).withWorkspaces(4, 0, machines, folded);
+  let out = draw(plain, [], rows);
+  expect(count(out, dashed_underline)).toBe(1);
+  expect(rowOf(out, dashed_underline)).toBe(plain.workspaceY(2) + 2);
+  const combined = plain.withWorkspaces(4, 0, machines, folded, 2);
+  out = draw(combined, [], rows);
+  expect(count(out, dashed_underline)).toBe(1);
+  expect(rowOf(out, dashed_underline)).toBe(combined.workspaceY(1) + 2);
+  expect(count(out, rule_underline)).toBeGreaterThanOrEqual(2);
+  // Without readings the divider underlines the status row.
+  combined.resources = { enabled: false };
+  out = draw(combined, [], rows);
+  expect(rowOf(out, dashed_underline)).toBe(combined.workspaceY(1) + 1);
+  // An empty section's divider underlines its heading, and only it.
+  const empty = plain.withWorkspaces(2, 0, machines.slice(2), [false, false], 0);
+  out = draw(empty, [], rows.slice(2));
+  expect(count(out, dashed_underline)).toBe(1);
+  expect(rowOf(out, dashed_underline)).toBe(2);
+});
+
+test("a section card names its machine, dimmed, right of its name and left of its ports or git badge", () => {
+  const view = View.init(100, 30, true, 0, 0).withWidth(40).withWorkspaces(1, 0);
+  const nameLine = (ws: WorkspaceEntry) => screen.lines(draw(view, [], [ws]), 100, 30)[2].slice(0, view.width);
+  const api = card(1, "api", 0, "", { tag: "buildbox" });
+  expect(nameLine(api)).toMatch(/^  api +buildbox │$/);
+  expect(has(draw(view, [], [api]), `\x1b[22m${fg("faint")}buildbox`)).toBe(true);
+  // A selected card's tag stays dimmed and not bold.
+  expect(has(draw(view, [], [{ ...api, active: true }]), `\x1b[22m${fg("faint")}buildbox`)).toBe(true);
+  expect(nameLine({ ...api, git_ahead: 2 })).toMatch(/^  api +buildbox ↑2 +│$/);
+  // With ports the tag ends a cell before the link and never takes its clicks.
+  const endpoints = [endpoint({ scheme: "http", http_status: 200 })];
+  const linked = {
+    ...api,
+    git_ahead: 2,
+    ports: { workspaces: [{ id: api.id, endpoints }] },
+  };
+  const range = linkRange(view, linked, [linked]),
+    line = nameLine(linked),
+    tag = line.indexOf("buildbox");
+  expect(tag).toBeGreaterThan(" api".length);
+  expect(tag + "buildbox".length).toBe(range.start - 1);
+  for (let x = tag; x < tag + "buildbox".length; x++) expect(portLink(view, [linked], x, 2)).toBeNull();
+  expect(portLink(view, [linked], range.start, 2)).toBe("http://localhost:3000");
+  // Nothing for an empty tag.
+  expect(nameLine({ ...api, tag: "" })).toMatch(/^  api +│$/);
+  expect(draw(view, [], [{ ...api, tag: "" }])).toBe(draw(view, [], [card(1, "api")]));
+});
+
+test("a machine tag gives way to the name: shortened to three characters and an ellipsis, then left out", () => {
+  const view = View.init(100, 30, true, 0, 0).withWorkspaces(1, 0);
+  const words = (ws: WorkspaceEntry) =>
+    screen
+      .lines(draw(view, [], [ws]), 100, 30)[2]
+      .slice(0, view.width - 1)
+      .trim()
+      .split(/ +/)
+      .filter(word => word !== "↑2");
+  for (const git_ahead of [null, 2]) {
+    const seen = new Set<string>();
+    for (let length = 1; length <= 30; length++) {
+      const bare = card(1, "abcdefghijklmnopqrstuvwxyz0123".slice(0, length), 0, "", { git_ahead }),
+        tagged = { ...bare, tag: "buildbox" };
+      const [shown, tag] = words(tagged);
+      // The name shows as far as it does without a tag.
+      expect(shown).toBe(words(bare)[0]);
+      if (tag === undefined) {
+        seen.add("left out");
+        expect(draw(view, [], [tagged])).toBe(draw(view, [], [bare]));
+      } else if (tag === "buildbox") seen.add("whole");
+      else {
+        seen.add("shortened");
+        expect(tag).toMatch(/^bu(i|il|ild|ildb|ildbo)…$/);
+      }
+    }
+    // Without a badge, the git column a full name stops short of still fits a shortened tag.
+    expect([...seen].sort()).toEqual(git_ahead === null ? ["shortened", "whole"] : ["left out", "shortened", "whole"]);
+  }
 });
 
 test("a dashed divider separates the last active workspace from the stale ones on its machine", () => {

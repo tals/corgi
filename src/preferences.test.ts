@@ -21,6 +21,7 @@ import {
   updateKeys,
   updatePrefix,
   inspectConfig,
+  inspectViewer,
   inspect,
   load,
   migrate,
@@ -284,6 +285,42 @@ test("preferences round trip, each field in its file, and fall back to defaults"
     expect(read(where)).toEqual(new Preferences());
     await put(where.config, '{"theme":3}');
     expect(read(where)).toEqual(new Preferences());
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the combined active section's switch goes to config.json and its order to viewer.json", async () => {
+  const { root, where } = await scratch("preferences-active");
+  try {
+    expect(read(where)).toMatchObject({ combine_active_workspaces: false, active_order: [] });
+    const order = [JSON.stringify(["laptop", 3]), JSON.stringify(["buildbox", 7])];
+    update({ combine_active_workspaces: true, active_order: order }, where);
+    expect(read(where)).toMatchObject({ combine_active_workspaces: true, active_order: order });
+    expect(inspectConfig(where).prefs?.combine_active_workspaces).toBe(true);
+    expect(inspectViewer(where.viewer)?.active_order).toEqual(order);
+    expect(await json(where.config)).toEqual({ combine_active_workspaces: true });
+    expect(await json(where.viewer)).toMatchObject({ active_order: order, format: current });
+    expect(await json(where.viewer)).not.toHaveProperty("combine_active_workspaces");
+    update({ combine_active_workspaces: false }, where);
+    expect(await json(where.config)).toEqual({ combine_active_workspaces: false });
+    expect(read(where)).toMatchObject({ combine_active_workspaces: false, active_order: order });
+    // Anything but a boolean keeps it off and is named.
+    for (const invalid of ["yes", 1, null, {}]) {
+      await put(where.config, { combine_active_workspaces: invalid, theme: "corgi" });
+      const { prefs, problems } = inspect(where);
+      expect(prefs).toMatchObject({ combine_active_workspaces: false, theme: "corgi" });
+      expect(problems.map(p => p.text.slice(0, p.text.indexOf(":")))).toEqual(["combine_active_workspaces"]);
+    }
+    // The order falls back quietly, as the workspace order does, and keeps each key once.
+    await put(where.viewer, { active_order: [order[0], order[1], order[0]] });
+    expect(read(where).active_order).toEqual(order);
+    await put(where.viewer, { active_order: Array(10000).fill("k") });
+    expect(read(where).active_order).toEqual(["k"]);
+    for (const invalid of ["x", [order[0], 3], { 0: order[0] }, Array(10001).fill("k")]) {
+      await put(where.viewer, { active_order: invalid, sidebar_width: 40 });
+      expect(read(where)).toMatchObject({ active_order: [], sidebar_width: 40 });
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

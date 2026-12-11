@@ -1,7 +1,8 @@
 //! Workspace cards that a daemon's auto-order moves fade out where they
 //! were, then in where they land; an auto-archived card fades out before
-//! the list closes its gap. Changes the user makes, and a new list, show at
-//! once.
+//! the list closes its gap, and so does one moving into a folded part of
+//! the list, while one coming out of it fades in where it lands. Changes
+//! the user makes, and a new list, show at once.
 import type { WorkspaceEntry } from "./sidebar";
 import type { Workspace } from "./viewer_ref";
 import * as sidebarRows from "./sidebar_rows";
@@ -17,8 +18,14 @@ export interface Sources {
   /** The run of cards whose moves animate, as one machine's daemon orders
    * them; null for a card whose moves never do. */
   group(key: Workspace): number | null;
+  /** Whether a card moved into or out of a part of the list, such as the
+   * active section, which its run's order alone may not show. */
+  crossed?(key: Workspace): boolean;
   /** Whether a card gone from the list was auto-archived. */
   archived(key: Workspace): boolean;
+  /** Whether a card gone from the list, or new in it, moved into or out of
+   * a part that is folded away, such as a collapsed machine's block. */
+  folded?(key: Workspace): boolean;
 }
 const same = (a: Workspace[], b: Workspace[]) => a.length === b.length && a.every((key, i) => key === b[i]);
 export class State {
@@ -98,13 +105,17 @@ export class State {
   private plan(keys: Workspace[], now: number, sources: Sources) {
     const shown = this.shown!,
       live = new Set(keys),
-      was = new Map(shown.map((key, position) => [key, position]));
-    // Cards that came, or went other than by auto-archive, are the user's doing.
-    if (keys.some(key => !was.has(key)) || shown.some(key => !live.has(key) && !sources.archived(key)))
+      was = new Map(shown.map((key, position) => [key, position])),
+      folded = (key: Workspace) => sources.folded?.(key) ?? false,
+      joined = keys.filter(key => !was.has(key));
+    // Cards that came, or went other than by auto-archive, are the user's
+    // doing, unless they came out of or went into a folded part.
+    if (joined.some(key => !folded(key)) || shown.some(key => !live.has(key) && !sources.archived(key) && !folded(key)))
       return this.snap(keys);
     const moving = new Set(shown.filter(key => !live.has(key))),
       groups = new Map<number, Workspace[]>();
     for (const key of keys) {
+      if (!was.has(key)) continue;
       const group = sources.group(key);
       if (group === null) continue;
       const run = groups.get(group);
@@ -115,8 +126,9 @@ export class State {
     // its order are the ones that moved.
     for (const run of groups.values())
       for (const i of sidebarRows.outOfOrder(run.map(key => was.get(key)!))) moving.add(run[i]);
+    for (const key of keys) if (sources.crossed?.(key)) moving.add(key);
     // Rearranged across machines, or where nothing animates: no motion.
-    if (moving.size === 0 && !same(keys, shown)) return this.snap(keys);
+    if (moving.size === 0 && joined.length === 0 && !same(keys, shown)) return this.snap(keys);
     for (const key of shown) {
       const fade = this.fades.get(key),
         level = this.level(key, now) ?? 0;
@@ -125,6 +137,8 @@ export class State {
         if (!fade?.out) this.fades.set(key, { out: true, at_ms: now, from: level });
       } else if (fade?.out) this.fades.set(key, { out: false, at_ms: now, from: level });
     }
+    // One coming out of a folded part shows once the order switches, faded.
+    for (const key of joined) this.fades.set(key, { out: true, at_ms: now, from: 1 });
     this.target = keys;
   }
 }

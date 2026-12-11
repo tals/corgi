@@ -313,6 +313,8 @@ function continuesSeries(
 }
 /** How often a pointer at rest is checked for a link coming or going under it. */
 const link_recheck_ms = 250;
+/** The workspace id of a machine's header row in the combined layout. */
+const machine_header = -1;
 /** Primary presses on one pane cell, each within `double_click_ms` of the
  * last. `top` is the pane's view row and `w`, `h` its size at the press. */
 interface ClickSeries {
@@ -516,6 +518,21 @@ export class Controller {
   sidebar_rows = new SidebarRows();
   /** The workspace cards as drawn while auto-order moves them. */
   workspace_rows = new workspaceRows.State();
+  /** The active section of each order the cards may be drawn in, by the order's keys. */
+  private sections = new Map<string, Set<viewerRef.Workspace> | null>();
+  /** Which machines' active workspaces could show in the section, as last drawn. */
+  private section_ready: string | null = null;
+  /** The same, as the section's order last took them in. */
+  private section_judged: string | null = null;
+  /** The cards folded away in collapsed machines' blocks, as last drawn. */
+  private folded_rows = new Set<viewerRef.Workspace>();
+  /** Machines whose first answer since this viewer started the section's order has taken in. */
+  private section_seen = new Set<Machine>();
+  /** Section entries a machine had active at its first answer, by machine,
+   * until the user places them or they leave. */
+  private section_unplaced = new Map<string, Machine>();
+  /** Whether the section's order last failed to save. */
+  private active_order_unsaved = false;
   get host_pacer(): framePacing.Pacer | null {
     return this.host.pacer;
   }
@@ -844,6 +861,9 @@ export class Controller {
   /** Lets `machine` go, once another is shown: its rows leave the sidebar. */
   forget(machine: Machine): void {
     if (machine === this.machine || !this.machines.includes(machine)) return;
+    this.saveActiveOrder(this.prefs.active_order.filter(key => !this.ownKey(machine, key)));
+    this.section_seen.delete(machine);
+    for (const [key, from] of this.section_unplaced) if (from === machine) this.section_unplaced.delete(key);
     this.machines.splice(this.machines.indexOf(machine), 1);
     this.machines_by_id.delete(machine.id);
     this.pruneAgentSelection();
@@ -943,11 +963,17 @@ export class Controller {
     const owner = row && this.rowOf(row.id);
     return row && owner?.machine === this.machine ? row : null;
   }
-  /** Shows the workspace a sidebar row names, on its own machine. */
+  /** Whether a workspace's card is in the list as drawn: not folded into
+   * its collapsed machine, and not standing in for it. */
+  private shownCard(key: viewerRef.Workspace): boolean {
+    return this.arrangedRows(false, false).rows.some(row => row.id === key && !row.collapsed);
+  }
+  /** Shows the workspace a sidebar row names, on its own machine; its
+   * machine unfolds only when the card was hidden. */
   selectRow(key: viewerRef.Workspace): void {
     const row = this.rowOf(key);
     if (!row) return;
-    row.machine.collapsed = false;
+    if (!this.shownCard(key)) row.machine.collapsed = false;
     if (this.stale(row.machine)) {
       this.leaveSidebar();
       this.onMachine(row.machine, null);
@@ -1838,14 +1864,8 @@ export class Controller {
       this.archived_offset,
       this.sidebar_focus !== null && "archived" in this.sidebar_focus.cursor,
     );
-    const list = rows ?? this.workspaceRows();
     view = view
-      .withWorkspaces(
-        list.length,
-        this.workspace_offset,
-        list.map(row => row.machine),
-        list.map(row => row.collapsed),
-      )
+      .withWorkspaceRows(rows ?? this.workspaceRows(), this.workspace_offset)
       .withEntries(entries, this.agent_picker ? null : this.sidebar_header_push)
       .withColumns(this.topColumnsView(entries))
       .withRename(this.inline_rename);
@@ -2348,7 +2368,12 @@ export class Controller {
         state = keybindingFile.observe(where.viewer, () => {
           // One being rewritten by hand keeps the order this viewer has.
           const saved = preferences.inspectViewer(where.viewer);
-          if (saved) this.prefs.workspace_order = saved.workspace_order;
+          if (saved) {
+            this.prefs.workspace_order = saved.workspace_order;
+            // Another viewer here arranged the section: no fade, as for its own drags.
+            if (saved.active_order.join("\n") !== this.prefs.active_order.join("\n")) this.workspace_rows.place();
+            this.prefs.active_order = saved.active_order;
+          }
           this.wake?.();
         });
       this.closePreferences = () => {
@@ -2367,9 +2392,11 @@ export class Controller {
         theme: this.prefs.theme,
       });
   }
-  /** Applies config.json as edited on disk: its language and shortcuts take effect now. */
+  /** Applies config.json as edited on disk: its language, shortcuts and
+   * active section take effect now. */
   private reloadSettings(reading: { prefs: Preferences | null; problems: preferences.Problem[] }): void {
     const saved = reading.prefs;
+    if (saved) this.combineActive(saved.combine_active_workspaces);
     if (saved && saved.language !== this.prefs.language) {
       this.prefs.language = saved.language;
       localeHost.initialize(saved.language);
@@ -2584,20 +2611,162 @@ export class Controller {
    * `key`. As drawn, so clicks find the card under the pointer, unless `all`
    * or `expanded` asks for the order itself. */
   workspaceRows(all = false, expanded = false): WorkspaceEntry[] {
-    const rows = this.arrangedRows(all, expanded);
-    if (all || expanded) return rows;
-    return this.workspace_rows.update(rows, milliTimestamp(), {
+    // A machine turns ready between its snapshots too, as one going online
+    // after its first does: the section's order takes it in before it shows.
+    const ready = this.machines.map(m => this.sectionReady(m)).join();
+    if (ready !== this.section_judged) {
+      this.section_judged = ready;
+      this.keepActiveOrder();
+    }
+    const { rows, section, folded = new Set() } = this.arrangedRows(all, expanded);
+    if (all || expanded) return this.sectionFields(rows, section);
+    const folded_before = this.folded_rows;
+    this.folded_rows = folded;
+    // Rows that join or leave the section as a machine connects, drops or
+    // loads take their places at once.
+    if (section && this.section_ready !== null && ready !== this.section_ready) this.workspace_rows.place();
+    this.section_ready = ready;
+    const before = this.workspace_rows.shown && this.sections.get(this.workspace_rows.shown.join("\n"));
+    const shown = this.workspace_rows.update(rows, milliTimestamp(), {
       group: key => {
         const row = this.rowOf(key);
-        return row?.machine.runtime.workspace_auto_order?.enabled ? this.machines.indexOf(row.machine) : null;
+        if (!row || row.id === machine_header || !row.machine.runtime.workspace_auto_order?.enabled) return null;
+        // Joining and leaving the section are moves within one run.
+        return section ? 0 : this.machines.indexOf(row.machine);
       },
+      // One passing only machine headers keeps its order among the cards.
+      crossed: key => !!section && !!before && before.has(key) !== section.has(key),
       archived: key => {
         const row = this.rowOf(key);
         return row?.machine.runtime.workspaces.items.some(ws => ws.id === row.id && ws.auto_archived) ?? false;
       },
+      // Leaving the section for a collapsed machine's block, or back: a
+      // move the daemon made, which folding by hand never is.
+      folded: key =>
+        !!section && ((section.has(key) && folded_before.has(key)) || (folded.has(key) && !!before && before.has(key))),
     });
+    // Mid-fade the cards keep the order shown before, and with it that
+    // order's section.
+    const target = rows.map(row => row.id).join("\n"),
+      drawn = this.workspace_rows.shown!.join("\n");
+    this.sections.set(target, section);
+    for (const key of [...this.sections.keys()]) if (key !== target && key !== drawn) this.sections.delete(key);
+    return this.sectionFields(shown, this.sections.has(drawn) ? this.sections.get(drawn)! : section);
   }
-  private arrangedRows(all: boolean, expanded: boolean): WorkspaceEntry[] {
+  /** Rows as the section shows them: no machine header among them, each
+   * tagged with its machine instead. */
+  private sectionFields(rows: WorkspaceEntry[], section: Set<viewerRef.Workspace> | null): WorkspaceEntry[] {
+    if (!section) return rows;
+    return rows.map(row =>
+      section.has(row.id) ? { ...row, section: true, machine: "", tag: this.rowOf(row.id)!.machine.name } : row,
+    );
+  }
+  /** Whether a row is a machine's header in the combined layout, with no card. */
+  private machineHeader(key: viewerRef.Workspace): boolean {
+    return viewerRef.parts(key).id === machine_header;
+  }
+  /** Turns the active section on or off; the cards take their places at once. */
+  private combineActive(on: boolean): void {
+    if (this.prefs.combine_active_workspaces === on) return;
+    this.prefs.combine_active_workspaces = on;
+    this.workspace_rows.place();
+    this.dirty = true;
+  }
+  /** Whether the list opens with the active section: the option is on, more
+   * than one machine is listed, and one of them orders by activity. The
+   * compact tree keeps its own machine lines, so it never combines. */
+  private combined(): boolean {
+    const listed = this.machine_filter ? [this.machine_filter] : this.machines;
+    return (
+      this.prefs.combine_active_workspaces &&
+      !this.compactSidebar() &&
+      listed.length > 1 &&
+      listed.some(m => m.runtime.workspace_auto_order?.enabled === true)
+    );
+  }
+  /** Every listed machine's active workspaces in the section's order, then
+   * each machine's header with its other rows, in machine order. A
+   * collapsed machine keeps its rows in the section and shows only its
+   * header below. */
+  private combine(
+    rows: WorkspaceEntry[],
+    expanded: boolean,
+  ): { rows: WorkspaceEntry[]; section: Set<viewerRef.Workspace>; folded: Set<viewerRef.Workspace> } {
+    const labels = this.machineLabels(),
+      place = new Map(this.prefs.active_order.map((key, i) => [key, i])),
+      own = new Map(
+        this.machines.flatMap(m => m.runtime.workspaces.items.map((ws, i) => [this.orderKey(m, ws.id), i])),
+      ),
+      rank = (row: WorkspaceEntry) => {
+        const { machine } = this.rowOf(row.id)!,
+          key = this.workspaceOrderKey(row.id);
+        // One with no saved place joins the end, in machine order, each machine's in its own.
+        return [place.get(key) ?? Infinity, this.machines.indexOf(machine), own.get(key) ?? Infinity];
+      },
+      ranks = new Map(rows.map(row => [row.id, rank(row)])),
+      section = rows
+        .filter(row => {
+          const { machine, id } = this.rowOf(row.id)!;
+          return id > 0 && this.sectionReady(machine) && !row.archived && row.stale_step === 0;
+        })
+        .sort((a, b) => {
+          const x = ranks.get(a.id)!,
+            y = ranks.get(b.id)!;
+          return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+        }),
+      members = new Set(section.map(row => row.id)),
+      folded = new Set<viewerRef.Workspace>();
+    const blocks = this.machines.flatMap(machine => {
+      const rest = rows.filter(row => !members.has(row.id) && this.rowOf(row.id)!.machine === machine);
+      // Keyboard cycling reads the cards shown, with no headers to stop on,
+      // so it skips a collapsed machine's block.
+      if (expanded) return machine.collapsed ? [] : rest;
+      const presence = machine.presence(),
+        header = sidebar.workspaceEntry({
+          id: this.workspaceRef(machine_header, machine),
+          name: machine.name,
+          cwd: "",
+          active: false,
+          header: true,
+          collapsed: machine.collapsed,
+          machine: labels ? machine.name : "",
+          link_quality: presence.link_quality,
+          unavailable: presence.online ? "" : presence.description,
+          connecting: presence.connecting,
+          connection_status: presence.connection_status,
+          external: machine !== this.machine,
+        });
+      if (!machine.collapsed) return [header, ...rest];
+      for (const row of rest) folded.add(row.id);
+      return [header];
+    });
+    return { rows: [...section, ...blocks], section: members, folded };
+  }
+  /** The rows in their order, and those in the active section; null with
+   * no section. `all` ignores the machine filter and keeps the order
+   * without the section, as saved orders take it. */
+  private arrangedRows(
+    all: boolean,
+    expanded: boolean,
+  ): { rows: WorkspaceEntry[]; section: Set<viewerRef.Workspace> | null; folded?: Set<viewerRef.Workspace> } {
+    const rows = this.orderedRows(all);
+    if (!all && this.combined()) return this.combine(rows, expanded);
+    if (all || expanded || this.machines.length === 1) return { rows, section: null };
+    const folded = new Set<Machine>();
+    return {
+      rows: rows.flatMap(row => {
+        const machine = this.rowOf(row.id)!.machine;
+        if (!machine.collapsed) return [row];
+        if (folded.has(machine)) return [];
+        folded.add(machine);
+        return [{ ...row, collapsed: true }];
+      }),
+      section: null,
+    };
+  }
+  /** Every listed machine's rows in the viewer's order across machines,
+   * each machine ordering by activity filling its places in its own order. */
+  private orderedRows(all: boolean): WorkspaceEntry[] {
     const labels = this.machineLabels();
     const rows = this.machines.flatMap(machine => {
       if (!all && this.machine_filter && this.machine_filter !== machine) return [];
@@ -2667,15 +2836,7 @@ export class Controller {
         own = slots.map(i => rows[i]).sort((a, b) => rank(a.id) - rank(b.id));
       for (const [i, slot] of slots.entries()) rows[slot] = own[i];
     }
-    if (all || expanded) return rows;
-    const folded = new Set<Machine>();
-    return rows.flatMap(row => {
-      const machine = this.rowOf(row.id)!.machine;
-      if (!machine.collapsed) return [row];
-      if (folded.has(machine)) return [];
-      folded.add(machine);
-      return [{ ...row, collapsed: true }];
-    });
+    return rows;
   }
   toggleMachine(machine: Machine): void {
     machine.collapsed = !machine.collapsed;
@@ -2699,7 +2860,79 @@ export class Controller {
   }
   private workspaceOrderKey(key: viewerRef.Workspace): string {
     const row = this.rowOf(key)!;
-    return JSON.stringify([row.machine.order_scope || row.machine.name, row.id]);
+    return this.orderKey(row.machine, row.id);
+  }
+  /** Workspace `id` of `machine` in the saved orders, across renames. */
+  private orderKey(machine: Machine, id: number): string {
+    return JSON.stringify([machine.order_scope || machine.name, id]);
+  }
+  /** Whether a saved order's `key` names a workspace of `machine`. */
+  private ownKey(machine: Machine, key: string): boolean {
+    return key.startsWith(JSON.stringify([machine.order_scope || machine.name]).slice(0, -1) + ",");
+  }
+  /** Whether `machine`'s active workspaces show in the active section: it
+   * orders them by activity and answers with its workspaces loaded. */
+  private sectionReady(machine: Machine): boolean {
+    return (
+      machine.runtime.workspace_auto_order?.enabled === true &&
+      machine.presence().online &&
+      machine.runtime.workspaces.loaded &&
+      !this.stale(machine)
+    );
+  }
+  /** Keeps the active section's order in step with what machines report,
+   * whether or not it shows: a workspace seen active joins its end, in
+   * machine order, each machine's in its own; one seen stale, archived or
+   * gone leaves. Machines away, loading or not ordering by activity keep
+   * their entries, so their workspaces come back to their places. */
+  private keepActiveOrder(): void {
+    const judged = this.machines.filter(m => this.sectionReady(m)),
+      active = new Map(
+        judged.map(m => [
+          m,
+          m.runtime.workspaces.items
+            .filter(ws => !ws.archived && ws.stale_step === 0)
+            .map(ws => this.orderKey(m, ws.id)),
+        ]),
+      ),
+      live = new Set([...active.values()].flat()),
+      order = this.prefs.active_order.filter(key => live.has(key) || !judged.some(m => this.ownKey(m, key))),
+      known = new Set(order);
+    for (const [machine, keys] of active) {
+      const added = keys.filter(key => !known.has(key));
+      if (this.section_seen.has(machine)) {
+        order.push(...added);
+        continue;
+      }
+      // Ones it has active at its first answer since this viewer started had
+      // no place here: among such, machines keep their order, whichever
+      // answered first.
+      this.section_seen.add(machine);
+      const rank = this.machines.indexOf(machine),
+        at = order.findIndex(key => {
+          const from = this.section_unplaced.get(key);
+          return from !== undefined && this.machines.indexOf(from) > rank;
+        });
+      order.splice(at < 0 ? order.length : at, 0, ...added);
+      for (const key of added) this.section_unplaced.set(key, machine);
+    }
+    for (const key of this.section_unplaced.keys()) if (!live.has(key)) this.section_unplaced.delete(key);
+    this.saveActiveOrder(order, true);
+  }
+  /** Saves the section's order. Upkeep a snapshot drives is `quiet`: another
+   * viewer here may be saving the same at that moment, and one that fails
+   * goes again with the next snapshot. */
+  private saveActiveOrder(order: string[], quiet = false): void {
+    const old = this.prefs.active_order;
+    if (!this.active_order_unsaved && order.length === old.length && order.every((key, i) => key === old[i])) return;
+    this.prefs.active_order = order;
+    try {
+      preferences.update({ active_order: order });
+      this.active_order_unsaved = false;
+    } catch (error) {
+      this.active_order_unsaved = true;
+      if (!quiet) this.notice((error as Error).message);
+    }
   }
   /** Global display order is viewer-owned; local-only order remains daemon-owned. */
   private dropWorkspace(drag: WorkspaceDrag): void {
@@ -2740,6 +2973,15 @@ export class Controller {
         return;
       }
     }
+    if (this.combined()) {
+      const before = drag.before() ?? source;
+      if (this.combinedMove(source, before) === "section") this.moveInSection(source, before);
+      else this.moveInBlock(source, before);
+      // Reading the rows above took the last update; the next shows the move at once.
+      this.workspace_rows.place();
+      this.dirty = true;
+      return;
+    }
     if (this.machines.length > 1) {
       const rows = this.workspaceRows(true)
         .map(row => row.id)
@@ -2774,11 +3016,64 @@ export class Controller {
    * when that's itself: a machine ordering its workspaces by activity keeps
    * its stale ones in place and the rest above them. */
   private workspaceMoveAllowed(source: viewerRef.Workspace, before: viewerRef.Workspace): boolean {
+    if (this.combined()) return this.combinedMove(source, before) !== null;
     const from = this.rowOf(source),
       runtime = from?.machine.runtime;
     if (!from || !runtime?.workspace_auto_order?.enabled) return true;
     const items = runtime.workspaces.items.map(workspaceActivity.shown);
     return workspaceActivity.moveAllowed(items, from.id, this.localBefore(source, before), true);
+  }
+  /** Where row `source` may land in the combined layout, above row `before`
+   * or last when that's itself: a section row anywhere in the section, a
+   * row of a machine not ordering by activity within its own block; null
+   * when it may not. */
+  private combinedMove(source: viewerRef.Workspace, before: viewerRef.Workspace): "section" | "block" | null {
+    const rows = this.workspaceRows(),
+      row = rows.find(row => row.id === source),
+      at = before === source ? rows.length : rows.findIndex(row => row.id === before);
+    if (!row || at < 0) return null;
+    // Section rows come first; the slot right after the last is the section's.
+    if (row.section) return at <= rows.filter(row => row.section).length ? "section" : null;
+    const { machine, id } = this.rowOf(source)!;
+    if (id <= 0 || machine.runtime.workspace_auto_order?.enabled) return null;
+    // Above its own header, which shares the pointer's row with its first card, is its block's top.
+    const own = rows.flatMap((row, i) => (this.rowOf(row.id)!.machine === machine ? [i] : []));
+    return at >= own[0] && at <= own.at(-1)! + 1 ? "block" : null;
+  }
+  /** Moves section row `source` above section row `before`, or after the
+   * section's last row: in the section's own order, which hidden rows keep
+   * their places in. No machine hears of it. */
+  private moveInSection(source: viewerRef.Workspace, before: viewerRef.Workspace): void {
+    const rows = this.workspaceRows(),
+      shown = rows.filter(row => row.section && row.id !== source).map(row => this.workspaceOrderKey(row.id)),
+      moved = this.workspaceOrderKey(source),
+      order = this.prefs.active_order.filter(key => key !== moved);
+    // A row shown with no saved place yet takes the one it shows in.
+    for (const key of shown) if (!order.includes(key)) order.push(key);
+    const target = rows.find(row => row.id === before && row.section && row.id !== source),
+      at = target ? order.indexOf(this.workspaceOrderKey(target.id)) : order.indexOf(shown.at(-1) ?? moved) + 1;
+    order.splice(at, 0, moved);
+    // The user placed them; a machine answering later no longer goes among them.
+    this.section_unplaced.clear();
+    this.saveActiveOrder(order);
+  }
+  /** Moves row `source` of a machine not ordering by activity above its own
+   * row `before`, or after its last: among its machine's own places in the
+   * order without the section, the others keeping theirs. */
+  private moveInBlock(source: viewerRef.Workspace, before: viewerRef.Workspace): void {
+    const machine = this.rowOf(source)!.machine,
+      rows = this.workspaceRows(true).map(row => row.id),
+      slots = rows.flatMap((id, i) => (this.rowOf(id)!.machine === machine ? [i] : [])),
+      own = slots.map(i => rows[i]).filter(id => id !== source),
+      at = this.machineHeader(before) && this.rowOf(before)!.machine === machine ? 0 : own.indexOf(before);
+    own.splice(at < 0 ? own.length : at, 0, source);
+    for (const [i, slot] of slots.entries()) rows[slot] = own[i];
+    this.prefs.workspace_order = rows.map(id => this.workspaceOrderKey(id));
+    try {
+      preferences.update({ workspace_order: this.prefs.workspace_order });
+    } catch (error) {
+      this.notice((error as Error).message);
+    }
   }
   /** The workspace of row `source`'s own machine it lands above when dropped
    * above row `before`, or last when that's `source`: by that machine's id,
@@ -2926,14 +3221,14 @@ export class Controller {
     return [
       ...this.workspaceRows()
         .filter(row => {
-          return !this.rowOf(row.id)!.machine.presence().stopped;
+          return !this.rowOf(row.id)!.machine.presence().stopped && !this.machineHeader(row.id);
         })
         .map(row => row.id),
       ...(this.archived_expanded ? this.archivedWorkspaces().map(ws => this.workspaceRef(ws.id)) : []),
     ];
   }
   private archivedHeaderIndex(): number | null {
-    return this.archivedWorkspaces().length ? this.workspaceIds().length : null;
+    return this.archivedWorkspaces().length ? this.workspaceIds().filter(id => !this.machineHeader(id)).length : null;
   }
   /** `machine`'s workspaces as the sidebar lists them, by their own ids. */
   workspaceEntries(machine = this.machine): WorkspaceEntry<number>[] {
@@ -5280,7 +5575,7 @@ export class Controller {
         break;
       case "goto-workspace": {
         const number = Number(act.value);
-        const ids = this.workspaceIds();
+        const ids = this.workspaceIds().filter(id => !this.machineHeader(id));
         if (number >= 1 && number <= ids.length) this.selectRow(ids[number - 1]);
         break;
       }
@@ -8120,6 +8415,19 @@ export class Controller {
         return this.configureAutoRetry(apply.on);
       case "auto_order":
         return this.configureAutoOrder({ enabled: apply.on });
+      case "combine_active":
+        this.combineActive(apply.on);
+        this.notice(
+          apply.on
+            ? i18n.t` Active workspaces of all machines together on top`
+            : i18n.t` Active workspaces stay with their machines`,
+        );
+        try {
+          preferences.update({ combine_active_workspaces: apply.on });
+        } catch (error) {
+          this.notice((error as Error).message);
+        }
+        return;
       case "auto_order_threshold":
         return this.configureAutoOrder({ [apply.field]: apply.minutes ?? 0 });
       case "summaries":
@@ -11337,6 +11645,7 @@ export class Controller {
       machine.runtime.receive(machine.connection, snapshot);
       this.pruneAgentSelection();
       this.noticeAutoArchived(machine, archived);
+      this.keepActiveOrder();
       if (this.corgi_setup) this.corgi_setup.auto_order_others = this.autoOrderOthers();
       return;
     }
@@ -11348,6 +11657,7 @@ export class Controller {
     const was_archived = had && this.current().archived;
     this.runtime.receive(this.connection, snapshot);
     this.noticeAutoArchived(machine, archived);
+    this.keepActiveOrder();
     // Another viewer may have changed it while setup is open.
     if (this.corgi_setup) {
       this.corgi_setup.auto_order = this.runtime.workspace_auto_order;

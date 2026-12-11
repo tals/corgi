@@ -217,6 +217,8 @@ export type Apply =
   | { kind: "language"; language: i18n.Locale | undefined }
   | { kind: "shell"; entry: shellPicker.Entry }
   | { kind: "auto_order"; on: boolean }
+  /** Every listed machine's active workspaces together on top, a choice of this computer. */
+  | { kind: "combine_active"; on: boolean }
   /** A workspace auto-order threshold, in minutes; null for Off. */
   | { kind: "auto_order_threshold"; field: Threshold; minutes: number | null }
   | { kind: "preset"; preset: km.Preset }
@@ -2274,6 +2276,14 @@ export class Menu implements LinkSource {
             if (!theirs) notes.push({ tag: "note", text: i18n.t`${name} is too old to order workspaces by activity` });
             if (rejected) notes.push({ tag: "note", text: i18n.t`${name} did not accept the change` });
             return notes;
+          }),
+          option({
+            label: i18n.t`Combine active workspaces of all machines`,
+            detail: "",
+            mark: "none",
+            apply: { kind: "combine_active", on: !prefs.combine_active_workspaces },
+            action: prefs.combine_active_workspaces ? i18n.t`turn off` : i18n.t`turn on`,
+            toggle: prefs.combine_active_workspaces,
           }),
           ...threshold("stale_after", i18n.t`Stale after idle for`),
           ...threshold("archive_after", i18n.t`Archive after idle for`),

@@ -101,9 +101,19 @@ every machine connected at that moment, with the switch, "stale after" and
 own values, and the page names each machine that differs, such as "off on
 buildbox". Changing any setting, or choosing the value already selected,
 sends the values shown again and brings that machine in line. Each machine
-still runs its own clocks. A machine that orders by activity keeps the
-places its workspaces hold among the other machines' and fills them in its
-own order.
+still runs its own clocks. Without the combined section below, a machine
+that orders by activity keeps the places its workspaces hold among the other
+machines' and fills them in its own order.
+
+**Combine active workspaces of all machines**, on the same page, puts the
+active workspaces of every machine in one section at the top, under a gold
+"active" heading. Each card names its machine in a dimmed tag. You can drag
+cards anywhere in the section, across machines; the viewer on this computer
+remembers that order. Stale workspaces stay in their machine's block under
+its header. Collapsing a machine hides only that block, so collapsing all of
+them leaves just the active section. Selecting a card in the active section,
+or cycling to it with the keyboard, leaves its machine collapsed instead of
+expanding it.
 
 Try it with `./go.ts --sandbox auto_order`.
 

@@ -62,6 +62,11 @@ export class Preferences {
   agent_scroll: AgentScroll | null = null;
   /** Machine-qualified workspace order in the combined sidebar. */
   workspace_order: string[] = [];
+  /** The active section's order, in `workspace_order`'s keys; kept for
+   * machines out of sight, so their workspaces return to their places. */
+  active_order: string[] = [];
+  /** Active workspaces of every listed machine together on top. */
+  combine_active_workspaces = false;
   preset: Preset = "corgi";
   prefix: Prefix = defaultPrefix;
   /** Action overrides; omitted actions inherit the selected preset. */
@@ -140,6 +145,7 @@ const settings: readonly string[] = [
   "sidebar_sorts",
   "worktree_folder",
   "sidebar_position",
+  "combine_active_workspaces",
 ];
 /** Something a file sets that this build skipped, or a file it can't read. */
 export type Problem = { file: string; text: string };
@@ -493,9 +499,12 @@ function readState(d: Record<string, any>, v: Preferences): void {
     scroll.offset >= 0
   )
     v.agent_scroll = { workspace: scroll.workspace, offset: scroll.offset };
-  const order = d.workspace_order;
-  if (Array.isArray(order) && order.length <= 10000 && order.every((key: unknown) => typeof key === "string"))
-    v.workspace_order = [...new Set<string>(order)];
+  const keys = (order: unknown): string[] | null =>
+    Array.isArray(order) && order.length <= 10000 && order.every((key: unknown) => typeof key === "string")
+      ? [...new Set<string>(order)]
+      : null;
+  v.workspace_order = keys(d.workspace_order) ?? v.workspace_order;
+  v.active_order = keys(d.active_order) ?? v.active_order;
 }
 const enums = {
   preset: ["corgi", "tmux", "herdr", "cmux"],
@@ -573,6 +582,10 @@ function readSettings(d: Record<string, any>, v: Preferences): Skipped[] {
     )
       unexpected("resources");
     else v.resources = { enabled: resources.enabled ?? true };
+  }
+  if ("combine_active_workspaces" in d) {
+    if (typeof d.combine_active_workspaces === "boolean") v.combine_active_workspaces = d.combine_active_workspaces;
+    else unexpected("combine_active_workspaces");
   }
   v.preset = supportedPreset(v.preset);
   if ("keys" in d) {
