@@ -15,6 +15,7 @@ import { Terminal } from "./pane/terminal";
 import * as terminalInput from "./terminal_input";
 import { Controller } from "./controller";
 import * as preferences from "./preferences";
+import * as keybindingFile from "./keybinding_file";
 import * as palette from "./palette";
 import { Snapshot, Work, Process } from "./trackers/resources";
 import { transport } from "./fixtures/transport";
@@ -853,7 +854,9 @@ function autoOrderWorld(start: Record<string, { enabled: boolean; stale_after: n
     sent: Record<string, unknown[]> = {},
     refuse = new Set<string>(),
     settings = new Map<string, object | null>(),
-    model = { nodes: [], tabs: [], revision: 0 };
+    model = { nodes: [], tabs: [], revision: 0 },
+    // The section's order, kept as machines report, stays off disk.
+    save = spyOn(preferences, "update").mockImplementation(() => {});
   const snapshot = (name: string) => ({
     workspace_auto_order: settings.get(name) ?? undefined,
     workspaces: [{ id: 1, name: `${name} project`, cwd: "/project", model }],
@@ -888,11 +891,12 @@ function autoOrderWorld(start: Record<string, { enabled: boolean; stale_after: n
       await view.settle();
     },
     others: () => view.corgi_setup.auto_order_others,
+    restore: () => save.mockRestore(),
   };
 }
 test("setup's auto-order changes go to every connected machine with the values shown", async () => {
   const on = { enabled: true, stale_after: 10 };
-  const { endpoints, view, sent, refuse, settings, snapshot, apply, others } = autoOrderWorld({
+  const { endpoints, view, sent, refuse, settings, snapshot, apply, others, restore } = autoOrderWorld({
     local: { enabled: false, stale_after: 10 },
     work: { enabled: false, stale_after: 15 },
     pi: { enabled: true, stale_after: 10 },
@@ -950,11 +954,12 @@ test("setup's auto-order changes go to every connected machine with the values s
     view.receiveSnapshot(snapshot("work"), work.machine);
     expect(others()[0]).toMatchObject({ name: "work", rejected: false });
   } finally {
+    restore();
     for (const e of endpoints) e.machine.runtime.destroy();
   }
 });
 test("quick auto-order changes add up, and every failure is told", async () => {
-  const { endpoints, view, sent, refuse, apply, others } = autoOrderWorld({
+  const { endpoints, view, sent, refuse, apply, others, restore } = autoOrderWorld({
     local: { enabled: true, stale_after: 10 },
     work: { enabled: true, stale_after: 10 },
   });
@@ -986,11 +991,12 @@ test("quick auto-order changes add up, and every failure is told", async () => {
     (view as any).openSetup();
     expect(others()).toEqual([expect.objectContaining({ name: "work", rejected: false })]);
   } finally {
+    restore();
     for (const e of endpoints) e.machine.runtime.destroy();
   }
 });
 test("a machine that drops mid-change holds up neither input nor the next change", async () => {
-  const { endpoints, view, sent, settings } = autoOrderWorld({
+  const { endpoints, view, sent, settings, restore } = autoOrderWorld({
     local: { enabled: true, stale_after: 10 },
     work: { enabled: true, stale_after: 10 },
   });
@@ -1035,11 +1041,12 @@ test("a machine that drops mid-change holds up neither input nor the next change
     expect(view.message).toBe(" Auto-order workspaces off");
   } finally {
     answer();
+    restore();
     for (const e of endpoints) e.machine.runtime.destroy();
   }
 });
 test("a change from setup on another machine builds on its values, not on one still unanswered", async () => {
-  const { endpoints, view, sent, refuse } = autoOrderWorld({
+  const { endpoints, view, sent, refuse, restore } = autoOrderWorld({
     local: { enabled: true, stale_after: 10 },
     work: { enabled: true, stale_after: 15 },
   });
@@ -1067,11 +1074,12 @@ test("a change from setup on another machine builds on its values, not on one st
         ok: true,
         workspace_auto_order: { pause_after: 5, enabled: false, stale_after: 10, archive_after: 480 },
       });
+    restore();
     for (const e of endpoints) e.machine.runtime.destroy();
   }
 });
 test("a machine connected before its first snapshot still takes setup's change", async () => {
-  const { endpoints, view, sent, apply, others } = autoOrderWorld({
+  const { endpoints, view, sent, apply, others, restore } = autoOrderWorld({
     local: { enabled: false, stale_after: 10 },
     work: { enabled: false, stale_after: 10 },
   });
@@ -1084,20 +1092,1012 @@ test("a machine connected before its first snapshot still takes setup's change",
     await apply({ kind: "auto_order", on: true });
     expect(sent.work).toEqual([{ enabled: true, stale_after: 10, archive_after: 480 }]);
   } finally {
+    restore();
     for (const e of endpoints) e.machine.runtime.destroy();
   }
 });
 test("connecting or reconnecting a machine never changes its auto-order", () => {
-  const { endpoints, view, sent, snapshot } = autoOrderWorld({
+  const { endpoints, view, sent, snapshot, restore } = autoOrderWorld({
     local: { enabled: true, stale_after: 10 },
     work: { enabled: false, stale_after: 30 },
   });
   const [, work] = endpoints;
-  work.status = "offline";
-  work.status = "online";
-  view.receiveSnapshot(snapshot("work"), work.machine);
-  expect(sent).toEqual({ local: [], work: [] });
-  expect(work.machine.runtime.workspace_auto_order?.enabled).toBe(false);
+  try {
+    work.status = "offline";
+    work.status = "online";
+    view.receiveSnapshot(snapshot("work"), work.machine);
+    expect(sent).toEqual({ local: [], work: [] });
+    expect(work.machine.runtime.workspace_auto_order?.enabled).toBe(false);
+  } finally {
+    restore();
+  }
+});
+type Item = [id: number, name: string, step?: number, archived?: boolean];
+/** Machines listing `machines`' workspaces (id, name, fade step, archived),
+ * each ordering by activity unless `manual` names it; the combined section on. */
+function sectionWorld(machines: Record<string, Item[]>, manual: string[] = [], answer = true) {
+  const w = world(...Object.keys(machines)),
+    lists = new Map(Object.entries(machines)),
+    model = { nodes: [], tabs: [], revision: 0 },
+    saved: Partial<preferences.Preferences>[] = [],
+    save = spyOn(preferences, "update").mockImplementation(change => void saved.push(change));
+  const endpoint = (name: string) => w.endpoints.find(e => e.name === name)!;
+  /** Its daemon's snapshot: `items` in its own order. */
+  const send = (name: string, items = lists.get(name)!, auto = !manual.includes(name)) => {
+    lists.set(name, items);
+    w.view.receiveSnapshot(
+      {
+        workspace_auto_order: { enabled: auto, pause_after: 5, stale_after: 10, archive_after: 480 },
+        workspaces: items.map(([id, name, step = 0, archived = false]) => ({
+          id,
+          name,
+          cwd: "/project",
+          model,
+          stale_step: step,
+          archived,
+        })),
+        panes: [],
+      },
+      endpoint(name).machine,
+    );
+  };
+  for (const e of w.endpoints) {
+    e.updated = 1;
+    e.status = "online";
+  }
+  w.view.prefs.combine_active_workspaces = true;
+  if (answer) for (const name of lists.keys()) send(name);
+  const label = (row: sidebar.WorkspaceEntry) => (w.view.rowOf(row.id)!.id < 0 ? `[${row.machine}]` : row.name);
+  /** The rows once moving cards have landed. */
+  const settled = () => {
+    w.view.workspace_rows.discard();
+    return w.view.workspaceRows();
+  };
+  return {
+    ...w,
+    endpoint,
+    send,
+    saved,
+    settled,
+    label,
+    restore: () => save.mockRestore(),
+    /** The list as drawn once settled: section rows, then `[machine]` headers and their rows. */
+    layout: (rows = settled()) => rows.map(label),
+    /** The section's rows. */
+    active: () =>
+      settled()
+        .slice(0, w.view.sidebarView([]).workspace_section ?? 0)
+        .map(label),
+    section: () => w.view.sidebarView([]).workspace_section,
+  };
+}
+test("the combined section lists every machine's active workspaces above each machine's stale ones", () => {
+  const s = sectionWorld(
+    {
+      local: [
+        [1, "A1"],
+        [2, "A2"],
+        [3, "A3", 2],
+      ],
+      work: [
+        [1, "B1"],
+        [2, "B2", 1],
+      ],
+      old: [
+        [1, "C1"],
+        [2, "C2"],
+      ],
+    },
+    ["old"],
+  );
+  try {
+    // The machine without auto-order keeps all its rows, in its manual order, in its block.
+    expect(s.layout()).toEqual(["A1", "A2", "B1", "[local]", "A3", "[work]", "B2", "[old]", "C1", "C2"]);
+    expect(s.section()).toBe(3);
+    // No machine header inside the section: its rows name their machine in a tag.
+    const rows = s.view.workspaceRows();
+    expect(rows.slice(0, 3).map(row => [row.machine, row.tag])).toEqual([
+      ["", "local"],
+      ["", "local"],
+      ["", "work"],
+    ]);
+    expect(rows.slice(3).map(row => [row.machine, row.tag])).toEqual([
+      ["local", ""],
+      ["local", ""],
+      ["work", ""],
+      ["work", ""],
+      ["old", ""],
+      ["old", ""],
+      ["old", ""],
+    ]);
+    const side = s.view.sidebarView([]);
+    expect(rows.map((_, i) => side.workspaceHeader(i))).toEqual([
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+    ]);
+    // A machine header takes only its header line.
+    expect(side.workspace_collapsed).toEqual([false, false, false, true, false, true, false, true, false, false]);
+    // A machine whose workspaces are all active keeps its header below the section.
+    s.send("work", [
+      [1, "B1"],
+      [2, "B2"],
+    ]);
+    expect(s.layout()).toEqual(["A1", "A2", "B1", "B2", "[local]", "A3", "[work]", "[old]", "C1", "C2"]);
+    // Every one stale: the heading stays, counting none.
+    s.send("local", [
+      [3, "A3", 2],
+      [1, "A1", 1],
+      [2, "A2", 1],
+    ]);
+    s.send("work", [
+      [1, "B1", 1],
+      [2, "B2", 1],
+    ]);
+    expect(s.layout()).toEqual(["[local]", "A3", "A1", "A2", "[work]", "B1", "B2", "[old]", "C1", "C2"]);
+    expect(s.section()).toBe(0);
+  } finally {
+    s.restore();
+  }
+});
+test("the compact tree never combines: it keeps each machine's rows under its own line", () => {
+  const s = sectionWorld({
+    local: [
+      [1, "A1"],
+      [2, "A2", 2],
+    ],
+    work: [
+      [1, "B1"],
+      [2, "B2", 1],
+    ],
+  });
+  try {
+    expect(s.section()).toBe(2);
+    s.view.prefs.sidebar_render = "unified_workspace";
+    s.view.workspace_rows.place();
+    expect(s.section()).toBeNull();
+    expect(s.layout()).not.toContain("[local]");
+    expect(s.view.workspaceRows().every(row => row.tag === "")).toBe(true);
+  } finally {
+    s.restore();
+  }
+});
+test("without the combined section's conditions the list is spec 010's", () => {
+  const s = sectionWorld({
+    local: [
+      [1, "A1"],
+      [2, "A2", 2],
+    ],
+    work: [[1, "B1"]],
+  });
+  try {
+    expect(s.layout()).toEqual(["A1", "B1", "[local]", "A2", "[work]"]);
+    const plain = () => {
+      s.view.prefs.combine_active_workspaces = false;
+      const rows = s.view.workspaceRows();
+      s.view.prefs.combine_active_workspaces = true;
+      return rows;
+    };
+    const off = plain();
+    expect(s.layout(off)).toEqual(["A1", "A2", "B1"]);
+    expect(off.map(row => [row.machine, row.tag])).toEqual([
+      ["local", ""],
+      ["local", ""],
+      ["work", ""],
+    ]);
+    // The machine filter on one machine.
+    s.view.machine_filter = s.endpoint("work").machine;
+    expect(s.layout()).toEqual(["B1"]);
+    expect(s.section()).toBeNull();
+    s.view.machine_filter = null;
+    expect(s.layout()).toEqual(["A1", "B1", "[local]", "A2", "[work]"]);
+    // No listed machine ordering by activity.
+    s.send("local", undefined, false);
+    s.send("work", undefined, false);
+    expect(s.view.workspaceRows()).toEqual(plain());
+    expect(s.section()).toBeNull();
+    // One machine alone.
+    const single = sectionWorld({ local: [[1, "A1"]] });
+    try {
+      expect(single.layout()).toEqual(["A1"]);
+      expect(single.section()).toBeNull();
+    } finally {
+      single.restore();
+    }
+  } finally {
+    s.restore();
+  }
+});
+test("the section keeps its order: joins go to the bottom, leaves close up, hidden machines keep their places", () => {
+  const s = sectionWorld({
+    local: [
+      [1, "A1"],
+      [2, "A2"],
+      [3, "A3", 2],
+    ],
+    work: [
+      [1, "B1"],
+      [2, "B2", 1],
+    ],
+  });
+  const work = s.endpoint("work");
+  try {
+    expect(s.active()).toEqual(["A1", "A2", "B1"]);
+    const key = (machine: string, id: number) =>
+      JSON.stringify([s.endpoint(machine).machine.order_scope || machine, id]);
+    expect(s.view.prefs.active_order).toEqual([key("local", 1), key("local", 2), key("work", 1)]);
+    expect(s.saved.at(-1)).toEqual({ active_order: s.view.prefs.active_order });
+    // B2 wakes: the bottom of the section.
+    s.send("work", [
+      [1, "B1"],
+      [2, "B2"],
+    ]);
+    expect(s.active()).toEqual(["A1", "A2", "B1", "B2"]);
+    // A machine's own order changing inside the section changes nothing.
+    s.send("local", [
+      [2, "A2"],
+      [1, "A1"],
+      [3, "A3", 2],
+    ]);
+    expect(s.active()).toEqual(["A1", "A2", "B1", "B2"]);
+    // B1 goes stale: it leaves, the rest keep their order.
+    s.send("work", [
+      [2, "B2"],
+      [1, "B1", 1],
+    ]);
+    expect(s.layout()).toEqual(["A1", "A2", "B2", "[local]", "A3", "[work]", "B1"]);
+    // Disconnected: its rows wait in its block, their places kept.
+    work.status = "offline";
+    expect(s.layout()).toEqual(["A1", "A2", "[local]", "A3", "[work]", "B2", "B1"]);
+    // A3 wakes meanwhile: it joins after B2's kept place.
+    s.send("local", [
+      [2, "A2"],
+      [1, "A1"],
+      [3, "A3"],
+    ]);
+    expect(s.view.prefs.active_order).toEqual([key("local", 1), key("local", 2), key("work", 2), key("local", 3)]);
+    work.status = "online";
+    expect(s.active()).toEqual(["A1", "A2", "B2", "A3"]);
+    // Reconnected but not loaded yet, or replaced and not answered yet: still kept.
+    work.machine.runtime.workspaces.loaded = false;
+    s.send("local");
+    expect(s.view.prefs.active_order).toContain(key("work", 2));
+    work.machine.runtime.workspaces.loaded = true;
+    // Collapsed: its active rows stay in the section; only its stale B1 folds away.
+    s.view.toggleMachine(work.machine);
+    expect(s.layout()).toEqual(["A1", "A2", "B2", "A3", "[local]", "[work]"]);
+    s.send("local");
+    s.view.toggleMachine(work.machine);
+    expect(s.layout()).toEqual(["A1", "A2", "B2", "A3", "[local]", "[work]", "B1"]);
+    // Filtered out: the same.
+    s.view.machine_filter = s.endpoint("local").machine;
+    s.send("local");
+    s.view.machine_filter = null;
+    expect(s.active()).toEqual(["A1", "A2", "B2", "A3"]);
+    // Archived or gone: it leaves.
+    s.send("local", [
+      [2, "A2", 0, true],
+      [3, "A3"],
+    ]);
+    expect(s.active()).toEqual(["B2", "A3"]);
+    // A machine let go takes its entries along.
+    s.view.forget(work.machine);
+    expect(s.view.prefs.active_order).toEqual([key("local", 3)]);
+  } finally {
+    s.restore();
+  }
+});
+test("a machine going online after its first snapshot takes its place before it shows, with no reshuffle later", () => {
+  const s = sectionWorld({ local: [[1, "A1"]], work: [[1, "B1"]] }, [], false);
+  try {
+    // Its first snapshot comes while it still connects, as at startup.
+    s.endpoint("local").status = "offline";
+    s.endpoint("local").status = "connecting";
+    expect(s.endpoint("local").machine.presence().online).toBe(false);
+    s.send("work");
+    s.send("local");
+    s.endpoint("local").status = "online";
+    expect(s.view.workspaceRows().map(s.label)).toEqual(["A1", "B1", "[local]", "[work]"]);
+    // The next snapshot changes nothing on screen.
+    s.send("work");
+    const rows = s.view.workspaceRows();
+    expect(rows.map(s.label)).toEqual(["A1", "B1", "[local]", "[work]"]);
+    expect(rows.every(row => row.fade === null)).toBe(true);
+  } finally {
+    s.restore();
+  }
+});
+test("workspaces waking in one snapshot join the bottom in their machine's own order", () => {
+  const s = sectionWorld({
+    local: [[1, "A1"]],
+    work: [
+      [1, "B1"],
+      [3, "B3", 1],
+      [2, "B2", 1],
+    ],
+  });
+  try {
+    expect(s.active()).toEqual(["A1", "B1"]);
+    s.send("work", [
+      [1, "B1"],
+      [3, "B3"],
+      [2, "B2"],
+    ]);
+    expect(s.active()).toEqual(["A1", "B1", "B3", "B2"]);
+  } finally {
+    s.restore();
+  }
+});
+test("after a start, workspaces with no saved place join in machine order, whichever machine answers first", () => {
+  const s = sectionWorld(
+    {
+      local: [
+        [2, "A2"],
+        [1, "A1"],
+      ],
+      work: [
+        [2, "B2"],
+        [1, "B1"],
+      ],
+      pi: [[1, "C1"]],
+    },
+    [],
+    false,
+  );
+  try {
+    // A3 has a saved place from before; the rest woke while no viewer watched.
+    const a3 = JSON.stringify([s.endpoint("local").machine.order_scope, 3]);
+    s.view.prefs.active_order = [a3];
+    // Kept whether or not the section shows.
+    s.view.prefs.combine_active_workspaces = false;
+    s.send("pi");
+    s.send("work");
+    s.send("local", [
+      [3, "A3"],
+      [2, "A2"],
+      [1, "A1"],
+    ]);
+    s.view.prefs.combine_active_workspaces = true;
+    expect(s.active()).toEqual(["A3", "A2", "A1", "B2", "B1", "C1"]);
+    // One waking later joins the bottom.
+    s.send("work", [
+      [2, "B2"],
+      [1, "B1"],
+      [3, "B3"],
+    ]);
+    expect(s.active()).toEqual(["A3", "A2", "A1", "B2", "B1", "C1", "B3"]);
+    // Rows not in the saved order yet, as before the upkeep, go in machine order too.
+    s.view.prefs.active_order = [];
+    expect(s.active()).toEqual(["A3", "A2", "A1", "B2", "B1", "B3", "C1"]);
+  } finally {
+    s.restore();
+  }
+});
+test("a snapshot's upkeep of the section's order saves quietly, and again with the next snapshot", () => {
+  const s = sectionWorld({
+    local: [
+      [1, "A1"],
+      [2, "A2", 1],
+    ],
+    work: [[1, "B1"]],
+  });
+  try {
+    s.view.message = "";
+    expect(s.active()).toEqual(["A1", "B1"]);
+    // Another viewer here holds the lock as A2 wakes.
+    spyOn(preferences, "update").mockImplementationOnce(() => {
+      throw Error("Preferences are being saved by another viewer. Try again.");
+    });
+    const saves = s.saved.length;
+    s.send("local", [
+      [1, "A1"],
+      [2, "A2"],
+    ]);
+    expect(s.view.message).toBe("");
+    expect(s.saved).toHaveLength(saves);
+    expect(s.active()).toEqual(["A1", "B1", "A2"]);
+    // The next snapshot saves it, though the order stayed.
+    s.send("work");
+    expect(s.saved.at(-1)).toEqual({ active_order: s.view.prefs.active_order });
+    expect(s.view.prefs.active_order).toHaveLength(3);
+  } finally {
+    s.restore();
+  }
+});
+test("the section's order outlives the viewer and follows another viewer on the computer", () => {
+  const s = sectionWorld({
+    local: [[1, "A1"]],
+    work: [
+      [1, "B1"],
+      [2, "B2"],
+    ],
+  });
+  try {
+    expect(s.active()).toEqual(["A1", "B1", "B2"]);
+    const saved = [...s.view.prefs.active_order].reverse();
+    // Another viewer on this computer rearranged it.
+    const watched = new Map<string, () => void>(),
+      observe = spyOn(keybindingFile, "observe").mockImplementation((file, changed) => {
+        watched.set(file, changed);
+        return () => {};
+      }),
+      load = spyOn(preferences, "load").mockReturnValue(s.view.prefs),
+      viewer = spyOn(preferences, "inspectViewer").mockReturnValue(
+        Object.assign(new preferences.Preferences(), { active_order: saved }),
+      );
+    try {
+      s.view.loadPreferences();
+      watched.get(preferences.paths().viewer)!();
+    } finally {
+      observe.mockRestore();
+      load.mockRestore();
+      viewer.mockRestore();
+    }
+    expect(s.active()).toEqual(["B2", "B1", "A1"]);
+    // A new viewer, its machines renamed but the same, takes up the saved order.
+    const next = sectionWorld({
+      local: [[1, "A1"]],
+      lab: [
+        [1, "B1"],
+        [2, "B2"],
+      ],
+    });
+    try {
+      next.endpoint("lab").machine.order_scope = s.endpoint("work").machine.order_scope;
+      next.endpoint("local").machine.order_scope = s.endpoint("local").machine.order_scope;
+      next.view.prefs.active_order = saved;
+      next.send("local");
+      expect(next.active()).toEqual(["B2", "B1", "A1"]);
+    } finally {
+      next.restore();
+    }
+  } finally {
+    s.restore();
+  }
+});
+test("keyboard cycling follows the cards shown and skips collapsed machines' blocks", () => {
+  const s = sectionWorld({
+    local: [
+      [1, "A1"],
+      [2, "A2", 1],
+    ],
+    work: [
+      [1, "B1"],
+      [2, "B2", 1],
+    ],
+  });
+  const select = spyOn(s.view, "selectRow").mockImplementation(() => {});
+  try {
+    const cycle = () => {
+      const names: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        s.view.navigateWorkspace(true);
+        const key = select.mock.calls.at(-1)![0];
+        names.push(s.view.workspaceRows(false, true).find(row => row.id === key)!.name);
+        s.view.switchMachine(s.view.rowOf(key)!.machine);
+        s.view.machine.navigation.workspace_id = s.view.rowOf(key)!.id;
+      }
+      return names;
+    };
+    expect(s.layout(s.view.workspaceRows(false, true))).toEqual(["A1", "B1", "A2", "B2"]);
+    // A collapsed machine's section card stays in the cycle; its folded block doesn't.
+    s.view.toggleMachine(s.endpoint("work").machine);
+    expect(s.layout()).toEqual(["A1", "B1", "[local]", "A2", "[work]"]);
+    expect(s.layout(s.view.workspaceRows(false, true))).toEqual(["A1", "B1", "A2"]);
+    s.view.machine.navigation.workspace_id = 1;
+    expect(cycle()).toEqual(["B1", "A2", "A1", "B1"]);
+    // In B2 when its machine folds: the next step is the first section card.
+    s.view.switchMachine(s.endpoint("work").machine);
+    s.view.machine.navigation.workspace_id = 2;
+    s.view.navigateWorkspace(true);
+    expect(select.mock.calls.at(-1)![0]).toBe(s.view.workspaceRef(1, s.endpoint("local").machine));
+  } finally {
+    select.mockRestore();
+    s.restore();
+  }
+});
+test("selecting a folded machine's section card keeps it folded; a hidden card unfolds it", () => {
+  const s = sectionWorld({
+    local: [[1, "A1"]],
+    work: [
+      [1, "B1"],
+      [2, "B2", 1],
+    ],
+  });
+  const work = s.endpoint("work").machine;
+  try {
+    s.view.toggleMachine(work);
+    s.view.selectRow(s.view.workspaceRef(1, work));
+    expect(work.collapsed).toBe(true);
+    s.view.selectRow(s.view.workspaceRef(2, work));
+    expect(work.collapsed).toBe(false);
+  } finally {
+    s.restore();
+  }
+});
+test("collapsing every machine leaves the section and one header line per machine", () => {
+  const s = sectionWorld(
+    {
+      local: [
+        [1, "A1"],
+        [2, "A2", 1],
+      ],
+      work: [
+        [1, "B1"],
+        [2, "B2", 1],
+      ],
+      old: [[1, "C1"]],
+    },
+    ["old"],
+  );
+  try {
+    for (const name of ["local", "work", "old"]) s.view.toggleMachine(s.endpoint(name).machine);
+    expect(s.layout()).toEqual(["A1", "B1", "[local]", "[work]", "[old]"]);
+    expect(s.section()).toBe(2);
+    // Away while collapsed: its card leaves, then returns to its place, still collapsed.
+    s.endpoint("work").status = "offline";
+    expect(s.layout()).toEqual(["A1", "[local]", "[work]", "[old]"]);
+    s.endpoint("work").status = "online";
+    expect(s.layout()).toEqual(["A1", "B1", "[local]", "[work]", "[old]"]);
+    expect(s.endpoint("work").machine.collapsed).toBe(true);
+  } finally {
+    s.restore();
+  }
+});
+test("over many state changes, active workspaces stay above stale ones and keep their order", () => {
+  const ids = [1, 2, 3, 4, 5];
+  const s = sectionWorld({
+    local: ids.map((id): Item => [id, `A${id}`]),
+    work: ids.map((id): Item => [id, `B${id}`]),
+  });
+  try {
+    // Each machine's daemon: active ones in their order, a waking one at their end, then stale ones.
+    const daemons = {
+      local: { active: [...ids], stale: [] as number[] },
+      work: { active: [...ids], stale: [] as number[] },
+    };
+    let seed = 7;
+    const next = () => (seed = (seed * 48271) % 2147483647) % 1000;
+    let before = s.active();
+    for (let step = 0; step < 60; step++) {
+      const machine = next() % 2 ? "local" : "work",
+        d = daemons[machine],
+        id = ids[next() % ids.length],
+        prefix = machine === "local" ? "A" : "B";
+      if (d.stale.includes(id)) {
+        d.stale = d.stale.filter(i => i !== id);
+        d.active.push(id);
+      } else if (next() % 3 === 0) {
+        d.active = d.active.filter(i => i !== id);
+        d.stale.unshift(id);
+      }
+      // Otherwise an agent changed state in an active workspace; the daemon keeps its order.
+      s.send(machine, [...d.active.map((i): Item => [i, prefix + i]), ...d.stale.map((i): Item => [i, prefix + i, 1])]);
+      const rows = s.settled(),
+        count = s.section()!,
+        shown = rows.slice(0, count).map(s.label);
+      // SC-001: every section row is active, every stale one below it.
+      for (const row of rows.slice(0, count)) expect(row.stale_step).toBe(0);
+      for (const row of rows.slice(count)) if (s.view.rowOf(row.id)!.id > 0) expect(row.stale_step).toBeGreaterThan(0);
+      // SC-003: the order changes only by joins and leaves.
+      const kept = before.filter(name => shown.includes(name));
+      expect(shown.slice(0, kept.length)).toEqual(kept);
+      before = shown;
+    }
+  } finally {
+    s.restore();
+  }
+});
+test("a card that passes only machine headers joining or leaving the section fades too", () => {
+  const s = sectionWorld({ local: [[1, "A1"]], work: [[1, "B1"]] });
+  const land = () => s.view.workspace_rows.step(Number.MAX_SAFE_INTEGER);
+  try {
+    expect(s.layout()).toEqual(["A1", "B1", "[local]", "[work]"]);
+    // B1 goes stale: no other card lies between its two places.
+    s.send("work", [[1, "B1", 1]]);
+    let rows = s.view.workspaceRows();
+    expect(rows.map(s.label)).toEqual(["A1", "B1", "[local]", "[work]"]);
+    expect(rows[1].fade).toBe(0);
+    land();
+    rows = s.view.workspaceRows();
+    expect(rows.map(s.label)).toEqual(["A1", "[local]", "[work]", "B1"]);
+    expect(rows[3].fade).toBe(1);
+    // It wakes and comes back the same way.
+    s.view.workspace_rows.step(Number.MAX_SAFE_INTEGER);
+    s.send("work", [[1, "B1"]]);
+    rows = s.view.workspaceRows();
+    expect(rows.map(s.label)).toEqual(["A1", "[local]", "[work]", "B1"]);
+    expect(rows[3].fade).toBe(0);
+    land();
+    expect(s.view.workspaceRows().map(s.label)).toEqual(["A1", "B1", "[local]", "[work]"]);
+  } finally {
+    s.restore();
+  }
+});
+test("a collapsed machine's cards fade leaving and joining the section, without cutting other fades short", () => {
+  const s = sectionWorld({
+    local: [
+      [1, "A1"],
+      [2, "A2", 1],
+    ],
+    work: [
+      [1, "B1"],
+      [2, "B2", 1],
+    ],
+  });
+  const drawn = () => {
+    const rows = s.view.workspaceRows();
+    return { names: rows.map(s.label), fades: rows.map(row => row.fade) };
+  };
+  const land = () => s.view.workspace_rows.step(Number.MAX_SAFE_INTEGER);
+  try {
+    s.view.toggleMachine(s.endpoint("work").machine);
+    expect(drawn().names).toEqual(["A1", "B1", "[local]", "A2", "[work]"]);
+    // A2 wakes while B1, on the folded machine, goes stale: both fade out where they are.
+    s.send("local", [
+      [1, "A1"],
+      [2, "A2"],
+    ]);
+    s.send("work", [
+      [1, "B1", 1],
+      [2, "B2", 1],
+    ]);
+    expect(drawn()).toEqual({ names: ["A1", "B1", "[local]", "A2", "[work]"], fades: [null, 0, null, 0, null] });
+    // B1 goes into its folded block; A2 fades in at the bottom of the section.
+    land();
+    expect(drawn()).toEqual({ names: ["A1", "A2", "[local]", "[work]"], fades: [null, 1, null, null] });
+    // B1 wakes: it fades in at the bottom of the section.
+    s.send("work", [
+      [1, "B1"],
+      [2, "B2", 1],
+    ]);
+    expect(drawn().names).toEqual(["A1", "A2", "[local]", "[work]"]);
+    land();
+    expect(drawn()).toEqual({ names: ["A1", "A2", "B1", "[local]", "[work]"], fades: [null, 1, 1, null, null] });
+  } finally {
+    s.restore();
+  }
+});
+test("joining and leaving the section fade; connecting, folding, filtering and the option snap", () => {
+  const s = sectionWorld({
+    local: [
+      [1, "A1"],
+      [2, "A2", 1],
+    ],
+    work: [
+      [1, "B1"],
+      [2, "B2", 1],
+    ],
+  });
+  const drawn = () => {
+    const rows = s.view.workspaceRows(),
+      count = s.view.sidebarView([], rows).workspace_section;
+    return { names: rows.map(s.label), count, rows };
+  };
+  const land = () => s.view.workspace_rows.step(Number.MAX_SAFE_INTEGER);
+  try {
+    expect(drawn().names).toEqual(["A1", "B1", "[local]", "A2", "[work]", "B2"]);
+    // B2 wakes: it fades out in its block, still drawn as a block row...
+    s.send("work", [
+      [1, "B1"],
+      [2, "B2"],
+    ]);
+    let now = drawn();
+    expect(now.names).toEqual(["A1", "B1", "[local]", "A2", "[work]", "B2"]);
+    expect(now.count).toBe(2);
+    const fading = now.rows.at(-1)!;
+    expect([fading.fade, fading.machine, fading.tag]).toEqual([0, "work", ""]);
+    // ...then fades in at the bottom of the section, tagged.
+    land();
+    now = drawn();
+    expect(now.names).toEqual(["A1", "B1", "B2", "[local]", "A2", "[work]"]);
+    expect(now.count).toBe(3);
+    expect([now.rows[2].fade, now.rows[2].machine, now.rows[2].tag]).toEqual([1, "", "work"]);
+    // A1 goes stale: it leaves the same way.
+    s.send("local", [
+      [1, "A1", 1],
+      [2, "A2", 1],
+    ]);
+    now = drawn();
+    expect([now.names[0], now.rows[0].fade, now.rows[0].tag, now.count]).toEqual(["A1", 0, "local", 3]);
+    land();
+    expect(drawn().names).toEqual(["B1", "B2", "[local]", "A1", "A2", "[work]"]);
+    s.view.workspace_rows.discard();
+    // A machine dropping or coming back moves its rows at once.
+    s.endpoint("work").status = "offline";
+    now = drawn();
+    expect(now.names).toEqual(["[local]", "A1", "A2", "[work]", "B1", "B2"]);
+    expect(now.rows.every(row => row.fade === null)).toBe(true);
+    s.endpoint("work").status = "online";
+    expect(drawn().names).toEqual(["B1", "B2", "[local]", "A1", "A2", "[work]"]);
+    // So do folding, the machine filter and the option.
+    for (const change of [
+      () => s.view.toggleMachine(s.endpoint("local").machine),
+      () => (s.view.machine_filter = s.endpoint("work").machine),
+      () => (s.view.prefs.combine_active_workspaces = false),
+    ]) {
+      const before = drawn().names;
+      change();
+      now = drawn();
+      expect(now.names).not.toEqual(before);
+      expect(now.rows.every(row => row.fade === null)).toBe(true);
+      s.view.machine_filter = null;
+      s.endpoint("local").machine.collapsed = false;
+      s.view.prefs.combine_active_workspaces = true;
+      drawn();
+    }
+  } finally {
+    s.restore();
+  }
+});
+test("the combine option switches the list at once, from setup or from another viewer on the computer", async () => {
+  const s = sectionWorld({
+    local: [
+      [1, "A1"],
+      [2, "A2", 1],
+    ],
+    work: [[1, "B1"]],
+  });
+  const combined = ["A1", "B1", "[local]", "A2", "[work]"],
+    plain = ["A1", "A2", "B1"],
+    drawn = () => s.view.workspaceRows();
+  try {
+    s.view.prefs.combine_active_workspaces = false;
+    drawn();
+    await Reflect.get(s.view, "applySetup").call(s.view, { kind: "combine_active", on: true });
+    expect(s.saved.at(-1)).toEqual({ combine_active_workspaces: true });
+    expect(s.view.message).toBe(" Active workspaces of all machines together on top");
+    expect(drawn().map(s.label)).toEqual(combined);
+    expect(drawn().every(row => row.fade === null)).toBe(true);
+    // Another viewer here turns it off in config.json.
+    const watched = new Map<string, () => void>(),
+      observe = spyOn(keybindingFile, "observe").mockImplementation((file, changed) => {
+        watched.set(file, changed);
+        return () => {};
+      }),
+      load = spyOn(preferences, "load").mockReturnValue(s.view.prefs),
+      config = spyOn(preferences, "inspectConfig").mockReturnValue({
+        prefs: Object.assign(new preferences.Preferences(), { combine_active_workspaces: false }),
+        problems: [],
+      });
+    try {
+      s.view.loadPreferences();
+      watched.get(preferences.paths().config)!();
+    } finally {
+      observe.mockRestore();
+      load.mockRestore();
+      config.mockRestore();
+    }
+    expect(s.view.prefs.combine_active_workspaces).toBe(false);
+    expect(drawn().map(s.label)).toEqual(plain);
+    expect(drawn().every(row => row.fade === null)).toBe(true);
+    await Reflect.get(s.view, "applySetup").call(s.view, { kind: "combine_active", on: false });
+    expect(s.view.message).toBe(" Active workspaces stay with their machines");
+  } finally {
+    s.restore();
+  }
+});
+test("the combined list draws the gold heading, tagged section cards and machine headers below", () => {
+  const s = sectionWorld({
+    local: [
+      [1, "api-server"],
+      [2, "old-experiment", 2],
+    ],
+    work: [[1, "docs-site"]],
+  });
+  try {
+    s.view.width = 100;
+    s.view.height = 40;
+    const rows = s.settled(),
+      side = s.view.sidebarView([], rows).withWidth(40),
+      lines = screen(side, rows).split("\n");
+    const at = (text: string) => lines.findIndex(line => line.includes(text));
+    expect(lines[2]).toMatch(/━ ▶ active 2 ━/);
+    expect(lines[2]).not.toMatch(/[▾▸]/);
+    expect(lines[at("api-server")]).toMatch(/api-server\s+local/);
+    expect(lines[at("docs-site")]).toMatch(/docs-site\s+work/);
+    // Below the section: each machine's header, its stale card untagged.
+    expect(at("▾  local")).toBeGreaterThan(at("docs-site"));
+    expect(lines[at("old-experiment")]).not.toMatch(/old-experiment\s+local/);
+    expect(at("▾  work")).toBeGreaterThan(at("old-experiment"));
+    // The heading is no machine header to click.
+    expect(sidebar.machineHeaderAt(side, 3, 2)).toBeNull();
+    expect(sidebar.machineHeaderAt(side, 3, at("▾  local"))?.machine).toBe("local");
+  } finally {
+    s.restore();
+  }
+});
+test("the frame the viewer draws shows the combined layout its clicks hit", () => {
+  const s = sectionWorld({
+    local: [
+      [1, "api-server"],
+      [2, "old-experiment", 2],
+    ],
+    work: [[1, "docs-site"]],
+  });
+  try {
+    s.view.width = 100;
+    s.view.height = 40;
+    s.view.prefs.corgi_intensity = 0;
+    const output = s.view.compose(false) as string,
+      terminal = new Terminal(100, 40);
+    let lines: string[];
+    try {
+      terminal.feed(output);
+      lines = terminal.text().split("\n");
+    } finally {
+      terminal.destroy();
+    }
+    const at = (text: string) => lines.findIndex(line => line.includes(text)),
+      side = s.view.sidebarView([]);
+    expect(lines[2]).toMatch(/▶ active 2/);
+    expect(at("api-server")).toBe(side.workspaceY(0));
+    expect(at("docs-site")).toBe(side.workspaceY(1));
+    // A header with every row in the section draws no card of its own.
+    expect(at("▾  work")).toBe(side.workspaceY(4) - 1);
+    expect(lines[at("▾  work") + 1]).not.toMatch(/work/);
+    expect(at("old-experiment")).toBe(side.workspaceY(3));
+  } finally {
+    s.view.runtime.destroy();
+    s.restore();
+  }
+});
+/** Drags row `from` of `s`'s list onto the pointer row of row `to`, or below the last row. */
+function dragRow(s: ReturnType<typeof sectionWorld>, from: number, to: number) {
+  const side = s.view.sidebarView([]),
+    rows = s.view.workspaceRows(),
+    y = to < rows.length ? side.workspaceY(to) : side.workspaceY(rows.length - 1) + side.workspaceRows();
+  expect(s.view.workspaceDragInput(5, side.workspaceY(from), 0, false)).toBe(true);
+  s.view.workspaceDragInput(5, y, 32, false);
+  s.view.workspaceDragInput(5, y, 0, true);
+}
+test("section rows move anywhere in the section across machines, kept by the viewer alone", () => {
+  const s = sectionWorld(
+    {
+      local: [
+        [1, "A1"],
+        [2, "A2"],
+        [3, "A3", 1],
+      ],
+      work: [
+        [1, "B1"],
+        [2, "B2", 1],
+      ],
+      old: [
+        [1, "C1"],
+        [2, "C2"],
+      ],
+    },
+    ["old"],
+  );
+  const moves = spyOn(s.view as any, "moveOn").mockImplementation(() => {});
+  s.view.width = 100;
+  s.view.height = 80;
+  try {
+    expect(s.layout()).toEqual(["A1", "A2", "B1", "[local]", "A3", "[work]", "B2", "[old]", "C1", "C2"]);
+    const order = [...s.view.prefs.workspace_order];
+    // B1 above A1, then A1 to the section's end.
+    dragRow(s, 2, 0);
+    expect(s.view.workspaceRows().every(row => row.fade === null)).toBe(true);
+    expect(s.layout()).toEqual(["B1", "A1", "A2", "[local]", "A3", "[work]", "B2", "[old]", "C1", "C2"]);
+    dragRow(s, 1, 3);
+    expect(s.active()).toEqual(["B1", "A2", "A1"]);
+    expect(s.saved.at(-1)).toEqual({ active_order: s.view.prefs.active_order });
+    // No machine hears of it, and the order without the section stays.
+    expect(moves).not.toHaveBeenCalled();
+    expect(s.view.prefs.workspace_order).toEqual(order);
+    // A folded machine's section card stays, and drags like any other.
+    s.view.toggleMachine(s.endpoint("work").machine);
+    expect(s.active()).toEqual(["B1", "A2", "A1"]);
+    dragRow(s, 0, 3);
+    expect(s.active()).toEqual(["A2", "A1", "B1"]);
+    expect(s.endpoint("work").machine.collapsed).toBe(true);
+    s.view.toggleMachine(s.endpoint("work").machine);
+    // Kept for the next viewer.
+    const next = sectionWorld(
+      {
+        local: [
+          [1, "A1"],
+          [2, "A2"],
+          [3, "A3", 1],
+        ],
+        work: [
+          [1, "B1"],
+          [2, "B2", 1],
+        ],
+      },
+      [],
+      false,
+    );
+    try {
+      for (const name of ["local", "work"])
+        next.endpoint(name).machine.order_scope = s.endpoint(name).machine.order_scope;
+      next.view.prefs.active_order = [...s.view.prefs.active_order];
+      next.send("local");
+      next.send("work");
+      expect(next.active()).toEqual(["A2", "A1", "B1"]);
+    } finally {
+      next.restore();
+    }
+  } finally {
+    moves.mockRestore();
+    s.restore();
+  }
+});
+test("in the combined layout only section rows and manual blocks move; the rest snaps back", () => {
+  const s = sectionWorld(
+    {
+      local: [
+        [1, "A1"],
+        [2, "A2", 1],
+      ],
+      work: [
+        [1, "B1"],
+        [2, "B2", 1],
+      ],
+      old: [
+        [1, "C1"],
+        [2, "C2"],
+        [3, "C3"],
+      ],
+    },
+    ["old"],
+  );
+  const moves = spyOn(s.view as any, "moveOn").mockImplementation(() => {});
+  s.view.width = 100;
+  s.view.height = 80;
+  try {
+    const start = ["A1", "B1", "[local]", "A2", "[work]", "B2", "[old]", "C1", "C2", "C3"];
+    expect(s.layout()).toEqual(start);
+    const saved = { active: [...s.view.prefs.active_order], order: [...s.view.prefs.workspace_order] };
+    const refused = (from: number, to: number) => {
+      dragRow(s, from, to);
+      expect(s.layout()).toEqual(start);
+      expect([s.view.prefs.active_order, s.view.prefs.workspace_order]).toEqual([saved.active, saved.order]);
+    };
+    // A stale row; a section row into a block; a block row into the section or another block.
+    refused(5, 3);
+    refused(0, 5);
+    refused(8, 0);
+    refused(8, 3);
+    expect(moves).not.toHaveBeenCalled();
+    // A manual machine's row moves within its block; the others keep their saved places.
+    const other = (key: string) =>
+      !key.startsWith(JSON.stringify([s.endpoint("old").machine.order_scope]).slice(0, -1));
+    const others = s.view
+      .workspaceRows(true)
+      .map(row => (s.view as any).workspaceOrderKey(row.id))
+      .filter(other);
+    dragRow(s, 9, 7);
+    expect(s.layout()).toEqual(["A1", "B1", "[local]", "A2", "[work]", "B2", "[old]", "C3", "C1", "C2"]);
+    dragRow(s, 7, 10);
+    expect(s.layout().slice(6)).toEqual(["[old]", "C1", "C2", "C3"]);
+    expect(s.view.prefs.workspace_order.filter(other)).toEqual(others);
+    expect(s.view.prefs.active_order).toEqual(saved.active);
+    expect(moves).not.toHaveBeenCalled();
+  } finally {
+    moves.mockRestore();
+    s.restore();
+  }
+});
+test("a machine with no workspaces listed keeps its placeholder in its block", () => {
+  const s = sectionWorld({ local: [[1, "A1"]], work: [] });
+  try {
+    expect(s.layout()).toEqual(["A1", "[local]", "[work]", "work"]);
+    const placeholder = s.view.workspaceRows().at(-1)!;
+    expect([placeholder.machine, placeholder.unavailable]).toEqual(["work", "Loading workspaces…"]);
+    // Under its header, it draws no second one.
+    expect(s.view.sidebarView([]).workspaceHeader(3)).toBe(false);
+  } finally {
+    s.restore();
+  }
 });
 test("new machines expose controls and error badges before their first successful connection", () => {
   const {
