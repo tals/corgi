@@ -1055,8 +1055,8 @@ test("workspace order offers auto-order, stale and archive presets, with a value
   };
   // 0 toggles; stale is 1 to 4 (10, 15, 30, 60 min); archive is 5 to 11.
   expect(pick(0)).toEqual({ kind: "auto_order", on: true });
-  // The one in use does nothing.
-  expect(pick(1)).toBeNull();
+  // The one in use sends the values shown again, to bring other machines in line.
+  expect(pick(1)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
   expect(pick(2)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 15 });
   expect(pick(11)).toEqual({ kind: "auto_order_threshold", field: "archive_after", minutes: null });
   // A value the file holds outside the presets shows, chosen, in its place.
@@ -1065,12 +1065,63 @@ test("workspace order offers auto-order, stale and archive presets, with a value
   expect(text).toMatch(/Workspace order\s+On/);
   expect(text).toContain("7 min");
   expect(text).toContain("stops growing after 1 min");
-  expect(pick(1)).toBeNull();
+  expect(pick(1)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 7 });
   expect(pick(2)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
   // Archive 60 min would not be longer than stale 60: it is grayed out.
   menu.auto_order = { enabled: true, pause_after: 5, stale_after: 60, archive_after: 480 };
   expect(pick(5)).toBeNull();
   expect(pick(6)).toEqual({ kind: "auto_order_threshold", field: "archive_after", minutes: 120 });
+});
+test("workspace order names other machines whose auto-order differs, is missing or turned the last change down", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  menu.item = "workspaces";
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  const lines = () => draw(menu, 120, 70, 0, s, prefs);
+  const plain = lines().join("\n");
+  menu.auto_order_others = [{ name: "twin", order: { ...menu.auto_order }, rejected: false }];
+  // A machine with the same values goes unnamed.
+  expect(lines().join("\n")).toBe(plain);
+  menu.auto_order_others = [
+    // "Pause after" is no setup choice, so it isn't compared.
+    {
+      name: "buildbox",
+      order: { enabled: false, pause_after: 2, stale_after: 30, archive_after: null },
+      rejected: false,
+    },
+    { name: "pi", order: { enabled: true, pause_after: 5, stale_after: 10, archive_after: 120 }, rejected: true },
+    { name: "oldbox", order: null, rejected: false },
+  ];
+  const text = lines();
+  const at = (label: string) => text.findIndex(line => line.includes(label));
+  const below = (label: string, note: string) => {
+    expect(at(note)).toBeGreaterThan(at(label));
+    return at(note);
+  };
+  // Each note sits under its setting, before the next one's heading.
+  expect(below("Auto-order workspaces", "off on buildbox")).toBeLessThan(at("Stale after idle for"));
+  expect(text.join("\n")).not.toContain("on on pi");
+  expect(below("60 min", "30 min on buildbox")).toBeLessThan(at("Archive after idle for"));
+  expect(text.join("\n")).not.toContain("10 min on pi");
+  const archive = below("Archive after idle for", "Off on buildbox");
+  expect(below("Archive after idle for", "2 h on pi")).toBeGreaterThan(archive);
+  // Machines too old for it or turning the change down are named under the switch.
+  expect(below("off on buildbox", "oldbox is too old to order workspaces by activity")).toBeLessThan(
+    at("Stale after idle for"),
+  );
+  expect(below("off on buildbox", "pi did not accept the change")).toBeLessThan(at("Stale after idle for"));
+  expect(text.join("\n")).not.toContain("buildbox did not accept");
+  // A short frame keeps them among the options it scrolls through.
+  const short = draw(menu, 120, 24, 0, s, prefs).join("\n");
+  expect(short).toContain("oldbox is too old to order workspaces by activity");
+  expect(short).toContain("pi did not accept the change");
+  // A machine without auto-order differs in nothing else.
+  expect(text.filter(line => line.includes("on oldbox"))).toEqual([]);
+  // The notes are no options: the cursor still counts the same choices.
+  menu.openOptions(s, prefs);
+  menu.cursor = 1;
+  expect(menu.enter(s, prefs)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
 });
 test("threshold choices keep presets in order and label hours and Off", () => {
   expect(thresholdChoices("stale_after", 7)).toEqual([7, 10, 15, 30, 60]);

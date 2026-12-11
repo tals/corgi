@@ -844,6 +844,261 @@ test("workspace cycling skips intervention states but retains recovery and revea
   expect(remote.machine.collapsed).toBe(false);
 });
 
+/** Machines whose daemons answer `workspace_auto_order.configure` as a
+ * daemon does, each starting from `start`; null for one too old for it.
+ * `sent` has what each received, `refuse` names those turning changes down. */
+function autoOrderWorld(start: Record<string, { enabled: boolean; stale_after: number } | null>) {
+  const names = Object.keys(start),
+    w = world(...names),
+    sent: Record<string, unknown[]> = {},
+    refuse = new Set<string>(),
+    settings = new Map<string, object | null>(),
+    model = { nodes: [], tabs: [], revision: 0 };
+  const snapshot = (name: string) => ({
+    workspace_auto_order: settings.get(name) ?? undefined,
+    workspaces: [{ id: 1, name: `${name} project`, cwd: "/project", model }],
+    panes: [],
+  });
+  for (const e of w.endpoints) {
+    const begin = start[e.name];
+    settings.set(e.name, begin && { pause_after: 5, archive_after: 480, ...begin });
+    sent[e.name] = [];
+    e.updated = 1;
+    e.status = "online";
+    e.machine.connection = transport(async (op, fields: any) => {
+      if (op !== "workspace_auto_order.configure") throw Error("UnexpectedRequest");
+      sent[e.name].push(fields);
+      if (refuse.has(e.name)) return { err: "InvalidThresholds" };
+      const next = { ...settings.get(e.name), ...fields };
+      settings.set(e.name, next);
+      return { ok: true, workspace_auto_order: next };
+    });
+    w.view.receiveSnapshot(snapshot(e.name), e.machine);
+  }
+  const view: any = w.view;
+  return {
+    ...w,
+    sent,
+    refuse,
+    settings,
+    snapshot,
+    /** Applies a setup choice, then waits for every machine's answer. */
+    apply: async (value: object): Promise<void> => {
+      await Reflect.get(view, "applySetup").call(view, value);
+      await view.settle();
+    },
+    others: () => view.corgi_setup.auto_order_others,
+  };
+}
+test("setup's auto-order changes go to every connected machine with the values shown", async () => {
+  const on = { enabled: true, stale_after: 10 };
+  const { endpoints, view, sent, refuse, settings, snapshot, apply, others } = autoOrderWorld({
+    local: { enabled: false, stale_after: 10 },
+    work: { enabled: false, stale_after: 15 },
+    pi: { enabled: true, stale_after: 10 },
+    oldbox: null,
+  });
+  const [, work, pi] = endpoints;
+  (view as any).openSetup();
+  try {
+    // Opening setup compares the others with this machine.
+    expect(others()).toEqual([
+      { name: "work", order: { enabled: false, pause_after: 5, stale_after: 15, archive_after: 480 }, rejected: false },
+      { name: "pi", order: { ...on, pause_after: 5, archive_after: 480 }, rejected: false },
+      { name: "oldbox", order: null, rejected: false },
+    ]);
+    // One switch turns every machine on with this one's thresholds; the one
+    // too old for it hears nothing.
+    await apply({ kind: "auto_order", on: true });
+    const values = { ...on, archive_after: 480 };
+    expect(sent).toEqual({ local: [values], work: [values], pi: [values], oldbox: [] });
+    expect(others().map((m: any) => m.order)).toEqual([
+      { ...values, pause_after: 5 },
+      { ...values, pause_after: 5 },
+      null,
+    ]);
+    // A machine away keeps its own values; nothing is queued for it.
+    pi.status = "offline";
+    await apply({ kind: "auto_order_threshold", field: "stale_after", minutes: 30 });
+    expect(sent.pi).toEqual([values]);
+    expect(sent.work.at(-1)).toEqual({ ...values, stale_after: 30 });
+    expect(others().map((m: any) => m.name)).toEqual(["work", "oldbox"]);
+    // Coming back sends nothing; setup names its difference.
+    pi.status = "online";
+    view.receiveSnapshot(snapshot("pi"), pi.machine);
+    expect(sent.pi).toEqual([values]);
+    expect(others()[1]).toEqual({ name: "pi", order: { ...values, pause_after: 5 }, rejected: false });
+    // A machine turning the change down is named; the rest take it.
+    refuse.add("work");
+    await apply({ kind: "auto_order_threshold", field: "stale_after", minutes: 30 });
+    expect(sent.pi.at(-1)).toEqual({ ...values, stale_after: 30 });
+    expect(settings.get("pi")).toMatchObject({ stale_after: 30 });
+    expect(view.message).toBe(" Auto-order: work did not accept the change");
+    expect(others()[0]).toMatchObject({ name: "work", rejected: true });
+    // Its next change that goes through clears it.
+    refuse.delete("work");
+    await apply({ kind: "auto_order_threshold", field: "archive_after", minutes: null });
+    expect(sent.work.at(-1)).toEqual({ ...values, stale_after: 30, archive_after: 0 });
+    expect(others()[0]).toMatchObject({ name: "work", rejected: false });
+    // So does disconnecting.
+    refuse.add("work");
+    await apply({ kind: "auto_order", on: true });
+    expect(others()[0].rejected).toBe(true);
+    work.status = "offline";
+    view.receiveSnapshot(snapshot("pi"), pi.machine);
+    work.status = "online";
+    view.receiveSnapshot(snapshot("work"), work.machine);
+    expect(others()[0]).toMatchObject({ name: "work", rejected: false });
+  } finally {
+    for (const e of endpoints) e.machine.runtime.destroy();
+  }
+});
+test("quick auto-order changes add up, and every failure is told", async () => {
+  const { endpoints, view, sent, refuse, apply, others } = autoOrderWorld({
+    local: { enabled: true, stale_after: 10 },
+    work: { enabled: true, stale_after: 10 },
+  });
+  const [, work] = endpoints;
+  view.width = 100;
+  view.height = 30;
+  try {
+    // The second goes out before the first is answered, and keeps it.
+    await Promise.all([
+      apply({ kind: "auto_order_threshold", field: "stale_after", minutes: 30 }),
+      apply({ kind: "auto_order_threshold", field: "archive_after", minutes: null }),
+    ]);
+    expect(sent.work).toEqual([
+      { enabled: true, stale_after: 30, archive_after: 480 },
+      { enabled: true, stale_after: 30, archive_after: 0 },
+    ]);
+    expect(view.runtime.workspace_auto_order).toMatchObject({ stale_after: 30, archive_after: null });
+    // This machine and another turn it down: both are told.
+    refuse.add("local");
+    refuse.add("work");
+    await apply({ kind: "auto_order", on: false });
+    expect(view.message).toBe(
+      " Stale after must be longer than the pause and shorter than archive after · Auto-order: work did not accept the change",
+    );
+    // A machine that drops while setup is closed is cleared of its refusal.
+    work.status = "offline";
+    view.compose(false);
+    work.status = "online";
+    (view as any).openSetup();
+    expect(others()).toEqual([expect.objectContaining({ name: "work", rejected: false })]);
+  } finally {
+    for (const e of endpoints) e.machine.runtime.destroy();
+  }
+});
+test("a machine that drops mid-change holds up neither input nor the next change", async () => {
+  const { endpoints, view, sent, settings } = autoOrderWorld({
+    local: { enabled: true, stale_after: 10 },
+    work: { enabled: true, stale_after: 10 },
+  });
+  const [local, work] = endpoints;
+  // Its answers wait for it to come back.
+  const answers: ((reply: object) => void)[] = [];
+  const answer = () => {
+    for (const [i, reply] of answers.splice(0).entries())
+      reply({ ok: true, workspace_auto_order: { pause_after: 5, ...(sent.work[i] as object) } });
+  };
+  work.machine.connection = transport(
+    (op, fields: any) =>
+      new Promise(resolve => {
+        sent.work.push(fields);
+        answers.push(resolve);
+      }),
+  );
+  const apply = (value: object): Promise<void> => Reflect.get(view, "applySetup").call(view, value);
+  try {
+    (view as any).openSetup();
+    await apply({ kind: "auto_order_threshold", field: "stale_after", minutes: 30 });
+    // This machine took it, and setup shows it.
+    await Bun.sleep(0);
+    expect(settings.get("local")).toMatchObject({ stale_after: 30 });
+    expect(view.corgi_setup?.auto_order).toMatchObject({ stale_after: 30 });
+    // The next change builds on what setup shows, here another viewer's 20.
+    view.receiveSnapshot(
+      {
+        workspace_auto_order: { enabled: true, pause_after: 5, stale_after: 20, archive_after: 480 },
+        workspaces: [{ id: 1, name: "local project", cwd: "/project", model: { nodes: [], tabs: [], revision: 0 } }],
+        panes: [],
+      },
+      local.machine,
+    );
+    await apply({ kind: "auto_order", on: false });
+    expect(sent.local.at(-1)).toEqual({ enabled: false, stale_after: 20, archive_after: 480 });
+    expect(sent.work).toHaveLength(2);
+    // Once it answers, the change is told.
+    answer();
+    await view.settle();
+    expect(work.machine.runtime.workspace_auto_order).toMatchObject({ enabled: false, stale_after: 20 });
+    expect(view.message).toBe(" Auto-order workspaces off");
+  } finally {
+    answer();
+    for (const e of endpoints) e.machine.runtime.destroy();
+  }
+});
+test("a change from setup on another machine builds on its values, not on one still unanswered", async () => {
+  const { endpoints, view, sent, refuse } = autoOrderWorld({
+    local: { enabled: true, stale_after: 10 },
+    work: { enabled: true, stale_after: 15 },
+  });
+  const [local, work] = endpoints;
+  const answers: ((reply: object) => void)[] = [];
+  local.machine.connection = transport(
+    (op, fields: any) =>
+      new Promise(resolve => {
+        sent.local.push(fields);
+        answers.push(resolve);
+      }),
+  );
+  const apply = (value: object): Promise<void> => Reflect.get(view, "applySetup").call(view, value);
+  try {
+    // Work turns it down; this machine's answer is still out as the user moves to work.
+    refuse.add("work");
+    await apply({ kind: "auto_order", on: false });
+    refuse.delete("work");
+    view.switchMachine(work.machine);
+    await apply({ kind: "auto_order_threshold", field: "archive_after", minutes: null });
+    expect(sent.work.at(-1)).toEqual({ enabled: true, stale_after: 15, archive_after: 0 });
+  } finally {
+    for (const answer of answers)
+      answer({
+        ok: true,
+        workspace_auto_order: { pause_after: 5, enabled: false, stale_after: 10, archive_after: 480 },
+      });
+    for (const e of endpoints) e.machine.runtime.destroy();
+  }
+});
+test("a machine connected before its first snapshot still takes setup's change", async () => {
+  const { endpoints, view, sent, apply, others } = autoOrderWorld({
+    local: { enabled: false, stale_after: 10 },
+    work: { enabled: false, stale_after: 10 },
+  });
+  const [, work] = endpoints;
+  try {
+    // Its settings are the ones cached from its last session.
+    work.machine.runtime.workspaces.loaded = false;
+    (view as any).openSetup();
+    expect(others()).toEqual([]);
+    await apply({ kind: "auto_order", on: true });
+    expect(sent.work).toEqual([{ enabled: true, stale_after: 10, archive_after: 480 }]);
+  } finally {
+    for (const e of endpoints) e.machine.runtime.destroy();
+  }
+});
+test("connecting or reconnecting a machine never changes its auto-order", () => {
+  const { endpoints, view, sent, snapshot } = autoOrderWorld({
+    local: { enabled: true, stale_after: 10 },
+    work: { enabled: false, stale_after: 30 },
+  });
+  const [, work] = endpoints;
+  work.status = "offline";
+  work.status = "online";
+  view.receiveSnapshot(snapshot("work"), work.machine);
+  expect(sent).toEqual({ local: [], work: [] });
+  expect(work.machine.runtime.workspace_auto_order?.enabled).toBe(false);
+});
 test("new machines expose controls and error badges before their first successful connection", () => {
   const {
     endpoints: [, remote],

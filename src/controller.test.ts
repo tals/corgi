@@ -536,7 +536,10 @@ test("setup's auto-order choices go to the daemon, and thresholds out of order a
       return { ok: true, workspace_auto_order: order };
     }),
   );
-  const apply = (value: object) => Reflect.get(s, "applySetup").call(s, value);
+  const apply = async (value: object) => {
+    await Reflect.get(s, "applySetup").call(s, value);
+    await s.settle();
+  };
   try {
     s.receiveSnapshot({ ...folders("/a"), workspace_auto_order: order });
     await apply({ kind: "auto_order", on: true });
@@ -548,7 +551,12 @@ test("setup's auto-order choices go to the daemon, and thresholds out of order a
     await apply({ kind: "auto_order_threshold", field: "stale_after", minutes: 5 });
     expect(s.message).toBe(" Stale after must be longer than the pause and shorter than archive after");
     expect(s.runtime.workspace_auto_order.stale_after).toBe(10);
-    expect(sent).toEqual([{ enabled: true }, { archive_after: 0 }, { stale_after: 5 }]);
+    // Each change carries every value setup shows, never the pause.
+    expect(sent).toEqual([
+      { enabled: true, stale_after: 10, archive_after: 480 },
+      { enabled: true, stale_after: 10, archive_after: 0 },
+      { enabled: true, stale_after: 5, archive_after: 0 },
+    ]);
   } finally {
     viewer.close(s);
   }
