@@ -550,6 +550,101 @@ test("attention passes over archived workspaces", async () => {
   }
 });
 
+test("attention reaches agents on other machines", async () => {
+  const s = controller(async () => ({}));
+  const other = workMachine();
+  s.adopt(other);
+  const local: any = folders("/a", "/b"),
+    work: any = folders("/w");
+  // Work's agent finished unseen before local 2's.
+  for (const [pane, changed_at] of [
+    [work.panes[0], 10],
+    [local.panes[1], 20],
+  ])
+    Object.assign(pane.agent, {
+      provider: "claude",
+      attention: "finished",
+      changed_at,
+      observation: { completed: 1, read: 0 },
+    });
+  s.receiveSnapshot(local);
+  s.receiveSnapshot(work, other);
+  const chosen: [string, unknown][] = [];
+  s.onMachine = (machine: Machine, focus: unknown) => void chosen.push([machine.name, focus]);
+  try {
+    await s.perform({ name: "attention" });
+    expect(chosen).toEqual([["work", { pane: 1 }]]);
+    work.panes[0].agent.attention = "none";
+    s.receiveSnapshot(work, other);
+    await s.perform({ name: "attention" });
+    expect([chosen.length, s.focused()!.id]).toEqual([1, 2]);
+    local.panes[1].agent.attention = "none";
+    s.receiveSnapshot(local);
+    s.receiveSnapshot(
+      {
+        ...work,
+        headless_sessions: [{ id: 7, workspace: 1, provider: "codex", state: "idle", attention: "finished" }],
+      },
+      other,
+    );
+    await s.perform({ name: "attention" });
+    expect([chosen[1], s.current().id, s.message]).toEqual([["work", { headless: 7 }], 2, ""]);
+    // A local headless agent needing input beats work's finished pane.
+    work.panes[0].agent.attention = "finished";
+    s.receiveSnapshot(work, other);
+    s.receiveSnapshot({
+      ...local,
+      headless_sessions: [{ id: 3, workspace: 1, provider: "codex", state: "idle", attention: "needs_input" }],
+    });
+    await s.perform({ name: "attention" });
+    expect([chosen.length, s.current().id, s.headless_notice]).toEqual([2, 1, 3]);
+  } finally {
+    viewer.close(s);
+    other.runtime.destroy();
+  }
+});
+
+test("attention passes over archived workspaces on other machines", async () => {
+  const s = controller(async () => ({}));
+  const other = workMachine();
+  s.adopt(other);
+  const work: any = folders("/w", "/x");
+  // Work's archived 1 shares the local current workspace's id; with no
+  // local panes, work's panes can only resolve on work.
+  work.workspaces[0].archived = true;
+  for (const [pane, changed_at] of [
+    [work.panes[0], 10],
+    [work.panes[1], 20],
+  ])
+    Object.assign(pane.agent, {
+      provider: "claude",
+      attention: "finished",
+      changed_at,
+      observation: { completed: 1, read: 0 },
+    });
+  s.receiveSnapshot(paneless());
+  s.receiveSnapshot(work, other);
+  const chosen: [string, unknown][] = [];
+  s.onMachine = (machine: Machine, focus: unknown) => void chosen.push([machine.name, focus]);
+  try {
+    await s.perform({ name: "attention" });
+    expect(chosen).toEqual([["work", { pane: 2 }]]);
+    work.panes[1].agent.attention = "none";
+    s.receiveSnapshot(
+      {
+        ...work,
+        headless_sessions: [{ id: 7, workspace: 1, provider: "codex", state: "idle", attention: "finished" }],
+      },
+      other,
+    );
+    await s.perform({ name: "attention" });
+    expect([chosen.length, s.message]).toEqual([1, " Nothing needs your attention"]);
+  } finally {
+    viewer.close(s);
+    other.runtime.destroy();
+  }
+});
+
 test("last tab follows keyboard, mouse and tab menu selection, including shell tabs", async () => {
   const s = controller(),
     snapshot = folders("/a", "/b", "/c");
