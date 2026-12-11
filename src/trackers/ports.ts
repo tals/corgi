@@ -416,7 +416,7 @@ const internal = /\b(c10d|nccl|gloo|rdzv|rendezvous|tcpstore)\b/i;
 /** A trace in the last few lines of server output. A lone source location
  * is common in ordinary logs, so require a header or a second frame. */
 export function recentStackTrace(output: string): boolean {
-  const lines = Bun.stripANSI(output.slice(-8192)).trimEnd().split("\n").slice(-24);
+  const lines = Bun.stripANSI(output.slice(-8192)).trimEnd().split(/\r?\n/).slice(-24);
   const frame = /^\s*at\s+.*(?::\d+(?::\d+)?\)?|\(native\)|\(Native Method\))\s*$/;
   const python = /^\s*File ".+", line \d+/;
   let last_python = -Infinity;
@@ -473,7 +473,7 @@ export function flagged(args: string[], port: number): boolean {
 }
 /** A listening process's command line, and the files its stdout and stderr
  * write to. An agent's background command writes to a file, not the pane. */
-export type Origin = { args: string[]; outputs: string[] };
+export type Origin = { args: string[]; outputs: string[]; incomplete?: boolean };
 export async function origins(pids: number[], signal?: AbortSignal): Promise<Map<number, Origin>> {
   const out = new Map(pids.map(pid => [pid, { args: [], outputs: [] } as Origin]));
   const words = (text: string) => text.split(/[\0\s]+/).filter(Boolean);
@@ -499,6 +499,7 @@ export async function origins(pids: number[], signal?: AbortSignal): Promise<Map
     const origin = out.get(Number(m[1]));
     if (origin) origin.args = words(m[2]);
   }
+  if (lsof === null) for (const origin of out.values()) origin.incomplete = true;
   let origin: Origin | undefined;
   for (const line of lsof?.split("\n") ?? []) {
     if (line.startsWith("p")) origin = out.get(Number(line.slice(1)));
@@ -693,8 +694,8 @@ export class Tracker {
     });
     if (!pending.length) return;
     const unknown = [...new Set(pending.map(e => e.pid))].filter(pid => !this.origins.has(pid));
-    if (unknown.length)
-      for (const [pid, origin] of await origins(unknown, this.abort.signal)) this.origins.set(pid, origin);
+    const scanned = unknown.length ? await origins(unknown, this.abort.signal) : new Map<number, Origin>();
+    for (const [pid, origin] of scanned) if (!origin.incomplete) this.origins.set(pid, origin);
     const texts = new Map<string, string>(),
       read = async (source: string, load: () => string | Promise<string>) => {
         if (!texts.has(source)) texts.set(source, await load());
@@ -703,7 +704,7 @@ export class Tracker {
     for (const e of pending) {
       const key = leadKey(e),
         lead = this.leads.get(key) ?? { seen_at: now, checked_at: 0, failures: 0 },
-        origin = this.origins.get(e.pid),
+        origin = this.origins.get(e.pid) ?? scanned.get(e.pid),
         sources = [await read(`pane ${e.pane}`, () => paneText(e.pane))];
       for (const path of origin?.outputs ?? []) sources.push(await read(path, () => outputText(path)));
       let found: Announcement | null = origin && flagged(origin.args, e.port) ? "flag" : null;

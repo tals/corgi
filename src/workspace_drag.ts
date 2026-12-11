@@ -15,6 +15,7 @@ export class Drag {
   count: number;
   ids: viewerRef.Workspace[];
   compact: boolean;
+  private source_column: 0 | 1 | null;
   private pointer: { x: number; y: number } | null = null;
   private scroll_direction: -1 | 0 | 1 = 0;
   private scroll_at = 0;
@@ -33,6 +34,7 @@ export class Drag {
     this.count = ids.length;
     this.ids = [...ids];
     this.compact = view.compact;
+    this.source_column = view.compact && view.hasColumns() ? view.agentColumnAt(start_x) : null;
   }
   static init(view: View, ids: viewerRef.Workspace[], source: number, x: number, y: number) {
     return new Drag(view, ids, source, x, y);
@@ -77,7 +79,8 @@ export class Drag {
     const drop = view.workspaceDrop(x, y);
     if (!drop) return;
     this.preview = drop.index - Number(drop.index > this.source);
-    if (this.preview === this.source) return;
+    const same_column = drop.column === undefined || this.source_column === null || drop.column === this.source_column;
+    if (this.preview === this.source && same_column) return;
     this.drop = drop;
   }
   /** Whether the pointer rests at an edge of the list mid-drag. */

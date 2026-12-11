@@ -76,9 +76,10 @@ export function gpuCount(snapshot: any): number {
 /** On a host with `gpus`, the card is taller for a row of GPU graphs where the terminal has room. */
 export function geometry(cols: number, rows: number, side: number, anchor: number, gpus = 0): Rect | null {
   if (cols < 68 || rows < 22) return null;
+  const below = side === cols;
   const w = Math.min(82, cols - 2);
   const h = Math.min(gpus ? 24 + gpuBox(gpus) + 1 : 24, rows - 2);
-  return new Rect(Math.min(side, cols - w - 1), Math.min(anchor, rows - h - 1), w, h);
+  return new Rect(Math.min(side, cols - w - 1), Math.min(below ? anchor + 1 : anchor, rows - h - 1), w, h);
 }
 /** The GPU graphs' height: the total, then a line per device, from the other
  * graphs' height up to eight devices. */

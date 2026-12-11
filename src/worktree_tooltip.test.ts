@@ -18,6 +18,7 @@ import {
   spotlight_dim,
 } from "./sidebar";
 import { Style, bgRgb, colors, fg, fgRgb } from "./palette";
+import { Rect } from "./layout";
 import * as launcherResume from "./launcher_resume";
 import { Writer, ellipsis } from "./text";
 import * as screen from "./fixtures/screen";
@@ -1027,6 +1028,15 @@ test("callout geometry keeps the agent pane and source badge uncovered", () => {
   const below = geometry(120, 38, top.width, badge.y, 2)!;
   expect(below.y).toBe(badge.y + 1);
   expect(below.x + below.w).toBe(119);
+  // On wide terminals (>103 cols) a column-0 badge sits left of the top-band card:
+  // moving horizontally right from the badge keeps the card open, and no side ├ stem draws.
+  const wide = geometry(200, 38, 200, 5, 2)!;
+  const col0Badge = new Rect(60, 5, 5, 1);
+  expect(col0Badge.x + col0Badge.w).toBeLessThan(wide.x);
+  expect(between(wide, col0Badge, 80, 5)).toBe(true);
+  const w = new Writer();
+  draw(w, wide, "repo", "/repo", snapshot(2), new State(), col0Badge);
+  expect(w.buffered()).not.toContain("├");
 });
 test("callout stem matches the selected card background only over a highlighted workspace", () => {
   const view = new Controller(transport(async () => ({})));

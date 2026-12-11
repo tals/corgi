@@ -41,7 +41,7 @@ export function between(rect: Rect, badge: Rect, x: number, y: number): boolean 
     ay = badge.y,
     edge = rect.x;
   if (x < ax || x >= edge) return false;
-  const top = (rect.y - ay) * (x - ax),
+  const top = rect.y > ay ? 0 : (rect.y - ay) * (x - ax),
     bottom = (rect.y + rect.h - 1 - ay) * (x - ax),
     slope = (y - ay) * (edge - ax);
   return slope >= top && slope <= bottom;
@@ -604,7 +604,7 @@ export function draw(
   if (bar) for (let k = bar.start; k < bar.start + bar.len; k++) grid.put(rect.w - 1, 5 + k, "┃", c.muted);
   line(rect.h - 1, 0, "╰" + "─".repeat(rect.w - 2) + "╯", rect.w, "line");
   // A full-width top list opens the card directly under the badge.
-  if (badge && badge.x + badge.w > rect.x) badge = null;
+  if (badge && (badge.x + badge.w > rect.x || rect.y > badge.y)) badge = null;
   const port = badge ? Math.max(rect.y + 1, Math.min(badge.y, rect.y + rect.h - 2)) : 0;
   if (badge) grid.put(0, port - rect.y, "├", c.muted);
   w.write("\x1b7\x1b[?25l");

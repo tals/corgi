@@ -224,6 +224,7 @@ test("recent trace frames flag server output without treating request logs and i
     'Traceback (most recent call last):\n  File "/app/web.py", line 12, in get\nValueError: invalid',
     "java.lang.RuntimeException: failed\n\tat app.Server.run(Server.java:10)",
     "panic: runtime error\ngoroutine 1 [running]:\nmain.main()\n\t/app/main.go:12 +0x10",
+    "panic: runtime error\r\ngoroutine 1 [running]:\r\nmain.main()\r\n\t/app/main.go:12 +0x10",
     "stack backtrace:\n   0: std::panicking::begin_panic",
   ])
     expect(recentStackTrace(trace)).toBe(true);

@@ -1227,6 +1227,7 @@ export class Runtime {
         log.warn("could not place fork row", { err: error });
       }
     }
+    this.raiseRecent(ws, { pane: created });
     if (operation) {
       const task = this.finishFork(fork, operation, provider, ws.id, name);
       if (defer) defer(task);
@@ -1314,7 +1315,7 @@ export class Runtime {
     this.seedRecent(ws);
     const before =
       ws.recent_order.without(live, target).items.find(t => {
-        if (ws.pinned_agents.has(t)) return false;
+        if (ws.pinned_agents.has(t) || ws.starting.has(agentKey(t))) return false;
         const kind = this.agentSection(t);
         return kind !== null && kind !== "working";
       }) ?? null;
@@ -1472,7 +1473,7 @@ export class Runtime {
       return agent?.provider ? section(agent.state, agent.attention, agent.paused) : null;
     }
     const s = this.sessions.find(s => s.id === target.headless);
-    return s ? section(s.status(), s.attention()) : null;
+    return s ? section(s.status(), s.attention(), s.attachment.agent()?.paused === true) : null;
   }
   agentTargets(ws: Workspace, out: Target[] = []) {
     const headless = this.sessions.filter(s => s.workspace_id === ws.id && !s.corgi);

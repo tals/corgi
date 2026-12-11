@@ -342,7 +342,8 @@ test("sidebar layout migrates legacy scope and order to render and sort and expo
         const old = downgrade(files, previous);
         expect(old.config).not.toHaveProperty("sidebar_render");
         expect(old.config).not.toHaveProperty("sidebar_sort");
-        if (agents === undefined && agent_sort === undefined) {
+        const isDefault = render === "dual_workspace" && sort === "manual";
+        if (isDefault) {
           expect(files.config).not.toHaveProperty("sidebar_render");
           expect(files.config).not.toHaveProperty("sidebar_sort");
           expect(old.viewer).not.toHaveProperty("agents");
@@ -375,6 +376,35 @@ test("sidebar layout migrates legacy scope and order to render and sort and expo
     expect(sortOnly.viewer).toMatchObject({ agents: "workspace", agent_sort: "activity" });
     expect(sortOnly.config).not.toHaveProperty("sidebar_sort");
     expect(sortOnly.config).not.toHaveProperty("sidebar_render");
+    // Downgrading Unified layouts strips sidebar_render/sidebar_sort without reviving legacy dual fields.
+    for (const render of ["unified_workspace", "unified_all"] as const) {
+      const unified = downgrade(
+        { viewer: { format: current }, config: { sidebar_render: render, sidebar_sort: "activity" } },
+        previous,
+      );
+      expect(unified.config).not.toHaveProperty("sidebar_render");
+      expect(unified.config).not.toHaveProperty("sidebar_sort");
+      expect(unified.viewer).not.toHaveProperty("agents");
+      expect(unified.viewer).not.toHaveProperty("agent_sort");
+    }
+    // Existing sidebar_render in config.json is authoritative and not mixed with legacy viewer.agent_sort.
+    await put(where.viewer, { format: previous, agents: "workspace", agent_sort: "activity" });
+    await put(where.config, { sidebar_render: "unified_all" });
+    migrate(where);
+    expect(await json(where.config)).toEqual({ sidebar_render: "unified_all" });
+    expect(read(where).agentListMode()).toEqual({ render: "unified_all", sort: "manual" });
+    // Read-only config.json upgrades legacy default viewer.json cleanly without failing viewer writes.
+    await put(where.viewer, { format: previous, agents: "workspace", agent_sort: "manual", sidebar_width: 40 });
+    await put(where.config, { theme: "corgi" });
+    chmodSync(where.config, 0o444);
+    try {
+      migrate(where);
+      update({ sidebar_width: 44 }, where);
+      expect(await json(where.viewer)).toMatchObject({ format: current, sidebar_width: 44 });
+      expect(await json(where.config)).toEqual({ theme: "corgi" });
+    } finally {
+      chmodSync(where.config, 0o644);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

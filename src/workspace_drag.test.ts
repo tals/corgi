@@ -134,3 +134,42 @@ test("compact workspace drag follows group spans, pinned headers, and edge scrol
   expect(edgeDrag.scroll(movedDown, ids, 2399)).toBeNull();
   expect(edgeDrag.scroll(movedDown, ids, 2400)).toBe(2);
 });
+
+test("compact two-column workspace drags across the column boundary are accepted even when list index is unchanged", () => {
+  const ids = [1, 2, 3, 4].map(id => viewerRef.workspace(1, id));
+  const compactRow = (target: Entry["target"], name: string): Entry =>
+    sidebarEntry({
+      target,
+      name,
+      compact: true,
+      group: { agents: 1, working: 0, attention: 0, folded: false, current: false },
+    });
+  const entries: Entry[] = [
+    compactRow({ group: ids[0] }, "ws-1"),
+    compactRow(viewerRef.pane(1, 1), "a1"),
+    compactRow({ group: ids[1] }, "ws-2"),
+    compactRow(viewerRef.pane(1, 2), "a2"),
+    compactRow({ group: ids[2] }, "ws-3"),
+    compactRow(viewerRef.pane(1, 3), "a3"),
+    compactRow({ group: ids[3] }, "ws-4"),
+    compactRow(viewerRef.pane(1, 4), "a4"),
+  ];
+  const view = View.init(140, 40, true, 0, entries.length, null, 12, true)
+    .withEntries(entries)
+    .withColumns({ left: [0, 1, 2, 3], right: [4, 5, 6, 7], right_offset: 0, right_push: null });
+  const split = view.lists().columnSplit();
+
+  // Drag ws-2 (bottom of col 0, source=1) to the top of col 1 (above ws-3): index=2, preview=1 === source, column=1.
+  const toRight = Drag.init(view, ids, 1, 5, 7);
+  toRight.dragging = true;
+  toRight.update(view, ids, split + 6, 4, 1000);
+  expect(toRight.preview).toBe(1);
+  expect(toRight.drop?.column).toBe(1);
+
+  // Drag ws-3 (top of col 1, source=2) to the bottom of col 0 (below ws-2): index=2, preview=2 === source, column=0.
+  const toLeft = Drag.init(view, ids, 2, split + 6, 4);
+  toLeft.dragging = true;
+  toLeft.update(view, ids, 5, 10, 1000);
+  expect(toLeft.preview).toBe(2);
+  expect(toLeft.drop?.column).toBe(0);
+});

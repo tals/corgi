@@ -1,6 +1,6 @@
 import * as docking from "./docking";
 import * as protocol from "./protocol";
-import { Order, Pins, live, section, type Target } from "./agent_order";
+import { Order, Pins, equal, live, section, type Target } from "./agent_order";
 import { moveBefore } from "./workspace";
 import type { Runtime, Workspace } from "./mirror";
 
@@ -64,7 +64,7 @@ export function edit(command: protocol.CommandInput): Edit | null {
           for (const item of unpinned) {
             const next =
               recent.without(targets, item).items.find(t => {
-                if (pins.has(t)) return false;
+                if (pins.has(t) || ws.starting_agents.some(s => equal(s, t))) return false;
                 const kind = targetSection(runtime, t);
                 return kind !== null && kind !== "working";
               }) ?? null;

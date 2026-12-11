@@ -29,6 +29,7 @@ export class Drag {
   cols: number;
   rows: number;
   width: number;
+  compact: boolean;
   count: number;
   ids: Target[];
   target: Target;
@@ -57,6 +58,7 @@ export class Drag {
     this.cols = view.cols;
     this.rows = view.rows;
     this.width = view.width;
+    this.compact = view.compact;
     this.count = view.entries.length;
     this.ids = view.entries.map(e => e.target);
     this.target = this.ids[source];
@@ -101,6 +103,7 @@ export class Drag {
       this.cols !== view.cols ||
       this.rows !== view.rows ||
       this.width !== view.width ||
+      this.compact !== view.compact ||
       this.current !== current ||
       this.count !== view.entries.length
     )
@@ -140,7 +143,8 @@ export class Drag {
       this.reorder(drop, this.mode.render === "unified_workspace" && this.mode.sort === "activity" ? "recent" : "move");
       return;
     }
-    if (drop.index === this.first - 1 && isSection(this.ids[drop.index])) drop = { index: this.first, y: drop.y + 1 };
+    if (drop.index === this.first - 1 && isSection(this.ids[drop.index]))
+      drop = { ...drop, index: this.first, y: drop.y + 1 };
     if (drop.index >= this.first && drop.index <= this.end && this.own(drop.index))
       this.reorder(drop, this.starred ? "starred" : "place");
   }

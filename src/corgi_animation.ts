@@ -882,14 +882,15 @@ export function unpack(
   figure: { text: string; color: palette.Rgb } | null,
   background: palette.Rgb,
 ) {
-  const cells: { right: number; glyph: string; color: palette.Rgb }[] = [];
+  const cells: { right: number; width: number; glyph: string; color: palette.Rgb }[] = [];
   const digits = figure?.text.length ?? 0;
   if (figure) {
     for (const [index, glyph] of Array.from(figure.text).entries()) {
       const fade = clamp((elapsed - 80 - 85 * index) / 240, 0, 1);
       if (fade >= 1) continue;
       const right = 1 + Math.round((digits - 1 - index) * (1 - fade));
-      cells.push({ right, glyph, color: palette.mix(figure.color, background, 100 * fade) });
+      if (right > width) continue;
+      cells.push({ right, width: 1, glyph, color: palette.mix(figure.color, background, 100 * fade) });
     }
   }
   const herd = width >= herdWidth() ? herdScene(width, 0) : null;
@@ -905,19 +906,19 @@ export function unpack(
     if (at > start) break;
     next = at + cell.width;
     const right = width - at;
-    if (cells.some(painted => painted.right <= right && painted.right > right - cell.width)) continue;
+    if (cells.some(painted => painted.right - painted.width < right && painted.right > right - cell.width)) continue;
     const tone = progress < 0.55 ? "warm" : herd && !herd.lit[index] ? "faint" : "text";
     const color = palette.mix(palette.colors[tone], background, 100 * (1 - clamp(age / 110, 0, 1)));
-    cells.push({ right, glyph: cell.glyph, color });
+    cells.push({ right, width: cell.width, glyph: cell.glyph, color });
   }
   if (!herd) {
     const pile = clamp((elapsed - (width > 1 ? 1010 : 320)) / 150, 0, 1);
     if (pile > 0 && !cells.some(cell => cell.right === width)) {
       const color = palette.mix(palette.colors.faint, background, 100 * (1 - pile));
-      cells.push({ right: width, glyph: spinner(true, elapsed), color });
+      cells.push({ right: width, width: 1, glyph: spinner(true, elapsed), color });
     }
   }
-  return { cells, width: Math.max(digits, ...cells.map(cell => cell.right)) };
+  return { cells, width: Math.min(width, Math.max(digits, ...cells.map(cell => cell.right))) };
 }
 export const farewell_tick_ms = 35;
 /** Ticks the corgi sits before it walks off, and its stop by the signpost:

@@ -52,11 +52,28 @@ export interface Spotlight {
   workspace: viewerRef.Workspace;
   path: string | null;
 }
+/** Canonical key for a sidebar row target, matching `sameTarget`. */
+export function targetKey(t: Target): string {
+  if (typeof t === "string") return `a:${t}`;
+  if ("asleep" in t) return `z:${t.provider}\0${t.asleep}`;
+  if ("group" in t) return `g:${t.group}`;
+  if ("machine" in t) return `m:${t.machine}`;
+  if ("worktree" in t) return `w:${t.workspace}\0${t.worktree}`;
+  if ("url" in t) return `l:${t.workspace}\0${t.url}`;
+  if ("section" in t && "workspace" in t) return `u:${t.section ?? ""}\0${t.workspace}\0${t.checkout ?? ""}\0${t.run}`;
+  if ("section" in t) return `s:${t.section}`;
+  return `h:${JSON.stringify(t)}`;
+}
+/** Canonical identity key for a sidebar entry, including its worktree path. */
+export function entryKey(e: Entry): string {
+  return `${targetKey(e.target)}\0${e.worktree?.path ?? ""}`;
+}
 /** Which rows fade around `spot`. In All, a row belongs to the workspace
  * whose header it follows; a one-workspace list is the spotlight's. */
 export function unlit(entries: Entry[], spot: Spotlight | null): boolean[] {
   let workspace: viewerRef.Workspace | null = null;
   return entries.map(e => {
+    if (isMachine(e.target)) workspace = null;
     if (isGroup(e.target)) workspace = e.target.group;
     if (spot === null) return false;
     if (e.compact && isGroup(e.target) && e.target.group === spot.workspace) return false;
@@ -930,6 +947,14 @@ export class View {
   rename: RenameState | null = null;
   band: Band | null = null;
   part: Section | null = null;
+  /** Preserved when `column()` clears `band` so top-band focus boxes keep the band rule as bottom edge. */
+  private in_band = false;
+  /** True inside a per-column subview produced by `colView`. */
+  private in_column = false;
+  /** True on column 1 when it continues a workspace group started in column 0 (flat split). */
+  private col_grouped = false;
+  /** True on column 0 when its trailing workspace group continues into column 1 (flat split). */
+  private col_continues = false;
   /** Two-column partition of the agent list when shown in a wide top band. */
   columns: Columns | null = null;
 
@@ -981,6 +1006,15 @@ export class View {
     });
     const v = this.clone();
     v.columns = null;
+    v.in_column = true;
+    const first_right = cols.right.length > 0 ? this.entries[cols.right[0]] : null;
+    const continues =
+      first_right !== null &&
+      !isGroup(first_right.target) &&
+      !isMachine(first_right.target) &&
+      cols.left.some(idx => isGroup(this.entries[idx].target));
+    v.col_grouped = col === 1 && continues;
+    v.col_continues = col === 0 && continues;
     v.width = col === 0 ? split : this.width - split;
     v.offset = col === 0 ? this.offset : cols.right_offset;
     v.header_push = col === 0 ? this.header_push : cols.right_push;
@@ -1166,7 +1200,7 @@ export class View {
     if (focus === null || this.width === 0) return null;
     return focus === "workspaces"
       ? { top: 1, bottom: this.middle() - 1 }
-      : { top: this.middle() - 1, bottom: this.part === null ? this.rows - 1 : this.rows };
+      : { top: this.middle() - 1, bottom: this.in_band || this.part !== null ? this.rows : this.rows - 1 };
   }
   /** The rule row below the workspace list. */
   workspaceEnd(): number {
@@ -1267,6 +1301,7 @@ export class View {
     v.width = View.widthFor(cols, open, rows);
     if (band > 0 && v.width > 0) {
       v.band = { rows: band };
+      v.in_band = true;
       v.rows = band - 1;
       if (compact) v.width = cols;
       else v.part = "workspaces";
@@ -1830,14 +1865,21 @@ export class View {
   }
   /** Top row `y` (line 1) of a visible compact workspace entry (pinned or in-list)
    * whose second line is on screen, or null when off screen or clipped. */
-  compactWorkspaceSlot(id: viewerRef.Workspace): { entry: Entry; y: number } | null {
+  compactWorkspaceSlot(id: viewerRef.Workspace): { entry: Entry; y: number; underlined: boolean } | null {
     if (this.framed()) return this.lists().compactWorkspaceSlot(id);
+    if (this.columns !== null) {
+      for (const col of [0, 1] as const) {
+        const found = this.colView(col).compactWorkspaceSlot(id);
+        if (found) return found;
+      }
+      return null;
+    }
     if (!this.compact || this.width === 0) return null;
     const end = this.drawEnd(this.badge("below"));
     for (const { index, y } of this.pinnedSlots()) {
       const e = this.entries[index];
       if (e.compact && isGroup(e.target) && e.target.group === id && e.exit === null)
-        return y + 1 < end ? { entry: e, y } : null;
+        return y + 1 < end ? { entry: e, y, underlined: true } : null;
     }
     const index = this.entries.findIndex(
       e => e.compact && isGroup(e.target) && e.target.group === id && e.exit === null,
@@ -1846,12 +1888,19 @@ export class View {
     if (index >= this.offset + this.shown(end)) return null;
     const e = this.entries[index];
     const y = this.entryTop(this.offset, index) + e.slide;
-    return y + 1 >= this.entryTop(this.offset, this.offset) && y + 1 < end ? { entry: e, y } : null;
+    const next = this.entries[index + 1];
+    const underlined = !next || !isLink(next.target);
+    return y + 1 >= this.entryTop(this.offset, this.offset) && y + 1 < end ? { entry: e, y, underlined } : null;
   }
   /** The compact workspace entry whose visible second line (git/worktree) is at
    * `(x, y)` in list coordinates (pinned or in-list), or null. */
   compactMetaAt(x: number, y: number): { id: viewerRef.Workspace; entry: Entry } | null {
     if (this.framed()) return this.lists().compactMetaAt(x - lists_x, y);
+    if (this.columns !== null) {
+      const split = this.columnSplit();
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return this.colView(col).compactMetaAt(col === 0 ? x : x - split, y);
+    }
     if (!this.compact || this.width === 0 || x < 0 || x >= this.width - 1) return null;
     const end = this.drawEnd(this.badge("below"));
     if (y < this.middle() + 2 || y >= end) return null;
@@ -2248,6 +2297,7 @@ export class View {
     link: { quality: Quality | null; status: ConnectionStatus | null },
     tree = false,
     focused = false,
+    place_marks = true,
   ): void {
     const v = this;
     // The keyboard cursor takes the selected tint, as a workspace's line does.
@@ -2266,7 +2316,7 @@ export class View {
     } else if (quality !== null) {
       w.write(w.cup(y + 1, v.width - 1 - bars));
       if (v.signal_marks) {
-        v.signal_marks(quality, w.column + v.width - 2 - bars, y);
+        if (place_marks) v.signal_marks(quality, w.column + v.width - 2 - bars, y);
         w.splat(" ", bars);
       } else {
         const color = quality >= 3 ? "accent" : "warm";
@@ -2481,7 +2531,8 @@ export class View {
     const v = this;
     if (v.columns !== null && entries.length > 0) {
       const split = v.columnSplit();
-      for (let row = v.middle() + 2; row < v.rows; row++) w.write(`${w.cup(row + 1, split)}${panel}${fg("line")}│`);
+      for (let row = v.middle() + 2; row < v.listEnd(); row++)
+        w.write(`${w.cup(row + 1, split)}${panel}${fg("line")}│`);
       const left = v.colView(0);
       if (left.entries.length > 0) left.drawAgents(w, left.entries, workspaces, now_ms);
       else if (v.columns.left_empty) left.line(w, left.middle() + 2, v.columns.left_empty, panel + fg("faint"));
@@ -2490,6 +2541,7 @@ export class View {
         if (right.entries.length > 0) right.drawAgents(w, right.entries, workspaces, now_ms);
         else if (v.columns!.right_empty) right.line(w, right.middle() + 2, v.columns!.right_empty, panel + fg("faint"));
       });
+      if (v.search !== null) v.line(w, v.rows - 1, i18n.t`↑↓  ↵ jump  Esc back`, panel);
       w.write("\x1b[0m");
       return;
     }
@@ -2511,14 +2563,14 @@ export class View {
         }
       }
     }
-    const grouped = entries.some(e => isGroup(e.target));
+    const grouped = v.col_grouped || entries.some(e => isGroup(e.target));
     // In the grouped list a workspace's rail runs past its worktree headers
     // to the next workspace. Ghost groups sit above the first workspace.
-    const first_group = entries.findIndex(e => isGroup(e.target));
-    const nested = (i: number) => first_group >= 0 && i > first_group;
+    const first_group = v.col_grouped ? -1 : entries.findIndex(e => isGroup(e.target));
+    const nested = (i: number) => v.col_grouped || (first_group >= 0 && i > first_group);
     const lastInGroup = (i: number) => {
       const next = entries[i + 1];
-      if (!next) return true;
+      if (!next) return !v.col_continues;
       if (nested(i)) return isGroup(next.target) || isMachine(next.target);
       return isHeading(next.target) || entries[i].worktree?.path !== next.worktree?.path;
     };
@@ -2534,7 +2586,7 @@ export class View {
       const next = entries[i + 1];
       return !!next && !isGroup(next.target) && !isMachine(next.target);
     };
-    const heading = (out: Writer, i: number, y: number, stuck: boolean) => {
+    const heading = (out: Writer, i: number, y: number, stuck: boolean, place_marks = true) => {
       const e = entries[i];
       if (isMachine(e.target))
         return v.drawMachine(
@@ -2542,10 +2594,11 @@ export class View {
           y,
           e.name,
           e.group.folded,
-          false,
+          v.hovered === i,
           e.group.link ?? { quality: null, status: null },
           true,
           e.focused,
+          place_marks,
         );
       if (isSection(e.target)) return v.drawSection(out, e, e.target.section, y, stuck);
       if (isSubhead(e.target)) return v.drawSubhead(out, e, y, stuck);
@@ -2558,19 +2611,19 @@ export class View {
     const dimmed = unlit(entries, v.spotlight);
     const pinned = v.pinnedSlots();
     const top = v.middle() + 2;
+    const end = v.drawEnd(v.badge("below"));
     pinned.forEach(({ index, y }, n) => {
-      const cut = y < top;
+      const cut = y < top || y + View.height(entries[index]) > end;
       const out = cut || dimmed[index] ? new Writer(w.column) : w;
-      heading(out, index, y, n === pinned.length - 1);
+      heading(out, index, y, n === pinned.length - 1, y >= top && y < end && !dimmed[index]);
       if (out !== w) {
-        const bytes = cut ? clipRows(out.buffered(), v.listEnd(), top) : out.buffered();
+        const bytes = cut ? clipRows(out.buffered(), end, top) : out.buffered();
         if (dimmed[index]) writeExit(w, bytes, spotlight_dim);
         else w.write(bytes);
       }
     });
     let next_y = v.entryTop(v.offset, v.offset);
     const list_top = next_y;
-    const end = v.drawEnd(v.badge("below"));
     const visible = entries.slice(v.offset, Math.min(entries.length, v.offset + v.shown(end)));
     const sleepers: string[] = [];
     for (const e of visible) {
@@ -2650,8 +2703,9 @@ export class View {
         finish();
         return;
       }
+      const mark_visible = y >= list_top && y < end && (fade === null || fade <= 0.5);
       if (isHeading(e.target)) {
-        heading(row_writer, absolute, y, false);
+        heading(row_writer, absolute, y, false, mark_visible);
         v.drawGhost(row_writer, e, top);
         finish();
         return;
@@ -2675,6 +2729,7 @@ export class View {
         v.hovered === absolute,
         frame_ms,
         dream,
+        mark_visible,
       );
       v.drawGhost(row_writer, e, top);
       finish();
@@ -2684,7 +2739,7 @@ export class View {
       if (e.compact && viewerRef.isPane(e.target))
         v.drawRenameMessage(w, v.renaming(e.target), lands[index] + e.slide, bg("bg"));
     });
-    if (v.search !== null) v.line(w, v.rows - 1, i18n.t`↑↓  ↵ jump  Esc back`, panel);
+    if (v.search !== null && !v.in_column) v.line(w, v.rows - 1, i18n.t`↑↓  ↵ jump  Esc back`, panel);
     const t = v.thumb();
     if (t)
       for (let row = t.start; row < t.start + t.len; row++)
@@ -2703,6 +2758,7 @@ export class View {
     hovered: boolean,
     now_ms: number,
     dream: corgiAnimation.Dream | null,
+    mark_visible = true,
   ): void {
     const v = this;
     // Focused and dragged rows take the selected tint, and a hovered one
@@ -2734,7 +2790,7 @@ export class View {
     const lead = v.nameLead(e);
     const room = v.width - 2 - lead;
     const brand = lead > 4 && e.provider ? brandOf(e.provider) : null;
-    if (brand && v.brand_marks && y < v.listEnd()) v.brand_marks(brand, w.column + x + 3, y);
+    if (brand && v.brand_marks && mark_visible && y < v.listEnd()) v.brand_marks(brand, w.column + x + 3, y);
     // Within a group, a dotted line under the text separates agents. Only
     // Kitty-graphics hosts get it; elsewhere the style could degrade to a
     // solid underline, so those terminals get no separator at all.
@@ -3254,6 +3310,21 @@ export function machineHeaderAt(v: View, x: number, y: number): { machine: strin
     const header = machineHeaderAt(v.lists(), x - lists_x, y);
     if (header) header.rect.x += lists_x;
     return header;
+  }
+  if (v.compact) {
+    if (v.columns !== null) {
+      const split = v.columnSplit();
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      const header = machineHeaderAt(v.colView(col), col === 0 ? x : x - split, y);
+      if (header && col === 1) header.rect.x += split;
+      return header;
+    }
+    if (!v.width || x < 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.drawEnd(v.badge("below"))) return null;
+    const found = v.hit(x, y);
+    if (found.tag !== "entry" || found.entry >= v.entries.length) return null;
+    const e = v.entries[found.entry];
+    if (!isMachine(e.target) || e.exit !== null) return null;
+    return { machine: e.target.machine, rect: new Rect(0, y, v.width - 1, 1) };
   }
   if (!v.width || x < 1 || x >= v.width - 1 || y >= v.workspaceEnd()) return null;
   for (let i = v.workspace_offset; i < v.workspace_offset + v.workspaceCapacity(); i++)
@@ -3988,7 +4059,11 @@ export function drawGitAction(w: Writer, v: View, workspaces: WorkspaceEntry[], 
           ? new Style({ fg: "hot", bg: "selected", bold: true }).sgr()
           : new Style({ fg: "accent", bg: "selected", bold: true }).sgr();
     const col = base_x + x_offset + range.start + 1;
-    const rule = slot.entry.focused || slot.entry.group.current ? workspace_active_underline : workspace_underline;
+    const rule = !slot.underlined
+      ? ""
+      : slot.entry.focused || slot.entry.group.current
+        ? workspace_active_underline
+        : workspace_underline;
     w.write(`\x1b]8;;\x1b\\${w.cup(slot.y + 2, col)}${style}${rule}`);
     writeClipped(w, range.label, range.width);
     w.write("\x1b[0m");
@@ -4206,6 +4281,22 @@ export function relativeTime(timestamp: number, now: number): string {
 /** The diagnostic badge shares the header's clipping and placement. */
 export function machineDiagnosticAt(v: View, rows: WorkspaceEntry[], x: number, y: number): boolean {
   if (v.framed()) return machineDiagnosticAt(v.lists(), rows, x - lists_x, y);
+  if (v.compact) {
+    if (v.columns !== null) {
+      const split = v.columnSplit();
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return machineDiagnosticAt(v.colView(col), rows, col === 0 ? x : x - split, y);
+    }
+    if (!v.width || x < 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.drawEnd(v.badge("below"))) return false;
+    const found = v.hit(x, y);
+    if (found.tag !== "entry" || found.entry >= v.entries.length) return false;
+    const e = v.entries[found.entry];
+    if (!isMachine(e.target) || e.exit !== null) return false;
+    const status = e.group.link?.status;
+    if (!status?.diagnostic) return false;
+    const label = machineStatusLabel(status, v.width, e.target.machine);
+    return x >= v.width - displayWidth(label) - 2 && x < v.width - 2;
+  }
   if (!machineHeaderAt(v, x, y)) return false;
   for (let i = v.workspace_offset; i < v.workspace_offset + v.workspaceCapacity(); i++) {
     const status = rows[i]?.connection_status;

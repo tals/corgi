@@ -2465,6 +2465,86 @@ test.each(["compact", "full"] as const)(
   },
 );
 
+test("clicking an empty workspace bar in Unified View selects it instead of folding", async () => {
+  const snapshot = pair();
+  snapshot.workspaces.push({
+    id: 3,
+    name: "/empty",
+    cwd: "/empty",
+    model: { nodes: [{ pane: 4 }], tabs: [{ id: 3, root: 0, title: "" }], revision: 0 },
+  });
+  // Shell-only pane (no agent) so workspace 3 has 0 agents.
+  (snapshot.panes as any[]).push({ id: 4, workspace: 3, tab: 3, cols: 80, rows: 24 });
+  const { s } = recording(snapshot);
+  s.input_state.attached = true;
+  s.width = 120;
+  s.height = 40;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.prefs.sidebar_sort = "activity";
+  try {
+    const slot = s.sidebarView(s.sidebarEntries()).compactWorkspaceSlot(s.workspaceRef(3))!;
+    await s.input(bytes(`\x1b[<0;6;${slot.y + 1}M\x1b[<0;6;${slot.y + 1}m`));
+    expect(s.current().id).toBe(3);
+    expect(s.machine.folded_groups).toEqual([]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("two-column top band supports independent column wheel scroll, keyboard column crossing, and boundary workspace drag", async () => {
+  const snapshot = pair();
+  for (let id = 3; id <= 8; id++) {
+    snapshot.workspaces.push({
+      id,
+      name: `/workspace-${id}`,
+      cwd: `/workspace-${id}`,
+      model: { nodes: [{ pane: id + 1 }], tabs: [{ id, root: 0, title: "" }], revision: 0 },
+    });
+    snapshot.panes.push({ ...snapshot.panes[2], id: id + 1, workspace: id, tab: id });
+  }
+  const { s, sent } = recording(snapshot);
+  s.input_state.attached = true;
+  s.width = 140;
+  s.height = 40;
+  s.prefs.sidebar_position = "top";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.prefs.sidebar_sort = "activity";
+  try {
+    const view = () => s.sidebarView(s.sidebarEntries());
+    const initial = view();
+    expect(initial.hasColumns()).toBe(true);
+    const split = initial.lists().columnSplit();
+
+    // Independent wheel scroll in column 1 does not scroll column 0.
+    await s.input(bytes(`\x1b[<65;${split + 8};6M`));
+    expect(view().offset).toBe(0);
+    expect(view().columns!.right_offset).toBe(1);
+    await s.input(bytes(`\x1b[<64;${split + 8};6M`));
+    expect(view().columns!.right_offset).toBe(0);
+
+    // Dragging the last workspace of column 0 onto the top of column 1 adjusts split without workspace.move.
+    const left_groups = initial.columns!.left.filter((i: number) => sidebar.isGroup(initial.entries[i].target));
+    const last_left_entry = initial.entries[left_groups[left_groups.length - 1]];
+    const last_left_ws = (last_left_entry.target as { group: viewerRef.Workspace }).group;
+    const before_split = s.top_columns.workspaceSplit();
+    // Scroll column 0 so last_left_ws is visible if needed, then drag it to top of column 1.
+    const revealed = initial.revealInColumn(left_groups[left_groups.length - 1], "group");
+    s.setColumnOffset(revealed.column, revealed.offset);
+    const ready = view();
+    const srcSlot = ready.compactWorkspaceSlot(last_left_ws)!;
+    const movesBefore = sent.filter((c: any) => "workspace.move" in c).length;
+    await s.input(bytes(`\x1b[<0;6;${srcSlot.y + 1}M`));
+    await s.input(bytes(`\x1b[<32;${split + 8};5M`));
+    await s.input(bytes(`\x1b[<0;${split + 8};5m`));
+    expect(s.top_columns.workspaceSplit()).toBe(`g:${last_left_ws}`);
+    expect(s.top_columns.workspaceSplit()).not.toBe(before_split);
+    expect(sent.filter((c: any) => "workspace.move" in c).length).toBe(movesBefore);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("the compact tree puts each machine's line above its workspaces, and the line folds them", async () => {
   const s = controller(),
     other = new Machine({ request: transport(async () => ({})).request }, "work", true);

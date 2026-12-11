@@ -1,19 +1,7 @@
 import * as viewerRef from "./viewer_ref";
-import { View, isHeading, type Entry, type Target } from "./sidebar";
+import { View, entryKey, isHeading, targetKey, type Entry } from "./sidebar";
 import * as rowGlide from "./row_glide";
 const capacity = 2048;
-/** Canonical key for a sidebar row target, matching `sameTarget`. */
-function targetKey(t: Target): string {
-  if (typeof t === "string") return `a:${t}`;
-  if ("asleep" in t) return `z:${t.provider}\0${t.asleep}`;
-  if ("group" in t) return `g:${t.group}`;
-  if ("worktree" in t) return `w:${t.workspace}\0${t.worktree}`;
-  if ("section" in t && "workspace" in t) return `u:${t.section ?? ""}\0${t.workspace}\0${t.checkout ?? ""}\0${t.run}`;
-  if ("section" in t) return `s:${t.section}`;
-  return `h:${JSON.stringify(t)}`;
-}
-// A ghost worktree can list an agent the sections also list.
-const entryKey = (e: Entry) => `${targetKey(e.target)}\0${e.worktree?.path ?? ""}`;
 /** Positions in `seq` outside one longest increasing run of it: the rows
  * that moved when the rest kept their order. */
 export function outOfOrder(seq: number[]): number[] {

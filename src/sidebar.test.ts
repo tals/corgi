@@ -27,6 +27,8 @@ import {
   drawResources,
   resourceAt,
   compactResourceAt,
+  machineHeaderAt,
+  machineDiagnosticAt,
   agentAt,
   writeExit,
   writeRevealedDetail,
@@ -2818,4 +2820,127 @@ test("compact workspace preview moves a workspace with its agents and preserves 
     true,
     true,
   ]);
+});
+
+test("compact top-band focus box shares the band rule, search hint renders once, and flat split preserves rails", () => {
+  const ws = viewerRef.workspace(0, 1);
+  const entries = [
+    entry({
+      target: { group: ws },
+      name: "repo",
+      compact: true,
+      group: { agents: 4, working: 0, attention: 0, folded: false, current: true },
+    }),
+    entry({ target: viewerRef.pane(0, 1), name: "a1", provider: "claude", compact: true }),
+    entry({ target: viewerRef.pane(0, 2), name: "a2", provider: "claude", compact: true }),
+    entry({ target: viewerRef.pane(0, 3), name: "a3", provider: "claude", compact: true }),
+    entry({ target: viewerRef.pane(0, 4), name: "a4", provider: "claude", compact: true }),
+  ];
+  const base = View.init(140, 30, true, 0, entries.length, null, 10, true)
+    .withEntries(entries)
+    .withColumns({ left: [0, 1, 2], right: [3, 4], right_offset: 0, right_push: null });
+
+  // Focus box bottom sits on the band rule (row 9 = band - 1) without losing a list row.
+  const focused = base.clone();
+  focused.focus = "agents";
+  expect(focused.column().box()?.bottom).toBe(focused.rows);
+  expect(focused.column().listEnd()).toBe(focused.rows);
+
+  // Two-column flat split keeps rails in column 1 and does not draw a closing ╰ on column 0's a2.
+  const lines = hostText(draw(base, entries, [workspaceEntry({ id: ws, name: "repo", cwd: "/repo", active: true })]))
+    .split("\n")
+    .slice(0, 10);
+  const a2Line = lines.find(line => line.includes("a2"))!;
+  const a3Line = lines.find(line => line.includes("a3"))!;
+  const a4Line = lines.find(line => line.includes("a4"))!;
+  expect(a2Line.slice(0, 70)).toContain("├");
+  expect(a2Line.slice(0, 70)).not.toContain("╰");
+  expect(a3Line.slice(68)).toContain("├");
+  expect(a4Line.slice(68)).toContain("╰");
+
+  // Search hint renders once on the bottom row and the divider stops above it.
+  const searching = base.withSearch({ text: "a", cursor: 1, selection: null });
+  const searchLines = hostText(draw(searching, entries, []))
+    .split("\n")
+    .slice(0, 10);
+  const hintRow = searchLines[searching.rows - 1];
+  expect(hintRow.match(/Esc back/g)?.length).toBe(1);
+  expect(hintRow).not.toContain("│");
+});
+
+test("compact machineHeaderAt and machineDiagnosticAt hit compact machine headers across columns", () => {
+  const entries = [
+    entry({
+      target: { machine: "remote" },
+      name: "remote",
+      compact: true,
+      group: {
+        agents: 0,
+        working: 0,
+        attention: 0,
+        folded: false,
+        current: false,
+        link: {
+          quality: null,
+          status: { label: "disconnected", color: "hot", seconds: null, diagnostic: true },
+        },
+      },
+    }),
+    entry({
+      target: { group: viewerRef.workspace(1, 1) },
+      name: "ws",
+      compact: true,
+      group: { agents: 0, working: 0, attention: 0, folded: false, current: false },
+    }),
+  ];
+  const view = View.init(100, 30, true, 0, entries.length, null, 0, true).withEntries(entries);
+  const hit = machineHeaderAt(view, 4, 4);
+  expect(hit?.machine).toBe("remote");
+  expect(hit?.rect.y).toBe(4);
+  expect(machineDiagnosticAt(view, [], view.width - 4, 4)).toBe(true);
+  expect(machineDiagnosticAt(view, [], 4, 4)).toBe(false);
+});
+
+test("Kitty brand_marks and signal_marks skip clipped and heavily faded rows", () => {
+  const ws = viewerRef.workspace(0, 1);
+  const entries = [
+    entry({
+      target: { machine: "remote" },
+      name: "remote",
+      compact: true,
+      group: {
+        agents: 0,
+        working: 0,
+        attention: 0,
+        folded: false,
+        current: false,
+        link: { quality: 4, status: null },
+      },
+    }),
+    entry({ target: { group: ws }, name: "repo", compact: true }),
+    entry({
+      target: viewerRef.pane(0, 1),
+      name: "fading",
+      provider: "claude",
+      compact: true,
+      exit: { progress: 0.8, frame_ms: 1 },
+    }),
+    entry({ target: viewerRef.pane(0, 2), name: "visible", provider: "claude", compact: true }),
+    entry({ target: viewerRef.pane(0, 3), name: "extra1", provider: "claude", compact: true }),
+    entry({ target: viewerRef.pane(0, 4), name: "extra2", provider: "claude", compact: true }),
+    entry({ target: viewerRef.pane(0, 5), name: "extra3", provider: "claude", compact: true }),
+    entry({ target: viewerRef.pane(0, 6), name: "extra4", provider: "claude", compact: true }),
+    entry({ target: viewerRef.pane(0, 7), name: "extra5", provider: "claude", compact: true }),
+  ];
+  const view = View.init(100, 13, true, 0, entries.length, null, 0, true).withEntries(entries);
+  const brands: number[] = [];
+  const signals: number[] = [];
+  view.brand_marks = (_brand, _col, row) => brands.push(row);
+  view.signal_marks = (_quality, _col, row) => signals.push(row);
+  draw(view, entries, []);
+  const end = view.lists().drawEnd(view.lists().badge("below"));
+  expect(brands.every(row => row < end)).toBe(true);
+  // Row 7 is the fading agent (exit.progress = 0.8 > 0.5) and must not place a full-opacity brand mark.
+  expect(brands).not.toContain(7);
+  expect(signals).toEqual([4]);
 });

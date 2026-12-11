@@ -130,7 +130,7 @@ export const world: World = {
     return [
       'Six workspaces in one tree, each agent on one line; "notes" has no agents.',
       ...table([
-        ["Click", "a workspace's name to switch to it, or its ▾ to fold it."],
+        ["Click", "a workspace bar to fold or unfold it (or select an empty workspace), or drag it to reorder."],
         ["Layout", "Choose Unified View or Dual View from the agents dropdown."],
         ["CLI", "corgi action compact-sidebar toggles it."],
       ]),

@@ -852,11 +852,24 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
       let seen = 0;
       const left: number[] = [];
       const right: number[] = [];
+      let pending_machines: number[] = [];
       for (let i = 0; i < entries.length; i++) {
-        if (sidebar.isGroup(entries[i].target)) seen++;
-        if (seen <= left_groups) left.push(i);
-        else right.push(i);
+        if (sidebar.isMachine(entries[i].target)) {
+          pending_machines.push(i);
+          continue;
+        }
+        if (sidebar.isGroup(entries[i].target)) {
+          seen++;
+          const target = seen <= left_groups ? left : right;
+          target.push(...pending_machines, i);
+          pending_machines = [];
+          continue;
+        }
+        const target = seen <= left_groups ? left : right;
+        target.push(...pending_machines, i);
+        pending_machines = [];
       }
+      if (pending_machines.length > 0) (seen < left_groups ? left : right).push(...pending_machines);
       columns = { ...columns, left, right };
     }
   }
@@ -1267,7 +1280,7 @@ export function frame(
     side.draw(w, entries, workspaces, u.archived_workspaces);
     if (none) side.drawTitleRow(w, create_lit);
   }
-  if (u.git_hover !== null) sidebar.drawGitAction(w, side, u.workspaces, u.git_hover);
+  if (u.git_hover !== null && !u.sidebar_preview) sidebar.drawGitAction(w, side, u.workspaces, u.git_hover);
   if (u.review_draw) u.review_draw(w);
   const paste_at = u.paste_card ? placeCard(view, panes, area, u.paste_card, u) : null;
   if (paste_at && u.pointer && pasteCard.linkAt(u.paste_card!, paste_at, u.pointer.x, u.pointer.y)) link_pointer = true;

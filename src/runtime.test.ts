@@ -783,6 +783,7 @@ test("unstarring places an agent at the top of the unstarred non-running convers
     ] as const) {
       const actor = r.conversations.get("claude", name);
       actor.state.state = state;
+      actor.state.observation.completed = 1n;
       actor.state.finished_since_activity = true;
       p.attachment.select(actor);
     }
@@ -834,6 +835,13 @@ test("unstarring places an agent at the top of the unstarred non-running convers
     r.starAgent(w, { pane: starB.id }, true);
     r.starAgent(w, { pane: starB.id }, false);
     expect(w.recent_order.slice().at(-1)).toEqual({ pane: starB.id });
+    // A starting agent (idle before its first turn) is treated as running when placing an unstarred row.
+    for (const p of [running, blocked, idle1, idle2, starA]) p.agent().state = "idle";
+    w.starting.add(`pane:${running.id}`);
+    w.recent_order.items = [{ pane: running.id }, { pane: idle1.id }, { pane: starB.id }];
+    r.starAgent(w, { pane: starB.id }, true);
+    r.starAgent(w, { pane: starB.id }, false);
+    expect(w.recent_order.slice().slice(0, 3)).toEqual([{ pane: running.id }, { pane: starB.id }, { pane: idle1.id }]);
   } finally {
     r.destroy();
   }

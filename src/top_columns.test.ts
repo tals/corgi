@@ -347,3 +347,64 @@ test("hovered activity mode keeps an agent that turns ready in its previous colu
   expect(p3.left.map(i => s3[i].name)).toEqual(["working", "agent-2"]);
   expect(p3.right.map(i => s3[i].name)).toEqual(["ready", "agent-1", "agent-3"]);
 });
+
+test("planFlat never strands a leading worktree subhead alone in column 0 under tight list_rows", () => {
+  const planner = new topColumns.Planner();
+  const ref = viewerRef.workspace(0, 1);
+  const entries = [
+    ws(1, "repo"),
+    entry({ target: { workspace: ref, url: "http://localhost:3000" }, name: "http://localhost:3000", compact: true }),
+    entry({
+      target: { workspace: ref, worktree: "/repo/wt" },
+      name: "wt",
+      compact: true,
+      worktree: { workspace: ref, path: "/repo/wt", ghost: false },
+    }),
+    pane(1, { worktree: { workspace: ref, path: "/repo/wt", ghost: false } }),
+    pane(2, { worktree: { workspace: ref, path: "/repo/wt", ghost: false } }),
+  ];
+  const p = planner.plan(entries, unified_mode, 4, false, ref);
+  expect(p.strategy).toBe("flat");
+  // Column 0 must keep the worktree subhead together with at least its first agent.
+  expect(p.left.map(i => entries[i].name)).toEqual(["repo", "http://localhost:3000", "wt", "agent-1"]);
+  expect(p.right.map(i => entries[i].name)).toEqual(["agent-2"]);
+});
+
+test("closing the last agent in column 0 keeps its exiting row in column 0 while fading out", () => {
+  const planner = new topColumns.Planner();
+  const ref = viewerRef.workspace(0, 1);
+  const base = [ws(1, "repo"), pane(1), pane(2), pane(3), pane(4), pane(5), pane(6)];
+  const p1 = planner.plan(base, unified_mode, 10, false, ref);
+  const last_left_idx = p1.left[p1.left.length - 1];
+  const closing = base[last_left_idx];
+
+  // Live pass runs without the closed agent.
+  const without = base.filter((_, i) => i !== last_left_idx);
+  planner.plan(without, unified_mode, 10, false, ref);
+
+  // Render pass splices the exiting row back at its old index; it must stay in column 0.
+  const with_exit = base.map((e, i) =>
+    i === last_left_idx ? { ...closing, exit: { progress: 0.4, frame_ms: 1 } } : e,
+  );
+  const p2 = planner.plan(with_exit, unified_mode, 10, false, ref);
+  expect(p2.column[last_left_idx]).toBe(0);
+});
+
+test("leading ghost worktree rows above a single workspace keep flat strategy", () => {
+  const planner = new topColumns.Planner();
+  const ref = viewerRef.workspace(0, 1);
+  const entries = [
+    entry({
+      target: { workspace: ref, worktree: "/repo/ghost" },
+      name: "ghost",
+      compact: true,
+      worktree: { workspace: ref, path: "/repo/ghost", ghost: true },
+    }),
+    ws(1, "repo"),
+    pane(1),
+    pane(2),
+    pane(3),
+  ];
+  const p = planner.plan(entries, unified_mode, 10, false, ref);
+  expect(p.strategy).toBe("flat");
+});

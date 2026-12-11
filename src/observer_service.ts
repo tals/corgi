@@ -352,6 +352,7 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
       ding = pane.detection.show(target, seen.shown, watched);
       if (
         (actor === null || pane.detection.screen_only) &&
+        !seen.compacting &&
         previous_state === "idle" &&
         pane.agent().state === "working"
       ) {
@@ -614,7 +615,8 @@ export async function tick(server: Server) {
         );
         const previous_state = actor.state.state,
           previous_turn = actor.state.turnId(),
-          binding = actor.state.last_seq === 0n;
+          previous_seq = actor.state.last_seq,
+          binding = previous_seq === 0n;
         attention(
           server,
           actor.observeSnapshot(snapshot, actorWatched(server, actor.id), clock.microTimestamp(), retry_at > 0),
@@ -626,6 +628,7 @@ export async function tick(server: Server) {
           !retry_at &&
           !snapshot.compacting &&
           snapshot.state === "working" &&
+          BigInt(snapshot.observed_at) > previous_seq &&
           actor.state.last_seq === BigInt(snapshot.observed_at) &&
           (previous_state === "idle" || (snapshot.turn.len > 0 && snapshot.turn.text() !== previous_turn))
         )

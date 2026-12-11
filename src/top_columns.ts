@@ -4,6 +4,7 @@ import * as i18n from "./i18n";
 import type { Section } from "./agent_order";
 import {
   View,
+  entryKey,
   hasSections,
   isGroup,
   isHeading,
@@ -14,8 +15,8 @@ import {
   sameMode,
   type AgentListMode,
   type Entry,
-  type Target,
 } from "./sidebar";
+export { entryKey };
 
 /** Minimum agents-area width (in cells) required to split into two columns. */
 export const min_width = 68;
@@ -39,23 +40,6 @@ export interface Plan {
   right_empty?: string;
 }
 
-/** Canonical identity key for an entry, matching sidebar_rows. */
-export function entryKey(e: Entry): string {
-  return `${targetKey(e.target)}\0${e.worktree?.path ?? ""}`;
-}
-
-function targetKey(t: Target): string {
-  if (typeof t === "string") return `a:${t}`;
-  if ("asleep" in t) return `z:${t.provider}\0${t.asleep}`;
-  if ("group" in t) return `g:${t.group}`;
-  if ("machine" in t) return `m:${t.machine}`;
-  if ("worktree" in t) return `w:${t.workspace}\0${t.worktree}`;
-  if ("url" in t) return `l:${t.workspace}\0${t.url}`;
-  if ("section" in t && "workspace" in t) return `u:${t.section ?? ""}\0${t.workspace}\0${t.checkout ?? ""}\0${t.run}`;
-  if ("section" in t) return `s:${t.section}`;
-  return `h:${JSON.stringify(t)}`;
-}
-
 function entrySection(e: Entry): Section | null {
   if (e.section !== null) return e.section;
   if (isSection(e.target)) return e.target.section;
@@ -73,18 +57,22 @@ interface Block {
   rows: number;
 }
 
-/** Groups entries into atomic workspace blocks (preserving machine headers above their first workspace). */
+/** Groups entries into atomic workspace blocks (preserving machine headers and
+ * leading ghost worktree rows above their first workspace). Returns empty when
+ * fewer than two real workspace groups exist so single-workspace lists use flat split. */
 function workspaceBlocks(entries: readonly Entry[]): Block[] {
-  if (!entries.some(e => isGroup(e.target))) return [];
+  let groups = 0;
+  for (const e of entries) if (isGroup(e.target)) groups++;
+  if (groups < 2) return [];
   const blocks: Block[] = [];
-  let pending_machine: number[] = [];
+  let pending: number[] = [];
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     if (isMachine(e.target)) {
-      pending_machine.push(i);
+      pending.push(i);
     } else if (isGroup(e.target)) {
-      const indices = [...pending_machine, i];
-      pending_machine = [];
+      const indices = [...pending, i];
+      pending = [];
       blocks.push({
         key: `g:${e.target.group}`,
         indices,
@@ -95,20 +83,14 @@ function workspaceBlocks(entries: readonly Entry[]): Block[] {
       last.indices.push(i);
       last.rows += View.height(e);
     } else {
-      const indices = [...pending_machine, i];
-      pending_machine = [];
-      blocks.push({
-        key: entryKey(e),
-        indices,
-        rows: indices.reduce((sum, idx) => sum + View.height(entries[idx]), 0),
-      });
+      pending.push(i);
     }
   }
-  if (pending_machine.length > 0) {
+  if (pending.length > 0) {
     blocks.push({
-      key: entryKey(entries[pending_machine[0]]),
-      indices: pending_machine,
-      rows: pending_machine.reduce((sum, idx) => sum + View.height(entries[idx]), 0),
+      key: entryKey(entries[pending[0]]),
+      indices: pending,
+      rows: pending.reduce((sum, idx) => sum + View.height(entries[idx]), 0),
     });
   }
   return blocks;
@@ -154,6 +136,8 @@ export class Planner {
   /** Previous flat-list keys in col 0 and col 1 for minimum-switch hysteresis. */
   private flat_left = new Set<string>();
   private flat_right = new Set<string>();
+  /** Last assigned flat column per key, retained briefly so exiting rows fade in place. */
+  private flat_last_col = new Map<string, 0 | 1>();
   private flat_k = 0;
   /** Previous column per entry in activity mode so hover freeze holds rows in place. */
   private activity_column = new Map<string, 0 | 1>();
@@ -168,6 +152,7 @@ export class Planner {
     this.prev_right_blocks = [];
     this.flat_left.clear();
     this.flat_right.clear();
+    this.flat_last_col.clear();
     this.flat_k = 0;
     this.activity_column.clear();
     this.stable_order = [];
@@ -350,6 +335,12 @@ export class Planner {
     }
     const tail = entries.slice(prefix);
     if (tail.length <= 1) {
+      if (!frozen) {
+        this.flat_k = tail.length;
+        this.flat_left = new Set(tail.filter(e => e.exit === null).map(entryKey));
+        this.flat_right.clear();
+        for (const k of this.flat_left) this.flat_last_col.set(k, 0);
+      }
       const left = entries.map((_, i) => i);
       return { strategy: "flat", left, right: [], column: new Array(n).fill(0) };
     }
@@ -357,7 +348,6 @@ export class Planner {
     const prefix_rows = entries.slice(0, prefix).reduce((sum, e) => sum + View.height(e), 0);
     const tail_heights = tail.map(e => View.height(e));
     const tail_total = tail_heights.reduce((a, b) => a + b, 0);
-    const cap = Math.max(list_rows, prefix_rows + tail_heights[0], 4);
 
     // Prefix sums of tail row heights: cum[k] = rows of tail[0..k-1].
     const cum = new Array<number>(tail.length + 1);
@@ -370,6 +360,14 @@ export class Planner {
       if (k < tail.length && isWorktreeLabel(tail[k - 1])) return false;
       return true;
     };
+    let min_k = tail.length;
+    for (let cand = 1; cand <= tail.length; cand++) {
+      if (validSplit(cand)) {
+        min_k = cand;
+        break;
+      }
+    }
+    const cap = Math.max(list_rows, prefix_rows + cum[min_k], 4);
 
     const chooseBalanced = (): number => {
       // Leave 1 row of slack in col 0 when everything fits in 2 columns so
@@ -379,12 +377,12 @@ export class Planner {
         total_rows <= cap * 2 - 2
           ? Math.min(Math.ceil(total_rows / 2), Math.max(prefix_rows + 1, cap - 1))
           : Math.min(cap, Math.ceil(total_rows / 2));
-      let best_k = 1;
+      let best_k = min_k;
       let best_score = Infinity;
-      for (let k = 1; k <= tail.length; k++) {
+      for (let k = min_k; k <= tail.length; k++) {
         if (!validSplit(k)) continue;
         const left_rows = prefix_rows + cum[k];
-        if (left_rows > cap && k > 1) break;
+        if (left_rows > cap && k > min_k) break;
         const score = Math.abs(left_rows - target_left);
         if (score < best_score) {
           best_score = score;
@@ -402,23 +400,27 @@ export class Planner {
       // Minimum-switch solver: find k minimizing the number of items that
       // changed columns relative to the previous frame, subject to cap.
       const keys = tail.map(entryKey);
+      const wasRight = (i: number) =>
+        this.flat_right.has(keys[i]) || (tail[i].exit !== null && this.flat_last_col.get(keys[i]) === 1);
+      const wasLeft = (i: number) =>
+        this.flat_left.has(keys[i]) || (tail[i].exit !== null && this.flat_last_col.get(keys[i]) === 0);
       // pre_right[k] = how many items in tail[0..k-1] were previously in col 1
       const pre_right = new Array<number>(tail.length + 1);
       pre_right[0] = 0;
-      for (let i = 0; i < tail.length; i++) pre_right[i + 1] = pre_right[i] + (this.flat_right.has(keys[i]) ? 1 : 0);
+      for (let i = 0; i < tail.length; i++) pre_right[i + 1] = pre_right[i] + (wasRight(i) ? 1 : 0);
       // suf_left[k] = how many items in tail[k..end] were previously in col 0
       const suf_left = new Array<number>(tail.length + 1);
       suf_left[tail.length] = 0;
-      for (let i = tail.length - 1; i >= 0; i--) suf_left[i] = suf_left[i + 1] + (this.flat_left.has(keys[i]) ? 1 : 0);
+      for (let i = tail.length - 1; i >= 0; i--) suf_left[i] = suf_left[i + 1] + (wasLeft(i) ? 1 : 0);
 
       let best_k = -1;
       let best_switches = Infinity;
       let best_dist = Infinity;
       let best_balance = Infinity;
-      for (let cand = 1; cand <= tail.length; cand++) {
+      for (let cand = min_k; cand <= tail.length; cand++) {
         if (!validSplit(cand)) continue;
         const left_rows = prefix_rows + cum[cand];
-        if (left_rows > cap && cand > 1) break;
+        if (left_rows > cap && cand > min_k) break;
         const switches = pre_right[cand] + suf_left[cand];
         const dist = Math.abs(cand - this.flat_k);
         const right_rows = tail_total - cum[cand];
@@ -440,10 +442,14 @@ export class Planner {
       }
     }
 
-    if (!frozen || !has_history) {
+    const has_exiting = tail.some(e => e.exit !== null);
+    if ((!frozen || !has_history) && !has_exiting) {
       this.flat_k = k;
       this.flat_left = new Set(tail.slice(0, k).map(entryKey));
       this.flat_right = new Set(tail.slice(k).map(entryKey));
+      if (this.flat_last_col.size > 512) this.flat_last_col.clear();
+      for (const key of this.flat_left) this.flat_last_col.set(key, 0);
+      for (const key of this.flat_right) this.flat_last_col.set(key, 1);
     }
 
     const split_idx = prefix + k;

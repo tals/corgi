@@ -9,12 +9,17 @@ export const revision: Revision = {
     const files = value as ViewerFiles;
     const { viewer } = files;
     if ("agents" in viewer || "agent_sort" in viewer) {
-      files.config ??= {};
-      const render = viewer.agents === "all" ? "dual_all" : "dual_workspace";
-      const sort = viewer.agents === "all" ? "manual" : viewer.agent_sort === "activity" ? "activity" : "manual";
-      // Config is written first; an interrupted save may already have the new choice.
-      if (!("sidebar_render" in files.config)) files.config.sidebar_render = render;
-      if (!("sidebar_sort" in files.config)) files.config.sidebar_sort = sort;
+      // Config is written first; an interrupted save or existing config choice wins.
+      const hasConfig = files.config != null && ("sidebar_render" in files.config || "sidebar_sort" in files.config);
+      if (!hasConfig) {
+        const render = viewer.agents === "all" ? "dual_all" : "dual_workspace";
+        const sort = viewer.agents === "all" ? "manual" : viewer.agent_sort === "activity" ? "activity" : "manual";
+        if (render !== "dual_workspace" || sort !== "manual") {
+          files.config ??= {};
+          files.config.sidebar_render = render;
+          files.config.sidebar_sort = sort;
+        }
+      }
       delete viewer.agents;
       delete viewer.agent_sort;
     }

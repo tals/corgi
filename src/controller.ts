@@ -1332,6 +1332,10 @@ export class Controller {
     this.cancelDividers();
     const entries = this.sidebarEntries(),
       current = this.workspaceRef(this.current().id);
+    if (this.compactSidebar() && entries.length === 0) {
+      this.sidebar_open = !folded;
+      return;
+    }
     const cursor = list === "workspaces" ? { workspace: current } : sidebarFocus.initial(current, entries);
     this.giveKeyboard({ sidebar: new sidebarFocus.State(cursor, folded ? list : null) });
     this.revealCursor(entries);
@@ -1520,6 +1524,10 @@ export class Controller {
       focus = this.sidebar_focus!;
     // A resize can bring in the compact tree under a cursor in the workspace list it hides.
     if (this.compactSidebar() && focus.section() === "workspaces") {
+      if (entries.length === 0) {
+        this.giveKeyboard("pane");
+        return [];
+      }
       if (focus.drawer === "workspaces") focus.drawer = "agents";
       focus.cursor = sidebarFocus.initial(this.workspaceRef(this.current().id), entries);
     }
@@ -1836,7 +1844,7 @@ export class Controller {
       case "unified_all":
         return i18n.t`All`;
       case "dual_all":
-        return "all";
+        return i18n.t`all`;
       case "dual_workspace": {
         const workspace = this.current();
         return workspace.id ? workspace.name : i18n.t`This workspace`;
@@ -1870,6 +1878,12 @@ export class Controller {
   ): void {
     this.prefs.sidebar_render = render;
     this.prefs.sidebar_sort = sort;
+    if (this.agent_drag) {
+      this.agent_drag.cancelled = true;
+      this.agent_drag.drop = null;
+      this.agent_drag.preview = null;
+    }
+    this.cancelWorkspaceDrag();
     this.sidebar_header_push = null;
     this.right_agent_offset = 0;
     this.right_header_push = null;
@@ -2001,7 +2015,7 @@ export class Controller {
       // Keep the visible offset if the folded list clamped the stored one.
       const before = this.sidebarView(this.sidebarEntries());
       this.agentOffset().set(before.offset);
-      if (before.columns) this.right_agent_offset = before.columns.right_offset;
+      if (before.columns) this.setColumnOffset(1, before.columns.right_offset);
       folded[index] = folded[folded.length - 1];
       folded.pop();
     } else if (folded.length < max_workspaces) folded.push(id);
@@ -2180,6 +2194,7 @@ export class Controller {
   toggleMachine(machine: Machine): void {
     machine.collapsed = !machine.collapsed;
     this.cancelWorkspaceDrag();
+    this.top_columns.unfreeze();
     this.workspace_offset = this.sidebarView([]).workspace_offset;
     this.dirty = true;
   }
@@ -2223,6 +2238,10 @@ export class Controller {
         } else if (drag.drop.column === 1 && (split_idx < 0 || drag.preview < split_idx) && drag.preview > 0) {
           this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview]}`);
         }
+      }
+      if (drag.preview === drag.source) {
+        this.dirty = true;
+        return;
       }
     }
     if (this.machines.length > 1) {
@@ -2275,13 +2294,19 @@ export class Controller {
             : Math.min(side.workspace_offset + 1, side.workspaceMaxOffset());
       side = this.sidebarView(entries);
       drag.dragging = true;
-      if (drag.compact) this.sidebar_header_push = null;
+      if (drag.compact) {
+        this.sidebar_header_push = null;
+        this.right_header_push = null;
+      }
       this.clicks.move();
     }
     // A press that becomes a drag is no click: the next press starts a new series.
     if (!release && button === 32 && (x !== drag.start_x || y !== drag.start_y)) {
       drag.dragging = true;
-      if (drag.compact) this.sidebar_header_push = null;
+      if (drag.compact) {
+        this.sidebar_header_push = null;
+        this.right_header_push = null;
+      }
       this.clicks.move();
     }
     if (!release && button === 35) drag.cancel();
@@ -2290,7 +2315,7 @@ export class Controller {
       this.workspace_drag = null;
       this.ui_mouse_down = false;
       if (drag.dragging && !drag.cancelled) this.dropWorkspace(drag);
-      else if (drag.compact && !drag.cancelled) this.toggleGroup(drag.ids[drag.source]);
+      else if (drag.compact && !drag.cancelled) this.clickCompactWorkspace(drag.ids[drag.source], entries);
     }
     this.dirty = true;
   }
@@ -9338,7 +9363,7 @@ export class Controller {
     // Moving off the card, its badge and the triangle between closes it, pinned or not.
     if (moved && (button & 32) !== 0 && this.worktreeDetail() !== null && !this.worktreeHoverContains(x, y))
       await this.perform({ name: "worktree-close" });
-    if (this.worktreeDetail() !== null && this.worktreeAgentContains(x, y)) {
+    if (this.worktreeDetail() !== null && this.worktreeAgentContains(x, y, button)) {
       const agent_entries = this.sidebarEntries(),
         agent_side = this.sidebarView(agent_entries);
       this.pointer = { x, y };
@@ -9372,8 +9397,7 @@ export class Controller {
     if (resource_rect && resource_rect.contains(x, y)) {
       // The card can cover workspace rows on narrower screens. A
       // workspace press dismisses it and reaches normal navigation.
-      resource_workspace_press =
-        !release && (button === 0 || button === 2) && this.sidebarView([]).hit(x, y).tag === "workspace";
+      resource_workspace_press = !release && (button === 0 || button === 2) && this.workspacePressAt(x, y);
       if (!resource_workspace_press) {
         this.pointer = { x, y };
         if (!release && button === 0) await this.clickResource(resource_rect, x, y);
@@ -10051,7 +10075,7 @@ export class Controller {
                 const ids = this.dragWorkspaceIds(entries, true),
                   at = ids.indexOf(target.group);
                 if (at >= 0) this.workspace_drag = WorkspaceDrag.init(side, ids, at, x, y);
-                else this.toggleGroup(target.group);
+                else this.clickCompactWorkspace(target.group, entries);
               }
               this.dirty = true;
               break;
@@ -10910,11 +10934,40 @@ export class Controller {
     const spot = this.agent_launcher?.spotlight();
     return spot ? { ...spot, workspace: this.workspaceRef(spot.workspace) } : null;
   }
-  private worktreeAgentContains(x: number, y: number): boolean {
+  /** A compact workspace click folds/unfolds when it has children, or selects
+   * an empty workspace in Unified View so mouse users can still switch to it. */
+  private clickCompactWorkspace(key: viewerRef.Workspace, entries: Entry[]): void {
+    const header = entries.find(e => sidebar.isGroup(e.target) && e.target.group === key);
+    const has_links = entries.some(e => sidebar.isLink(e.target) && e.target.workspace === key);
+    if (
+      this.agentListMode().render === "unified_workspace" &&
+      header &&
+      !header.group.folded &&
+      header.group.agents === 0 &&
+      !has_links
+    ) {
+      this.selectRow(key);
+      return;
+    }
+    this.toggleGroup(key);
+  }
+  private workspacePressAt(x: number, y: number): boolean {
+    if (!this.compactSidebar()) return this.sidebarView([]).hit(x, y).tag === "workspace";
+    const entries = this.sidebarEntries(),
+      hit = this.sidebarView(entries).hit(x, y);
+    return hit.tag === "entry" && hit.entry < entries.length && sidebar.isGroup(entries[hit.entry].target);
+  }
+  private worktreeAgentContains(x: number, y: number, button = 0): boolean {
     const side = this.sidebarView([]),
       list = side.agents(),
       lx = x - side.agentsX();
-    return list.width > 0 && lx >= 0 && lx < list.width - 1 && y >= list.middle() + 2 && y < list.rows;
+    if (!(list.width > 0 && lx >= 0 && lx < list.width - 1 && y >= list.middle() + 2 && y < list.rows)) return false;
+    if (!this.compactSidebar() || button === 64 || button === 65) return true;
+    const entries = this.sidebarEntries(),
+      hit = this.sidebarView(entries).hit(x, y);
+    if (hit.tag !== "entry" || hit.entry >= entries.length) return false;
+    const target = entries[hit.entry].target;
+    return !sidebar.isGroup(target) && !sidebar.isMachine(target) && !sidebar.isLink(target);
   }
   /** Keeps a browsed worktree in the agent list. One with no agents gets its
    * newest conversations back as hibernated agents, or, with none, the agent
@@ -11134,9 +11187,12 @@ export class Controller {
   }
   private resourceBridgeContains(rect: Rect, x: number, y: number): boolean {
     const side = this.sidebarView([]).width;
+    if (rect.contains(x, y)) return true;
+    // In a full-width top band, the card opens below the hovered row.
+    if (side === this.width) return y === rect.y - 1 && x >= rect.x && x < rect.x + rect.w;
     // Bridge the resource row's right padding and sidebar divider so the
     // pointer can reach the card one cell at a time, including diagonally.
-    return rect.contains(x, y) || (x >= sat(side, 2) && x < rect.x && y >= rect.y && y < rect.y + rect.h);
+    return x >= sat(side, 2) && x < rect.x && y >= rect.y && y < rect.y + rect.h;
   }
   private resourceHoverContains(x: number, y: number): boolean {
     const rect = this.resourceRect();
@@ -11191,20 +11247,26 @@ export class Controller {
     return gitTooltip.geometry(ws, this.width, this.height, this.git_card.anchor.x, this.git_card.anchor.y);
   }
   /** The card, its label, and the label's row on to the card's right edge. */
-  private gitBridgeContains(ws: sidebar.WorkspaceEntry, rect: Rect, x: number, y: number): boolean {
+  private gitBridgeContains(
+    ws: sidebar.WorkspaceEntry,
+    rect: Rect,
+    x: number,
+    y: number,
+    side?: sidebar.View,
+  ): boolean {
     const at = this.git_card.anchor;
     if (rect.contains(x, y) || (y === at.y && x >= at.x && x < rect.x + rect.w)) return true;
     const rows = this.workspaceRows();
     return (
-      this.shownRow(sidebar.gitActionWorkspace(this.workspaceSidebarView(rows), rows, this.git_hover, x, y))?.id ===
-      ws.id
+      this.shownRow(sidebar.gitActionWorkspace(side ?? this.workspaceSidebarView(rows), rows, this.git_hover, x, y))
+        ?.id === ws.id
     );
   }
-  private gitHoverContains(x: number, y: number): boolean {
+  private gitHoverContains(x: number, y: number, side?: sidebar.View): boolean {
     const ws = this.gitWorkspace(),
       rect = ws ? this.gitRect(ws) : null;
     if (!ws || !rect) return false;
-    if (this.gitBridgeContains(ws, rect, x, y)) return true;
+    if (this.gitBridgeContains(ws, rect, x, y, side)) return true;
     return this.git_aim !== null && gitTooltip.aimed(rect, this.git_aim, x, y);
   }
   /** Starts aiming when the pointer steps off the push label toward the
@@ -11759,9 +11821,9 @@ export class Controller {
     if (pointer && this.linkHoverIdle() && !this.ui_mouse_down) {
       if (this.linkHoverContains(pointer.x, pointer.y)) return true;
       if (!this.signin && !this.corgi_setup) {
-        if (this.worktreeHoverContains(pointer.x, pointer.y)) return true;
+        if (this.worktreeHoverContains(pointer.x, pointer.y, side)) return true;
         if (this.resourceHoverContains(pointer.x, pointer.y)) return true;
-        if (this.gitHoverContains(pointer.x, pointer.y)) return true;
+        if (this.gitHoverContains(pointer.x, pointer.y, side)) return true;
         if (side.contains(pointer.x, pointer.y)) {
           const ws = side.compact
             ? sidebar.compactResourceAt(side, entries, rows, pointer.x, pointer.y)
