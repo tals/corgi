@@ -471,7 +471,8 @@ export interface Conversation {
   hooked?(actor: Actor, event: Hook, now: number): void;
   /** Follows a hook an actor applied: its subagents, a pause. */
   applied?(registry: Registry, actor: Actor, event: Hook, seq: bigint, now: number): void;
-  /** Follows a child's start or stop, which leaves the actor's own state alone. */
+  /** Follows a child's own hook: its start or stop, or a prompt it raised
+   * and went on from. */
   child?(registry: Registry, actor: Actor, event: Hook, now: number): void;
   /** Claims a hook whose session is a child of the pane's conversation, returning the child actor if handled. */
   childHook?(registry: Registry, pane: Pane, event: Hook, seq: bigint, now: number): Actor | null;
