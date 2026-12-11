@@ -12,6 +12,24 @@ type Approval = { id: number | string; allow: string; deny: string };
 type Prompt = Extract<Input, { kind: "prompt" }>;
 type Startup = { cwd: string; instructions: string; model: string; effort: string };
 
+export function spawnOptions(at: Place, inference: boolean, root: string, baseEnv = process.env) {
+  const cwd = inference ? join(root, "workspace") : at.cwd,
+    env: NodeJS.ProcessEnv = {
+      ...baseEnv,
+      ...at.env,
+      ...(at.account ? { HOME: at.account } : {}),
+    };
+  delete env.CORGI_PANE;
+  const args = [
+    at.executable,
+    "acp",
+    ...(root ? ["--gemini-dir", join(root, ".gemini")] : []),
+    ...(at.unattended && !inference ? ["--dangerously-skip-permissions"] : []),
+    ...(inference ? ["--agent", "corgi-summary"] : []),
+  ];
+  return { args, cwd, env };
+}
+
 /** One ACP stdio server, with one session and one outstanding prompt request. */
 export class Antigravity implements Client {
   ready = false;
@@ -31,22 +49,7 @@ export class Antigravity implements Client {
 
   static start(at: Place, inference?: Inference) {
     const root = inference || at.persist === false ? privateHome.create(at.account, !!inference) : "",
-      cwd = inference ? join(root, "workspace") : at.cwd,
-      env: NodeJS.ProcessEnv = {
-        ...process.env,
-        ...at.env,
-        ...(root || at.account ? { HOME: root || at.account } : {}),
-      };
-    delete env.CORGI_PANE;
-    // System credential stores may scope the cached login by XDG_CONFIG_HOME.
-    if (root && !env.XDG_CONFIG_HOME && process.env.HOME)
-      env.XDG_CONFIG_HOME = join(at.account || process.env.HOME, ".config");
-    const args = [
-      at.executable,
-      "acp",
-      ...(at.unattended && !inference ? ["--dangerously-skip-permissions"] : []),
-      ...(inference ? ["--agent", "corgi-summary"] : []),
-    ];
+      { args, cwd, env } = spawnOptions(at, !!inference, root);
     try {
       const self = new Antigravity(
         Stdio.spawn(args, { cwd, env }),

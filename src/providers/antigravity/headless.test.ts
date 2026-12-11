@@ -5,7 +5,7 @@ import { join } from "node:path";
 import * as json from "../../json";
 import { max_image_bytes } from "../adapter";
 import { Stdio } from "../stdio";
-import { Antigravity } from "./headless";
+import { Antigravity, spawnOptions } from "./headless";
 
 const session = "0bba77c5-f8cc-4ac4-9e6c-3995feb59cb6";
 function client() {
@@ -116,4 +116,36 @@ test("Antigravity resumes an older handoff with an unreadable prompt at the head
     agent.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Antigravity isolates ephemeral runs with --gemini-dir without overriding the default HOME", () => {
+  const baseEnv = { HOME: "/Users/default", CORGI_PANE: "42" },
+    place = { executable: "agy", cwd: "/repo", account: "", unattended: true },
+    root = "/tmp/corgi-agy-abcdef";
+
+  const inference = spawnOptions(place, true, root, baseEnv);
+  expect(inference.args).toEqual(["agy", "acp", "--gemini-dir", join(root, ".gemini"), "--agent", "corgi-summary"]);
+  expect(inference.cwd).toBe(join(root, "workspace"));
+  expect(inference.env.HOME).toBe("/Users/default");
+  expect(inference.env.CORGI_PANE).toBeUndefined();
+  expect(inference.env.XDG_CONFIG_HOME).toBeUndefined();
+
+  const ephemeral = spawnOptions({ ...place, persist: false }, false, root, baseEnv);
+  expect(ephemeral.args).toEqual([
+    "agy",
+    "acp",
+    "--gemini-dir",
+    join(root, ".gemini"),
+    "--dangerously-skip-permissions",
+  ]);
+  expect(ephemeral.cwd).toBe("/repo");
+  expect(ephemeral.env.HOME).toBe("/Users/default");
+
+  const altAccount = spawnOptions({ ...place, account: "/accounts/work" }, true, root, baseEnv);
+  expect(altAccount.args).toEqual(["agy", "acp", "--gemini-dir", join(root, ".gemini"), "--agent", "corgi-summary"]);
+  expect(altAccount.env.HOME).toBe("/accounts/work");
+
+  const persistent = spawnOptions(place, false, "", baseEnv);
+  expect(persistent.args).toEqual(["agy", "acp", "--dangerously-skip-permissions"]);
+  expect(persistent.env.HOME).toBe("/Users/default");
 });
