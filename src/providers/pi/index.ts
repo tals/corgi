@@ -178,7 +178,7 @@ export const adapter: Adapter = {
     start: (r, at) => Pi.start({ ...at, cwd: "/tmp" }, summaryArgs(r)),
     restore: (saved, live) => Pi.restore(saved, live),
   },
-  launcher: account => import("./launcher").then(m => m.open(account)),
+  launcher: (account, command) => import("./launcher").then(m => m.open(account, command)),
   history: account => import("./history").then(m => m.open(account)),
   search: () => import("./search").then(m => m.conversations),
   conversation,

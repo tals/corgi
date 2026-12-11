@@ -201,7 +201,7 @@ export async function roots(env = process.env, h = os.homedir()): Promise<Locati
     env.CORGI_ENV_BASE || env.XDG_STATE_HOME || path.join(h, ".local/state"),
     "corgi/accounts.json",
   );
-  for (const a of json(accounts)?.accounts ?? []) {
+  for (const a of Object.values(json(accounts)?.accounts ?? {}) as { provider?: string; dir?: string }[]) {
     const provider = Provider.parse(a?.provider);
     if (provider && all.has(provider) && typeof a.dir === "string") list.push({ provider, root: a.dir });
   }

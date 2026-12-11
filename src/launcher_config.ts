@@ -1,9 +1,11 @@
 //! Shared launcher configuration, addressed by stable rows rather than display labels.
+import * as accountLabel from "./account_label";
 import * as accountLock from "./account_lock";
 import type { Runtime } from "./runtime";
 import { Provider, adapter } from "./providers";
 import { Row, hidden } from "./launch/row";
 import * as accounts from "./accounts";
+import * as inventory from "./account_inventory";
 import * as visibility from "./launch/visibility";
 import * as profiles from "./agent_profiles";
 import * as options from "./agent_options";
@@ -15,6 +17,7 @@ export type Agent = {
   names: string[];
   row: Row;
   label: string;
+  markdown?: string;
   launcher: boolean;
   name: string;
   provider: Provider | null;
@@ -38,16 +41,23 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
         .map(a => ({ provider, account: a.dir, name: a.name })),
     ])
     .map(({ provider, account, name }): Agent => {
-      const opts = accounts.launchOptions(provider, account),
+      const entry = accounts.inventoryAccount(provider, account),
+        opts = accounts.launchOptions(provider, account),
         model_name = learnedModelName(provider, opts.model);
       return {
         agent: account ? `${provider}/${name}` : provider,
-        names: [name, ...(!account ? [`${provider}/default`] : [])].filter(Boolean),
+        names: [
+          name,
+          ...(!account ? [`${provider}/default`] : []),
+          ...(entry ? [entry.name, `${provider}/${entry.name}`] : []),
+        ].filter(Boolean),
         row: Row.of(provider, account),
         label: name || adapter(provider).label,
         launcher:
+          !inventory.hidesDefault(entry) &&
           !hidden(r, { provider, account }) &&
           (!preview ||
+            !!entry?.command ||
             (visibility.available(preview, provider) &&
               (account ? visibility.account(preview, { provider, account }, r.launcher_added) : defaults![provider]))),
         name,
@@ -61,14 +71,29 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
   return [
     ...native,
     ...savedProfiles.map((p): Agent => {
-      const model_name = learnedModelName(p.provider, p.options.model);
+      const entry = accounts.inventoryAccount(p.provider, p.account),
+        preset = entry?.launches?.find(l => !l.primary && l.name === p.name),
+        name = accountLabel.name(p.name, preset?.label),
+        label = accountLabel.launchName(
+          entry?.markdown !== undefined && preset?.label !== undefined ? entry.name : undefined,
+          name,
+        ),
+        names = name === p.name ? [p.name] : [name, p.name],
+        model_name = learnedModelName(p.provider, p.options.model);
       return {
         agent: `profile/${p.id}`,
-        names: [p.name],
+        names: entry
+          ? [
+              ...names.map(name => `${p.provider}/${entry.name}/${name}`),
+              ...names.filter(name => name !== entry.name),
+              ...(label !== name && label !== p.name ? [label] : []),
+            ]
+          : names,
         row: Row.ofProfile(p.id),
-        label: p.name,
-        launcher: !preview || visibility.saved(preview, p),
-        name: p.name,
+        label,
+        launcher: !preview || !!entry?.command || visibility.saved(preview, p),
+        name,
+        ...(preset?.label !== undefined ? { markdown: preset.label } : {}),
         provider: p.provider,
         account: p.account,
         options: p.options,
@@ -137,7 +162,7 @@ export function configure(r: Runtime, q: Edit): Row {
   }
   const clean = options.read(settings);
   if (!clean) throw Error("InvalidAgentOptions");
-  const name = q.name ?? (q.clone ? `${agent.label} copy` : agent.name),
+  const name = q.name ?? (q.clone ? `${agent.name || agent.label} copy` : agent.name),
     yolo = q.yolo ?? agent.yolo,
     id = Row.profile(agent.row);
   if (q.clone || id) {
@@ -151,7 +176,7 @@ export function configure(r: Runtime, q: Edit): Row {
     });
     return Row.ofProfile(saved.id);
   }
-  accounts.configure(agent.provider, agent.account, name, clean);
+  accounts.configure(agent.provider, agent.account, name, clean, q.yolo ?? undefined);
   if (agent.account)
     r.account_yolo = [...r.account_yolo.filter(a => a !== agent.account), ...(yolo ? [agent.account] : [])];
   else r.agent_yolo[agent.provider] = adapter(agent.provider).bypass !== false && yolo;

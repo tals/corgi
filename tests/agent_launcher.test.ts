@@ -183,7 +183,7 @@ console.log('LAUNCH FIXTURE READY'); await Bun.sleep(120000);
     this.assertIn("Edit agent", (await view.poll()).data);
     this.assertFalse(existsSync(this.launches), "editing must not start an agent");
     await view.input("\x1b[B\r");
-    const file = join(this.env.XDG_STATE_HOME!, "corgi", "accounts.json");
+    const file = join(this.env.XDG_STATE_HOME!, "corgi", "account-state.json");
     await this.until(() => existsSync(file) && json(file).launch?.some((a: any) => a.provider === "codex"));
     this.assertEqual(json(file).defaults.codex, "Codex / Astra 🤖 (work)");
     this.assertEqual(json(file).launch, [
@@ -215,7 +215,7 @@ console.log('LAUNCH FIXTURE READY'); await Bun.sleep(120000);
     await this.openLauncher(view);
     await this.clickText(view, "Manage agents");
     const log = this.env.CORGI_TEST_MODEL_LOG!,
-      file = join(this.env.XDG_STATE_HOME!, "corgi", "agents.json");
+      file = join(this.env.XDG_STATE_HOME!, "corgi", "accounts.json");
     // Merely entering the manager starts the catalog read.
     await this.until(() => existsSync(log) && lines(log).length === 1);
     await this.managerSelect(view, "Codex");
@@ -229,15 +229,18 @@ console.log('LAUNCH FIXTURE READY'); await Bun.sleep(120000);
     await view.input("c");
     await view.advance(0.3);
     this.assertIn("Clone agent", (await view.poll()).data);
-    this.assertFalse(existsSync(file));
+    this.assertFalse(existsSync(file) && !!json(file).accounts["codex/default"]?.launches?.Reviewer);
     await view.input("Reviewer\t\r");
     await this.until(async () => (await view.poll()).data.includes("Fixture Fast"));
     await view.input("\x1b[B\x1b[C\x1b[A\r\x13");
-    await this.until(() => existsSync(file) && json(file).length === 1);
-    const profile = json(file)[0],
-      row = "profile:" + profile.id;
-    this.assertEqual(profile.options.model, "fixture-fast");
-    this.assertEqual(profile.options.effort, "high");
+    await this.until(() => existsSync(file) && !!json(file).accounts["codex/default"]?.launches?.Reviewer);
+    const preset = json(file).accounts["codex/default"].launches.Reviewer;
+    this.assertEqual(preset.model, "fixture-fast");
+    this.assertEqual(preset.effort, "high");
+    const entries = (await this.rpc({ op: "launcher.catalog", workspace: this.ws, preview: false })).agents;
+    this.assertEqual(preset.label, "Reviewer");
+    const row = entries.find((a: any) => a.label === "Codex · Reviewer").row,
+      id = row.slice(8);
     this.assertFalse(existsSync(this.launches));
     await view.advance(0.3);
     await view.input("\x1b[1;2A");
@@ -268,7 +271,7 @@ console.log('LAUNCH FIXTURE READY'); await Bun.sleep(120000);
     const config = join(this.env.CODEX_HOME!, "config.toml");
     mkdirSync(this.env.CODEX_HOME!, { recursive: true });
     writeFileSync(config, '[tui]\nterminal_title = ["thread-id"]\n');
-    await this.command("agent.profile.create", { workspace: this.ws, id: profile.id, cwd: this.launchDir });
+    await this.command("agent.profile.create", { workspace: this.ws, id, cwd: this.launchDir });
     await this.until(() => existsSync(this.launches));
     // Codex gets the effort over its shared server, which a `-c` would keep it off.
     this.assertEqual(json(this.launches).args, ["--model", "fixture-fast"]);
@@ -287,7 +290,7 @@ console.log('LAUNCH FIXTURE READY'); await Bun.sleep(120000);
     }
     // Without that title nothing names the pane's thread, so the flag stays too.
     writeFileSync(config, "");
-    await this.command("agent.profile.create", { workspace: this.ws, id: profile.id, cwd: this.launchDir });
+    await this.command("agent.profile.create", { workspace: this.ws, id, cwd: this.launchDir });
     await this.until(() => lines(this.launches).length === 3);
     this.assertEqual(JSON.parse(lines(this.launches)[2]).args, ["--model", "fixture-fast", ...high]);
   }

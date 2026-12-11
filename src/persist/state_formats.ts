@@ -36,6 +36,7 @@ import * as r_428273850636 from "./revisions/20261124_160133_428273850636_add_pa
 import * as r_824b2a5fd0b2 from "./revisions/20261201_002331_824b2a5fd0b2_preserve_the_wake_conditions_of_paused_conversat";
 import * as r_72fe276c9682 from "./revisions/20261201_024517_72fe276c9682_add_end_line_and_switchable_to_pane_view_and_vie";
 import * as r_6c574b63e0a3 from "./revisions/20261201_221850_6c574b63e0a3_address_agent_message_by_provider_and_session";
+import * as r_738680b45c00 from "./revisions/20261209_152201_738680b45c00_move_account_registrations_into_the_keyed_accoun";
 
 export const revisions = [
   r_1dfaa1773956.revision,
@@ -74,8 +75,10 @@ export const revisions = [
   r_824b2a5fd0b2.revision,
   r_72fe276c9682.revision,
   r_6c574b63e0a3.revision,
+  r_738680b45c00.revision,
 ];
 export const heads = {
+  accounts: r_738680b45c00.revision.id,
   state: r_6c574b63e0a3.revision.id,
   checkpoint: r_1dfaa1773956.revision.id,
   handoff: r_3a005bd21b0d.revision.id,
@@ -89,3 +92,4 @@ export const checkpoint = histories.checkpoint;
 export const handoff = histories.handoff;
 export const workspaces = histories.workspaces;
 export const viewer = histories.viewer;
+export const accounts = histories.accounts;

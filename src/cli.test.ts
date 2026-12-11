@@ -523,6 +523,27 @@ test("an incognito prompt session's memory commands only read", async () => {
     else process.env.CORGI_MEMORY = before;
   }
 });
+test("hiding the provider row keeps its model presets on the workspace launcher", () => {
+  const preset = (id: string, account: string) => ({
+    agent: "profile/" + id,
+    row: "profile:" + id,
+    label: id,
+    names: [id],
+    provider: "codex",
+    account,
+    launcher: true,
+  });
+  const agents = [preset("astra", ""), preset("sol", ""), preset("work", "/work")];
+  const [ws] = launcher({
+    launcher_agents: agents,
+    workspaces: [{ id: 5, launcher_hidden: ["codex", "profile:sol", "codex:/work"] }],
+  });
+  expect(ws.agents.map(a => [a.label, a.hidden])).toEqual([
+    ["astra", false],
+    ["sol", true],
+    ["work", true],
+  ]);
+});
 test("launcher names each agent and says where it shows", () => {
   const snapshot = {
     agent_hidden: { codex: false, claude: false },

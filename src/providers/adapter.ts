@@ -583,7 +583,7 @@ export interface Adapter extends Info {
     renew?(c: Client, r: Inference): boolean;
   };
   /** What the launcher shows about `account`, "" for the default. */
-  launcher?(account: string): Promise<Launcher>;
+  launcher?(account: string, command?: string[]): Promise<Launcher>;
   history?(account: string): Promise<SessionHistory>;
   transcript?: Transcript;
   /** Its past conversations, as corgi grep reads them; loaded on use. */

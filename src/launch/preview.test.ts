@@ -40,7 +40,7 @@ function listed(names: string[]) {
   writeFileSync(
     accounts.path(),
     JSON.stringify({
-      accounts: names.map(name => ({ provider: "claude", dir: join(root, name), name, managed: false })),
+      accounts: Object.fromEntries(names.map(name => [name, { provider: "claude", dir: join(root, name) }])),
     }),
   );
   accounts.reset();
@@ -826,7 +826,7 @@ test("deleting the saved agent that kept a removed row read closes its launcher 
     worker.follow({ ...worker.removed, agent_hidden: byProvider(p => p === "pi") });
     await worker.pump();
     worker.launchers.set("pi\0", worker.launcher("pi"));
-    rmSync(profiles.path());
+    profiles.remove("pi-fast");
     worker.sample(idle_every);
     await worker.pump();
     await until(() => closed.length > 0);
@@ -1172,7 +1172,7 @@ test("a removed agent isn't read, shows only who signed in, and is read again on
     await worker.pump();
     expect(reads).toContain("pi");
     expect(worker.preview("/project").options.pi.limits).toMatchObject({ windows: [null, { used: 84 }] });
-    rmSync(profiles.path());
+    profiles.remove("pi-fast");
     reads.length = 0;
     worker.preview("/project", true);
     await worker.pump();

@@ -19,6 +19,7 @@ import * as effort from "./providers/effort";
 import { Model } from "./providers/model";
 import type { Profile } from "./agent_profiles";
 import * as launcherOrder from "./launch/order";
+import * as launchLabel from "./launch/label";
 import * as agentManager from "./agent_manager";
 import { Slide } from "./card_transition";
 import { milliTimestamp } from "./clock";
@@ -264,12 +265,19 @@ export class Menu {
       ? this.preview.options[provider]
       : (this.accountOf(row)?.option ?? (profile ? option() : null));
   }
+  canToggleYolo(row: Row): boolean {
+    const launch = this.launchOf(row);
+    return launch !== null && adapter(launch.provider).bypass !== false;
+  }
   /** Whether a provider's or an account's row starts its agent with YOLO. */
   yoloOf(row: Row): boolean {
     const profile = this.profileOf(row);
     if (profile) return profile.yolo;
     const l = this.launchOf(row);
-    return l === null ? false : l.account ? this.account_yolo.includes(l.account) : this.yolo[l.provider];
+    return (
+      this.data.accounts.find(a => a.row === row)?.yolo ??
+      (l === null ? false : l.account ? this.account_yolo.includes(l.account) : this.yolo[l.provider])
+    );
   }
   /** Whether Manage agents took a provider's or an account's row out of the picker. */
   hiddenOf(row: Row): boolean {
@@ -283,6 +291,7 @@ export class Menu {
   /** A signed-out account to sign in to once its agent is installed. */
   signsIn(row: Row): AccountOption | null {
     if (this.onDemand(row)) return null;
+    if (this.wrapped(row)) return null;
     const a = this.accountOf(row);
     return a !== null && a.option.signed_in === false && adapter(a.provider).accounts.signin !== null ? a : null;
   }
@@ -291,7 +300,7 @@ export class Menu {
    * `room`, it shortens its provider's name first. */
   label(row: Row, room = Infinity): string {
     const profile = this.profileOf(row);
-    if (profile) return ellipsis(profile.name, room);
+    if (profile) return ellipsis(this.data.labels?.[row]?.text ?? profile.name, room);
     const l = this.launchOf(row)!,
       name = l.account ? (this.accountOf(row)?.name ?? "") : this.preview.names[l.provider],
       p = adapter(l.provider);
@@ -324,7 +333,9 @@ export class Menu {
           ? modelLabel(o)
           : (o.pending ?? this.preview.pending)
             ? i18n.t`Reading…`
-            : i18n.t`Default`,
+            : this.wrapped(row)
+              ? i18n.t`Auto`
+              : i18n.t`Default`,
       ...(settings?.effort ? { effort: settings.effort } : {}),
     };
   }
@@ -344,7 +355,7 @@ export class Menu {
       out = this.signsIn(row) !== null;
     return [
       this.label(row),
-      adapter(this.launchOf(row)!.provider).bypass === false ? "—" : this.yoloOf(row) ? "✓" : "·",
+      !this.canToggleYolo(row) ? "—" : this.yoloOf(row) ? "✓" : "·",
       model.name + effort.suffix(model.effort),
       out ? "—" : this.accountCell(row),
       out || o.signed_in === false || this.onDemand(row)
@@ -356,7 +367,12 @@ export class Menu {
             : i18n.t`Unknown`,
     ];
   }
+  private wrapped(row: Row): boolean {
+    const launch = this.launchOf(row);
+    return !!launch && this.data.accounts.some(a => a.row === Row.of(launch.provider, launch.account) && a.wrapped);
+  }
   private onDemand(row: Row): boolean {
+    if (this.wrapped(row)) return false;
     const provider = this.launchOf(row)?.provider;
     return provider !== undefined && this.preview.on_demand[provider];
   }
@@ -398,7 +414,7 @@ export class Menu {
     return expired(o.usage_fetched_at, at) ? Cell.status("—") : Cell.init(limits.windows as any, at);
   }
   shown(row: Row): boolean {
-    if (this.workspace_hidden.includes(row)) return false;
+    if (Row.hiddenIn(this.workspace_hidden, row, this.profileOf(row))) return false;
     const index = Row.custom(row);
     if (index !== null) return this.commands[index].command.length > 0 && !this.commands[index].hidden;
     if (row === "terminal") return true;
@@ -406,14 +422,16 @@ export class Menu {
   }
   /** Whether an agent is listed, independently of the current workspace's toggle. */
   private listed(row: Row): boolean {
+    if (this.data.accounts.some(a => a.row === row && a.launches)) return false;
     const o = this.optionOf(row);
     if (o === null) return false;
     const l = this.launchOf(row);
     if (!l || (this.profileOf(row)?.account && !this.accountOf(row))) return false;
     return (
-      visibility.available(this.preview, l.provider) &&
+      (this.wrapped(row) || visibility.available(this.preview, l.provider)) &&
       !this.hiddenOf(row) &&
-      (!!this.profileOf(row) ||
+      (this.wrapped(row) ||
+        !!this.profileOf(row) ||
         (l.account
           ? visibility.account(this.preview, l, this.added)
           : visibility.defaults(this.preview, this.added, this.profiles)[l.provider]))
@@ -608,7 +626,7 @@ export class Menu {
     const row = this.hit(cols, rowsCount, side, x, y);
     return row !== null && this.launchOf(row) !== null ? row : null;
   }
-  /** The row whose YOLO toggle is under a pointer. */
+  /** The row under the YOLO cell. A read-only cell consumes the click too. */
   yoloHit(cols: number, rowsCount: number, side: SidebarView, x: number, y: number): Row | null {
     const row = this.agentHit(cols, rowsCount, side, x, y);
     if (row === null || adapter(this.launchOf(row)!.provider).bypass === false) return null;
@@ -839,6 +857,7 @@ export class Menu {
         account: l.account,
         name: this.profileOf(row)?.name ?? (l.account ? (a?.name ?? "") : this.preview.names[l.provider]),
         label: this.label(row),
+        markdown: this.data.labels?.[row],
         available: installed || this.preview.on_demand[l.provider],
         who: this.preview.on_demand[l.provider]
           ? this.accountCell(row)
@@ -853,7 +872,7 @@ export class Menu {
                 : this.accountCell(row),
         signed_out: out,
         shown: this.listed(row),
-        here: !this.workspace_hidden.includes(row),
+        here: !Row.hiddenIn(this.workspace_hidden, row, this.profileOf(row)),
         managed: a?.managed ?? false,
         usage: !installed || out || o.usage_needs_consent ? Cell.status("—") : this.usageCell(row),
       });
@@ -1014,7 +1033,8 @@ export class Menu {
         if (column === 5 && m.trackable(current)) w.write("\x1b[4m");
         if (column === 1 && yolo) w.write("\x1b[1m" + palette.fg("strong"));
         const room = sat(width, column === 0 ? 6 + mark_w : column === 5 ? 1 : 2);
-        if (column === 5) m.usageCell(current).write(w, grid, room, style, selected);
+        if (column === 0 && custom === null) launchLabel.write(w, values[0], m.data.labels?.[current], room, style);
+        else if (column === 5) m.usageCell(current).write(w, grid, room, style, selected);
         else if (column === 2 && custom === null) {
           const model = m.modelCell(current);
           writeModel(w, model.name, model.effort, room, style);
@@ -1084,8 +1104,7 @@ export class Menu {
         { key: "a", label: m.signsIn(m.selected) ? i18n.t`sign in` : i18n.t`launch` },
         { key: "y", label: "YOLO" },
       ];
-    const launch = m.launchOf(m.selected);
-    if (launch && adapter(launch.provider).bypass === false) hints = hints.filter(h => h.key !== "y");
+    if (!m.canToggleYolo(m.selected)) hints = hints.filter(h => h.key !== "y");
     const planned = m.worktree.planned;
     const folder = planned
       ? launcherWorktree.folderLabel(planned.path, launcherWorktree.projectRoot(m.worktrees, m.cwd))

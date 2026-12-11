@@ -796,6 +796,20 @@ test("slash focuses search without inserting the shortcut", () => {
   expect(screen(v, m).lines[2]).toContain(" /  Search");
 });
 
+test("inventory presets can be edited in Manage agents", () => {
+  const profile = "inventory-deep",
+    { m, v } = opened("profile:" + profile);
+  m.agents.push(agent({ profile, name: "deep", label: "deep" }));
+  const { lines, b } = screen(v, m, undefined, 130);
+  const row = lines.findIndex(line => line.includes("deep"));
+  expect(row).toBeGreaterThan(0);
+  expect(lines[row]).toContain("▾");
+  expect(lines[b.h - 3]).toContain("Edit");
+  v.key(13, m);
+  expect(v.page).toBe("agent");
+  expect(v.agent_form.cloning).toBe(false);
+});
+
 test("list typing never starts search, and the visible action keys operate on its row", () => {
   const { m, v } = opened();
   for (const ch of "xyz") v.key(ch.charCodeAt(0), m);

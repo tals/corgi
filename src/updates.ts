@@ -659,27 +659,38 @@ function recordError(root: string, error: unknown) {
   } catch {}
 }
 async function activate(root: string, daemon: rpc_http.Client, v: string, target: string, live: boolean) {
-  if (live)
-    try {
-      await daemon.reload(target);
-    } catch (error) {
-      if ((await hello(daemon))?.executable !== target) throw error;
+  const accounts = await import("./account_files");
+  let exported = false;
+  try {
+    if (live) {
+      try {
+        await daemon.reload(target);
+      } catch (error) {
+        if ((await hello(daemon))?.executable !== target) throw error;
+      }
+    } else {
+      if (existsSync(accounts.path()) || existsSync(accounts.statePath())) {
+        const transfer = await import("./persist/transfer");
+        const candidate = await transfer.discover(target);
+        exported = accounts.prepareRollback(daemon.socket, candidate?.account_formats);
+      }
+      // An older release ignores --http; newer releases use it for check-in.
+      const p = Bun.spawn([target, "__update-start", "--http"], {
+        env: { ...process.env, CORGI_APP_EXE: target },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "inherit",
+      });
+      if (await p.exited) throw Error("UpdateSubprocessFailed");
     }
-  else {
-    // `--http`: this updater checks the daemon in over HTTP. An older release
-    // ignores it; keep passing it while one that reads a bare `__update-start`
-    // as an older build's can still be started.
-    const p = Bun.spawn([target, "__update-start", "--http"], {
-      env: { ...process.env, CORGI_APP_EXE: target },
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "inherit",
-    });
-    if (await p.exited) throw Error("UpdateSubprocessFailed");
+    const h = await hello(daemon);
+    if (!h) throw Error("UpdateRuntimeNotReady");
+    if (h.executable !== target) throw Error("UpdateRuntimeChanged");
+  } catch (error) {
+    // Restore only when the old daemon definitely did not take the socket.
+    if (exported && (await hello(daemon))?.executable !== target) accounts.finishRollback(daemon.socket);
+    throw error;
   }
-  const h = await hello(daemon);
-  if (!h) throw Error("UpdateRuntimeNotReady");
-  if (h.executable !== target) throw Error("UpdateRuntimeChanged");
   switchCurrent(root, v);
   remove(root, "check-failed");
 }

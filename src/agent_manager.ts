@@ -29,6 +29,8 @@ import * as agentModels from "./agent_models";
 import * as agentName from "./agent_name";
 import { Row } from "./launch/row";
 import * as launcherOrder from "./launch/order";
+import * as launchLabel from "./launch/label";
+import type { Label } from "./account_label";
 import { Model as AgentModel } from "./providers/model";
 import { Preview, writeExit, writeTint } from "./sidebar";
 import type * as hostImages from "./host_images";
@@ -46,6 +48,7 @@ export type Agent = {
   name: string;
   /** Its row's name, such as `Claude Code · work`. */
   label: string;
+  markdown?: Label;
   /** Who signed in, or why that's unknown. */
   who: string;
   signed_out: boolean;
@@ -132,7 +135,7 @@ type Item =
 type Tile = Provider | "custom";
 const foundKey = (provider: Provider, account: string) => `found:${provider}:${account}`;
 /** An account's name beside its agent's mark: the one it was given, else its agent's. */
-const title = (a: Agent) => a.name || adapter(a.provider).label;
+const title = (a: Agent) => a.markdown?.text || a.name || adapter(a.provider).label;
 /** The agent whose mark a row of the list wears; none for a command that
  * runs another program, nor under Add agent, whose strip has them. */
 function markOf(item: Item, model: Model): Provider | null {
@@ -1594,7 +1597,7 @@ export class View {
           break;
         case "found": {
           const a = item.agent;
-          writeEllipsis(w, title(a), columns.who - columns.name - 2);
+          launchLabel.write(w, title(a), a.markdown, columns.who - columns.name - 2, style);
           View.writeFound(
             w,
             b,
@@ -1624,7 +1627,7 @@ export class View {
         }
         case "agent": {
           const a = item.agent;
-          writeEllipsis(w, title(a), Math.min(columns.who, columns.key) - columns.name - 2);
+          launchLabel.write(w, title(a), a.markdown, Math.min(columns.who, columns.key) - columns.name - 2, style);
           if (columns.who < columns.model) {
             w.write(at(columns.who, y) + palette.fg(a.signed_out ? "warm" : on ? "muted" : "faint"));
             writeEllipsis(w, cleanControls(a.who), (usage ?? columns.key) - columns.who - 2);
@@ -1665,7 +1668,8 @@ export class View {
     const last = buttons.at(-1),
       remove_x = last ? last.x + displayWidth(last.label) + 2 : b.x + 3;
     const removeKey = i18n.t` hold ⌫ `,
-      removeLabel = i18n.t` remove`;
+      removeLabel = i18n.t` remove`,
+      note = model.discovering;
     if (
       !this.removal &&
       chosen &&
@@ -1686,9 +1690,9 @@ export class View {
       );
       w.write(at(b.x + 3, b.y + b.h - 2) + new Style({ fg: "muted", bg: "surface" }).sgr());
       writeEllipsis(w, `${r.note}${r.phase === "held" ? i18n.t` · release to cancel` : ""}`, sat(b.w, 6));
-    } else if (model.discovering) {
+    } else if (note) {
       w.write(at(b.x + 3, b.y + b.h - 2) + faint);
-      writeEllipsis(w, model.discovering, sat(b.w, 6));
+      writeEllipsis(w, note, sat(b.w, 6));
     } else if (focused && this.buttons(b, model).length === 0) View.footer(w, b, this.hints(chosen, model));
     if (find) w.write(at(find.x, b.y + b.h - 3) + keycap + " f " + faint + find.label);
     return caret;

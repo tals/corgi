@@ -4734,6 +4734,10 @@ export class Controller {
   private readProfiles(again: boolean): void {
     const machine = this.machine,
       profiles = machine.profiles;
+    if (profiles.inventory_revision !== machine.runtime.account_inventory_revision) {
+      profiles.inventory_revision = machine.runtime.account_inventory_revision;
+      profiles.invalidate();
+    }
     if (!profiles.reading && this.launch_previews.completed) {
       this.launch_previews.completed = false;
       if (this.usesLearnedModelNames()) profiles.read = false;
@@ -4750,7 +4754,7 @@ export class Controller {
         const reply = await lane.call("launcher.catalog", { workspace, cwd, preview: false });
         if (profiles.generation !== generation) return;
         profiles.list = agentProfiles.fromCatalog(reply.agents);
-        profiles.data = launcherData.read(reply.data);
+        profiles.data = launcherData.read(reply.data, profiles.list);
         profiles.loaded = reply.data !== undefined;
         this.dirty = true;
       } catch (error) {
@@ -5513,10 +5517,9 @@ export class Controller {
    * launcher keeps showing it until the daemon has the last one. */
   private toggleLauncherYolo(row: LauncherRow): void {
     const launch = this.launcherModel();
-    if (!launch) return;
+    if (!launch || !launch.canToggleYolo(row)) return;
     const id = Row.profile(row),
       target = id ? null : Row.launch(row);
-    if (id ? !launch.profileOf(row) : !target || adapter(target.provider).bypass === false) return;
     const enabled = !launch.yoloOf(row),
       machine = this.machine,
       before = this.yolo_pending.get(row),
@@ -5540,8 +5543,13 @@ export class Controller {
       try {
         await this.execute(command, lane);
         sent = true;
-        // A remote machine's list is read again only as a launcher opens.
-        if (id) for (const p of machine.profiles.list) if (p.id === id) p.yolo = enabled;
+        if (id) {
+          for (const p of machine.profiles.list) if (p.id === id) p.yolo = enabled;
+        } else {
+          machine.profiles.data = launcherData.withYolo(machine.profiles.data, row, enabled);
+          // A parent edit can also change the YOLO inherited by its presets.
+          machine.profiles.invalidate();
+        }
       } finally {
         if (this.yolo_pending.get(row) === pending && --pending.out === 0) {
           this.yolo_pending.delete(row);
@@ -11882,6 +11890,7 @@ function showYolo(launch: LauncherMenu, row: LauncherRow, enabled: boolean): voi
   }
   const target = Row.launch(row);
   if (!target) return;
+  launch.data = launcherData.withYolo(launch.data, row, enabled);
   if (target.account) launch.account_yolo = toggled(launch.account_yolo, target.account, enabled);
   else launch.yolo = { ...launch.yolo, [target.provider]: enabled };
 }

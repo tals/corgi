@@ -214,10 +214,17 @@ export class Launch {
     }
     return found;
   }
+  private wrapper(provider: Provider) {
+    return accounts.inventoryAccount(provider, this.account(provider))?.command;
+  }
   /** The command that starts it, followed by `then`, with the permission
    * checks and model `live` last saw. */
   typed(then: string[] | null = null, live: ResumeHint | null = null) {
-    if (this.agent) return os.shellWords([this.agent.provider, ...this.args(this.agent, then, live)]);
+    if (this.agent)
+      return os.shellWords([
+        ...(this.wrapper(this.agent.provider) ?? [this.agent.provider]),
+        ...this.args(this.agent, then, live),
+      ]);
     const start = this.command ?? "";
     return then?.length ? start + " " + os.shellWords(then) : start;
   }
@@ -260,12 +267,13 @@ export class Launch {
   ): Pick<Create, "command" | "interactive_command" | "env" | "effort"> {
     const { agent } = this;
     if (!agent) return { command: this.typed(then, live), interactive_command: true, env: this.account_env };
-    const args = this.args(agent, then, live),
+    const wrapper = this.wrapper(agent.provider),
+      args = this.args(agent, then, live),
       found =
         agent.effort && attached === null ? adapter(agent.provider).launch.deferred?.(args, this.account()) : null,
       deferred = found?.effort === agent.effort ? found : null;
     return {
-      command: `${os.shellQuote(executable)} agent ${attached ?? os.shellWords([agent.provider, ...(deferred?.args ?? args)])}`,
+      command: `${os.shellQuote(executable)} ${wrapper ? "__account_agent " + os.shellQuote(JSON.stringify(wrapper)) : "agent"} ${attached ?? os.shellWords([agent.provider, ...(deferred?.args ?? args)])}`,
       interactive_command: false,
       env: agent.env ?? [],
       effort: deferred?.effort ?? null,
@@ -574,6 +582,8 @@ export class Runtime {
   inference = new InferenceStatus();
   system_working = false;
   system_usage = new UsageView({ known: true });
+  /** Viewers reload the launcher catalog even when only a launch's model or command changed. */
+  account_inventory_revision = 0;
   revision = 1n;
   durable = 1n;
   shown = 1n;
@@ -717,7 +727,10 @@ export class Runtime {
   /** Whether `provider`'s agent in `account` starts with YOLO: the provider's
    * own for the default, else the account's. */
   yolo(provider: Provider, account: string) {
-    return account ? this.account_yolo.includes(account) : this.agent_yolo[provider];
+    return (
+      accounts.inventoryAccount(provider, account)?.options.yolo ??
+      (account ? this.account_yolo.includes(account) : this.agent_yolo[provider])
+    );
   }
   rememberAgent(id: number, p: Provider) {
     this.last_agent = p;

@@ -35,7 +35,11 @@ export async function discover(executable: string): Promise<Info | null> {
   }
   const value = json.object(json.parse(result.stdout.toString()));
   if (value.handoff !== protocol) throw Error("UnsupportedHandoffProtocol");
-  return { handoff: protocol, formats: formats.parse(value.formats) };
+  return {
+    handoff: protocol,
+    formats: formats.parse(value.formats),
+    ...(value.account_formats === undefined ? {} : { account_formats: formats.lineage(value.account_formats) }),
+  };
 }
 export type Envelope = {
   transfer: number;

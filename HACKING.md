@@ -625,8 +625,9 @@ steps discard auxiliary state; replace those resets when retaining metadata
 matters. An additive field with defaults can use identity steps in both directions.
 For `workspaces.json`, pass `--workspaces`; its generated steps preserve the
 workspace list by default. The generator selects that history without changing
-the daemon-state head. Checkpoint and handoff histories before the core baseline
-are fixed; new daemon changes go in the shared state history.
+the daemon-state head. Use `--accounts` for the machine-wide account inventory
+and its private metadata. New daemon changes go in the shared state history.
+Checkpoint and handoff histories before the core baseline are fixed.
 
 For the viewer's preference files, pass `--viewer`. Its steps take both files
 as one value, `{ viewer, config }`, so a revision can move a field from

@@ -1,18 +1,22 @@
 //! Explicit saved-state revisions and their shared migration runner.
 export type Step = (value: unknown) => unknown;
 export type Revision = { id: string; parent: string | null; description: string; up: Step; down: Step | null };
-export type Kind = "state" | "checkpoint" | "handoff" | "workspaces" | "viewer";
+export type Kind = "state" | "checkpoint" | "handoff" | "workspaces" | "viewer" | "accounts";
 export const baseline = "68139a93dee0";
 /** Numbered snapshots enter the shared state history here. */
 export const initial = "e2a57d17f66f";
 export function id(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{12}$/.test(value);
 }
-export function parse(value: unknown): string[] {
+export function lineage(value: unknown): string[] {
   if (!Array.isArray(value) || !value.length || value.length > 1024) throw Error("InvalidStateFormats");
-  if (!value.every(id) || new Set(value).size !== value.length || !value.includes(baseline))
-    throw Error("InvalidStateFormats");
+  if (!value.every(id) || new Set(value).size !== value.length) throw Error("InvalidStateFormats");
   return value;
+}
+export function parse(value: unknown): string[] {
+  const ids = lineage(value);
+  if (!ids.includes(baseline)) throw Error("InvalidStateFormats");
+  return ids;
 }
 /** Only the state lineage at or above the terminal baseline participates in live handoff. */
 export function supported(history: History): string[] {
@@ -63,9 +67,15 @@ export class History {
     }
     this.ancestors = this.path.map(step => step.id);
   }
-  down(value: unknown, target: string): unknown {
-    const index = this.ancestors.indexOf(target);
+  // null denotes the unstamped format before the first revision.
+  private index(revision: string | null): number {
+    if (revision === null) return this.path.length;
+    const index = this.ancestors.indexOf(revision);
     if (index < 0) throw Error("UnsupportedStateFormat");
+    return index;
+  }
+  down(value: unknown, target: string | null): unknown {
+    const index = this.index(target);
     let result = structuredClone(value);
     for (let i = 0; i < index; i++) {
       const step = this.path[i];
@@ -74,9 +84,8 @@ export class History {
     }
     return result;
   }
-  up(value: unknown, source: string): unknown {
-    const index = this.ancestors.indexOf(source);
-    if (index < 0) throw Error("UnsupportedStateFormat");
+  up(value: unknown, source: string | null): unknown {
+    const index = this.index(source);
     let result = structuredClone(value);
     for (let i = index - 1; i >= 0; i--) result = this.path[i].up(result);
     return result;
@@ -91,6 +100,7 @@ export function histories(heads: Record<Kind, string>, revisions: readonly Revis
     handoff: new History(heads.handoff, revisions),
     workspaces: new History(heads.workspaces, revisions),
     viewer: new History(heads.viewer, revisions),
+    accounts: new History(heads.accounts, revisions),
   };
   const selected = Object.values(result).flatMap(history => history.ancestors);
   if (selected.length !== revisions.length || new Set(selected).size !== selected.length)

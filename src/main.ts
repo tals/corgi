@@ -654,6 +654,14 @@ export async function run(args = process.argv.slice(2)): Promise<void> {
       process.exitCode = await account.command(args.slice(1), agent);
       return;
     }
+    case "__account_agent": {
+      const command: unknown = JSON.parse(args[1]);
+      if (!Array.isArray(command) || !command.length || !command.every(s => typeof s === "string") || !command[0])
+        throw Error("Usage");
+      const integration = await import("./integration");
+      await integration.launch(provider(args[2]), args.slice(3), daemon, command);
+      return;
+    }
     case "agent": {
       if (args.length < 2) throw Error("Usage");
       const integration = await import("./integration");

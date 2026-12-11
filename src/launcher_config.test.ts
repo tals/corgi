@@ -118,8 +118,8 @@ test("catalog and account data resolve provider-learned display names for explic
   });
   using runtime = new Runtime();
   const agents = catalog(runtime),
-    data = launcherData.read(await accountService.data(runtime)),
-    parsed = profiles.fromCatalog(agents);
+    parsed = profiles.fromCatalog(agents),
+    data = launcherData.read(await accountService.data(runtime), parsed);
   expect(agents.find(a => a.row === "antigravity")?.model_name).toBe("Gemini 4 Neon");
   expect(data.accounts.find(a => a.row === "antigravity")?.model_name).toBe("Gemini 4 Neon");
   expect(parsed.find(p => p.id === saved.id)?.model_name).toBe("Gemini 4 Neon");

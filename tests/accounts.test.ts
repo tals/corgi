@@ -2,7 +2,7 @@
  * guided sign-in and `corgi account`. */
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { EXE, ROOT, registerCase, quote, writeExecutable, deadline } from "./support";
+import { EXE, ROOT, registerCase, quote, writeExecutable, deadline, run } from "./support";
 import { Runtime, screen_text } from "./runtime";
 import { Viewer } from "./viewer_client";
 import { write_ordinary_agent } from "./provider_sim";
@@ -96,7 +96,7 @@ exec ${quote(ordinary)} "$@"`,
   }
   listed() {
     const path = join(this.env.XDG_STATE_HOME!, "corgi", "accounts.json");
-    return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).accounts : [];
+    return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).accounts : {};
   }
   logouts() {
     const path = join(this.temp.name, "logouts");
@@ -148,14 +148,133 @@ exec ${quote(ordinary)} "$@"`,
     this.assertEqual(first.account, realpathSync(side));
     this.assertEqual(first.session, "", "it has not reported");
     await this.until(() => hooked(join(side, "settings.json")));
-    this.assertEqual(this.listed(), [
-      { provider: "claude", dir: realpathSync(side), name: "side-claude", managed: false },
-    ]);
+    this.assertEqual(this.listed(), { "side-claude": { provider: "claude", dir: realpathSync(side) } });
     const next = (await this.open_pane({ cwd: this.temp.name })).pane;
     await this.command("pane.input", { target: next, data: `${claude}\r` });
     await this.until(async () =>
       (await this.panes()).find((p: any) => p.id === next && p.session === "ordinary-claude"),
     );
+  }
+
+  async test_inventory_refresh_replaces_live_launches_and_runs_the_wrapper() {
+    const dir = join(this.temp.name, "private"),
+      log = join(this.temp.name, "wrapper-invocation"),
+      workspace = await this.workspace();
+    signIn(dir, "me@private.example");
+    const previous = join(this.temp.name, "previous");
+    signIn(previous, "previous@work.example");
+    await this.run_cli("account", "add", "claude", "previous", "--dir", previous);
+    const wrapper = writeExecutable(
+      join(this.temp.name, "my wrapper"),
+      `#!/bin/sh
+test "$1" = "fixed argument" || exit 2
+shift
+case "$1" in auth|--print) exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@" ;; esac
+printf '%s\\n' "$CLAUDE_CONFIG_DIR" "$@" > ${quote(log)}
+exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
+    );
+    const file = join(this.temp.name, "inventory.json");
+    const definition = {
+      provider: "claude",
+      dir,
+      command: [wrapper, "fixed argument"],
+      model: "sonnet",
+      effort: "high",
+      launches: { deep: { label: "deep", model: "opus" } },
+    };
+    writeFileSync(file, JSON.stringify({ accounts: { private: definition } }));
+    await this.run_cli("account", "refresh", "-i", file);
+    this.assertEqual(this.listed(), { private: definition });
+    this.assertFalse((await this.run_cli("account", "list")).includes("previous@work.example"));
+    const catalog = async () => (await this.rpc({ op: "launcher.catalog", workspace, preview: false })).agents;
+    const initial = (await catalog()).filter((a: any) => a.account === realpathSync(dir));
+    this.assertEqual(
+      initial.filter((a: any) => a.launcher).map((a: any) => a.label),
+      ["private", "deep"],
+    );
+    const deep = initial.find((a: any) => a.label === "deep");
+    await this.command("agent.profile.create", { workspace, cwd: this.temp.name, id: deep.row.slice(8) });
+    await this.until(() => existsSync(log));
+    const args = readFileSync(log, "utf8").trim().split("\n");
+    this.assertEqual(args[0], realpathSync(dir));
+    this.assertTrue(args.includes("opus"), JSON.stringify(args));
+    this.assertEqual(args.slice(args.indexOf("--effort"), args.indexOf("--effort") + 2), ["--effort", "high"]);
+    writeFileSync(this.path + ".viewer.json", JSON.stringify({ onboarding_complete: true }));
+    const view = await Viewer.create(this, 160, 40);
+    await view.input("\x02A");
+    await this.until(async () => (await view.poll()).data.includes("deep"), 12);
+    const replace = (input: string) =>
+      run([EXE, "account", "refresh", "-i", "-"], { env: this.env, cwd: this.temp.name, input, check: false });
+    const invalid = await replace(
+      JSON.stringify({ accounts: { private: { ...definition, launches: { deep: { model: "opus" } } } } }),
+    );
+    this.assertEqual(invalid.code, 1);
+    this.assertIn("private.launches.deep.label is required", invalid.stderr);
+    this.assertEqual(this.listed(), { private: definition });
+    this.assertNotIn("Wrote ", invalid.stderr);
+    this.assertTrue((await catalog()).some((a: any) => a.row === deep.row));
+    const replacement = {
+      accounts: { private: { ...definition, launches: { default: null, quick: { label: "quick" } } } },
+    };
+    const installed = await replace(JSON.stringify(replacement));
+    const path = join(this.env.XDG_STATE_HOME!, "corgi", "accounts.json");
+    this.assertEqual(installed, { code: 0, stdout: "", stderr: `Wrote ${path}\n${readFileSync(path, "utf8")}` });
+    this.assertEqual(
+      (await catalog()).filter((a: any) => a.account === realpathSync(dir) && a.launcher).map((a: any) => a.label),
+      ["quick"],
+    );
+    await this.until(async () => {
+      const rows = screen_text((await view.poll()).data, 160, 40);
+      return rows.some(r => r.includes("quick")) && !rows.some(r => r.includes("deep"));
+    }, 12);
+    await this.run_cli("account", "refresh");
+    this.assertEqual((await replace('{"accounts":{}}')).code, 0);
+    this.assertFalse((await catalog()).some((a: any) => a.row === deep.row));
+  }
+
+  async test_waking_a_checkpointed_session_uses_the_current_account_command() {
+    const dir = join(this.temp.name, "profile"),
+      log = join(this.temp.name, "resumed"),
+      file = join(this.temp.name, "inventory.json"),
+      session = "saved-session";
+    signIn(dir, "me@private.example");
+    const publish = async (name: string, argument: string) => {
+      const wrapper = writeExecutable(
+        join(this.temp.name, name),
+        `#!/bin/sh
+case " $* " in *" --resume "*) printf '%s\\n' "$0" "$CLAUDE_CONFIG_DIR" "$@" > ${quote(log)} ;; esac
+shift
+exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
+      );
+      writeFileSync(
+        file,
+        JSON.stringify({ accounts: { private: { provider: "claude", dir, command: [wrapper, argument] } } }),
+      );
+      await this.run_cli("account", "refresh", "-i", file);
+      return wrapper;
+    };
+    await publish("original-wrapper", "old");
+    const { pane } = await this.command("agent.resume", {
+      workspace: await this.workspace(),
+      cwd: this.temp.name,
+      provider: "claude",
+      account: dir,
+      session,
+      asleep: true,
+    });
+    await this.run_cli("shutdown");
+    await this.until(() => !existsSync(this.path));
+    const replacement = await publish("replacement-wrapper", "new argument");
+    await this.run_cli("start");
+    await this.command("pane.wake", { target: pane });
+    await this.until(() => existsSync(log));
+    this.assertEqual(readFileSync(log, "utf8").trim().split("\n"), [
+      replacement,
+      realpathSync(dir),
+      "new argument",
+      "--resume",
+      session,
+    ]);
   }
 
   async test_the_account_command_adds_lists_and_forgets_a_folder() {
@@ -189,7 +308,7 @@ exec ${quote(ordinary)} "$@"`,
     const { pane, dir } = await this.adding();
     this.assertTrue(lstatSync(dir).isSymbolicLink(), "until it signs in, the account is a link to a staging folder");
     this.assertTrue((await this.screen(pane)).includes("Add account · Claude Code"));
-    this.assertEqual(this.listed(), []);
+    this.assertEqual(this.listed(), {});
     await this.command("pane.input", { target: pane, data: "\r" });
     await this.shows(pane, "paste it here");
     await this.command("pane.input", { target: pane, data: "side\r" });
@@ -203,14 +322,10 @@ exec ${quote(ordinary)} "$@"`,
     this.assertEqual(readlinkSync(join(dir, "settings.json")), join(home, "settings.json"));
     this.assertTrue(hooked(join(home, "settings.json")), "its shared settings have the hooks");
     const folder = lstatSync(dir, { bigint: true });
-    this.assertEqual(this.listed(), [
-      {
-        provider: "claude",
-        dir,
-        name: "example",
-        managed: true,
-        created: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}`,
-      },
+    this.assertEqual(this.listed(), { example: { provider: "claude", dir } });
+    const state = JSON.parse(readFileSync(join(this.env.XDG_STATE_HOME!, "corgi", "account-state.json"), "utf8"));
+    this.assertEqual(state.owners, [
+      { provider: "claude", dir, created: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}` },
     ]);
   }
 
@@ -239,10 +354,7 @@ exec ${quote(ordinary)} "$@"`,
     // Input goes straight to the newly focused agent, without confirming anything.
     await view.input("work\r");
     await this.shows(pane.id, "Working");
-    this.assertEqual(
-      this.listed().map((a: any) => a.name),
-      ["example"],
-    );
+    this.assertEqual(Object.keys(this.listed()), ["example"]);
     await view.advance(3.1);
     const after = screen_text((await view.poll()).data, 160, 40);
     this.assertFalse(
@@ -267,7 +379,7 @@ exec ${quote(ordinary)} "$@"`,
     await this.command("pane.input", { target: twice.pane, data: "\x03" });
     await this.until(() => !this.lstat(twice.dir) && !existsSync(temp));
     this.assertEqual(this.logouts(), [twice.dir]);
-    this.assertEqual(this.listed(), []);
+    this.assertEqual(this.listed(), {});
     this.assertTrue(existsSync(join(this.env.CLAUDE_CONFIG_DIR!, ".claude.json")), "the default keeps its login");
   }
   async test_signin_link_hover_copies_the_wrapped_url_and_closes_with_signin() {
@@ -306,7 +418,7 @@ exec ${quote(ordinary)} "$@"`,
     });
     this.assertNotIn("Copy link", closed.data);
     this.assertNotIn("Copied", closed.data);
-    this.assertEqual(this.listed(), []);
+    this.assertEqual(this.listed(), {});
   }
   async test_cancelling_signin_returns_to_the_filtered_manager() {
     writeExecutable(this.env.CORGI_CLAUDE_BIN!, `#!/bin/sh\nexec ${quote(this.first_run)} "$@"\n`);
@@ -346,7 +458,7 @@ exec ${quote(ordinary)} "$@"`,
         return state.data.includes("Manage agents") ? screen_text(state.data, 160, 40) : null;
       });
       this.assertEqual(card(after), card(before));
-      this.assertEqual(this.listed(), []);
+      this.assertEqual(this.listed(), {});
       this.assertFalse(this.lstat(dir));
       this.assertFalse(existsSync(temp));
     }

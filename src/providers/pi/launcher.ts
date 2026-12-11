@@ -5,18 +5,18 @@ import * as discovery from "../../discovery";
 import { directory } from "./integration";
 import { Client } from "./account";
 import { settingsModel } from "./config";
-export function open(account = ""): Launcher {
+export function open(account = "", command?: string[]): Launcher {
   const active = new Set<Stdio>(),
     client = new Client(account);
   let closed = false;
   return {
     account: (quit, max_age, cwd) => client.preview(quit, max_age, cwd),
     async model(cwd, quit) {
-      const fallback = await settingsModel(cwd, account);
+      const fallback = command ? { model: "", source: "" } : await settingsModel(cwd, account);
       let io: Stdio | null = null;
       try {
         if (closed || quit.aborted) return fallback;
-        const executable = await discovery.resolve("pi", cwd);
+        const executable = command?.[0] ?? (await discovery.resolve("pi", cwd));
         if (closed || quit.aborted) return fallback;
         const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: directory(account) };
         delete env.CORGI_PANE;
@@ -24,6 +24,7 @@ export function open(account = ""): Launcher {
         io = Stdio.spawn(
           [
             executable,
+            ...(command?.slice(1) ?? []),
             "--mode",
             "rpc",
             "--no-session",

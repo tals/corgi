@@ -1,0 +1,196 @@
+//! The single machine-local account inventory installed by `corgi account refresh`.
+import { isAbsolute } from "node:path";
+import { createHash } from "node:crypto";
+import { Provider, adapter } from "./providers";
+import * as accounts from "./accounts";
+import * as agentName from "./agent_name";
+import * as accountLabel from "./account_label";
+import * as agentOptions from "./agent_options";
+import * as files from "./account_files";
+
+export type Settings = Partial<Omit<agentOptions.Options, "model" | "effort">> & {
+  model?: string | null;
+  effort?: agentOptions.Options["effort"] | null;
+  yolo?: boolean;
+};
+export const fields = ["flags", "env", "model", "effort", "yolo"] as const;
+export function effective(base: agentOptions.Options, settings?: Settings): agentOptions.Options {
+  const { model, effort, flags, env } = { ...base, ...settings };
+  return { flags, env, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+}
+/** Store only differences from the account, including an explicit reset to Auto. */
+export function overrides(base: agentOptions.Options, options: agentOptions.Options): Settings {
+  return {
+    ...(base.flags !== options.flags ? { flags: options.flags } : {}),
+    ...(JSON.stringify(base.env) !== JSON.stringify(options.env) ? { env: options.env } : {}),
+    ...(base.model !== options.model ? { model: options.model ?? null } : {}),
+    ...(base.effort !== options.effort ? { effort: options.effort ?? null } : {}),
+  };
+}
+export type LaunchSettings = Settings & { label: string };
+export type Launch = { name: string; id: string; options: Settings } & (
+  { primary: true; label?: never } | { primary: false; label: string }
+);
+export type Account = {
+  key: string;
+  name: string;
+  markdown?: string;
+  provider: Provider;
+  dir: string;
+  command?: string[];
+  options: Settings;
+  launches?: Launch[];
+};
+export type Definition = Settings & {
+  provider: Provider;
+  dir: string;
+  label?: string;
+  command?: string[];
+  // Only the reserved default may omit its label or be null.
+  launches?: Record<string, LaunchSettings | (Settings & { label?: never }) | null>;
+};
+export type Document = { accounts: Record<string, Definition> };
+export const launchId = (provider: Provider, key: string, launch: string) =>
+  "inventory-" +
+  createHash("sha256")
+    .update(JSON.stringify([provider, key, launch]))
+    .digest("hex")
+    .slice(0, 32);
+export const hidesDefault = (a?: Account) => a?.launches !== undefined && !a.launches.some(l => l.primary);
+export function setLabel(key: string, definition: Definition, name: string, state: files.State) {
+  const before = accountLabel.name(key, definition.label);
+  if (before === name) return;
+  const launches = definition.launches;
+  if (launches && Object.hasOwn(launches, name)) {
+    // The default follows the account name. Keep a colliding alternative under a free name.
+    const taken = new Set(Object.keys(launches));
+    const alternative = agentName.available(name, taken);
+    const old = launchId(definition.provider, key, name),
+      fresh = launchId(definition.provider, key, alternative);
+    const ids = (state.preset_ids ??= {});
+    ids[fresh] = ids[old] ?? old;
+    delete ids[old];
+    definition.launches = Object.fromEntries(
+      Object.entries(launches).map(([label, options]) => [label === name ? alternative : label, options]),
+    );
+  }
+  const suffix = name.slice(before.length);
+  const numbered =
+    definition.label && name.startsWith(before) && /^-\d+$/.test(suffix) ? definition.label + suffix : null;
+  definition.label =
+    agentName.validLabel(numbered) && accountLabel.parse(numbered).text === name
+      ? numbered
+      : accountLabel.literal(name);
+}
+export const path = () => files.path();
+export const directory = (a: Definition) => accounts.normalize(a.provider, a.dir);
+const invalid = (field: string): never => {
+  throw Error("Invalid account inventory: " + field);
+};
+function object(value: unknown, field: string, keys?: string[]): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return invalid(field);
+  if (keys) for (const key of Object.keys(value)) if (!keys.includes(key)) invalid(field + "." + key);
+  return value as Record<string, unknown>;
+}
+export function parse(input: string): Account[] {
+  return decode(JSON.parse(input));
+}
+function settings(item: Record<string, unknown>, field: string, provider: Provider): Settings {
+  const { model, effort, yolo, ...rest } = item;
+  const options = agentOptions.read({
+    ...agentOptions.empty(),
+    ...rest,
+    ...(model != null ? { model } : {}),
+    ...(effort != null ? { effort } : {}),
+  });
+  if (
+    !options ||
+    model === "" ||
+    (yolo !== undefined && typeof yolo !== "boolean") ||
+    options.env.some(([key]) => key === adapter(provider).accounts.env)
+  )
+    return invalid(field);
+  return {
+    ...(item.flags !== undefined ? { flags: options.flags } : {}),
+    ...(item.env !== undefined ? { env: options.env } : {}),
+    ...(model !== undefined ? { model: options.model ?? null } : {}),
+    ...(effort !== undefined ? { effort: options.effort ?? null } : {}),
+    ...(typeof yolo === "boolean" ? { yolo } : {}),
+  };
+}
+export function decode(value: unknown): Account[] {
+  const root = object(value, "document", ["accounts"]);
+  const dirs = new Set<string>();
+  return Object.entries(object(root.accounts, "accounts")).map(([id, value]) => {
+    if (!id.trim() || /[\x00-\x1f\x7f-\x9f]/.test(id)) return invalid(id);
+    const item = object(value, id, ["provider", "dir", "label", "command", "launches", ...fields]);
+    if (item.label !== undefined && !agentName.validLabel(item.label)) return invalid(id + ".label");
+    const label = item.label === undefined ? undefined : accountLabel.parse(item.label);
+    const name = label?.text ?? id;
+    if (!accounts.valid(name)) return invalid(id + ".label");
+    const provider = Provider.parse(item.provider);
+    if (!provider) return invalid(name + ".provider");
+    if (typeof item.dir !== "string" || !isAbsolute(item.dir) || item.dir.includes("\0")) return invalid(name + ".dir");
+    const dir = accounts.normalize(provider, item.dir),
+      key = provider + "\0" + dir;
+    if (dirs.has(key)) return invalid("duplicate directory " + item.dir);
+    dirs.add(key);
+    if (
+      dir &&
+      !adapter(provider).accounts.signin &&
+      (item.launches !== undefined || item.command !== undefined || fields.some(f => f in item))
+    )
+      return invalid(name + ".provider");
+    const inherited = settings(item, name, provider);
+    const account: Account = { key: id, name, provider, dir, options: inherited };
+    if (typeof item.label === "string") account.markdown = item.label;
+    if (item.command !== undefined) {
+      if (
+        !Array.isArray(item.command) ||
+        !item.command.length ||
+        !item.command.every(s => typeof s === "string" && !s.includes("\0")) ||
+        !item.command[0]
+      )
+        return invalid(name + ".command");
+      const [bin] = item.command as string[];
+      if (bin.includes("/") && !isAbsolute(bin))
+        return invalid(name + ".command requires an absolute path or a program on PATH");
+      account.command = item.command as string[];
+    }
+    if (item.launches !== undefined) {
+      const { default: own = {}, ...alternatives } = object(item.launches, name + ".launches");
+      const entries = Object.entries(alternatives);
+      if (own !== null) entries.unshift(["default", own]);
+      account.launches = entries.map(([key, raw]): Launch => {
+        const field = id + ".launches." + key;
+        if (!agentName.valid(key) || key === name) return invalid(field);
+        const primary = key === "default";
+        const item = object(raw, field, primary ? [...fields] : ["label", ...fields]);
+        const options = { ...inherited, ...settings(item, field, provider) };
+        const launch = { id: launchId(provider, id, key), options };
+        if (primary) {
+          account.options = options;
+          return { ...launch, primary: true, name };
+        }
+        if (item.label === undefined) return invalid(field + ".label is required");
+        if (!agentName.validLabel(item.label) || !agentName.valid(accountLabel.parse(item.label).text))
+          return invalid(field + ".label");
+        return { ...launch, primary: false, name: key, label: item.label };
+      });
+    }
+    return account;
+  });
+}
+export const list = () => files.read().rows;
+export function refresh(input: string | null) {
+  if (input === null) {
+    files.read(true);
+    return;
+  }
+  const document = JSON.parse(input);
+  decode(document);
+  return files.replaceInventory(document);
+}
+export function find(provider: Provider, dir: string) {
+  return list().find(a => a.provider === provider && a.dir === dir);
+}

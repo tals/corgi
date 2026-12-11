@@ -146,7 +146,7 @@ export const adapter: Adapter = {
     start: (r, at) => Claude.start({ ...at, cwd: "/tmp" }, summaryArgs(r), { schema: r.schema !== null }),
     restore: Claude.restore,
   },
-  launcher: account => import("./launcher").then(m => m.open(account)),
+  launcher: (account, command) => import("./launcher").then(m => m.open(account, command)),
   history: account => import("./history").then(m => m.open(account)),
   search: () => import("./search").then(m => m.conversations),
   transcript: {

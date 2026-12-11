@@ -10,7 +10,7 @@ function createHistory(current: string, revisions: Revision[]) {
 const a = "a".repeat(12),
   b = "b".repeat(12),
   c = "c".repeat(12);
-const step = (id: string, parent: string, key: string) => ({
+const step = (id: string, parent: string | null, key: string) => ({
   id,
   parent,
   description: `Add ${key}`,
@@ -49,6 +49,12 @@ test("identical formats preserve their payload without invoking migrations", () 
     value = { extra: "kept" };
   expect(history.up(history.down(value, a), a)).toEqual(value);
 });
+test("unversioned data crosses the first revision and each subsequent one", () => {
+  const history = new History(b, [step(a, null, "first"), step(b, a, "next")]);
+  const current = { kept: true, first: true, next: true };
+  expect(history.up({ kept: true }, null)).toEqual(current);
+  expect(history.down(current, null)).toEqual({ kept: true });
+});
 test("format advertisements and migration paths reject malformed identities", () => {
   for (const value of [
     null,
@@ -77,13 +83,13 @@ test("a checkout rejects sibling revisions even when only one branch is selected
   }
 });
 
-test("checkout heads must cover exactly five complete independent histories", () => {
+test("checkout heads must cover exactly six complete independent histories", () => {
   const next = "d".repeat(12),
     viewer = "f".repeat(12),
-    heads = { state: next, checkpoint: a, handoff: b, workspaces: c, viewer },
+    heads = { state: next, checkpoint: a, handoff: b, workspaces: c, viewer, accounts: "0".repeat(12) },
     revisions = [
       root.revision,
-      ...[a, b, c, viewer].map(id => ({ ...step(id, baseline, "historical root"), parent: null })),
+      ...[a, b, c, viewer, heads.accounts].map(id => ({ ...step(id, baseline, "historical root"), parent: null })),
       step(next, baseline, "metadata"),
     ];
   expect(histories(heads, revisions).state.ancestors).toEqual([next, baseline]);

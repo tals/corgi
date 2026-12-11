@@ -38,6 +38,7 @@ export class AppServer {
     readonly timeout_ms: number,
     readonly executable: string | null = null,
     readonly account = "",
+    readonly prefix: string[] = [],
   ) {}
   private open(): Opening {
     const stop = new AbortController(),
@@ -55,7 +56,7 @@ export class AppServer {
     const executable = this.executable ?? (await discovery.resolve("codex"));
     if (signal.aborted) throw Error("Cancelled");
     const env = this.account ? { ...process.env, CODEX_HOME: this.account } : undefined,
-      rpc = Rpc.spawn(executable, toolless, "/tmp", env);
+      rpc = Rpc.spawn(executable, toolless, "/tmp", env, this.prefix);
     try {
       await rpc.request(
         "initialize",

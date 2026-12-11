@@ -5,6 +5,7 @@ import type { Client } from "../peer";
 import { ReadyLoop, AsyncFD, n, ptr } from "../native_bridge";
 import { native as fdNative } from "../fd_loop";
 import { Theme } from "../theme";
+import * as accountFiles from "../account_files";
 import * as checkpoint from "./checkpoint";
 import * as recovery from "./recovery";
 import * as migrations from "./migrations";
@@ -172,6 +173,7 @@ export async function replace(
     loop: ReadyLoop | undefined,
     candidate: Bun.Subprocess | undefined,
     timeout: ReturnType<typeof setTimeout> | undefined,
+    accountsExported = false,
     committed = false;
   // XXX: Remove for next protocol bump. An older candidate adopts a listener
   // here, which moves over the socket once it commits.
@@ -270,6 +272,7 @@ export async function replace(
       log.error("reload candidate failed", { ready });
       throw Error("ReloadCandidateFailed");
     }
+    accountsExported = accountFiles.prepareRollback(server.socket, candidateInfo?.account_formats);
     await control.write(Buffer.from("commit\n"));
     committed = true;
     // Closing a connection must not end what its client started: the candidate runs it now.
@@ -308,6 +311,7 @@ export async function replace(
     if (!committed) {
       server.resume();
       observers.unpause(server);
+      if (accountsExported) accountFiles.finishRollback(server.socket);
     }
   }
   // Auxiliary state must not prevent a terminal-only handoff.

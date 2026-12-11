@@ -7906,6 +7906,26 @@ test("YOLO flips at once, holds through a refresh until the daemon has it, and a
   }
 });
 
+test("an acknowledged inventory YOLO toggle survives a launcher sync", async () => {
+  const { s, sent } = withWork();
+  try {
+    await s.settle();
+    s.machine.profiles.data = {
+      accounts: [
+        { row: work, folder: "/accounts/work", suggest: "work", options: { flags: "", env: [] }, yolo: false },
+      ],
+      removed: [],
+    };
+    s.syncLauncherYolo(s.agent_launcher);
+    s.toggleLauncherYolo(work);
+    await s.settle();
+    expect(sent.some(c => c["agent.yolo"]?.enabled)).toBe(true);
+    s.syncLauncherYolo(s.agent_launcher);
+    expect(s.agent_launcher.yoloOf(work)).toBe(true);
+  } finally {
+    viewer.close(s);
+  }
+});
 test("a launcher reopened while a YOLO change is on its way shows it, so the next press turns it back", async () => {
   const { s, sent } = withWork();
   try {

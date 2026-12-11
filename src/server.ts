@@ -1,5 +1,7 @@
+import * as accountFiles from "./account_files";
 import * as buildConfig from "./build_config";
 import * as signinService from "./signin_service";
+import * as inventory from "./account_inventory";
 import * as accountService from "./account_service";
 import * as startup from "./startup_service";
 import * as archiveInventory from "./archive_inventory";
@@ -321,6 +323,11 @@ export class Server {
     return at;
   }
   async run(): Promise<void> {
+    try {
+      accountFiles.finishRollback(this.socket);
+    } catch (error) {
+      log.error("could not restore account inventory after rollback", { err: error });
+    }
     const file = settings.path(this.socket);
     this.runtime.ports.configure(settings.smartLinks(file));
     this.runtime.auto_retry = settings.autoRetry(file);
@@ -940,6 +947,17 @@ export class Server {
         this.signins.close(request.payload.id);
         reply.ok({});
         return;
+      case "account.refresh": {
+        const written = inventory.refresh(request.payload.input);
+        const service = launch.service(this);
+        service.launch_previews.refreshInventory();
+        void service.launch_history?.sync();
+        this.runtime.account_inventory_revision++;
+        this.runtime.refreshed();
+        this.publish();
+        reply.ok(written ? { written } : {});
+        return;
+      }
       case "account.restore":
         reply.ok({ account: accountService.restore(this.runtime, request.payload.provider, request.payload.account) });
         return;

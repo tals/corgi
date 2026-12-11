@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { Runtime, EXE } from "./runtime";
 import * as support from "./support";
@@ -28,6 +28,103 @@ ${reject ? "printf 'InvalidHandoffCore\\n' >&4; exit 1" : `exec ${support.quote(
       { mode: 0o700 },
     );
     return path;
+  }
+  async test_reload_publishes_legacy_accounts_only_after_the_candidate_is_ready() {
+    const dir = join(this.temp.name, "profile"),
+      file = join(this.env.XDG_STATE_HOME!, "corgi/accounts.json"),
+      doc = {
+        accounts: {
+          work: {
+            provider: "codex",
+            dir,
+            command: ["codex-work"],
+            launches: { deep: { label: "deep", model: "opus" } },
+          },
+        },
+      };
+    mkdirSync(dir);
+    await this.rpc({ op: "account.refresh", input: JSON.stringify(doc) });
+    const before = readFileSync(file, "utf8");
+    const rejected = await this.raw_rpc({ op: "server.reload", executable: this.candidate("reject-accounts", true) });
+    this.assertTrue(typeof rejected.err === "string");
+    this.assertEqual(readFileSync(file, "utf8"), before);
+    const other = process.env.CORGI_BRANCH_EXE;
+    const probe = other && (await support.run([other, "__handoff-info"], { env: this.env, check: false }));
+    const old = probe && probe.code === 0 && !JSON.parse(probe.stdout).account_formats ? other : undefined;
+    // CI has just one binary. Let the stand-in advertise the old protocol and
+    // give its current account reader a different base, leaving the export for inspection.
+    const candidate = old ?? join(this.temp.name, "legacy-accounts");
+    if (!old) {
+      writeFileSync(
+        candidate,
+        `#!/bin/sh
+if [ "$1" = __handoff-info ]; then
+  echo '${JSON.stringify({ handoff: 1, formats: handoff_info.info().formats })}'
+  exit 0
+fi
+export CORGI_ENV_BASE=${support.quote(join(this.temp.name, "stand-in"))}
+exec ${support.quote(EXE)} "$@"
+`,
+        { mode: 0o700 },
+      );
+    }
+    await this.rpc({ op: "server.reload", executable: candidate });
+    const legacy = JSON.parse(readFileSync(file, "utf8"));
+    this.assertEqual(legacy.accounts, [{ provider: "codex", dir, name: "work", managed: false }]);
+    writeFileSync(file, "{");
+    await support.run([EXE, "account", "refresh", "-i", "-"], {
+      env: { ...this.env, CORGI_SOCKET: join(this.temp.name, "other.sock") },
+      input: JSON.stringify(doc),
+    });
+    this.assertEqual(JSON.parse(readFileSync(file, "utf8")), legacy);
+    if (old) {
+      const sessions = join(dir, "sessions");
+      mkdirSync(sessions);
+      writeFileSync(
+        join(sessions, "test.jsonl"),
+        [
+          { type: "session_meta", payload: { id: "test", cwd: dir } },
+          {
+            type: "response_item",
+            payload: {
+              type: "message",
+              role: "user",
+              content: [{ type: "input_text", text: "account rollback needle" }],
+            },
+          },
+        ]
+          .map(record => JSON.stringify(record) + "\n")
+          .join(""),
+      );
+      const hello = await this.http.discover();
+      const result = (await this.http.post({
+        op: "conversation.grep",
+        protocol: hello.protocol,
+        workspace: "*",
+        patterns: ["account rollback needle"],
+        max_age: 0,
+      })) as { summary?: { returned: number }; err?: string };
+      this.assertEqual(result.summary?.returned, 1, result.err);
+      await support.run([old, "account", "rename", "work", "deep"], { env: this.env, cwd: this.temp.name });
+    } else {
+      legacy.accounts[0].name = "deep";
+      writeFileSync(file, JSON.stringify(legacy));
+    }
+    const back = join(this.temp.name, "return-to-inventory");
+    writeFileSync(
+      back,
+      `#!/bin/sh
+unset CORGI_ENV_BASE
+exec ${support.quote(EXE)} "$@"
+`,
+      { mode: 0o700 },
+    );
+    await this.rpc({ op: "server.reload", executable: back });
+    this.assertEqual(JSON.parse(readFileSync(file, "utf8")), {
+      accounts: {
+        work: { ...doc.accounts.work, label: "deep", launches: { "deep-2": { label: "deep", model: "opus" } } },
+      },
+    });
   }
   async pane() {
     return (

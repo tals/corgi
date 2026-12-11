@@ -689,6 +689,8 @@ type LauncherAgent = {
   row: Row;
   launcher: boolean;
   options?: ConfiguredAgent["options"];
+  provider?: Provider | null;
+  account?: string;
   yolo?: boolean;
 };
 /** Whether each agent shows in one workspace's launcher. */
@@ -772,7 +774,7 @@ export function launcher(snapshot: any, workspace = 0, names: string[] = []): La
         agent: a.agent,
         label: a.label,
         launcher: a.launcher,
-        hidden: strings(w.launcher_hidden).includes(a.row),
+        hidden: Row.hiddenIn(strings(w.launcher_hidden), a.row, a),
         ...(a.options ? { options: a.options, yolo: a.yolo } : {}),
       })),
   }));
