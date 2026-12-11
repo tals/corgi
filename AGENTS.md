@@ -215,10 +215,15 @@ capture from `tools/ghostty_screenshot.ts`, never a hand-made mockup: a
 screenshot for a static look, a short MP4 for a flow, animation, hover or
 click. Pick or add a world in `tools/sandboxes/` that shows the change, script
 the take (or keep a `serve` session and `drive` it step by step; see
-HACKING.md), and look at the result before attaching it. You can't watch a
-video, so read its frame grids, a second a frame and 16 to a grid, and its
-`.timeline.json`, which says when the pointer moved and changed shape, which
-keys went in and when each script step ran:
+HACKING.md), and look at the result before attaching it. For multi-step
+walkthroughs, use `spot` rail annotations with short single-line titles (skip
+subtitles unless a second line adds real context, and time each label so it
+fades as the action finishes), orient on new UI anatomy with `spot dim` before
+interacting, and match `scroll` counts to the actual scrollable range. You
+can't watch a video, so inspect both its frame grids (a second a frame, 16 to a
+grid), full-resolution frames of each highlighted beat to verify box bounds,
+and its `.timeline.json`, which says when the pointer moved and changed shape,
+which keys went in and when each script step ran:
 
 ```sh
 bun tools/ghostty_screenshot.ts --sandbox launcher --do 'action help; wait 800; key esc' -o demo.mp4

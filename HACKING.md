@@ -363,11 +363,13 @@ SVG, canvas or another terminal renderer does not produce a faithful screenshot.
 `--do` takes a script: the UI driver's commands (`key`, `type`, `click`,
 `clicktext`, `hovertext`, `waittext`, `settle`, `wait` and the rest)
 separated by `;`, plus `action NAME` and `corgi ARGS` for the sandbox's corgi,
-`shot PATH`, and `record start PATH [FPS]` and `record stop`. The host runs
-[a relay](tools/ghostty_relay.ts) in front of the viewer. Keys reach the
-viewer as terminal input; the mouse goes into Ghostty as its own input, in
-eased steps like a hand's, so Ghostty sees every hover and reports it to the
-viewer itself.
+`shot PATH`, `record start PATH [FPS]` and `record stop`, `spot` / `highlight`
+for rail annotations, `curve` / `path` for custom pointer motion, and `scroll COL
+ROW up|down [COUNT] [MS]`. The host runs [a relay](tools/ghostty_relay.ts) in
+front of the viewer. Keys reach the viewer as terminal input; the mouse goes
+into Ghostty as its own input, following Fitts's-law two-phase curves along
+subtle wrist arcs, so Ghostty sees every hover and reports it to the viewer
+itself.
 
 To drive a sandbox step by step, keep a session running and send it scripts:
 
@@ -387,15 +389,42 @@ scripts: `capture()` with a `drive` callback starts a fresh sandbox, and
 SIGINT or SIGTERM, or when the host exits.
 
 Videos keep the time each script runs and cut the time between scripts down
-to `--idle` seconds (default 1), so the time spent deciding the next step
+to `--idle` seconds (default 0.6), so the time spent deciding the next step
 doesn't reach the video; a script's own `wait` stays. They hold the first and
-last screens for `--idle` too. The pointer is drawn where it went, in the
-shape Ghostty asked for (arrow, hand, I-beam, either resize or move): it grows
-while it moves, and each press leaves a fading ring. Beside each video, a
-`.timeline.json` of the same name (`demo.mp4` gets `demo.timeline.json`)
-lists, in the video's seconds, the pointer's moves, presses and shapes, the
-keys and text typed, what a click opened, and each script command with the
-cell a text command found.
+last screens for `--idle` too. The pointer is drawn where it went, aligned to
+Ghostty's frame latency, in the shape Ghostty asked for (arrow, hand, closed
+grab hand, I-beam, either resize or move), with a fading ring on each press;
+keyboard-only recordings omit the pointer. Beside each video, a `.timeline.json`
+of the same name (`demo.mp4` gets `demo.timeline.json`) lists, in the video's
+seconds, the pointer's moves, presses and shapes, the keys and text typed, what
+a click opened, and each script command with the cell a text command found.
+
+To annotate a walkthrough, use `spot` to highlight one or more cell rectangles
+(`COL1,ROW1,COL2,ROW2`, 1-based inclusive) with Corgi's mint-green rings and an
+orthogonal rail connected directly to a dark label card:
+
+```sh
+spot dim 1,5,27,6 1,12,27,13 -- "Workspace bars" 2100
+spot nodim 31,5,119,16 -- "Worktrees" 1600
+spot clear
+```
+
+`spot dim` (the default) dims the rest of the screen with rounded cutouts;
+`spot nodim` leaves the surrounding screen bright for live interaction. Label
+cards use ImageMagick (`magick`) for system fonts when installed and fall back
+to a built-in bitmap font otherwise. Back-to-back
+`spot` calls crossfade smoothly. Prefer short, single-line titles (1–4 words);
+only add a subtitle (`-- "Title" "Subtitle" MS`) when a second line genuinely
+adds context, and keep durations tight (~1.2–2.1 s) so labels fade as each
+action completes instead of lingering. Use `spot dim` to orient the viewer on
+new UI anatomy (for example, highlighting workspace bars and then their nested
+agents) before demonstrating interactions, calibrate `scroll` counts so they
+never over-scroll past the end of a list, and inspect full-resolution frames of
+each highlighted beat to verify box bounds.
+
+To customize pointer pacing or arcs, use `curve natural|gentle|snappy|direct`
+(or `curve X1 Y1 X2 Y2 [arc N|auto] [tempo N] [ms N|auto]`), `move` / `glide COL
+ROW [via COL ROW ...] [ms N]`, or `path COL ROW COL ROW ... [ms N]`.
 
 To fast-forward a long stretch, such as an agent at work, put `speed 8` before
 it and `speed reset` after it: `drive 'speed 8; wait 60000; speed reset'`. Any
