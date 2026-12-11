@@ -1740,7 +1740,7 @@ export class Controller {
   }
   /** The sidebar view with the same animated and stabilized entries drawn in the frame. */
   renderedSidebarView(): sidebar.View {
-    return this.compactSidebar() ? this.sidebarView(this.sidebarEntries()) : this.sidebarView([]);
+    return this.compactSidebar() && !this.agent_picker ? this.sidebarView(this.sidebarEntries()) : this.sidebarView([]);
   }
   sidebarView(entries: Entry[], rows?: WorkspaceEntry[]): sidebar.View {
     const offset = this.agent_picker ? this.agent_picker.offset : this.agentOffset().get();
