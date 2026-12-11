@@ -787,6 +787,71 @@ test("a workspace auto-order moves fades out and in; a drag drop and an auto-arc
     viewer.close(s);
   }
 });
+/** This machine's "/l" and "work", ordering "/w1" to "/w3" by activity, which
+ * share a sidebar in the saved order `names`; `order` sends work's own order. */
+function sharedSidebar(names: string[], daemon?: Parameters<typeof transport>[0]) {
+  const s = controller(async () => ({ ok: true, result: {} })),
+    work = new Machine(
+      { request: transport(daemon ?? (async () => ({ ok: true, result: {} }))).request },
+      "work",
+      true,
+    ),
+    all = folders("/w1", "/w2", "/w3"),
+    settings = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 },
+    order = (ids: number[], enabled = true) =>
+      s.receiveSnapshot(
+        { ...all, workspaces: ids.map(id => all.workspaces[id - 1]), workspace_auto_order: { ...settings, enabled } },
+        work,
+      );
+  s.adopt(work);
+  s.receiveSnapshot({ ...folders("/l"), workspace_auto_order: { ...settings, enabled: false } });
+  order([1, 2, 3]);
+  const shown = () => s.workspaceRows().map((row: sidebar.WorkspaceEntry) => row.name),
+    keys = new Map(s.workspaceRows(true).map((row: sidebar.WorkspaceEntry) => [row.name, s.workspaceOrderKey(row.id)]));
+  s.prefs.workspace_order = names.map(name => keys.get(name));
+  s.workspace_rows.place();
+  return { s, work, order, shown };
+}
+test("a workspace dragged past another machine's row moves within its own machine too", async () => {
+  const moves: any[] = [],
+    { s, work, shown } = sharedSidebar(["/l", "/w1", "/w2", "/w3"], async (_, request: any) => {
+      moves.push(request);
+      return { ok: true, result: {} };
+    });
+  try {
+    expect(shown()).toEqual(["/l", "/w1", "/w2", "/w3"]);
+    const ids = s.workspaceIds();
+    Reflect.get(s, "dropWorkspace").call(s, { drop: { index: 0, y: 0 }, ids, source: 2, before: () => ids[0] });
+    expect(shown()).toEqual(["/w2", "/l", "/w1", "/w3"]);
+    await work.tasks.idle();
+    expect(JSON.stringify(moves)).toContain('"workspace.move":{"target":2,"before":1}');
+  } finally {
+    viewer.close(s);
+  }
+});
+test("switching auto-order off keeps the order machines sharing the sidebar show", async () => {
+  for (const by of ["snapshot", "setup"]) {
+    const { s, work, order, shown } = sharedSidebar(["/w1", "/l", "/w2", "/w3"], async () => ({
+      ok: true,
+      workspace_auto_order: { enabled: false, pause_after: 5, stale_after: 10, archive_after: 480 },
+    }));
+    try {
+      order([3, 1, 2]);
+      expect(shown()).toEqual(["/w3", "/l", "/w1", "/w2"]);
+      if (by === "setup") {
+        const presence = work.presence.bind(work);
+        work.presence = () => ({ ...presence(), online: true });
+        Reflect.get(s, "configureAutoOrder").call(s, { enabled: false });
+        await s.tasks.idle();
+        expect(work.runtime.workspace_auto_order?.enabled).toBe(false);
+      }
+      order([3, 1, 2], false);
+      expect(shown()).toEqual(["/w3", "/l", "/w1", "/w2"]);
+    } finally {
+      viewer.close(s);
+    }
+  }
+});
 test("attention passes over archived workspaces", async () => {
   const s = controller(),
     snapshot: any = folders("/a", "/b", "/c");

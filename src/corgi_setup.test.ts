@@ -1053,24 +1053,24 @@ test("workspace order offers auto-order, stale and archive presets, with a value
     menu.cursor = cursor;
     return menu.enter(s, prefs);
   };
-  // 0 toggles; stale is 1 to 4 (10, 15, 30, 60 min); archive is 5 to 11.
+  // 0 toggles, 1 combines; stale is 2 to 5 (10, 15, 30, 60 min); archive is 6 to 12.
   expect(pick(0)).toEqual({ kind: "auto_order", on: true });
   // The one in use sends the values shown again, to bring other machines in line.
-  expect(pick(1)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
-  expect(pick(2)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 15 });
-  expect(pick(11)).toEqual({ kind: "auto_order_threshold", field: "archive_after", minutes: null });
+  expect(pick(2)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
+  expect(pick(3)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 15 });
+  expect(pick(12)).toEqual({ kind: "auto_order_threshold", field: "archive_after", minutes: null });
   // A value the file holds outside the presets shows, chosen, in its place.
   menu.auto_order = { enabled: true, pause_after: 1, stale_after: 7, archive_after: null };
   text = draw(menu, 120, 70, 0, s, prefs).join("\n");
   expect(text).toMatch(/Workspace order\s+On/);
   expect(text).toContain("7 min");
   expect(text).toContain("stops growing after 1 min");
-  expect(pick(1)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 7 });
-  expect(pick(2)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
+  expect(pick(2)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 7 });
+  expect(pick(3)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
   // Archive 60 min would not be longer than stale 60: it is grayed out.
   menu.auto_order = { enabled: true, pause_after: 5, stale_after: 60, archive_after: 480 };
-  expect(pick(5)).toBeNull();
-  expect(pick(6)).toEqual({ kind: "auto_order_threshold", field: "archive_after", minutes: 120 });
+  expect(pick(6)).toBeNull();
+  expect(pick(7)).toEqual({ kind: "auto_order_threshold", field: "archive_after", minutes: 120 });
 });
 test("workspace order names other machines whose auto-order differs, is missing or turned the last change down", () => {
   const menu = Menu.open(),
@@ -1120,7 +1120,41 @@ test("workspace order names other machines whose auto-order differs, is missing 
   expect(text.filter(line => line.includes("on oldbox"))).toEqual([]);
   // The notes are no options: the cursor still counts the same choices.
   menu.openOptions(s, prefs);
+  menu.cursor = 2;
+  expect(menu.enter(s, prefs)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
+});
+test("workspace order offers combining every machine's active workspaces, a choice of this computer", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  menu.item = "workspaces";
+  // Only where the auto-order settings show.
+  expect(draw(menu, 120, 70, 0, s, prefs).join("\n")).not.toContain("Combine active workspaces");
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  menu.auto_order_others = [
+    {
+      name: "buildbox",
+      order: { enabled: false, pause_after: 5, stale_after: 10, archive_after: 480 },
+      rejected: false,
+    },
+  ];
+  const text = draw(menu, 120, 70, 0, s, prefs);
+  const at = (label: string) => text.findIndex(line => line.includes(label));
+  // Below the switch and its notes, above the thresholds.
+  expect(at("Combine active workspaces of all machines")).toBeGreaterThan(at("off on buildbox"));
+  expect(at("Combine active workspaces of all machines")).toBeLessThan(at("Stale after idle for"));
+  expect(text[at("Combine active workspaces of all machines")]).toMatch(
+    /Combine active workspaces of all machines\s+○ Off/,
+  );
+  menu.openOptions(s, prefs);
   menu.cursor = 1;
+  expect(menu.enter(s, prefs)).toEqual({ kind: "combine_active", on: true });
+  prefs.combine_active_workspaces = true;
+  expect(draw(menu, 120, 70, 0, s, prefs).find(line => line.includes("Combine active"))).toMatch(/On/);
+  menu.cursor = 1;
+  expect(menu.enter(s, prefs)).toEqual({ kind: "combine_active", on: false });
+  // The thresholds follow it.
+  menu.cursor = 2;
   expect(menu.enter(s, prefs)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
 });
 test("threshold choices keep presets in order and label hours and Off", () => {
