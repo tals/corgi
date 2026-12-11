@@ -579,6 +579,9 @@ export class Menu implements LinkSource {
   auto_retry = true;
   /** The daemon's workspace auto-order; null for one too old to have it. */
   auto_order: workspaceActivity.Settings | null = null;
+  /** Every other connected machine's auto-order, null when too old for it,
+   * and whether it turned down the last change this viewer sent. */
+  auto_order_others: { name: string; order: workspaceActivity.Settings | null; rejected: boolean }[] = [];
   /** The worktree folder template being typed, while Source control edits it. */
   editing: Dialog | null = null;
   /** A project the worktree folder's preview places a branch in; an example when null. */
@@ -2225,6 +2228,15 @@ export class Menu implements LinkSource {
             title(i18n.t`Workspace order`),
             lead(i18n.t`This machine's Corgi is too old to order workspaces by activity.`),
           ];
+        // Other machines get every change too; those that differ are named
+        // under the setting, with their value.
+        const others = this.auto_order_others.flatMap(m => (m.order ? [{ name: m.name, order: m.order }] : []));
+        const differ = (field: keyof workspaceActivity.Settings, text: (value: string, name: string) => string) =>
+          others.flatMap(({ name, order: theirs }): Line[] => {
+            if (theirs[field] === order[field]) return [];
+            const value = field === "enabled" ? "" : minutesLabel(theirs[field] as number | null);
+            return [{ tag: "note", text: text(value, name) }];
+          });
         const threshold = (field: Threshold, heading: string): Line[] => [
           blank,
           lead(heading),
@@ -2233,12 +2245,14 @@ export class Menu implements LinkSource {
               label: minutesLabel(minutes),
               detail: "",
               mark: minutes === order[field] ? "on" : "off",
-              apply: minutes === order[field] ? null : { kind: "auto_order_threshold", field, minutes },
+              // The one in use sends the values shown again, to every machine.
+              apply: { kind: "auto_order_threshold", field, minutes },
               action: i18n.t`use`,
               // Stale stays longer than the pause and shorter than archive.
               disabled: !workspaceActivity.valid({ ...order, [field]: minutes }),
             }),
           ),
+          ...differ(field, (value, name) => i18n.t`${value} on ${name}`),
         ];
         const pause = minutesLabel(order.pause_after);
         return [
@@ -2252,6 +2266,14 @@ export class Menu implements LinkSource {
             apply: { kind: "auto_order", on: !order.enabled },
             action: order.enabled ? i18n.t`turn off` : i18n.t`turn on`,
             toggle: order.enabled,
+          }),
+          ...differ("enabled", (_, name) => (order.enabled ? i18n.t`off on ${name}` : i18n.t`on on ${name}`)),
+          // Among the options, so a short frame scrolls to them.
+          ...this.auto_order_others.flatMap(({ name, order: theirs, rejected }) => {
+            const notes: Line[] = [];
+            if (!theirs) notes.push({ tag: "note", text: i18n.t`${name} is too old to order workspaces by activity` });
+            if (rejected) notes.push({ tag: "note", text: i18n.t`${name} did not accept the change` });
+            return notes;
           }),
           ...threshold("stale_after", i18n.t`Stale after idle for`),
           ...threshold("archive_after", i18n.t`Archive after idle for`),
