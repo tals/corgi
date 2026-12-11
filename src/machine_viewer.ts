@@ -821,7 +821,7 @@ export async function run(
         view.hide_connection_signals = workspaces.open || connectivity.open;
         view.width = cols;
         view.height = height;
-        side = view.sidebarView([]);
+        side = view.sidebarView(view.compactSidebar() ? view.agentEntries() : []);
         if (workspaces.open || connectivity.open || view.overlayOpen() || view.copy_mode || view.ui_mouse_down)
           connection_hover.clear();
         if (connection_hover.expire(performance.now())) view.connection_card = null;

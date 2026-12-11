@@ -2224,19 +2224,25 @@ export class Controller {
       this.top_columns.unfreeze();
       // If dropped explicitly across the column boundary, adjust the split so it stays in the aimed column.
       if (drag.drop.column !== undefined && drag.preview !== null) {
+        const split_key = this.top_columns.workspaceSplit();
+        const old_split = split_key ? drag.ids.findIndex(id => `g:${id}` === split_key) : -1;
         const reordered = drag.ids.slice();
         const [moved] = reordered.splice(drag.source, 1);
         reordered.splice(drag.preview, 0, moved);
-        const split_key = this.top_columns.workspaceSplit();
-        const split_idx = split_key ? reordered.findIndex(id => `g:${id}` === split_key) : -1;
-        if (
-          drag.drop.column === 0 &&
-          (split_idx < 0 || drag.preview >= split_idx) &&
-          drag.preview + 1 < reordered.length
-        ) {
-          this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview + 1]}`);
-        } else if (drag.drop.column === 1 && (split_idx < 0 || drag.preview < split_idx) && drag.preview > 0) {
-          this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview]}`);
+        if (old_split >= 0 && drag.source === old_split && reordered.length >= 2) {
+          const next_split = Math.min(reordered.length - 1, Math.max(1, old_split + (drag.drop.column === 0 ? 1 : 0)));
+          this.top_columns.pinWorkspaceSplit(`g:${reordered[next_split]}`);
+        } else {
+          const split_idx = split_key ? reordered.findIndex(id => `g:${id}` === split_key) : -1;
+          if (
+            drag.drop.column === 0 &&
+            (split_idx < 0 || drag.preview >= split_idx) &&
+            drag.preview + 1 < reordered.length
+          ) {
+            this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview + 1]}`);
+          } else if (drag.drop.column === 1 && (split_idx < 0 || drag.preview < split_idx) && drag.preview > 0) {
+            this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview]}`);
+          }
         }
       }
       if (drag.preview === drag.source) {

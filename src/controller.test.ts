@@ -2540,6 +2540,25 @@ test("two-column top band supports independent column wheel scroll, keyboard col
     expect(s.top_columns.workspaceSplit()).toBe(`g:${last_left_ws}`);
     expect(s.top_columns.workspaceSplit()).not.toBe(before_split);
     expect(sent.filter((c: any) => "workspace.move" in c).length).toBe(movesBefore);
+
+    // Dragging the right-column anchor workspace to the top of column 0 keeps prior col-0 workspaces in col 0.
+    const afterBoundary = view();
+    const anchor_key = s.top_columns.workspaceSplit()!;
+    const anchor_ws = afterBoundary.entries
+      .flatMap((e: sidebar.Entry) => (sidebar.isGroup(e.target) ? [e.target.group] : []))
+      .find((id: viewerRef.Workspace) => `g:${id}` === anchor_key)!;
+    const anchor_idx = afterBoundary.entries.findIndex(
+      (e: sidebar.Entry) => sidebar.isGroup(e.target) && e.target.group === anchor_ws,
+    );
+    const anchorReveal = afterBoundary.revealInColumn(anchor_idx, "group");
+    s.setColumnOffset(anchorReveal.column, anchorReveal.offset);
+    s.setColumnOffset(0, 0);
+    const anchorView = view();
+    const anchorSlot = anchorView.compactWorkspaceSlot(anchor_ws)!;
+    await s.input(bytes(`\x1b[<0;${split + 8};${anchorSlot.y + 1}M`));
+    await s.input(bytes(`\x1b[<32;6;5M`));
+    await s.input(bytes(`\x1b[<0;6;5m`));
+    expect(s.top_columns.workspaceSplit()).toBe(before_split);
   } finally {
     viewer.close(s);
   }

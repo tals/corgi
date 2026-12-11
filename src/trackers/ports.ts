@@ -818,6 +818,17 @@ export class Tracker {
         oldest.probed_at = now;
         if (lead) lead.failures = result.status === null ? lead.failures + 1 : 0;
       }
+      const missing = [
+        ...new Set(
+          listeners
+            .filter(e => (browserResponse(e.http_status) || (e.http_status ?? 0) >= 500) && !this.origins.has(e.pid))
+            .map(e => e.pid),
+        ),
+      ];
+      if (missing.length) {
+        for (const [pid, origin] of await origins(missing, this.abort.signal))
+          if (!origin.incomplete) this.origins.set(pid, origin);
+      }
       await this.markAttention(listeners, paneTrace);
       this.pending = Object.assign(new Snapshot(), {
         processes_available: true,
