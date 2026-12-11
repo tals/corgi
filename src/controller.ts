@@ -570,6 +570,15 @@ export class Controller {
   private was_managing = false;
   launch_previews = new LaunchPreviewStream();
   corgi_setup: SetupMenu | null = null;
+  /** Machines that turned down the last auto-order change setup sent them,
+   * until their next change goes through or they disconnect. */
+  private auto_order_rejected = new Set<Machine>();
+  /** The auto-order values last sent from setup on `machine`, until it has
+   * answered them, for a quick next change there to build on. */
+  private auto_order_sent: {
+    machine: Machine;
+    values: { enabled: boolean; stale_after: number; archive_after: number };
+  } | null = null;
   launcher_hover_blocked = false;
   private menu_hover: { target: HoverMenu; since: number } | null = null;
   pointer: render.Pointer | null = null;
@@ -8008,6 +8017,7 @@ export class Controller {
     setup.smart_links = this.runtime.smart_links;
     setup.auto_retry = this.runtime.auto_retry;
     setup.auto_order = this.runtime.workspace_auto_order;
+    setup.auto_order_others = this.autoOrderOthers();
     setup.changed = () => {
       this.dirty = true;
       this.wake();
@@ -8254,31 +8264,96 @@ export class Controller {
     if (this.corgi_setup) this.corgi_setup.auto_retry = enabled;
     this.notice(enabled ? i18n.t` Auto-retry capacity errors on` : i18n.t` Auto-retry capacity errors off`);
   }
-  /** Changes the daemon's workspace auto-order; thresholds in minutes, an
-   * `archive_after` of 0 for Off. */
-  private async configureAutoOrder(changes: {
-    enabled?: boolean;
-    pause_after?: number;
-    stale_after?: number;
-    archive_after?: number;
-  }): Promise<void> {
-    let reply;
-    try {
-      reply = await call(this.connection, "workspace_auto_order.configure", changes);
-    } catch (error) {
-      this.notice(
-        errors.is(error, "InvalidThresholds")
-          ? i18n.t` Stale after must be longer than the pause and shorter than archive after`
-          : i18n.t` Corgi setup: the runtime did not accept the change`,
+  /** Changes workspace auto-order on every connected machine that has it:
+   * setup's values with `changes` applied, all three each time, so each
+   * machine that takes it ends up as setup shows. Thresholds in minutes, an
+   * `archive_after` of 0 for Off; the pause stays each machine's own. The
+   * machines answer in a task: one that drops mid-call answers once it's
+   * back, and input never waits for it. */
+  private configureAutoOrder(changes: { enabled?: boolean; stale_after?: number; archive_after?: number }): void {
+    const shown = this.runtime.workspace_auto_order,
+      home = this.machine;
+    if (!shown) return;
+    // A change made on this machine before its last one is answered builds on what that sent.
+    const pending = this.auto_order_sent?.machine === home ? this.auto_order_sent.values : null,
+      base = pending ?? { ...shown, archive_after: shown.archive_after ?? 0 };
+    const values = {
+      enabled: changes.enabled ?? base.enabled,
+      stale_after: changes.stale_after ?? base.stale_after,
+      archive_after: changes.archive_after ?? base.archive_after,
+    };
+    const sent = { machine: home, values };
+    this.auto_order_sent = sent;
+    // Every machine connected now that has auto-order, on or off, as far as it has told.
+    const machines = this.machines.filter(m => m.presence().online && m.runtime.workspace_auto_order);
+    this.tasks.start(async () => {
+      const failures = await Promise.all(
+        machines.map(async machine => {
+          let failure: { machine: Machine; error: unknown } | null = null;
+          try {
+            const reply = await call(machine.connection, "workspace_auto_order.configure", values);
+            machine.runtime.workspace_auto_order = workspaceActivity.fromWire(reply.workspace_auto_order);
+            this.auto_order_rejected.delete(machine);
+          } catch (error) {
+            this.auto_order_rejected.add(machine);
+            failure = { machine, error };
+          }
+          // Once this machine has answered, setup shows its values, and the
+          // next change builds on them.
+          if (machine === home) {
+            if (this.auto_order_sent === sent) this.auto_order_sent = null;
+            if (this.corgi_setup && home === this.machine)
+              this.corgi_setup.auto_order = home.runtime.workspace_auto_order;
+            this.dirty = true;
+          }
+          return failure;
+        }),
       );
-      return;
+      this.reportAutoOrder(failures, home, changes.enabled);
+      if (this.auto_order_sent === sent) this.auto_order_sent = null;
+    });
+  }
+  /** Shows setup what the machines took, and tells what they turned down;
+   * `enabled` names the switch when that was the change. */
+  private reportAutoOrder(
+    failures: ({ machine: Machine; error: unknown } | null)[],
+    home: Machine,
+    enabled: boolean | undefined,
+  ): void {
+    if (this.corgi_setup) {
+      this.corgi_setup.auto_order = this.runtime.workspace_auto_order;
+      this.corgi_setup.auto_order_others = this.autoOrderOthers();
     }
-    const order = workspaceActivity.fromWire(reply.workspace_auto_order);
-    this.runtime.workspace_auto_order = order;
-    if (this.corgi_setup) this.corgi_setup.auto_order = order;
-    if (changes.enabled !== undefined)
-      this.notice(changes.enabled ? i18n.t` Auto-order workspaces on` : i18n.t` Auto-order workspaces off`);
     this.dirty = true;
+    const here = failures.find(f => f?.machine === home),
+      others = failures.flatMap(f => (f && f.machine !== home ? [f.machine.name] : [])),
+      names = new Intl.ListFormat(i18n.language()).format(others),
+      elsewhere = others.length ? i18n.t` Auto-order: ${names} did not accept the change` : "";
+    if (here) {
+      const problem = errors.is(here.error, "InvalidThresholds")
+        ? i18n.t` Stale after must be longer than the pause and shorter than archive after`
+        : i18n.t` Corgi setup: the runtime did not accept the change`;
+      this.notice(elsewhere ? i18n.t`${problem} ·${elsewhere}` : problem);
+    } else if (elsewhere) this.notice(elsewhere);
+    else if (enabled !== undefined)
+      this.notice(enabled ? i18n.t` Auto-order workspaces on` : i18n.t` Auto-order workspaces off`);
+  }
+  /** Whether setup can compare `machine`'s auto-order: it answers, with its
+   * workspaces loaded rather than cached from an earlier session. */
+  private autoOrderReachable(machine: Machine): boolean {
+    return machine.presence().online && machine.runtime.workspaces.loaded;
+  }
+  /** Forgets a rejection once its machine disconnected or left. */
+  private forgetRejections(): void {
+    for (const machine of this.auto_order_rejected)
+      if (!this.machines.includes(machine) || !machine.presence().online) this.auto_order_rejected.delete(machine);
+  }
+  /** Every other connected machine's auto-order, for setup to compare. */
+  private autoOrderOthers(): SetupMenu["auto_order_others"] {
+    this.forgetRejections();
+    return this.machines
+      .filter(m => m !== this.machine && this.autoOrderReachable(m))
+      .map(m => ({ name: m.name, order: m.runtime.workspace_auto_order, rejected: this.auto_order_rejected.has(m) }));
   }
   /** Whether the focused agent still waits on a retry, which Esc calls off.
    * Once it is due, the retry is under way and Esc is the agent's again. */
@@ -11295,6 +11370,7 @@ export class Controller {
       machine.runtime.receive(machine.connection, snapshot);
       this.pruneAgentSelection();
       this.noticeAutoArchived(machine, archived);
+      if (this.corgi_setup) this.corgi_setup.auto_order_others = this.autoOrderOthers();
       return;
     }
     const had = this.runtime.workspaces.items.length > 0;
@@ -11306,7 +11382,10 @@ export class Controller {
     this.runtime.receive(this.connection, snapshot);
     this.noticeAutoArchived(machine, archived);
     // Another viewer may have changed it while setup is open.
-    if (this.corgi_setup) this.corgi_setup.auto_order = this.runtime.workspace_auto_order;
+    if (this.corgi_setup) {
+      this.corgi_setup.auto_order = this.runtime.workspace_auto_order;
+      this.corgi_setup.auto_order_others = this.autoOrderOthers();
+    }
     if (this.current().archived && (!was_archived || !had)) {
       const active = this.runtime.workspaces.items.find(w => !w.archived);
       if (active) this.switchWorkspace(active.id);
@@ -12838,6 +12917,9 @@ export class Controller {
     else if (this.message_until < Infinity) this.next_frame = Math.min(this.next_frame, this.message_until);
     // Cards auto-order moves take their new places between frames, never mid-input.
     this.workspace_rows.step(milliTimestamp());
+    // Machines connect and drop between snapshots; setup names those connected now.
+    this.forgetRejections();
+    if (this.corgi_setup) this.corgi_setup.auto_order_others = this.autoOrderOthers();
     // Each frame lists its pictures anew; presenting it shows the host the change.
     const pictures = this.host.images.frame(this.cell_pixels ?? { width: 1, height: 1 });
     this.pictures = this.supports_kitty_graphics && this.cell_pixels ? pictures : null;

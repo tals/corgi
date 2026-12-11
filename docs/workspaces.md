@@ -93,9 +93,17 @@ You can still drag workspaces within the active group, including to the slot
 right below it. A stale workspace stays where its idle time puts it, and
 nothing can be dropped among the stale ones; such a drop snaps back.
 Switching auto-order off keeps the order as it is, without the fade or
-archiving. Each machine keeps its own settings, clocks and groups; with
-several machines in one sidebar, a machine ordering by activity keeps its
-places among the others and fills them in its own order.
+archiving.
+
+With several machines in one sidebar, a change on the setup page goes to
+every machine connected at that moment, with the switch, "stale after" and
+"archive after" as the page shows them. A machine that was offline keeps its
+own values, and the page names each machine that differs, such as "off on
+buildbox". Changing any setting, or choosing the value already selected,
+sends the values shown again and brings that machine in line. Each machine
+still runs its own clocks. A machine that orders by activity keeps the
+places its workspaces hold among the other machines' and fills them in its
+own order.
 
 Try it with `./go.ts --sandbox auto_order`.
 
