@@ -423,8 +423,8 @@ never over-scroll past the end of a list, and inspect full-resolution frames of
 each highlighted beat to verify box bounds.
 
 To customize pointer pacing or arcs, use `curve natural|gentle|snappy|direct`
-(or `curve X1 Y1 X2 Y2 [arc N|auto] [tempo N] [ms N|auto]`), `move COL ROW via
-COL ROW ...`, or `path COL ROW COL ROW ...`.
+(or `curve X1 Y1 X2 Y2 [arc N|auto] [tempo N] [ms N|auto]`), `move` / `glide COL
+ROW [via COL ROW ...] [ms N]`, or `path COL ROW COL ROW ... [ms N]`.
 
 To fast-forward a long stretch, such as an agent at work, put `speed 8` before
 it and `speed reset` after it: `drive 'speed 8; wait 60000; speed reset'`. Any

@@ -7,7 +7,14 @@
 import type { FileSink } from "bun";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
+import * as palette from "../src/palette";
 import * as ghostty_host from "./ghostty_host";
+
+/** Formats a palette RGB triple as a CSS/ImageMagick hex color string. */
+const rgbHex = (rgb: palette.Rgb) => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
+
+/** Flush raw overlay frames to ffmpeg once this many bytes have accumulated. */
+const FFMPEG_FLUSH_BYTES = 16 * 1024 * 1024;
 
 /** Frames a second in a video unless asked otherwise. */
 export const FPS = 60;
@@ -312,9 +319,15 @@ async function ffmpeg(args: string[], frames: Frames | null = null): Promise<voi
   if (frames) {
     const sink = p.stdin as FileSink;
     try {
+      let buffered = 0;
       for (let i = 0; i < frames.count; i++) {
-        sink.write(frames.frame(i));
-        if (i % 30 === 29) await sink.flush();
+        const chunk = frames.frame(i);
+        sink.write(chunk);
+        buffered += chunk.byteLength;
+        if (buffered >= FFMPEG_FLUSH_BYTES) {
+          await sink.flush();
+          buffered = 0;
+        }
       }
       await sink.end();
     } catch {
@@ -1296,34 +1309,7 @@ export function pointerTiles(
   const shapes = shift(take.shapes, shapeLag);
   // The wheel's buttons don't show a press.
   const presses = pointer.filter(e => e.action === "press");
-  // A frame's speed as it follows the one before: the faster of the two, so
-  // the gap on leaving a speed-up counts at its pace.
-  const pace = (i: number) => Math.max(speeds[i] ?? 1, speeds[i - 1] ?? 1);
-  // Closing hold repeats the last kept timestamp: keep both the video clock
-  // and pointer sampling time ticking there so any in-flight press ring or
-  // pointerLag-delayed final glide finishes cleanly instead of freezing short.
-  const closingHold = times.findIndex((t, i) => i > 0 && t === times.at(-1) && times[i - 1] < t);
-  const frameMs = 1000 / fps;
-  // Time as the video plays it: the wall time between frames over that pace.
-  const clock: number[] = [];
-  const sampleTimes: number[] = [];
-  times.forEach((t, i) => {
-    if (!i) {
-      clock.push(t);
-      sampleTimes.push(t);
-    } else if (closingHold > 0 && i > closingHold && t === times[i - 1]) {
-      clock.push(clock[i - 1] + frameMs);
-      sampleTimes.push(sampleTimes[i - 1] + frameMs);
-    } else {
-      clock.push(clock[i - 1] + (t - times[i - 1]) / pace(i));
-      sampleTimes.push(t);
-    }
-  });
-  const clockAt = (t: number) => {
-    const j = times.findIndex(time => time >= t);
-    if (j === -1) return clock.at(-1)! + (t - times.at(-1)!);
-    return j ? clock[j - 1] + (t - times[j - 1]) / pace(j) : clock[0] - (times[0] - t);
-  };
+  const { pace, frameMs, clock, sampleTimes, clockAt } = buildClock(times, fps, speeds);
   const pressed = presses.map(press => clockAt(press.t));
   const looks: (Look | null)[] = [];
   const [x, y]: [number[], number[]] = [[], []];
@@ -1583,7 +1569,13 @@ interface TextBitmap {
   rgba: Uint8Array;
 }
 
+const TEXT_CACHE_MAX = 128;
 const textCache = new Map<string, TextBitmap | null>();
+const cacheText = (key: string, value: TextBitmap | null) => {
+  if (textCache.size >= TEXT_CACHE_MAX) textCache.delete(textCache.keys().next().value!);
+  textCache.set(key, value);
+  return value;
+};
 let magickChecked = false;
 let hasMagick = false;
 let systemFont: string | null = null;
@@ -1694,9 +1686,9 @@ const FALLBACK_FONT: Record<string, readonly number[]> = {
   "…": [0, 0, 0, 0, 0, 21, 0],
 };
 
-function parseHexColor(color: string): [number, number, number] {
+function parseHexColor(color: string): palette.Rgb {
   const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color.trim());
-  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [230, 237, 243];
+  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : palette.colors.strong;
 }
 
 /** Pure-TS fallback bitmap text rasterizer so spot labels remain readable without ImageMagick. */
@@ -1711,22 +1703,33 @@ export function rasterizeFallbackText(
   const cell = Math.max(1, Math.round(pointSize / 7));
   const charW = 6 * cell;
   const lineH = 9 * cell;
-  const maxCols = maxWidth > 0 ? Math.max(4, Math.floor(maxWidth / charW)) : Infinity;
-  const lines: string[] = [];
+  const maxCols = maxWidth > 0 ? Math.max(1, Math.floor(maxWidth / charW)) : Infinity;
+  const lines: string[][] = [];
   for (const raw of text.split("\n")) {
-    let cur = "";
+    let cur: string[] = [];
+    const pushWord = (chars: string[]) => {
+      for (let i = 0; i < chars.length; i += maxCols) {
+        const chunk = chars.slice(i, i + maxCols);
+        if (i + maxCols < chars.length) lines.push(chunk);
+        else cur = chunk;
+      }
+    };
     for (const word of raw.split(/\s+/)) {
       if (!word) continue;
-      if (!cur) cur = word;
-      else if (cur.length + 1 + word.length <= maxCols) cur += " " + word;
-      else {
+      const chars = [...word];
+      if (!cur.length) {
+        pushWord(chars);
+      } else if (cur.length + 1 + chars.length <= maxCols) {
+        cur.push(" ", ...chars);
+      } else {
         lines.push(cur);
-        cur = word;
+        cur = [];
+        pushWord(chars);
       }
     }
-    if (cur || !lines.length) lines.push(cur);
+    if (cur.length || !lines.length) lines.push(cur);
   }
-  const width = Math.max(1, Math.max(...lines.map(l => l.length)) * charW);
+  const width = Math.max(1, Math.max(0, ...lines.map(l => l.length)) * charW);
   const height = Math.max(1, lines.length * lineH);
   const rgba = new Uint8Array(width * height * 4);
   const extra = bold ? Math.max(1, Math.floor(cell * 0.35)) : 0;
@@ -1776,11 +1779,7 @@ function rasterizeText(
   }
   const key = `${text}\0${color}\0${pointSize}\0${bold ? 1 : 0}\0${maxWidth}\0${hasMagick ? 1 : 0}`;
   if (textCache.has(key)) return textCache.get(key)!;
-  if (!hasMagick) {
-    const fallback = rasterizeFallbackText(text, color, pointSize, bold, maxWidth);
-    textCache.set(key, fallback);
-    return fallback;
-  }
+  if (!hasMagick) return cacheText(key, rasterizeFallbackText(text, color, pointSize, bold, maxWidth));
   // Escape ImageMagick % format escapes and leading @ file references.
   const safe = text.replaceAll("%", "%%").replace(/^@/, "\\@");
   const strokeArgs = bold ? ["-stroke", color, "-strokewidth", Math.max(0.4, pointSize * 0.028).toFixed(2)] : [];
@@ -1817,9 +1816,7 @@ function rasterizeText(
   if (bmp && maxWidth > 0 && bmp.width > maxWidth) {
     bmp = run(["-size", `${maxWidth}x`, `caption:${safe}`]) ?? bmp;
   }
-  const result = bmp ?? rasterizeFallbackText(text, color, pointSize, bold, maxWidth);
-  textCache.set(key, result);
-  return result;
+  return cacheText(key, bmp ?? rasterizeFallbackText(text, color, pointSize, bold, maxWidth));
 }
 
 /** Alpha-blits an RGBA bitmap onto dst at integer pixel offset (dx, dy). */
@@ -1926,11 +1923,47 @@ function blendLayers(bottom: Uint8Array, bottomAlpha: number, top: Uint8Array, t
 }
 
 /**
+ * Builds per-frame video time (`clock`), pointer sample times (`sampleTimes`),
+ * and a `clockAt(t)` lookup that accounts for speed-ups and closing holds.
+ */
+function buildClock(times: number[], fps: number, speeds: number[] = []) {
+  // A frame's speed as it follows the one before: the faster of the two, so
+  // the gap on leaving a speed-up counts at its pace.
+  const pace = (i: number) => Math.max(speeds[i] ?? 1, speeds[i - 1] ?? 1);
+  // Closing hold repeats the last kept timestamp: keep both the video clock
+  // and pointer sampling time ticking there so any in-flight press ring,
+  // pointerLag-delayed final move, or ending spotlight finishes cleanly.
+  const closingHold = times.findIndex((t, i) => i > 0 && t === times.at(-1) && times[i - 1] < t);
+  const frameMs = 1000 / fps;
+  const clock: number[] = [];
+  const sampleTimes: number[] = [];
+  times.forEach((t, i) => {
+    if (!i) {
+      clock.push(t);
+      sampleTimes.push(t);
+    } else if (closingHold > 0 && i > closingHold && t === times[i - 1]) {
+      clock.push(clock[i - 1] + frameMs);
+      sampleTimes.push(sampleTimes[i - 1] + frameMs);
+    } else {
+      clock.push(clock[i - 1] + (t - times[i - 1]) / pace(i));
+      sampleTimes.push(t);
+    }
+  });
+  const holdStart = closingHold > 0 ? clock[closingHold] : (clock.at(-1) ?? 0);
+  const lastTime = times.at(-1) ?? 0;
+  const clockAt = (t: number) => {
+    const j = times.findIndex(time => time >= t);
+    if (j === -1) return holdStart + (t - lastTime);
+    return j ? clock[j - 1] + (t - times[j - 1]) / pace(j) : clock[0] - (times[0] - t);
+  };
+  return { pace, frameMs, clock, sampleTimes, clockAt };
+}
+
+/**
  * Renders Corgi's spotlight + multi-ring + orthogonal rail + dark label card
- * overlay for each frame: `.sim-dim` veil (`rgba(6, 7, 9, 0.55)`) with rounded
- * cutouts, `#7bf1a8` mint-green rings and orthogonal `.sim-wire` rails into a
- * `#1b1f27` card. Pre-renders each event's static bitmap once and scales alpha
- * across fades for fast encoding.
+ * overlay for each frame using palette tokens (`accent` rings/rails/title,
+ * `bg` card, `strong` subtitle, and faded `bg` dim veil/shadow). Caches the
+ * active crossfade pair's base bitmaps (at most 2) and scales alpha across fades.
  */
 export function highlightTiles(
   highlights: HighlightEvent[],
@@ -1942,10 +1975,11 @@ export function highlightTiles(
 ): HighlightLayer | null {
   const valid = highlights.filter(h => eventBoxes(h).length > 0);
   if (!valid.length) return null;
-  const accent: [number, number, number] = [123, 241, 168]; // #7bf1a8
-  const dimRgb: [number, number, number] = [6, 7, 9];
+  const accent = palette.colors.accent;
+  const cardBg = palette.colors.bg;
+  const dimRgb = palette.fade(palette.fade(palette.colors.bg));
+  const shadowRgb = palette.fade(dimRgb);
   const dimAlpha = 0.55;
-  const cardBg: [number, number, number] = [27, 31, 39]; // #1b1f27
   const border = 1.5 * scale;
   const cardBorder = 1.25 * scale;
   const radius = 6 * scale;
@@ -1984,22 +2018,9 @@ export function highlightTiles(
     card: CardLayout | null;
     rails: Segment[];
     dots: Point[];
-    base?: Uint8Array;
   }
 
-  const pace = (i: number) => Math.max(speeds[i] ?? 1, speeds[i - 1] ?? 1);
-  const closingHold = times.findIndex((t, i) => i > 0 && t === times.at(-1) && times[i - 1] < t);
-  const clock: number[] = [];
-  times.forEach((t, i) => {
-    if (!i) clock.push(t);
-    else if (closingHold > 0 && i > closingHold && t === times[i - 1]) clock.push(clock[i - 1] + 1000 / fps);
-    else clock.push(clock[i - 1] + (t - times[i - 1]) / pace(i));
-  });
-  const clockAt = (t: number) => {
-    const j = times.findIndex(time => time >= t);
-    if (j === -1) return clock.at(-1)! + (t - times.at(-1)!);
-    return j ? clock[j - 1] + (t - times[j - 1]) / pace(j) : clock[0] - (times[0] - t);
-  };
+  const { clock, clockAt } = buildClock(times, fps, speeds);
 
   // Determine virtual video bounds when frameSize is omitted (legacy single-box callers).
   const allBoxes = valid.flatMap(eventBoxes);
@@ -2007,12 +2028,13 @@ export function highlightTiles(
   const videoH = frameSize?.[1] ?? Math.ceil(Math.max(...allBoxes.map(b => b[3])) * scale + 24 * scale);
 
   const spans: SpanLayout[] = valid.map(h => {
-    const rings: Rect[] = eventBoxes(h).map(([x0, y0, x1, y1]) => ({
-      x0: Math.max(2, Math.round(x0 * scale) - ringPad),
-      y0: Math.max(2, Math.round(y0 * scale) - ringPad),
-      x1: Math.min(videoW - 2, Math.round(x1 * scale) + ringPad),
-      y1: Math.min(videoH - 2, Math.round(y1 * scale) + ringPad),
-    }));
+    const rings: Rect[] = eventBoxes(h).map(([x0, y0, x1, y1]) => {
+      const lx0 = Math.max(2, Math.min(videoW - 2, Math.round(x0 * scale) - ringPad));
+      const ly0 = Math.max(2, Math.min(videoH - 2, Math.round(y0 * scale) - ringPad));
+      const lx1 = Math.max(lx0, Math.min(videoW - 2, Math.round(x1 * scale) + ringPad));
+      const ly1 = Math.max(ly0, Math.min(videoH - 2, Math.round(y1 * scale) + ringPad));
+      return { x0: lx0, y0: ly0, x1: lx1, y1: ly1 };
+    });
     const minLeft = Math.min(...rings.map(r => r.x0));
     const maxRight = Math.max(...rings.map(r => r.x1));
     const minTop = Math.min(...rings.map(r => r.y0));
@@ -2030,15 +2052,16 @@ export function highlightTiles(
       const maxTextW = sideMode
         ? Math.min(Math.round(460 * scale), Math.max(Math.round(160 * scale), roomRight - 2 * cardPadX))
         : Math.min(Math.round(620 * scale), Math.max(Math.round(180 * scale), videoW - 2 * margin - 2 * cardPadX));
-      const titleBmp = h.title ? rasterizeText(h.title, "#7bf1a8", Math.round(18 * scale), true, maxTextW) : null;
-      const subBmp = h.subtitle
-        ? rasterizeText(h.subtitle, "#e6edf3", Math.round(15.5 * scale), false, maxTextW)
+      const titleBmp = h.title
+        ? rasterizeText(h.title, rgbHex(palette.colors.accent), Math.round(18 * scale), true, maxTextW)
         : null;
-      // Fallback geometry if ImageMagick is unavailable so rails and card still place deterministically.
-      const titleW = titleBmp?.width ?? (h.title ? Math.min(maxTextW, Math.round(h.title.length * 10 * scale)) : 0);
-      const titleH = titleBmp?.height ?? (h.title ? Math.round(22 * scale) : 0);
-      const subW = subBmp?.width ?? (h.subtitle ? Math.min(maxTextW, Math.round(h.subtitle.length * 8.5 * scale)) : 0);
-      const subH = subBmp?.height ?? (h.subtitle ? Math.round(19 * scale) : 0);
+      const subBmp = h.subtitle
+        ? rasterizeText(h.subtitle, rgbHex(palette.colors.strong), Math.round(15.5 * scale), false, maxTextW)
+        : null;
+      const titleW = titleBmp?.width ?? 0;
+      const titleH = titleBmp?.height ?? 0;
+      const subW = subBmp?.width ?? 0;
+      const subH = subBmp?.height ?? 0;
       const cardW = Math.min(
         videoW - 2 * margin,
         Math.max(Math.round(90 * scale), Math.max(titleW, subW) + 2 * cardPadX),
@@ -2159,9 +2182,15 @@ export function highlightTiles(
     height = Math.max(1, ey - oy);
   }
 
-  /** Renders one span's full-opacity RGBA bitmap once (cached on span.base). */
+  /** Renders one span's full-opacity RGBA bitmap (2-entry LRU matches the max 2 crossfading spans). */
+  const baseCache = new Map<SpanLayout, Uint8Array>();
   const renderBase = (span: SpanLayout): Uint8Array => {
-    if (span.base) return span.base;
+    const hit = baseCache.get(span);
+    if (hit) {
+      baseCache.delete(span);
+      baseCache.set(span, hit);
+      return hit;
+    }
     const rgba = new Uint8Array(width * height * 4);
     const rings = span.rings.map(r => ({ x0: r.x0 - ox, y0: r.y0 - oy, x1: r.x1 - ox, y1: r.y1 - oy }));
     const cardRect = span.card
@@ -2263,7 +2292,7 @@ export function highlightTiles(
           const ds = roundedBox(px + 0.5, py + 0.5 - shadowDrop, cardRect.x0, cardRect.y0, cardRect.x1, cardRect.y1, r);
           if (ds > 0 && ds < shadowBlur) {
             const sa = 0.42 * clamp(1 - ds / shadowBlur) ** 2;
-            overRgb(rgba, o, [0, 0, 0], sa);
+            overRgb(rgba, o, shadowRgb, sa);
           }
           const d = roundedBox(px + 0.5, py + 0.5, cardRect.x0, cardRect.y0, cardRect.x1, cardRect.y1, r);
           if (d < 0.5) overRgb(rgba, o, cardBg, 0.95 * clamp(0.5 - d));
@@ -2280,7 +2309,9 @@ export function highlightTiles(
 
     // 5. Crisp mint junction dots over both ring and card anchor edges.
     for (const [dx, dy] of span.dots) drawDot(rgba, width, height, dx - ox, dy - oy, dotR, accent, 1);
-    return (span.base = rgba);
+    if (baseCache.size >= 2) baseCache.delete(baseCache.keys().next().value!);
+    baseCache.set(span, rgba);
+    return rgba;
   };
 
   const fadeIn = 200;

@@ -103,28 +103,39 @@ const maxPending = Math.max(2, Math.floor(MAX_PENDING_BYTES / frameBytes));
 const tickOf = (t: number) => Math.floor(((t - start) * fps) / 1000);
 const pending: { time: number; pixels: Uint8Array }[] = [];
 let pumping: Promise<void> | null = null;
+let pumpError: unknown = null;
 let wakeReader: (() => void) | null = null;
 const notifyReader = () => {
-  if (wakeReader && pending.length < maxPending) {
+  if (wakeReader && (pending.length < maxPending || stopping.signal.aborted || pumpError !== null)) {
     const wake = wakeReader;
     wakeReader = null;
     wake();
   }
 };
+const failPump = (error: unknown) => {
+  if (pumpError === null) pumpError = error;
+  pending.length = 0;
+  stopping.abort();
+  notifyReader();
+};
+stopping.signal.addEventListener("abort", notifyReader);
 function pump(): Promise<void> {
   if (pumping) return pumping;
+  if (pumpError !== null) return Promise.resolve();
   pumping = (async () => {
-    while (pending.length) {
+    while (pending.length && pumpError === null) {
       const next = pending.shift()!;
       notifyReader();
       await fill(next.time);
       current = next.pixels;
     }
-  })().finally(() => {
-    pumping = null;
-    notifyReader();
-    if (pending.length) void pump();
-  });
+  })()
+    .catch(failPump)
+    .finally(() => {
+      pumping = null;
+      notifyReader();
+      if (pending.length && pumpError === null) void pump();
+    });
   return pumping;
 }
 
@@ -135,15 +146,18 @@ console.log(JSON.stringify({ start }));
 let idleTimer: Timer | null = null;
 let alive = true;
 const scheduleIdle = () => {
-  if (!alive) return;
+  if (!alive || pumpError !== null) return;
   idleTimer = setTimeout(async () => {
-    if (!alive) return;
+    if (!alive || pumpError !== null) return;
     if (!pending.length && !pumping) {
       const due = Math.min(Date.now() - LATENESS, stopAt ?? Infinity);
-      pumping = fill(due, true).finally(() => {
-        pumping = null;
-        if (pending.length) void pump();
-      });
+      pumping = fill(due, true)
+        .catch(failPump)
+        .finally(() => {
+          pumping = null;
+          notifyReader();
+          if (pending.length && pumpError === null) void pump();
+        });
       await pumping;
     }
     scheduleIdle();
@@ -190,10 +204,12 @@ try {
         if (last && tickOf(last.time) === tickOf(done.time)) {
           pending[pending.length - 1] = entry;
         } else {
-          if (pending.length >= maxPending) {
+          while (pending.length >= maxPending && !stopping.signal.aborted && pumpError === null) {
+            const waiter = new Promise<void>(resolve => (wakeReader = resolve));
             void pump();
-            await new Promise<void>(resolve => (wakeReader = resolve));
+            await waiter;
           }
+          if (stopping.signal.aborted || pumpError !== null) break stream;
           pending.push(entry);
         }
         void pump();
@@ -213,8 +229,18 @@ try {
 }
 alive = false;
 if (idleTimer) clearTimeout(idleTimer);
-while (pumping || pending.length) await (pumping ?? pump());
-await fill(stopAt ?? Date.now(), true);
-await sink.end();
+while ((pumping || pending.length) && pumpError === null) await (pumping ?? pump());
+if (pumpError === null) {
+  try {
+    await fill(stopAt ?? Date.now(), true);
+    await sink.end();
+  } catch (error) {
+    failPump(error);
+  }
+}
+if (pumpError !== null) {
+  console.error(`ghostty_record: ${(pumpError as Error).message}`);
+  process.exitCode = 1;
+}
 const code = await ffmpeg.exited;
 process.exit(code || (process.exitCode as number) || 0);

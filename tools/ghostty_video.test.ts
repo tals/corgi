@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as palette from "../src/palette";
 import * as video from "./ghostty_video";
 
 describe("keep", () => {
@@ -540,6 +541,19 @@ describe("pointerTiles", () => {
     expect(tiles.x.at(-1)).toBe(120 - tiles.size / 2);
   });
 
+  test("renders a pointerLag-delayed final press ring during the closing hold", () => {
+    const pressed: video.PointerEvent[] = [
+      { t: 1000, x: 50, y: 50, action: "move", moving: false },
+      { t: 1090, x: 50, y: 50, action: "press", button: "left", moving: false },
+      { t: 1100, x: 50, y: 50, action: "release", button: "left", moving: false },
+    ];
+    // Press at 1090 + 30ms lag = 1120ms (> last source time 1100ms), during the closing hold.
+    const at = [...times(1000, 7), ...Array(35).fill(1100)];
+    const tiles = video.pointerTiles({ ...take(pressed), from: 1000, to: 1100, pointerLag: 30 }, at, 1, 20);
+    // Ring appears shortly into the closing hold (frame 12 is ~1200ms) and fades by the end (frame 41).
+    expect(opaque(tiles.frame(12))).toBeGreaterThan(opaque(tiles.frame(41)));
+  });
+
   // Frames four apart: a speed-up of 4, or cuts at real time.
   const strided = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i * 4 * frame);
 
@@ -930,9 +944,9 @@ describe("highlightTiles", () => {
     const tile = layer.frame(25); // t = 1317 ms (fully faded in)
     expect([layer.x[25], layer.y[25]]).toEqual([0, 0]);
     const pixel = (px: number, py: number) => [...tile.subarray((py * w + px) * 4, (py * w + px) * 4 + 4)];
-    // Outside boxes and card: .sim-dim veil rgba(6, 7, 9, 0.55).
+    // Outside boxes and card: faded bg veil at 55% alpha.
     const dimmed = pixel(580, 330);
-    expect(dimmed.slice(0, 3)).toEqual([6, 7, 9]);
+    expect(dimmed.slice(0, 3)).toEqual(palette.fade(palette.fade(palette.colors.bg)));
     expect(dimmed[3]).toBeGreaterThan(130);
     expect(dimmed[3]).toBeLessThan(150);
     // Inside both highlighted boxes: dimmed veil is cut out (only faint ~0.04 mint tint remains).
@@ -988,6 +1002,38 @@ describe("highlightTiles", () => {
     for (let i = 0; i < one.rgba.length; i += 4) if (one.rgba[i + 3] > 0 && one.rgba[i + 1] > 200) mint++;
     expect(mint).toBeGreaterThan(50);
     expect(wrapped.height).toBeGreaterThan(one.height);
+    // Oversized single word (e.g. a branch name or URL) breaks to stay within maxWidth.
+    const longWord = video.rasterizeFallbackText(
+      "tools/ghostty-natural-motion-very-long-label",
+      "#7bf1a8",
+      18,
+      false,
+      120,
+    );
+    expect(longWord.width).toBeLessThanOrEqual(120);
+    expect(longWord.height).toBeGreaterThan(one.height);
+    // Astral code points count as one glyph each rather than splitting surrogate pairs.
+    const emoji = video.rasterizeFallbackText("🎉", "#7bf1a8", 18, false, 0);
+    const single = video.rasterizeFallbackText("?", "#7bf1a8", 18, false, 0);
+    expect(emoji.width).toBe(single.width);
+  });
+
+  test("fades out a spotlight ending during the closing hold and clamps out-of-bounds boxes", () => {
+    const [w, h] = [400, 240];
+    // Source runs 1000..1100, then holds 1100 for 30 frames (500ms at 60fps -> clock ends at 1600ms).
+    const at = [...times(1000, 7), ...Array(30).fill(1100)];
+    const layer = video.highlightTiles(
+      [{ t: 1000, end: 1150, boxes: [[500, 300, 540, 340]], dim: true }],
+      at,
+      1,
+      [w, h],
+      video.FPS,
+    )!;
+    // Active during early hold (frame 9, clock ~1150ms), faded out by end (frame 36, clock ~1600ms).
+    const earlyDim = layer.frame(9)[(10 * w + 10) * 4 + 3];
+    const lateDim = layer.frame(36)[(10 * w + 10) * 4 + 3];
+    expect(earlyDim).toBeGreaterThan(100);
+    expect(lateDim).toBe(0);
   });
 
   test("crossfades smoothly when one spotlight immediately replaces another", () => {

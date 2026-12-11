@@ -123,6 +123,7 @@ class Relay extends ui_driver.Driver {
     const center = video.cellCenter(screen, col, row);
     if (
       !via.length &&
+      this.hasRealPointer &&
       this.at &&
       Math.abs(this.at[0] - center[0]) < screen.cell[0] * 0.45 &&
       Math.abs(this.at[1] - center[1]) < screen.cell[1] * 0.45
@@ -151,7 +152,14 @@ class Relay extends ui_driver.Driver {
     }
     const motion = msOverride !== undefined ? { ...this.motion, ms: msOverride } : this.motion;
     const sampler = video.pathSampler(waypoints, drag, motion);
-    if (!sampler) return false;
+    if (!sampler) {
+      if (!this.hasRealPointer && waypoints.length) {
+        const last = waypoints.at(-1)!;
+        await this.place(last[0], last[1], false);
+        return true;
+      }
+      return false;
+    }
     const begin = Date.now();
     this.at = [waypoints[0][0], waypoints[0][1]];
     this.log(begin, { action: "move", moving: true });
@@ -250,15 +258,15 @@ class Relay extends ui_driver.Driver {
           const parsed = this.parseWaypoints(args.slice(viaIdx + 1), `${op} via`);
           via = parsed.cells;
           ms = parsed.ms;
-        } else if (op === "glide" && args.length >= 4 && args[args.length - 2] === "ms") {
+        } else if (args.length >= 4 && args[args.length - 2] === "ms") {
           const n = Number(args[args.length - 1]);
-          if (!Number.isFinite(n) || n < 40 || n > 5000) throw Error("glide ms expects a duration between 40 and 5000");
+          if (!Number.isFinite(n) || n < 40 || n > 5000) throw Error(`${op} ms expects a duration between 40 and 5000`);
           ms = n;
           targetArgs = args.slice(0, -2);
         }
         const [col, row] = [Number(targetArgs[0]), Number(targetArgs[1])];
-        if (!Number.isFinite(col) || !Number.isFinite(row) || col < 1 || row < 1)
-          throw Error(`${op} expects COL ROW [via COL ROW ...]${op === "glide" ? " [ms N]" : ""}`);
+        if (targetArgs.length !== 2 || !Number.isFinite(col) || !Number.isFinite(row) || col < 1 || row < 1)
+          throw Error(`${op} expects COL ROW [via COL ROW ...] [ms N]`);
         await this.glide(col, row, false, via, ms);
         return;
       }
@@ -560,17 +568,33 @@ class Relay extends ui_driver.Driver {
     if (args[0] === "text") {
       const target = args[1] ?? "";
       if (!target) throw Error("highlight text needs a target");
-      const nth = args[2] && Number(args[2]) <= 20 ? Number(args[2]) : 1;
-      if (args[3] && /^\d+$/.test(args[3])) ms = Number(args[3]);
-      else if (args[2] && Number(args[2]) > 20) ms = Number(args[2]);
+      const parsePositiveInt = (raw: string, name: string) => {
+        if (!/^\d+$/.test(raw) || Number(raw) < 1) throw Error(`highlight text ${name} must be a positive integer`);
+        return Number(raw);
+      };
+      let nth = 1;
+      if (args.length > 4) throw Error("highlight text expects TARGET [NTH] [MS]");
+      if (args.length === 4) {
+        nth = parsePositiveInt(args[2], "NTH");
+        ms = parsePositiveInt(args[3], "MS");
+      } else if (args.length === 3) {
+        const n = parsePositiveInt(args[2], "NTH/MS");
+        if (n <= 20) nth = n;
+        else ms = n;
+      }
       const [col, row] = this.find(target, nth);
       const width = Math.max(1, text.displayWidth(target));
       box = video.cellBox(this.where(), col, row, Math.min(this.where().cols, col + width - 1), row);
     } else {
+      if (args.length < 4 || args.length > 5)
+        throw Error("highlight expects COL1 ROW1 COL2 ROW2 [MS], text TARGET [NTH] [MS], or clear");
       const [c1, r1, c2, r2] = args.slice(0, 4).map(Number);
       if (![c1, r1, c2, r2].every(n => Number.isFinite(n) && n >= 1))
-        throw Error("highlight expects COL1 ROW1 COL2 ROW2 [MS], text TARGET, or clear");
-      if (args[4] !== undefined && /^\d+$/.test(args[4])) ms = Number(args[4]);
+        throw Error("highlight expects COL1 ROW1 COL2 ROW2 [MS], text TARGET [NTH] [MS], or clear");
+      if (args[4] !== undefined) {
+        if (!/^\d+$/.test(args[4]) || Number(args[4]) < 1) throw Error("highlight MS must be a positive integer");
+        ms = Number(args[4]);
+      }
       box = video.cellBox(this.where(), c1, r1, c2, r2);
     }
     if (prev && prev.end > now) prev.end = now;

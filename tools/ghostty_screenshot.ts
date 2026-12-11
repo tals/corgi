@@ -36,19 +36,19 @@
  *                                       orthogonal connector rail and dark label card
  *   curve natural|gentle|snappy|direct [arc N|auto] [tempo N] [ms N|auto]
  *   curve X1 Y1 X2 Y2 [arc N|auto] [tempo N] [ms N|auto] | curve reset
- *   glide COL ROW [via COL ROW ...] [ms N]   curved glide through optional waypoints
+ *   move|glide COL ROW [via COL ROW ...] [ms N]  curved glide through optional waypoints
  *   path COL ROW COL ROW [...] [ms N]        continuous spline through multiple cells
  * Code drives with capture(options, { drive }) or attach(), and driver.drive(script).
  *
  * Options:
- *   --sandbox NAME   world from tools/sandboxes; default launcher
+ *   --sandbox NAME   world from tools/sandboxes (or a .ts file path); default launcher
  *   --corgi PATH     compiled binary; default dist/corgi
  *   --size COLSxROWS terminal cells; default 120x36
  *   --font-size N    Ghostty font size in points; default 16
  *   --fps N          a video's frames a second; default 60
  *   --wait S         deadline for startup and each capture; default 20
  *   -o, --out PATH   .png, or .mp4 or .gif for a video of the --do script; default ghostty-screenshot.png
- *   --idle S         a video's hold at each end, and the most kept between scripts; default 1
+ *   --idle S         a video's hold at each end, and the most kept between scripts; default 0.6
  *   --do SCRIPT      run after the viewer attaches; repeatable
  *   -- COMMAND ...   run a command instead of a sandbox; keep it alive to capture
  *   --session DIR    for drive and stop: the session; default $CORGI_CAPTURE_SESSION
