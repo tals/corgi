@@ -882,12 +882,7 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
     }
   }
   side = side
-    .withWorkspaces(
-      workspaces.length,
-      u.workspace_offset,
-      workspaces.map(row => row.machine),
-      workspaces.map(row => row.collapsed),
-    )
+    .withWorkspaceRows(workspaces, u.workspace_offset)
     .withEntries(entries, u.sidebar_header_push)
     .withColumns(columns)
     .withRename(u.inline_rename);

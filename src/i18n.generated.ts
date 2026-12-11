@@ -136,6 +136,8 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '[" (archived)"]': () => `（已归档）`,
     '[" + uncommitted"]': () => ` + 未提交`,
     '[" / memory ",""]': v0 => ` / 内存${v0}`,
+    '[" Active workspaces of all machines together on top"]': () => ` 所有机器的活跃工作区集中显示在顶部`,
+    '[" Active workspaces stay with their machines"]': () => ` 活跃工作区保留在各自的机器下`,
     '[" Agent search needs at least 40 columns and 13 rows"]': () => ` 智能体搜索至少需要 40 列、13 行`,
     '[" Agent search: enlarge terminal or Esc"]': () => ` 智能体搜索：请扩大终端，或按 Esc 返回`,
     '[" Auto-archived ",""]': v0 => ` 已自动归档 ${v0}`,
@@ -519,6 +521,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Close workspace"]': () => `关闭工作区`,
     '["Cmd+T/D/W, workspace numbers and related bindings replace host actions."]': () =>
       `Cmd+T/D/W、工作区编号等快捷键将接管终端原有操作。`,
+    '["Combine active workspaces of all machines"]': () => `合并所有机器的活跃工作区`,
     '["Come back"]': () => `返回`,
     '["Command"]': () => `命令`,
     '["Command forwarding is not confirmed"]': () => `尚未确认 Command 键转发`,
@@ -1289,6 +1292,7 @@ ${v1} 使用该账号。
     '["a workspace is open in it"]': () => `有工作区正在使用它`,
     '["accounts"]': () => `账号`,
     '["activate"]': () => `启用`,
+    '["active"]': () => `活跃`,
     '["add"]': () => `添加`,
     '["add to the list"]': () => `添加到列表`,
     '["adding ","…"]': v0 => `正在添加 ${v0}…`,
@@ -1693,6 +1697,10 @@ ${v1} 使用该账号。
     '[" (archived)"]': () => `（アーカイブ済み）`,
     '[" + uncommitted"]': () => ` + 未コミット`,
     '[" / memory ",""]': v0 => ` / メモリ ${v0}`,
+    '[" Active workspaces of all machines together on top"]': () =>
+      ` すべてのマシンのアクティブなワークスペースを上部にまとめて表示します`,
+    '[" Active workspaces stay with their machines"]': () =>
+      ` アクティブなワークスペースはそれぞれのマシンの下に表示します`,
     '[" Agent search needs at least 40 columns and 13 rows"]': () => ` エージェント検索には40列×13行以上必要です`,
     '[" Agent search: enlarge terminal or Esc"]': () => ` エージェント検索：端末を広げるかEscで閉じてください`,
     '[" Auto-archived ",""]': v0 => ` ${v0} を自動でアーカイブしました`,
@@ -2094,6 +2102,7 @@ ${v1} 使用该账号。
     '["Close workspace"]': () => `ワークスペースを閉じる`,
     '["Cmd+T/D/W, workspace numbers and related bindings replace host actions."]': () =>
       `Cmd+T/D/Wやワークスペース番号などが端末本体の操作に優先します。`,
+    '["Combine active workspaces of all machines"]': () => `すべてのマシンのアクティブなワークスペースをまとめる`,
     '["Come back"]': () => `戻る`,
     '["Command"]': () => `コマンド`,
     '["Command forwarding is not confirmed"]': () => `Commandキーの転送を確認できません`,
@@ -2885,6 +2894,7 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '["a workspace is open in it"]': () => `その中でワークスペースが開いています`,
     '["accounts"]': () => `アカウント`,
     '["activate"]': () => `表示`,
+    '["active"]': () => `アクティブ`,
     '["add"]': () => `追加`,
     '["add to the list"]': () => `一覧に追加`,
     '["adding ","…"]': v0 => `${v0}を追加中…`,
@@ -3290,6 +3300,8 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '[" (archived)"]': () => ` (보관됨)`,
     '[" + uncommitted"]': () => ` + 커밋 안 됨`,
     '[" / memory ",""]': v0 => ` / 메모리 ${v0}`,
+    '[" Active workspaces of all machines together on top"]': () => ` 모든 컴퓨터의 활성 작업 공간을 맨 위에 함께 표시`,
+    '[" Active workspaces stay with their machines"]': () => ` 활성 작업 공간을 각 컴퓨터 아래에 표시`,
     '[" Agent search needs at least 40 columns and 13 rows"]': () => ` 에이전트 검색에는 40열 × 13행 이상이 필요합니다`,
     '[" Agent search: enlarge terminal or Esc"]': () => ` 에이전트 검색: 터미널 늘리기 또는 Esc`,
     '[" Auto-archived ",""]': v0 => ` ${v0}을(를) 자동으로 보관했습니다`,
@@ -3689,6 +3701,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Close workspace"]': () => `작업 공간 닫기`,
     '["Cmd+T/D/W, workspace numbers and related bindings replace host actions."]': () =>
       `Cmd+T/D/W, 작업 공간 번호와 관련 단축키가 호스트의 동작을 대신합니다.`,
+    '["Combine active workspaces of all machines"]': () => `모든 컴퓨터의 활성 작업 공간 모으기`,
     '["Come back"]': () => `돌아오기`,
     '["Command"]': () => `명령`,
     '["Command forwarding is not confirmed"]': () => `Command 키 전달을 확인하지 못했습니다`,
@@ -4477,6 +4490,7 @@ claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트
     '["a workspace is open in it"]': () => `작업 공간에서 사용 중입니다`,
     '["accounts"]': () => `계정`,
     '["activate"]': () => `활성화`,
+    '["active"]': () => `활성`,
     '["add"]': () => `추가`,
     '["add to the list"]': () => `목록에 추가`,
     '["adding ","…"]': v0 => `${v0} 추가 중…`,
@@ -4884,6 +4898,9 @@ claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트
     '[" (archived)"]': () => ` (в архиве)`,
     '[" + uncommitted"]': () => ` + незакоммичено`,
     '[" / memory ",""]': v0 => ` / память: ${v0}`,
+    '[" Active workspaces of all machines together on top"]': () =>
+      ` Активные рабочие пространства всех машин вместе наверху`,
+    '[" Active workspaces stay with their machines"]': () => ` Активные рабочие пространства остаются у своих машин`,
     '[" Agent search needs at least 40 columns and 13 rows"]': () =>
       ` Для поиска агентов нужно окно не меньше 40 столбцов и 13 строк`,
     '[" Agent search: enlarge terminal or Esc"]': () => ` Поиск агентов: увеличьте терминал или нажмите Esc`,
@@ -5729,6 +5746,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Close workspace"]': () => `Закрыть пространство`,
     '["Cmd+T/D/W, workspace numbers and related bindings replace host actions."]': () =>
       `Cmd+T/D/W, номера пространств и связанные сочетания заменят действия терминала.`,
+    '["Combine active workspaces of all machines"]': () => `Объединять активные рабочие пространства всех машин`,
     '["Come back"]': () => `Вернуться`,
     '["Command"]': () => `Команда`,
     '["Command forwarding is not confirmed"]': () => `Передача клавиш Command не подтверждена`,
@@ -6587,6 +6605,7 @@ claude/work. Вход запускает собственный вход аге�
     '["a workspace is open in it"]': () => `в нём открыто пространство`,
     '["accounts"]': () => `аккаунты`,
     '["activate"]': () => `включить`,
+    '["active"]': () => `активные`,
     '["add"]': () => `добавить`,
     '["add to the list"]': () => `добавить в список`,
     '["adding ","…"]': v0 => `добавление ${v0}…`,

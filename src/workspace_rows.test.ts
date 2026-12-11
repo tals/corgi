@@ -73,6 +73,26 @@ test("an auto-archived card fades out in place, then the list closes the gap; ot
   expect(ids(rows.update(cards(1), 500, machine()))).toEqual([1]);
 });
 
+test("a card going into a folded part fades out before the gap closes; one coming out fades in where it lands", () => {
+  const rows = new State(),
+    folded = { ...machine(), folded: (key: viewerRef.Workspace) => viewerRef.parts(key).id === 2 };
+  rows.update(cards(1, 2, 3), 0, folded);
+  let shown = rows.update(cards(1, 3), 10, folded);
+  expect(ids(shown)).toEqual([1, 2, 3]);
+  expect(fades(shown)).toEqual([null, 0, null]);
+  rows.step(10 + d);
+  expect(ids(rows.update(cards(1, 3), 10 + d, folded))).toEqual([1, 3]);
+  // Back out: drawn once the order switches, fading in from there.
+  expect(ids(rows.update(cards(1, 3, 2), 500, folded))).toEqual([1, 3]);
+  rows.step(500);
+  shown = rows.update(cards(1, 3, 2), 500, folded);
+  expect(ids(shown)).toEqual([1, 3, 2]);
+  expect(fades(shown)).toEqual([null, null, 1]);
+  rows.step(500 + d / 2);
+  expect(fades(rows.update(cards(1, 3, 2), 500 + d / 2, folded))).toEqual([null, null, 0.5]);
+  // Any other card coming or going still shows at once.
+  expect(fades(rows.update(cards(1, 3, 2, 4), 600, folded))).toEqual([null, null, null, null]);
+});
 test("a drop, a new card and a list rebuilt from nothing show at once", () => {
   const rows = new State(),
     sources = machine();

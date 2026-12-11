@@ -531,8 +531,35 @@ export function indicator(
       return { icon: "·", color: quiet, unread: false };
   }
 }
+/** A section heading's glyph, its color and its name. */
+type SectionLook = { glyph: string; token: palette.Token; label: string };
+/** A section heading's glyph, label and count between two rules, centered in
+ * `room` columns from column `x`, a space apart from the middle:
+ * "━━━━━ ▶ working 3 ━━━━━". A gold one trims its rules and count. */
+function writeSectionTitle(
+  w: Writer,
+  y: number,
+  x: number,
+  room: number,
+  look: SectionLook,
+  rows: number,
+  label_style: string,
+  gold: boolean,
+): void {
+  const count = compactCount(rows),
+    label_room = sat(room, displayWidth(count) + 8),
+    label = Math.min(displayWidth(look.label), label_room),
+    middle = 2 + label + 1 + displayWidth(count),
+    left = Math.floor(sat(room, middle + 2) / 2),
+    right = sat(room, middle + 2) - left,
+    rule = gold ? star_trim : fg("line");
+  w.write(`${w.cup(y + 1, x)}\x1b[22m${rule}${"━".repeat(left)} `);
+  w.write(`\x1b[1m${fg(look.token)}${look.glyph} ${label_style}`);
+  writeEllipsis(w, look.label, label_room);
+  w.write(`\x1b[22m ${gold ? star_trim : fg("muted")}${count} ${rule}${"━".repeat(right)}`);
+}
 /** Each activity section's header: the glyph its rows would show, and its name. */
-export const sections: Record<SectionKind, { glyph: string; token: palette.Token; label: string }> = {
+export const sections: Record<SectionKind, SectionLook> = {
   starred: {
     glyph: "★",
     token: "gold",
@@ -725,6 +752,12 @@ export interface WorkspaceEntry<Id = viewerRef.Workspace> {
   archived: boolean;
   collapsed: boolean;
   machine: string;
+  /** The machine named on the card's name row, dimmed; empty for none. */
+  tag: string;
+  /** In the active section at the top of the combined layout. */
+  section: boolean;
+  /** A machine's header in the combined layout, with no card under it. */
+  header: boolean;
   link_quality: Quality | null;
   unavailable: string;
   connecting: boolean;
@@ -763,6 +796,9 @@ export function workspaceEntry<Id>(
     archived: false,
     collapsed: false,
     machine: "",
+    tag: "",
+    section: false,
+    header: false,
     link_quality: null,
     unavailable: "",
     connecting: false,
@@ -1006,6 +1042,8 @@ export class View {
   workspace_count = 0;
   workspace_machines: string[] = [];
   workspace_collapsed: boolean[] = [];
+  /** Rows on top that form the active section, under its heading; null for no section. */
+  workspace_section: number | null = null;
   machine_hover: number | null = null;
   workspace_offset = 0;
   archived_count = 0;
@@ -1262,11 +1300,32 @@ export class View {
       (index === offset || this.workspace_machines[index] !== this.workspace_machines[index - 1])
     );
   }
-  /** Name row, after any machine header; all workspace hit regions share this geometry. */
+  /** Whether the active section's heading takes the line above row `index`:
+   * above the first section row shown, or the first row while the section
+   * is empty, unless it would leave no room for the first card under it. */
+  workspaceHeading(index: number, offset = this.workspace_offset): boolean {
+    const section = this.workspace_section;
+    return section !== null && index === offset && (offset < section || offset === 0) && this.headingRoom(offset);
+  }
+  /** Whether the first card from row `offset` still fits below the heading. */
+  private headingRoom(offset: number): boolean {
+    // The list's first line, then the heading's.
+    let y = 3;
+    for (let i = offset; i < this.workspace_count; i++) {
+      if (this.workspaceHeader(i, offset)) y++;
+      if (!this.workspace_collapsed[i]) return y + 1 < this.workspaceEnd();
+    }
+    return true;
+  }
+  /** Lines above row `index`'s card: the section heading, then its machine header. */
+  private workspaceLead(index: number, offset = this.workspace_offset): number {
+    return (this.workspaceHeading(index, offset) ? 1 : 0) + (this.workspaceHeader(index, offset) ? 1 : 0);
+  }
+  /** Name row, after any heading and machine header; all workspace hit regions share this geometry. */
   workspaceY(index: number): number {
     let y = 2;
     for (let i = this.workspace_offset; i <= index; i++) {
-      if (this.workspaceHeader(i)) y++;
+      y += this.workspaceLead(i);
       if (i === index) return y;
       y += this.workspace_collapsed[i] ? 0 : this.workspaceRows();
     }
@@ -1330,11 +1389,11 @@ export class View {
   /** Name and status rows end above the rule; only a trailing resource row
    * may give way to it. */
   workspaceCapacity(offset = this.workspace_offset): number {
-    if (this.workspace_machines.some(Boolean)) {
+    if (this.workspaceLines()) {
       let n = 0,
         y = 2;
       for (let i = offset; i < this.workspace_count; i++) {
-        if (this.workspaceHeader(i, offset)) y++;
+        y += this.workspaceLead(i, offset);
         if (this.workspace_collapsed[i] ? y > this.workspaceEnd() : y + 1 >= this.workspaceEnd()) break;
         n++;
         y += this.workspace_collapsed[i] ? 0 : this.workspaceRows();
@@ -1346,8 +1405,12 @@ export class View {
       Math.floor((sat(this.workspaceEnd(), 2) + (this.workspaceRows() - 2)) / this.workspaceRows()),
     );
   }
+  /** Whether rows take lines of their own above them, so the list is measured row by row. */
+  private workspaceLines(): boolean {
+    return this.workspace_section !== null || this.workspace_machines.some(Boolean);
+  }
   workspaceMaxOffset(): number {
-    if (!this.workspace_machines.some(Boolean)) return sat(this.workspace_count, this.workspaceCapacity());
+    if (!this.workspaceLines()) return sat(this.workspace_count, this.workspaceCapacity());
     let offset = sat(this.workspace_count, 1);
     while (offset > 0 && this.workspace_count - offset + 1 <= this.workspaceCapacity(offset - 1)) offset--;
     return offset;
@@ -1365,13 +1428,32 @@ export class View {
     const len = clamp(Math.floor((track * this.workspaceCapacity()) / this.workspace_count), 1, track - 1);
     return { start: Math.round(((track - len) * this.workspace_offset) / last), len };
   }
-  withWorkspaces(count: number, offset: number, machines: string[] = [], collapsed: boolean[] = []): View {
+  withWorkspaces(
+    count: number,
+    offset: number,
+    machines: string[] = [],
+    collapsed: boolean[] = [],
+    section: number | null = null,
+  ): View {
     const result = this.clone();
     result.workspace_count = count;
     result.workspace_machines = machines;
     result.workspace_collapsed = collapsed;
+    result.workspace_section = section;
     result.workspace_offset = Math.max(0, Math.min(offset, result.workspaceMaxOffset()));
     return result;
+  }
+  /** `withWorkspaces` for `rows` as listed: in the combined layout, a
+   * machine's header row takes its header line alone, and the rows in the
+   * active section open the list under its heading. */
+  withWorkspaceRows(rows: WorkspaceEntry[], offset: number): View {
+    return this.withWorkspaces(
+      rows.length,
+      offset,
+      rows.map(row => row.machine),
+      rows.map(row => row.collapsed || row.header),
+      rows.some(row => row.header) ? rows.filter(row => row.section).length : null,
+    );
   }
   static widthFor(cols: number, open: boolean, rows = 13, searching = false): number {
     return rows >= 13 && ((open && cols >= 64) || (searching && cols >= 40)) ? Math.min(28, cols - 20) : 0;
@@ -2521,12 +2603,16 @@ export class View {
     shown.forEach((ws, index) => {
       const absolute = index + v.workspace_offset;
       const y = v.workspaceY(absolute);
-      if (v.workspaceHeader(absolute))
+      const header = v.workspaceHeader(absolute);
+      if (v.workspaceHeading(absolute)) v.drawWorkspaceHeading(w, y - (header ? 2 : 1));
+      if (header)
         v.drawMachine(w, y - 1, v.workspace_machines[absolute], ws.collapsed, v.machine_hover === y - 1, {
           quality: ws.link_quality,
           status: ws.connection_status,
         });
-      if (ws.collapsed) return;
+      // A collapsed machine's row, or a machine's header row in the combined
+      // layout, takes its header alone.
+      if (v.workspace_collapsed[absolute]) return;
       const out = w;
       // A disconnected machine's card dims by half, one auto-order moves
       // by its fade; the stronger wins.
@@ -2557,6 +2643,7 @@ export class View {
           writeEllipsis(w, name, sat(name_room, displayWidth(suffix)));
           writeClipped(w, suffix, name_room);
         } else writeClipped(w, name, name_room);
+        if (ws.tag) v.drawTag(w, ws, y, name_room, link, badge_width, style);
       }
       if (link.end > link.start) {
         w.write(w.cup(y + 1, link.start + 1));
@@ -2568,9 +2655,13 @@ export class View {
         w.splat(" ", v.width - 1);
       }
       const divider = index + 1 < Math.min(workspaces.length - v.workspace_offset, v.workspaceCapacity());
-      // The last active workspace above a stale one on its machine gets a dashed divider.
+      // The last active workspace above a stale one on its machine gets a
+      // dashed divider; with an active section, only the section's last row.
       const next = workspaces[absolute + 1],
-        boundary = ws.stale_step === 0 && next !== undefined && next.stale_step > 0 && next.machine === ws.machine,
+        boundary =
+          v.workspace_section !== null
+            ? absolute === v.workspace_section - 1
+            : ws.stale_step === 0 && next !== undefined && next.stale_step > 0 && next.machine === ws.machine,
         divider_rule = boundary ? dashed_underline : rule_underline;
       // Without a resource row, the separator underlines the status row,
       // text included, as between agents.
@@ -2647,6 +2738,42 @@ export class View {
     if (ws_thumb)
       for (let row = ws_thumb.start; row < ws_thumb.start + ws_thumb.len; row++)
         w.write(w.cup(3 + row, v.width) + v.thumbStyle("workspaces") + "┃");
+  }
+  /** The active section's heading on line `y`: Starred's gold look, without
+   * a chevron since it never folds. An empty section's dashed divider underlines it. */
+  private drawWorkspaceHeading(w: Writer, y: number): void {
+    const v = this,
+      section = v.workspace_section ?? 0;
+    w.write(`${w.cup(y + 1, 1)}${panel}`);
+    w.splat(" ", sat(v.width, 1));
+    if (section === 0) w.write(w.cup(y + 1, 2) + dashed_underline);
+    const look: SectionLook = { glyph: "▶", token: "gold", label: i18n.t`active` };
+    writeSectionTitle(w, y, 2, sat(v.width, 2), look, section, fg("gold"), true);
+    w.write("\x1b[22;24;59m" + panel);
+  }
+  /** A card's machine tag, dimmed, in what its name leaves on name line `y`:
+   * right-aligned a cell before the ports label, else the git badge, else at
+   * the row's end. Shortened down to three characters and an ellipsis, then
+   * left out, so the name is never cut further. */
+  private drawTag(
+    w: Writer,
+    ws: WorkspaceEntry,
+    y: number,
+    name_room: number,
+    link: { start: number; end: number },
+    badge_width: number,
+    style: string,
+  ): void {
+    const v = this,
+      name = displayWidth(workspaceName(ws)) + (ws.archived ? displayWidth(archivedSuffix()) : 0),
+      end = link.end > link.start ? link.start - 1 : badge_width > 0 ? v.width - 3 - badge_width : v.width - 2,
+      room = sat(end, 2 + Math.min(name, name_room)),
+      width = displayWidth(ws.tag);
+    if (width > room && room < 4) return;
+    const fit = Math.min(width, room);
+    w.write(`${w.cup(y + 1, end - fit + 1)}\x1b[22m${fg("faint")}`);
+    writeEllipsis(w, ws.tag, fit);
+    w.write(style);
   }
   private drawArchives(w: Writer, archived: ArchivedWorkspace[]): void {
     const header = this.archivedHeader();
@@ -3318,19 +3445,9 @@ export class View {
     w.write(`${w.cup(y + 1, 1)}\x1b[0m${row_bg}${stuck ? rule_underline : ""}`);
     w.splat(" ", v.width - 1);
     w.write(`${w.cup(y + 1, 2)}${gold ? star_trim : fg("faint")}${e.group.folded ? "▸" : "▾"}`);
-    // The rules run from past the chevron to the last column, a space apart from the middle.
-    const room = sat(v.width, 4),
-      count = compactCount(e.group.agents),
-      label_room = sat(room, displayWidth(count) + 8),
-      label = Math.min(displayWidth(look.label), label_room),
-      middle = 2 + label + 1 + displayWidth(count),
-      left = Math.floor(sat(room, middle + 2) / 2),
-      right = sat(room, middle + 2) - left,
-      rule = gold ? star_trim : fg("line");
-    w.write(`${w.cup(y + 1, 4)}\x1b[22m${rule}${"━".repeat(left)} `);
-    w.write(`\x1b[1m${fg(look.token)}${look.glyph} ${gold ? fg("gold") : e.focused ? fg("strong") : fg("text")}`);
-    writeEllipsis(w, look.label, label_room);
-    w.write(`\x1b[22m ${gold ? star_trim : fg("muted")}${count} ${rule}${"━".repeat(right)}`);
+    // The rules run from past the chevron to the last column.
+    const label = gold ? fg("gold") : e.focused ? fg("strong") : fg("text");
+    writeSectionTitle(w, y, 4, sat(v.width, 4), look, e.group.agents, label, gold);
     w.write("\x1b[22;24;59m");
   }
   /** A worktree's rows in a section, or a workspace's in "all": " ⌥  release ┄┄┄┄". */
@@ -3914,7 +4031,8 @@ export function worktreeBadge(v: View, workspaces: WorkspaceEntry[], id: viewerR
   }
   const index = workspaces.findIndex(ws => ws.id === id),
     slot = index - v.workspace_offset;
-  if (index < 0 || slot < 0 || slot >= v.workspaceCapacity() || workspaces[index].collapsed) return null;
+  if (v.width === 0 || index < 0 || slot < 0 || slot >= v.workspaceCapacity() || v.workspace_collapsed[index])
+    return null;
   const width = displayWidth(worktreeLabel(workspaces[index]));
   return width ? new Rect(v.width - 2 - width, v.workspaceY(index) + 1, width, 1) : null;
 }
@@ -4407,7 +4525,7 @@ export function drawGitAction(w: Writer, v: View, workspaces: WorkspaceEntry[], 
   );
   for (let i = 0; i < shown.length; i++) {
     const ws = shown[i];
-    if (ws.id !== id || ws.collapsed) continue;
+    if (ws.id !== id || v.workspace_collapsed[i + v.workspace_offset]) continue;
     const label = gitLabel(ws, true);
     if (label.length === 0) return;
     const style =
