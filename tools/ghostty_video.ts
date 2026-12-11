@@ -5,7 +5,7 @@
  * pointer, the keys and the script's steps.
  */
 import type { FileSink } from "bun";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import * as ghostty_host from "./ghostty_host";
 
@@ -37,6 +37,24 @@ export function cellCenter(screen: Screen, col: number, row: number): [number, n
   return [screen.padding[0] + (col - 0.5) * screen.cell[0], screen.padding[1] + (row - 0.5) * screen.cell[1]];
 }
 
+/** A cell rectangle (columns and rows from 1, inclusive), as [left, top, right, bottom] in pixels. */
+export function cellBox(
+  screen: Screen,
+  col1: number,
+  row1: number,
+  col2: number,
+  row2: number,
+): [number, number, number, number] {
+  const [c1, c2] = [Math.min(col1, col2), Math.max(col1, col2)];
+  const [r1, r2] = [Math.min(row1, row2), Math.max(row1, row2)];
+  return [
+    screen.padding[0] + (c1 - 1) * screen.cell[0],
+    screen.padding[1] + (r1 - 1) * screen.cell[1],
+    screen.padding[0] + c2 * screen.cell[0],
+    screen.padding[1] + r2 * screen.cell[1],
+  ];
+}
+
 /** What the mouse did (ms since the epoch; pixels in the frame). */
 export interface PointerEvent {
   t: number;
@@ -46,6 +64,8 @@ export interface PointerEvent {
   button?: ghostty_host.Button;
   /** Wheel notches, up when positive. */
   dy?: number;
+  /** True while this event is part of an active glide, false at rest. */
+  moving?: boolean;
 }
 
 /** When the pointer became the one with this CSS cursor name, as Ghostty asked for it. */
@@ -78,6 +98,86 @@ export interface Step {
 /** A stretch of time, in ms since the epoch. */
 export type Span = [from: number, to: number];
 
+/** A Corgi spotlight overlay: one or more mint-green rings, optional dim veil, orthogonal rail and label card. */
+export interface HighlightEvent {
+  t: number;
+  end: number;
+  /** One or more highlighted boxes [left, top, right, bottom] in screen pixels. */
+  boxes?: [number, number, number, number][];
+  /** Legacy single-box field still supported if boxes is omitted. */
+  box?: [number, number, number, number];
+  /** Dim the rest of the screen around the highlighted rings and card (like site .sim-dim). */
+  dim?: boolean;
+  /** Optional label card connected directly to the highlighted box(es) by a mint-green rail. */
+  title?: string;
+  subtitle?: string;
+}
+
+/** Parsed arguments of a `spot` script command. */
+export type SpotSpec =
+  | { clear: true }
+  | {
+      clear: false;
+      dim: boolean;
+      cells: [number, number, number, number][];
+      title?: string;
+      subtitle?: string;
+      ms: number;
+    };
+
+/**
+ * Parses a `spot` command's arguments:
+ *   spot clear
+ *   spot [dim|nodim] BOX [BOX ...] -- TITLE [SUBTITLE] [MS]
+ *   spot [dim|nodim] BOX [BOX ...] [MS]
+ * where each BOX is `col1,row1,col2,row2` (1-based inclusive cell coords).
+ */
+export function spotOf(args: string[]): SpotSpec | null {
+  if (!args.length) return null;
+  if (args[0] === "clear") return args.length === 1 ? { clear: true } : null;
+  let i = 0;
+  let dim = true;
+  if (args[0] === "dim" || args[0] === "nodim") {
+    dim = args[0] === "dim";
+    i = 1;
+  }
+  const sep = args.indexOf("--", i);
+  const boxTokens = sep >= 0 ? args.slice(i, sep) : args.slice(i);
+  const cells: [number, number, number, number][] = [];
+  let ms = 3200;
+  for (let k = 0; k < boxTokens.length; k++) {
+    const token = boxTokens[k];
+    if (sep < 0 && k === boxTokens.length - 1 && /^\d+$/.test(token)) {
+      const n = Number(token);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      ms = n;
+      break;
+    }
+    const parts = token.split(",");
+    if (parts.length !== 4) return null;
+    const nums = parts.map(Number);
+    if (!nums.every(n => Number.isInteger(n) && n >= 1)) return null;
+    cells.push(nums as [number, number, number, number]);
+  }
+  if (!cells.length) return null;
+  let title: string | undefined;
+  let subtitle: string | undefined;
+  if (sep >= 0) {
+    const rest = args.slice(sep + 1);
+    if (!rest.length) return null;
+    if (rest.length >= 2 && /^\d+$/.test(rest.at(-1)!)) {
+      const n = Number(rest.pop()!);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      ms = n;
+    }
+    if (rest.length === 1) title = rest[0];
+    else if (rest.length === 2) [title, subtitle] = rest;
+    else return null;
+    if (!title) return null;
+  }
+  return { clear: false, dim, cells, ...(title && { title }), ...(subtitle && { subtitle }), ms };
+}
+
 /** What a recording knows besides its frames. */
 export interface Take {
   /** When record start returned and record stop began. */
@@ -92,6 +192,10 @@ export interface Take {
   steps: Step[];
   /** Speed commands; the kept time plays at each one's speed from then on. */
   paces: PaceEvent[];
+  /** Visual element highlights shown over the terminal. */
+  highlights?: HighlightEvent[];
+  /** Render-pipeline lag in ms applied to in-take pointer events so overlays lock to painted frames. */
+  pointerLag?: number;
 }
 
 export type Video = "mp4" | "gif";
@@ -180,6 +284,10 @@ export function stack(layers: Layer[]): Layer & { tops: number[] } {
     if (previous?.parts.every((part, k) => part === parts[k])) return previous.frame;
     const rgba = new Uint8Array(width * height * 4);
     layers.forEach((layer, k) => {
+      if (layer.width === width) {
+        rgba.set(parts[k], tops[k] * width * 4);
+        return;
+      }
       const row = layer.width * 4;
       for (let y = 0; y < layer.height; y++)
         rgba.set(parts[k].subarray(y * row, (y + 1) * row), (tops[k] + y) * width * 4);
@@ -390,29 +498,466 @@ function pick(speeds: number[]): string | null {
   return `max(max(1-(${within}),eq(n,${speeds.length - 1})),${steps.join("+")})`;
 }
 
+/** Named motion presets for pointer glides. */
+export type MotionPreset = "natural" | "gentle" | "snappy" | "direct";
+
+/** A CSS-style cubic-bezier(x1, y1, x2, y2) timing curve, with x1 and x2 in [0, 1]. */
+export type CubicBezier = [x1: number, y1: number, x2: number, y2: number];
+
+/** How a pointer glide moves in time and space. */
+export interface Motion {
+  /** Base preset controlling pacing, overshoot and arc character. */
+  preset: MotionPreset;
+  /** Custom timing curve overriding the preset's velocity profile. */
+  bezier?: CubicBezier;
+  /** Explicit signed lateral arc height in px (+ bows down/right, - opposite, 0 straight). */
+  arc?: number;
+  /** Duration multiplier (default 1; <1 faster, >1 calmer). */
+  tempo?: number;
+  /** Fixed glide duration in ms, overriding distance-based pacing. */
+  ms?: number;
+}
+
+export const DEFAULT_MOTION: Motion = { preset: "natural" };
+
+const MOTION_PRESETS: ReadonlySet<MotionPreset> = new Set(["natural", "gentle", "snappy", "direct"]);
+
+function isMotionPreset(value: string): value is MotionPreset {
+  return MOTION_PRESETS.has(value as MotionPreset);
+}
+
+/**
+ * Parses a curve command's arguments:
+ *   curve natural|gentle|snappy|direct [arc N|auto] [tempo N] [ms N|auto]
+ *   curve X1 Y1 X2 Y2 [arc N|auto] [tempo N] [ms N|auto]
+ *   curve arc N | curve tempo N | curve ms N|auto   (updates current base)
+ *   curve reset
+ */
+export function curveOf(args: string[], base: Motion = DEFAULT_MOTION): Motion | null {
+  if (!args.length) return null;
+  if (args[0] === "reset") return args.length === 1 ? { ...DEFAULT_MOTION } : null;
+  const num = (token: string | undefined) => {
+    if (token === undefined || !/^-?\d+(?:\.\d+)?$/.test(token)) return NaN;
+    return Number(token);
+  };
+  let next: Motion;
+  let i = 0;
+  if (isMotionPreset(args[0])) {
+    next = { preset: args[0] };
+    i = 1;
+  } else if (args[0] === "arc" || args[0] === "tempo" || args[0] === "ms") {
+    next = { ...base, ...(base.bezier && { bezier: [...base.bezier] as CubicBezier }) };
+  } else {
+    const [x1, y1, x2, y2] = [num(args[0]), num(args[1]), num(args[2]), num(args[3])];
+    if (
+      ![x1, y1, x2, y2].every(Number.isFinite) ||
+      x1 < 0 ||
+      x1 > 1 ||
+      x2 < 0 ||
+      x2 > 1 ||
+      y1 < -2 ||
+      y1 > 3 ||
+      y2 < -2 ||
+      y2 > 3
+    )
+      return null;
+    next = { preset: base.preset, bezier: [x1, y1, x2, y2] };
+    i = 4;
+  }
+  while (i < args.length) {
+    const key = args[i++];
+    const val = args[i++];
+    if (val === undefined) return null;
+    switch (key) {
+      case "arc":
+        if (val === "auto") delete next.arc;
+        else {
+          const n = num(val);
+          if (!Number.isFinite(n) || n < -200 || n > 200) return null;
+          next.arc = n;
+        }
+        break;
+      case "tempo": {
+        const n = num(val);
+        if (!Number.isFinite(n) || n < 0.2 || n > 5) return null;
+        next.tempo = n;
+        break;
+      }
+      case "ms":
+        if (val === "auto") delete next.ms;
+        else {
+          const n = num(val);
+          if (!Number.isFinite(n) || n < 40 || n > 5000) return null;
+          next.ms = n;
+        }
+        break;
+      default:
+        return null;
+    }
+  }
+  return next;
+}
+
+/**
+ * Evaluates a CSS-style cubic-bezier(x1, y1, x2, y2) timing function for x in [0, 1].
+ * Newton-Raphson with bisection fallback for monotonic x1, x2 in [0, 1].
+ */
+export function cubicBezier(x1: number, y1: number, x2: number, y2: number): (k: number) => number {
+  const ax = 3 * x1 - 3 * x2 + 1;
+  const bx = -6 * x1 + 3 * x2;
+  const cx = 3 * x1;
+  const ay = 3 * y1 - 3 * y2 + 1;
+  const by = -6 * y1 + 3 * y2;
+  const cy = 3 * y1;
+  const sampleX = (t: number) => ((ax * t + bx) * t + cx) * t;
+  const sampleY = (t: number) => ((ay * t + by) * t + cy) * t;
+  const slopeX = (t: number) => (3 * ax * t + 2 * bx) * t + cx;
+  return (x: number) => {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    let lo = 0,
+      hi = 1,
+      t = x;
+    for (let i = 0; i < 8; i++) {
+      const err = sampleX(t) - x;
+      if (Math.abs(err) < 1e-7) return sampleY(t);
+      const d = slopeX(t);
+      if (Math.abs(d) < 1e-6) break;
+      const next = t - err / d;
+      if (next < lo || next > hi) break;
+      t = next;
+    }
+    for (let i = 0; i < 16; i++) {
+      const mid = (lo + hi) / 2;
+      if (sampleX(mid) < x) lo = mid;
+      else hi = mid;
+    }
+    return sampleY((lo + hi) / 2);
+  };
+}
+
+/** Deterministic float in [0, 1) from integer inputs, so moves vary organically yet repeatably. */
+function hashUnit(a: number, b: number, c: number, d: number, salt: number): number {
+  let h =
+    Math.imul(a | 0, 0x9e3779b1) ^
+    Math.imul(b | 0, 0x85ebca77) ^
+    Math.imul(c | 0, 0xc2b2ae3d) ^
+    Math.imul(d | 0, 0x27d4eb2f) ^
+    Math.imul(salt | 0, 0x165667b1);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x7feb352d);
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x846ca68b);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+/** Deterministic sub-cell aim target inside a cell (exact center when exact is true). */
+export function cellTarget(screen: Screen, col: number, row: number, seed = 0, exact = false): [number, number] {
+  const [cx, cy] = cellCenter(screen, col, row);
+  if (exact) return [cx, cy];
+  const ox = (hashUnit(col, row, seed, 1, 11) - 0.5) * 0.48 * screen.cell[0];
+  const oy = (hashUnit(col, row, seed, 2, 17) - 0.5) * 0.34 * screen.cell[1];
+  return [cx + ox, cy + oy];
+}
+
+const presetSpecs: Record<
+  MotionPreset,
+  {
+    timing: (k: number) => number;
+    tempoScale: number;
+    arcScale: number;
+    jitter: number;
+    overshoot: "mixed" | "over" | "none";
+  }
+> = {
+  natural: {
+    timing: cubicBezier(0.28, 0.04, 0.24, 1.0),
+    tempoScale: 1,
+    arcScale: 1,
+    jitter: 0.06,
+    overshoot: "mixed",
+  },
+  gentle: {
+    timing: cubicBezier(0.36, 0.02, 0.26, 1.0),
+    tempoScale: 1.25,
+    arcScale: 1.15,
+    jitter: 0.04,
+    overshoot: "none",
+  },
+  snappy: {
+    timing: cubicBezier(0.2, 0.08, 0.18, 1.0),
+    tempoScale: 0.78,
+    arcScale: 0.7,
+    jitter: 0.05,
+    overshoot: "over",
+  },
+  direct: {
+    timing: cubicBezier(0.25, 0.05, 0.25, 1.0),
+    tempoScale: 0.95,
+    arcScale: 0,
+    jitter: 0,
+    overshoot: "none",
+  },
+};
+
+const dragTiming = cubicBezier(0.34, 0.02, 0.3, 1.0);
+const homingTiming = cubicBezier(0.35, 0.0, 0.25, 1.0);
+
+/** Symmetric cubic ease-in-out, used for UI badge swaps. */
 function ease(k: number): number {
   return k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2;
 }
 
+/** Fitts's Law duration for a pixel distance, scaled by preset, drag and optional overrides. */
+function distanceDuration(dist: number, drag: boolean, motion: Motion, jitterUnit: number): number {
+  if (dist < 2) return 0;
+  if (motion.ms !== undefined) return Math.round(motion.ms);
+  const spec = presetSpecs[motion.preset];
+  const base = drag
+    ? Math.min(840, Math.max(340, 240 + 140 * Math.log2(dist / 28 + 1)))
+    : Math.min(660, Math.max(120, 75 + 115 * Math.log2(dist / 32 + 1)));
+  const vary = 1 + (jitterUnit * 2 - 1) * spec.jitter;
+  const scaled = base * spec.tempoScale * (motion.tempo ?? 1) * vary;
+  return Math.round(Math.min(4000, Math.max(60, scaled)));
+}
+
 /**
- * A hand's path between two points: eased in and out, over 0.35 to 0.8
- * seconds by distance, as [ms from the start, x, y] every 16 ms or so.
+ * Duration of a hand's glide in ms: 0 when already at the target, otherwise
+ * Fitts's Law pacing scaled by preset, drag and optional custom tempo or ms.
  */
-export function glide(from: [number, number], to: [number, number]): [number, number, number][] {
-  const ms = Math.min(800, 350 + Math.hypot(to[0] - from[0], to[1] - from[1]) / 2);
-  const steps = Math.max(1, Math.round(ms / 16));
+export function glideDuration(
+  from: [number, number],
+  to: [number, number],
+  drag = false,
+  motion: Motion = DEFAULT_MOTION,
+): number {
+  const dist = Math.hypot(to[0] - from[0], to[1] - from[1]);
+  const j = hashUnit(Math.round(from[0] * 4), Math.round(from[1] * 4), Math.round(to[0] * 4), Math.round(to[1] * 4), 1);
+  return distanceDuration(dist, drag, motion, j);
+}
+
+/** Evaluates the two-phase or custom timing curve for a move of length dist. */
+function moveTiming(k: number, dist: number, drag: boolean, motion: Motion, hType: number, hMag: number): number {
+  if (k <= 0) return 0;
+  if (k >= 1) return 1;
+  if (motion.bezier) return cubicBezier(...motion.bezier)(k);
+  if (drag) return dragTiming(k);
+  const spec = presetSpecs[motion.preset];
+  if (spec.overshoot === "none" || dist <= 150) return spec.timing(k);
+  // Two-phase human pointing: ballistic primary stroke (~78%) + subtle corrective homing (~22%).
+  const over = spec.overshoot === "over" || hType < 0.58;
+  const ovPx = over
+    ? Math.min(4.5, (dist - 150) * 0.009) * (0.65 + hMag * 0.45)
+    : -Math.min(4.8, (dist - 150) * 0.01) * (0.65 + hMag * 0.45);
+  if (Math.abs(ovPx) < 0.8) return spec.timing(k);
+  const split = 0.78;
+  const peak = 1 + ovPx / dist;
+  if (k <= split) return peak * spec.timing(k / split);
+  return peak - (peak - 1) * homingTiming((k - split) / (1 - split));
+}
+
+/**
+ * Where a hand's glide sits at fraction k in [0, 1]: two-phase ballistic +
+ * corrective homing along an asymmetric cubic Bezier wrist arc with deterministic
+ * per-move variation, or an explicit custom cubic-bezier / arc.
+ */
+export function glidePoint(
+  from: [number, number],
+  to: [number, number],
+  k: number,
+  drag = false,
+  motion: Motion = DEFAULT_MOTION,
+): [number, number] {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const dist = Math.hypot(dx, dy);
+  if (dist < 2 || k >= 1) return [to[0], to[1]];
+  if (k <= 0) return [from[0], from[1]];
+  const [fx, fy, tx, ty] = [
+    Math.round(from[0] * 4),
+    Math.round(from[1] * 4),
+    Math.round(to[0] * 4),
+    Math.round(to[1] * 4),
+  ];
+  const hSide = hashUnit(fx, fy, tx, ty, 2);
+  const hScale = hashUnit(fx, fy, tx, ty, 3);
+  const hEarly = hashUnit(fx, fy, tx, ty, 4);
+  const hLate = hashUnit(fx, fy, tx, ty, 5);
+  const hType = hashUnit(fx, fy, tx, ty, 6);
+  const hMag = hashUnit(fx, fy, tx, ty, 7);
+  const s = moveTiming(k, dist, drag, motion, hType, hMag);
+  // Perpendicular unit vector oriented downward/rightward as the positive reference.
+  let [nx, ny] = [-dy / dist, dx / dist];
+  if (ny < 0 || (ny === 0 && nx < 0)) [nx, ny] = [-nx, -ny];
+  let c1 = 0;
+  let c2 = 0;
+  if (motion.arc !== undefined) {
+    // Explicit signed arc: peak lateral displacement matches motion.arc around k=0.38.
+    c1 = motion.arc * 1.85;
+    c2 = motion.arc * 0.55;
+  } else {
+    const spec = presetSpecs[motion.preset];
+    const baseBow = dist > 24 ? Math.min(34, dist * 0.08) * spec.arcScale * (drag ? 0.25 : 1) : 0;
+    if (baseBow > 0) {
+      // Natural bias (~65% down/right, ~35% opposite) so consecutive moves don't clone one parabola.
+      const sign = hSide < 0.65 ? 1 : -1;
+      const bow = baseBow * (0.65 + hScale * 0.7);
+      // Asymmetric cubic lateral profile: wider early wrist sweep, straightening into target.
+      c1 = sign * bow * (1.4 + hEarly * 0.55);
+      const lateRatio = dist > 280 && !drag ? -0.15 + hLate * 0.65 : 0.15 + hLate * 0.45;
+      c2 = sign * bow * lateRatio;
+    }
+  }
+  const inv = 1 - k;
+  const lat = 3 * inv * inv * k * c1 + 3 * inv * k * k * c2;
+  return [from[0] + dx * s + nx * lat, from[1] + dy * s + ny * lat];
+}
+
+/**
+ * A hand's path between two points: eased along an asymmetric human curve,
+ * as [ms from the start, x, y] every 12 ms or so. Returns [] when already
+ * within 2 pixels of the target.
+ */
+export function glide(
+  from: [number, number],
+  to: [number, number],
+  drag = false,
+  motion: Motion = DEFAULT_MOTION,
+): [number, number, number][] {
+  const ms = glideDuration(from, to, drag, motion);
+  if (!ms) return [];
+  const steps = Math.max(1, Math.round(ms / 12));
   return Array.from({ length: steps }, (_, i) => {
-    const k = ease((i + 1) / steps);
-    return [Math.round(((i + 1) * ms) / steps), from[0] + (to[0] - from[0]) * k, from[1] + (to[1] - from[1]) * k];
+    const [x, y] = glidePoint(from, to, (i + 1) / steps, drag, motion);
+    return [Math.round(((i + 1) * ms) / steps), x, y];
+  });
+}
+
+/** Evaluates one centripetal Catmull-Rom spline segment between p1 and p2 at u in [0, 1]. */
+function catmullRom(p0: Point, p1: Point, p2: Point, p3: Point, u: number): Point {
+  const step = (a: Point, b: Point) => Math.max(1e-4, Math.hypot(b[0] - a[0], b[1] - a[1]) ** 0.5);
+  const t0 = 0;
+  const t1 = t0 + step(p0, p1);
+  const t2 = t1 + step(p1, p2);
+  const t3 = t2 + step(p2, p3);
+  const t = t1 + (t2 - t1) * u;
+  const lerp = (a: Point, b: Point, ta: number, tb: number): Point => {
+    const f = (t - ta) / (tb - ta);
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  };
+  const a1 = lerp(p0, p1, t0, t1);
+  const a2 = lerp(p1, p2, t1, t2);
+  const a3 = lerp(p2, p3, t2, t3);
+  const b1 = lerp(a1, a2, t0, t2);
+  const b2 = lerp(a2, a3, t1, t3);
+  return lerp(b1, b2, t1, t2);
+}
+
+/**
+ * Builds an arc-length-parameterized sampler across 2+ waypoints: 2 points use
+ * glidePoint's asymmetric wrist arc; 3+ points glide continuously along a
+ * centripetal Catmull-Rom spline with zero stops at intermediate waypoints.
+ */
+export function pathSampler(
+  waypoints: Point[],
+  drag = false,
+  motion: Motion = DEFAULT_MOTION,
+): { ms: number; at: (k: number) => Point } | null {
+  const pts: Point[] = [];
+  for (const p of waypoints) {
+    const prev = pts.at(-1);
+    if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) >= 1) pts.push([p[0], p[1]]);
+  }
+  if (pts.length < 2) return null;
+  if (pts.length === 2) {
+    const ms = glideDuration(pts[0], pts[1], drag, motion);
+    if (!ms) return null;
+    return { ms, at: k => glidePoint(pts[0], pts[1], k, drag, motion) };
+  }
+  // Build dense arc-length table across centripetal Catmull-Rom segments.
+  const samples: Point[] = [pts[0]];
+  const cumLen: number[] = [0];
+  const subSteps = 24;
+  for (let seg = 0; seg < pts.length - 1; seg++) {
+    const p1 = pts[seg];
+    const p2 = pts[seg + 1];
+    const p0: Point = seg > 0 ? pts[seg - 1] : [2 * p1[0] - p2[0], 2 * p1[1] - p2[1]];
+    const p3: Point = seg + 2 < pts.length ? pts[seg + 2] : [2 * p2[0] - p1[0], 2 * p2[1] - p1[1]];
+    for (let j = 1; j <= subSteps; j++) {
+      const pt = catmullRom(p0, p1, p2, p3, j / subSteps);
+      const prev = samples.at(-1)!;
+      samples.push(pt);
+      cumLen.push(cumLen.at(-1)! + Math.hypot(pt[0] - prev[0], pt[1] - prev[1]));
+    }
+  }
+  const totalLen = cumLen.at(-1)!;
+  if (totalLen < 2) return null;
+  const first = pts[0];
+  const last = pts.at(-1)!;
+  const jitter = hashUnit(
+    Math.round(first[0] * 4),
+    Math.round(first[1] * 4),
+    Math.round(last[0] * 4),
+    Math.round(last[1] * 4),
+    9,
+  );
+  const ms = distanceDuration(totalLen, drag, motion, jitter);
+  const timing = motion.bezier ? cubicBezier(...motion.bezier) : drag ? dragTiming : presetSpecs[motion.preset].timing;
+  const startTan = unitVector(samples[0], samples[1]);
+  const endTan = unitVector(samples.at(-2)!, samples.at(-1)!);
+  const at = (k: number): Point => {
+    if (k <= 0) return [first[0], first[1]];
+    if (k >= 1) return [last[0], last[1]];
+    const s = timing(k);
+    if (s < 0) return [first[0] + startTan[0] * s * totalLen, first[1] + startTan[1] * s * totalLen];
+    if (s > 1) return [last[0] + endTan[0] * (s - 1) * totalLen, last[1] + endTan[1] * (s - 1) * totalLen];
+    const target = s * totalLen;
+    let lo = 0,
+      hi = cumLen.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cumLen[mid] <= target) lo = mid;
+      else hi = mid;
+    }
+    const span = cumLen[hi] - cumLen[lo];
+    const f = span > 0 ? (target - cumLen[lo]) / span : 0;
+    return [
+      samples[lo][0] + (samples[hi][0] - samples[lo][0]) * f,
+      samples[lo][1] + (samples[hi][1] - samples[lo][1]) * f,
+    ];
+  };
+  return { ms, at };
+}
+
+function unitVector(a: Point, b: Point): Point {
+  const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  return d > 1e-6 ? [(b[0] - a[0]) / d, (b[1] - a[1]) / d] : [0, 0];
+}
+
+/** Samples a continuous multi-waypoint glide as [ms from start, x, y] every 12 ms or so. */
+export function glidePath(
+  waypoints: Point[],
+  drag = false,
+  motion: Motion = DEFAULT_MOTION,
+): [number, number, number][] {
+  const sampler = pathSampler(waypoints, drag, motion);
+  if (!sampler) return [];
+  const steps = Math.max(1, Math.round(sampler.ms / 12));
+  return Array.from({ length: steps }, (_, i) => {
+    const [x, y] = sampler.at((i + 1) / steps);
+    return [Math.round(((i + 1) * sampler.ms) / steps), x, y];
   });
 }
 
 /** The pointer shapes drawn. */
-export type Shape = "arrow" | "hand" | "text" | "ew" | "ns" | "move";
+export type Shape = "arrow" | "hand" | "grab" | "text" | "ew" | "ns" | "move";
 
 /** Ghostty's CSS cursor names with a drawing of their own. */
 const shapeNames: Record<string, Shape> = {
   pointer: "hand",
+  grab: "hand",
+  grabbing: "grab",
   text: "text",
   "vertical-text": "text",
   "ew-resize": "ew",
@@ -449,8 +994,10 @@ export function positionAt(events: PointerEvent[], t: number): [number, number] 
   const i = at(events, t);
   if (i < 0) return null;
   const [a, b] = [events[i], events[i + 1]];
-  // Glide steps come every 16 ms or so; a longer gap is a pointer at rest.
-  if (!b || b.t - a.t > 50 || b.t === a.t) return [a.x, a.y];
+  if (!b || b.t === a.t) return [a.x, a.y];
+  // Active glides carry moving=true so brief host hiccups never freeze and teleport.
+  const active = a.moving !== undefined ? a.moving : b.t - a.t <= 50;
+  if (!active) return [a.x, a.y];
   const k = (t - a.t) / (b.t - a.t);
   return [a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k];
 }
@@ -532,6 +1079,26 @@ const designs: Record<Shape, { parts: Part[]; hotspot: Point }> = {
     ],
     hotspot: [4.5, 0.3],
   },
+  grab: {
+    parts: [
+      { from: [4.4, 5.2], to: [4.4, 9.6], r: 1.45 },
+      { from: [7.3, 4.6], to: [7.3, 9.6], r: 1.45 },
+      { from: [10.2, 5.0], to: [10.2, 9.8], r: 1.4 },
+      { from: [12.8, 6.2], to: [12.8, 10.4], r: 1.25 },
+      { from: [1.6, 9.4], to: [3.6, 12.2], r: 1.3 },
+      {
+        polygon: [
+          [3.1, 8.6],
+          [13.9, 9.0],
+          [13.4, 13.6],
+          [11.6, 16.4],
+          [5.4, 16.4],
+          [3.2, 13.8],
+        ],
+      },
+    ],
+    hotspot: [8.0, 9.5],
+  },
   text: {
     parts: [
       { from: [3, 1.4], to: [3, 15.6], r: 0.9 },
@@ -601,8 +1168,8 @@ function over(rgba: Uint8Array, o: number, value: number, alpha: number) {
   rgba[o + 3] = a * 255;
 }
 
-/** Shapes drawn white in a black outline, as desktops draw the hand over a link. */
-const light: ReadonlySet<Shape> = new Set(["hand"]);
+/** Shapes drawn white in a black outline, as desktops draw hands over links and drags. */
+const light: ReadonlySet<Shape> = new Set(["hand", "grab"]);
 
 /**
  * Draws a pointer into a square tile with its hotspot at (hx, hy), height
@@ -703,10 +1270,10 @@ export function perFrame(values: number[], fps = FPS): string {
 /**
  * The pointer for each frame shown at times (ms since the epoch), scale times
  * the window's pixels, each frame played at its speed in speeds (1 if
- * missing). It grows while it moves and settles at rest, dips on a press,
- * and each press leaves a ring that spreads and fades at the video's pace.
- * Tiles are drawn when asked for, and a tile that looks like the last one
- * is reused.
+ * missing). It keeps a steady natural size while moving (unless options.grow
+ * requests emphasis), dips subtly on a press, and each press leaves a ring
+ * that spreads and fades at the video's pace. Tiles are drawn when asked for,
+ * and a tile that looks like the last one is reused.
  */
 export function pointerTiles(
   take: Take,
@@ -715,21 +1282,33 @@ export function pointerTiles(
   cellHeight: number,
   fps = FPS,
   speeds: number[] = [],
+  options?: { grow?: number },
 ): Pointer {
   const height = cellHeight * 1.3 * scale,
-    grown = 1.35,
+    grown = Math.max(1, options?.grow ?? 1),
     reach = height * 0.6;
   const size = 2 * Math.ceil(height * grown + reach + 8);
-  const pointer = [...take.pointer].sort((a, b) => a.t - b.t);
-  const shapes = [...take.shapes].sort((a, b) => a.t - b.t);
+  const lag = take.pointerLag ?? 0;
+  const shapeLag = Math.round(lag * 0.4);
+  const shift = <T extends { t: number }>(events: T[], offset: number): T[] =>
+    [...events].map(e => (offset > 0 && e.t >= take.from ? { ...e, t: e.t + offset } : e)).sort((a, b) => a.t - b.t);
+  const pointer = shift(take.pointer, lag);
+  const shapes = shift(take.shapes, shapeLag);
   // The wheel's buttons don't show a press.
   const presses = pointer.filter(e => e.action === "press");
   // A frame's speed as it follows the one before: the faster of the two, so
   // the gap on leaving a speed-up counts at its pace.
   const pace = (i: number) => Math.max(speeds[i] ?? 1, speeds[i - 1] ?? 1);
+  // Closing hold repeats the last kept timestamp: keep the video clock ticking
+  // there so any in-flight press ring finishes cleanly instead of freezing.
+  const closingHold = times.findIndex((t, i) => i > 0 && t === times.at(-1) && times[i - 1] < t);
   // Time as the video plays it: the wall time between frames over that pace.
   const clock: number[] = [];
-  times.forEach((t, i) => clock.push(i ? clock[i - 1] + (t - times[i - 1]) / pace(i) : t));
+  times.forEach((t, i) => {
+    if (!i) clock.push(t);
+    else if (closingHold > 0 && i > closingHold && t === times[i - 1]) clock.push(clock[i - 1] + 1000 / fps);
+    else clock.push(clock[i - 1] + (t - times[i - 1]) / pace(i));
+  });
   const clockAt = (t: number) => {
     const j = times.findIndex(time => time >= t);
     if (j === -1) return clock.at(-1)! + (t - times.at(-1)!);
@@ -740,6 +1319,7 @@ export function pointerTiles(
   const [x, y]: [number[], number[]] = [[], []];
   let grow = 1,
     last: [number, number] | null = null;
+  const frameMs = 1000 / fps;
   times.forEach((t, i) => {
     const at = positionAt(pointer, t);
     if (!at) {
@@ -750,18 +1330,21 @@ export function pointerTiles(
     }
     const [px, py] = [at[0] * scale, at[1] * scale];
     // Motion only between frames next to each other in time, a speed-up's
-    // stride apart at most; a cut is not a move.
+    // stride apart at most; a cut is not a move. Normalized by video time so
+    // growth is consistent across frame rates and speed-ups.
     const next = i > 0 && t > times[i - 1] && t - times[i - 1] < (Math.ceil(pace(i)) * 1000) / fps + 2;
-    const motion = next && last ? Math.hypot(px - last[0], py - last[1]) / height : 0;
+    const videoDt = i > 0 ? Math.max(1, clock[i] - clock[i - 1]) : frameMs;
+    const speed = next && last ? Math.hypot(px - last[0], py - last[1]) / height / (videoDt / 1000) : 0;
     last = [px, py];
-    grow += (1 + (grown - 1) * clamp(motion / 0.25) - grow) * 0.2;
+    const alpha = 1 - Math.exp(-videoDt / 85);
+    grow += (1 + (grown - 1) * clamp(speed / 16) - grow) * alpha;
     let zoom = grow;
     const [cx, cy] = [Math.round(px), Math.round(py)];
     const rings: [number, number, number][] = [];
     for (const [k, press] of presses.entries()) {
       const since = clock[i] - pressed[k];
       if (since < 0 || since > 450) continue;
-      if (since < 200) zoom *= 1 - 0.15 * Math.sin((Math.PI * since) / 200);
+      if (since < 180) zoom *= 1 - 0.06 * Math.sin((Math.PI * since) / 180);
       rings.push([press.x * scale - cx + size / 2, press.y * scale - cy + size / 2, since / 450]);
     }
     looks.push({
@@ -955,6 +1538,610 @@ export function elapsed(ms: number): string {
   const [h, m] = [Math.floor(s / 3600), Math.floor(s / 60) % 60];
   const two = (n: number) => String(n).padStart(2, "0");
   return h ? `+${h}:${two(m)}:${two(s % 60)}` : `+${m}:${two(s % 60)}`;
+}
+
+/** A visual highlight overlay: a picture per frame, laid over the video at (x[i], y[i]). */
+export interface HighlightLayer extends Layer {
+  x: number[];
+  y: number[];
+}
+
+/** Signed distance to a rounded rectangle [x0, y0, x1, y1] with corner radius r. */
+function roundedBox(px: number, py: number, x0: number, y0: number, x1: number, y1: number, r: number): number {
+  const [cx, cy] = [(x0 + x1) / 2, (y0 + y1) / 2];
+  const [hx, hy] = [Math.max(0, (x1 - x0) / 2 - r), Math.max(0, (y1 - y0) / 2 - r)];
+  const [qx, qy] = [Math.abs(px - cx) - hx, Math.abs(py - cy) - hy];
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+}
+
+/** Lays RGB color over an RGBA pixel, straight alpha. */
+function overRgb(rgba: Uint8Array, o: number, [r, g, b]: [number, number, number], alpha: number) {
+  if (alpha <= 0) return;
+  const below = rgba[o + 3] / 255;
+  const a = alpha + below * (1 - alpha);
+  const mix = (v: number, c: number) => (v * alpha + c * below * (1 - alpha)) / a;
+  rgba[o] = mix(r, rgba[o]);
+  rgba[o + 1] = mix(g, rgba[o + 1]);
+  rgba[o + 2] = mix(b, rgba[o + 2]);
+  rgba[o + 3] = a * 255;
+}
+
+/** Rasterized text bitmap (RGBA straight alpha). */
+interface TextBitmap {
+  width: number;
+  height: number;
+  rgba: Uint8Array;
+}
+
+const textCache = new Map<string, TextBitmap | null>();
+let magickChecked = false;
+let hasMagick = false;
+let systemFont: string | null = null;
+
+/** Rasterizes text into a cached RGBA bitmap via ImageMagick (`magick`), or null if unavailable. */
+function rasterizeText(
+  text: string,
+  color: string,
+  pointSize: number,
+  bold: boolean,
+  maxWidth: number,
+): TextBitmap | null {
+  if (!text) return null;
+  if (!magickChecked) {
+    magickChecked = true;
+    hasMagick = Boolean(Bun.which("magick"));
+    if (existsSync("/System/Library/Fonts/SFNS.ttf")) systemFont = "/System/Library/Fonts/SFNS.ttf";
+  }
+  if (!hasMagick) return null;
+  const key = `${text}\0${color}\0${pointSize}\0${bold ? 1 : 0}\0${maxWidth}`;
+  if (textCache.has(key)) return textCache.get(key)!;
+  // Escape ImageMagick % format escapes and leading @ file references.
+  const safe = text.replaceAll("%", "%%").replace(/^@/, "\\@");
+  const strokeArgs = bold ? ["-stroke", color, "-strokewidth", Math.max(0.4, pointSize * 0.028).toFixed(2)] : [];
+  const fontArgs = systemFont ? ["-font", systemFont] : [];
+  const run = (source: string[]): TextBitmap | null => {
+    const p = Bun.spawnSync([
+      "magick",
+      "-background",
+      "none",
+      "-fill",
+      color,
+      ...strokeArgs,
+      ...fontArgs,
+      "-pointsize",
+      String(pointSize),
+      ...source,
+      "-format",
+      "%wx%h",
+      "-write",
+      "info:fd:2",
+      "-depth",
+      "8",
+      "rgba:-",
+    ]);
+    if (p.exitCode !== 0) return null;
+    const match = /^(\d+)x(\d+)$/.exec(p.stderr.toString().trim());
+    if (!match) return null;
+    const [width, height] = [Number(match[1]), Number(match[2])];
+    const rgba = new Uint8Array(p.stdout);
+    if (rgba.length !== width * height * 4) return null;
+    return { width, height, rgba };
+  };
+  let bmp = run([`label:${safe}`]);
+  if (bmp && maxWidth > 0 && bmp.width > maxWidth) {
+    bmp = run(["-size", `${maxWidth}x`, `caption:${safe}`]) ?? bmp;
+  }
+  textCache.set(key, bmp);
+  return bmp;
+}
+
+/** Alpha-blits an RGBA bitmap onto dst at integer pixel offset (dx, dy). */
+function blitRgba(dst: Uint8Array, dstW: number, dstH: number, src: TextBitmap, dx: number, dy: number) {
+  const x0 = Math.max(0, dx);
+  const y0 = Math.max(0, dy);
+  const x1 = Math.min(dstW, dx + src.width);
+  const y1 = Math.min(dstH, dy + src.height);
+  for (let y = y0; y < y1; y++) {
+    const sy = y - dy;
+    for (let x = x0; x < x1; x++) {
+      const so = (sy * src.width + (x - dx)) * 4;
+      const a = src.rgba[so + 3] / 255;
+      if (a <= 0) continue;
+      overRgb(dst, (y * dstW + x) * 4, [src.rgba[so], src.rgba[so + 1], src.rgba[so + 2]], a);
+    }
+  }
+}
+
+/** Draws a crisp anti-aliased horizontal or vertical rail segment between (x0, y0) and (x1, y1). */
+function drawRailSegment(
+  rgba: Uint8Array,
+  w: number,
+  h: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  thickness: number,
+  color: [number, number, number],
+  alpha = 0.95,
+) {
+  const half = thickness / 2;
+  const pad = Math.ceil(half + 1.5);
+  const minX = Math.max(0, Math.floor(Math.min(x0, x1) - pad));
+  const maxX = Math.min(w - 1, Math.ceil(Math.max(x0, x1) + pad));
+  const minY = Math.max(0, Math.floor(Math.min(y0, y1) - pad));
+  const maxY = Math.min(h - 1, Math.ceil(Math.max(y0, y1) + pad));
+  for (let py = minY; py <= maxY; py++) {
+    for (let px = minX; px <= maxX; px++) {
+      const d = segmentDistance(px + 0.5, py + 0.5, [x0, y0], [x1, y1]);
+      const cov = clamp(0.5 - (d - half));
+      if (cov > 0) overRgb(rgba, (py * w + px) * 4, color, alpha * cov);
+    }
+  }
+}
+
+/** Draws a small crisp filled dot at (cx, cy). */
+function drawDot(
+  rgba: Uint8Array,
+  w: number,
+  h: number,
+  cx: number,
+  cy: number,
+  radius: number,
+  color: [number, number, number],
+  alpha = 1,
+) {
+  const pad = Math.ceil(radius + 1.5);
+  const minX = Math.max(0, Math.floor(cx - pad));
+  const maxX = Math.min(w - 1, Math.ceil(cx + pad));
+  const minY = Math.max(0, Math.floor(cy - pad));
+  const maxY = Math.min(h - 1, Math.ceil(cy + pad));
+  for (let py = minY; py <= maxY; py++) {
+    for (let px = minX; px <= maxX; px++) {
+      const d = Math.hypot(px + 0.5 - cx, py + 0.5 - cy) - radius;
+      const cov = clamp(0.5 - d);
+      if (cov > 0) overRgb(rgba, (py * w + px) * 4, color, alpha * cov);
+    }
+  }
+}
+
+/** Returns a highlight event's pixel boxes (supporting both boxes[] and legacy box). */
+function eventBoxes(h: HighlightEvent): [number, number, number, number][] {
+  if (h.boxes && h.boxes.length) return h.boxes;
+  if (h.box) return [h.box];
+  return [];
+}
+
+/** Scales an RGBA bitmap's alpha channel by alpha in [0, 1] without re-rasterizing SDFs or text. */
+function scaleAlpha(base: Uint8Array, alpha: number): Uint8Array {
+  if (alpha >= 0.995) return base;
+  const out = new Uint8Array(base);
+  const scaleInt = Math.round(alpha * 256);
+  for (let i = 3; i < out.length; i += 4) out[i] = (out[i] * scaleInt) >> 8;
+  return out;
+}
+
+/** Composites top (at topAlpha) over bottom (at bottomAlpha) during a spotlight crossfade. */
+function blendLayers(bottom: Uint8Array, bottomAlpha: number, top: Uint8Array, topAlpha: number): Uint8Array {
+  const out = new Uint8Array(bottom.length);
+  for (let i = 0; i < out.length; i += 4) {
+    const ba = (bottom[i + 3] / 255) * bottomAlpha;
+    const ta = (top[i + 3] / 255) * topAlpha;
+    const a = ta + ba * (1 - ta);
+    if (a <= 0) continue;
+    const inv = 1 / a;
+    out[i] = (top[i] * ta + bottom[i] * ba * (1 - ta)) * inv;
+    out[i + 1] = (top[i + 1] * ta + bottom[i + 1] * ba * (1 - ta)) * inv;
+    out[i + 2] = (top[i + 2] * ta + bottom[i + 2] * ba * (1 - ta)) * inv;
+    out[i + 3] = Math.round(a * 255);
+  }
+  return out;
+}
+
+/**
+ * Renders Corgi's spotlight + multi-ring + orthogonal rail + dark label card
+ * overlay for each frame: `.sim-dim` veil (`rgba(6, 7, 9, 0.55)`) with rounded
+ * cutouts, `#7bf1a8` mint-green rings and orthogonal `.sim-wire` rails into a
+ * `#1b1f27` card. Pre-renders each event's static bitmap once and scales alpha
+ * across fades for fast encoding.
+ */
+export function highlightTiles(
+  highlights: HighlightEvent[],
+  times: number[],
+  scale: number,
+  frameSize?: [number, number],
+  fps = FPS,
+  speeds: number[] = [],
+): HighlightLayer | null {
+  const valid = highlights.filter(h => eventBoxes(h).length > 0);
+  if (!valid.length) return null;
+  const accent: [number, number, number] = [123, 241, 168]; // #7bf1a8
+  const dimRgb: [number, number, number] = [6, 7, 9];
+  const dimAlpha = 0.55;
+  const cardBg: [number, number, number] = [27, 31, 39]; // #1b1f27
+  const border = 1.5 * scale;
+  const cardBorder = 1.25 * scale;
+  const radius = 6 * scale;
+  const cardRadius = 8 * scale;
+  const glow = 6 * scale;
+  const ringPad = Math.round(2 * scale);
+  const wireW = 1.5 * scale;
+  const dotR = 2.5 * scale;
+  const margin = Math.round(16 * scale);
+  const stubGap = Math.round(18 * scale);
+  const branchGap = Math.round(22 * scale);
+  const directGap = Math.round(34 * scale);
+  const vGap = Math.round(26 * scale);
+  const cardPadX = Math.round(18 * scale);
+  const cardPadY = Math.round(13 * scale);
+  const lineGap = Math.round(5 * scale);
+  const shadowBlur = Math.round(10 * scale);
+  const shadowDrop = Math.round(4 * scale);
+
+  type Rect = { x0: number; y0: number; x1: number; y1: number };
+  type Segment = [number, number, number, number];
+  interface CardLayout {
+    rect: Rect;
+    titleBmp: TextBitmap | null;
+    subBmp: TextBitmap | null;
+    titleX: number;
+    titleY: number;
+    subX: number;
+    subY: number;
+  }
+  interface SpanLayout {
+    start: number;
+    end: number;
+    dim: boolean;
+    rings: Rect[];
+    card: CardLayout | null;
+    rails: Segment[];
+    dots: Point[];
+    base?: Uint8Array;
+  }
+
+  const pace = (i: number) => Math.max(speeds[i] ?? 1, speeds[i - 1] ?? 1);
+  const closingHold = times.findIndex((t, i) => i > 0 && t === times.at(-1) && times[i - 1] < t);
+  const clock: number[] = [];
+  times.forEach((t, i) => {
+    if (!i) clock.push(t);
+    else if (closingHold > 0 && i > closingHold && t === times[i - 1]) clock.push(clock[i - 1] + 1000 / fps);
+    else clock.push(clock[i - 1] + (t - times[i - 1]) / pace(i));
+  });
+  const clockAt = (t: number) => {
+    const j = times.findIndex(time => time >= t);
+    if (j === -1) return clock.at(-1)! + (t - times.at(-1)!);
+    return j ? clock[j - 1] + (t - times[j - 1]) / pace(j) : clock[0] - (times[0] - t);
+  };
+
+  // Determine virtual video bounds when frameSize is omitted (legacy single-box callers).
+  const allBoxes = valid.flatMap(eventBoxes);
+  const videoW = frameSize?.[0] ?? Math.ceil(Math.max(...allBoxes.map(b => b[2])) * scale + 24 * scale);
+  const videoH = frameSize?.[1] ?? Math.ceil(Math.max(...allBoxes.map(b => b[3])) * scale + 24 * scale);
+
+  const spans: SpanLayout[] = valid.map(h => {
+    const rings: Rect[] = eventBoxes(h).map(([x0, y0, x1, y1]) => ({
+      x0: Math.max(2, Math.round(x0 * scale) - ringPad),
+      y0: Math.max(2, Math.round(y0 * scale) - ringPad),
+      x1: Math.min(videoW - 2, Math.round(x1 * scale) + ringPad),
+      y1: Math.min(videoH - 2, Math.round(y1 * scale) + ringPad),
+    }));
+    const minLeft = Math.min(...rings.map(r => r.x0));
+    const maxRight = Math.max(...rings.map(r => r.x1));
+    const minTop = Math.min(...rings.map(r => r.y0));
+    const maxBottom = Math.max(...rings.map(r => r.y1));
+    const midYs = rings.map(r => Math.round((r.y0 + r.y1) / 2));
+    const avgMidY = Math.round((Math.min(...midYs) + Math.max(...midYs)) / 2);
+
+    const rails: Segment[] = [];
+    const dots: Point[] = [];
+    let card: CardLayout | null = null;
+    if (h.title || h.subtitle) {
+      const rightGap = rings.length > 1 ? stubGap + branchGap : directGap;
+      const roomRight = videoW - maxRight - rightGap - margin;
+      const sideMode = roomRight >= Math.round(180 * scale);
+      const maxTextW = sideMode
+        ? Math.min(Math.round(460 * scale), Math.max(Math.round(160 * scale), roomRight - 2 * cardPadX))
+        : Math.min(Math.round(620 * scale), Math.max(Math.round(180 * scale), videoW - 2 * margin - 2 * cardPadX));
+      const titleBmp = h.title ? rasterizeText(h.title, "#7bf1a8", Math.round(18 * scale), true, maxTextW) : null;
+      const subBmp = h.subtitle
+        ? rasterizeText(h.subtitle, "#e6edf3", Math.round(15.5 * scale), false, maxTextW)
+        : null;
+      // Fallback geometry if ImageMagick is unavailable so rails and card still place deterministically.
+      const titleW = titleBmp?.width ?? (h.title ? Math.min(maxTextW, Math.round(h.title.length * 10 * scale)) : 0);
+      const titleH = titleBmp?.height ?? (h.title ? Math.round(22 * scale) : 0);
+      const subW = subBmp?.width ?? (h.subtitle ? Math.min(maxTextW, Math.round(h.subtitle.length * 8.5 * scale)) : 0);
+      const subH = subBmp?.height ?? (h.subtitle ? Math.round(19 * scale) : 0);
+      const cardW = Math.min(
+        videoW - 2 * margin,
+        Math.max(Math.round(90 * scale), Math.max(titleW, subW) + 2 * cardPadX),
+      );
+      const cardH = Math.max(Math.round(34 * scale), titleH + (titleH && subH ? lineGap : 0) + subH + 2 * cardPadY);
+      const snap = (v: number) => Math.round(v) + 0.5;
+
+      if (sideMode && maxRight + rightGap + cardW + margin <= videoW) {
+        // Case A: place card cleanly to the right with horizontal rail / multi-ring vertical bus.
+        const cardLeft = maxRight + rightGap;
+        const cardTop = Math.max(margin, Math.min(videoH - margin - cardH, Math.round(avgMidY - cardH / 2)));
+        const rect: Rect = { x0: cardLeft, y0: cardTop, x1: cardLeft + cardW, y1: cardTop + cardH };
+        const anchorY = snap(
+          Math.max(rect.y0 + cardRadius + 4 * scale, Math.min(rect.y1 - cardRadius - 4 * scale, avgMidY)),
+        );
+        if (rings.length === 1) {
+          const ry = snap(midYs[0]);
+          const rx = snap(rings[0].x1);
+          const cx = snap(rect.x0);
+          if (Math.abs(ry - anchorY) <= 1.5) {
+            rails.push([rx, ry, cx, ry]);
+            dots.push([rx, ry], [cx, ry]);
+          } else {
+            const elbowX = snap((rx + cx) / 2);
+            rails.push([rx, ry, elbowX, ry], [elbowX, ry, elbowX, anchorY], [elbowX, anchorY, cx, anchorY]);
+            dots.push([rx, ry], [cx, anchorY]);
+          }
+        } else {
+          const busX = snap(maxRight + stubGap);
+          for (let k = 0; k < rings.length; k++) {
+            const ry = snap(midYs[k]);
+            const rx = snap(rings[k].x1);
+            rails.push([rx, ry, busX, ry]);
+            dots.push([rx, ry]);
+          }
+          const busMinY = Math.min(...midYs.map(snap), anchorY);
+          const busMaxY = Math.max(...midYs.map(snap), anchorY);
+          rails.push([busX, busMinY, busX, busMaxY]);
+          const cx = snap(rect.x0);
+          rails.push([busX, anchorY, cx, anchorY]);
+          dots.push([cx, anchorY]);
+        }
+        card = {
+          rect,
+          titleBmp,
+          subBmp,
+          titleX: rect.x0 + cardPadX,
+          titleY: rect.y0 + cardPadY,
+          subX: rect.x0 + cardPadX,
+          subY: rect.y0 + cardPadY + (titleH ? titleH + lineGap : 0),
+        };
+      } else {
+        // Case B: wide box (no room on right) -> place card below (or above if near bottom), centered.
+        const midX = Math.round((minLeft + maxRight) / 2);
+        const cardLeft = Math.max(margin, Math.min(videoW - margin - cardW, Math.round(midX - cardW / 2)));
+        const fitsBelow = maxBottom + vGap + cardH + margin <= videoH;
+        const cardTop = fitsBelow ? maxBottom + vGap : Math.max(margin, minTop - vGap - cardH);
+        const rect: Rect = { x0: cardLeft, y0: cardTop, x1: cardLeft + cardW, y1: cardTop + cardH };
+        const anchorX = snap(
+          Math.max(rect.x0 + cardRadius + 4 * scale, Math.min(rect.x1 - cardRadius - 4 * scale, midX)),
+        );
+        const cardEdgeY = snap(fitsBelow ? rect.y0 : rect.y1);
+        if (rings.length === 1) {
+          const boxEdgeY = snap(fitsBelow ? rings[0].y1 : rings[0].y0);
+          const bx = snap(Math.round((rings[0].x0 + rings[0].x1) / 2));
+          if (Math.abs(bx - anchorX) <= 1.5) {
+            rails.push([anchorX, boxEdgeY, anchorX, cardEdgeY]);
+            dots.push([anchorX, boxEdgeY], [anchorX, cardEdgeY]);
+          } else {
+            const elbowY = snap((boxEdgeY + cardEdgeY) / 2);
+            rails.push(
+              [bx, boxEdgeY, bx, elbowY],
+              [bx, elbowY, anchorX, elbowY],
+              [anchorX, elbowY, anchorX, cardEdgeY],
+            );
+            dots.push([bx, boxEdgeY], [anchorX, cardEdgeY]);
+          }
+        } else {
+          const busY = snap(fitsBelow ? maxBottom + Math.round(vGap / 2) : minTop - Math.round(vGap / 2));
+          const xs = rings.map(r => snap(Math.round((r.x0 + r.x1) / 2)));
+          for (let k = 0; k < rings.length; k++) {
+            const boxEdgeY = snap(fitsBelow ? rings[k].y1 : rings[k].y0);
+            rails.push([xs[k], boxEdgeY, xs[k], busY]);
+            dots.push([xs[k], boxEdgeY]);
+          }
+          rails.push([Math.min(...xs, anchorX), busY, Math.max(...xs, anchorX), busY]);
+          rails.push([anchorX, busY, anchorX, cardEdgeY]);
+          dots.push([anchorX, cardEdgeY]);
+        }
+        card = {
+          rect,
+          titleBmp,
+          subBmp,
+          titleX: rect.x0 + cardPadX,
+          titleY: rect.y0 + cardPadY,
+          subX: rect.x0 + cardPadX,
+          subY: rect.y0 + cardPadY + (titleH ? titleH + lineGap : 0),
+        };
+      }
+    }
+    return { start: clockAt(h.t), end: clockAt(h.end), dim: Boolean(h.dim), rings, card, rails, dots };
+  });
+
+  // Full video canvas when any event dims the screen; tight bounding box otherwise.
+  const anyDim = spans.some(s => s.dim);
+  const pad = Math.ceil(Math.max(glow + border, shadowBlur + shadowDrop) + 4);
+  let ox = 0;
+  let oy = 0;
+  let width = videoW;
+  let height = videoH;
+  if (!anyDim) {
+    const rects = spans.flatMap(s => [...s.rings, ...(s.card ? [s.card.rect] : [])]);
+    ox = Math.max(0, Math.min(...rects.map(r => r.x0)) - pad);
+    oy = Math.max(0, Math.min(...rects.map(r => r.y0)) - pad);
+    const ex = Math.min(videoW, Math.max(...rects.map(r => r.x1)) + pad);
+    const ey = Math.min(videoH, Math.max(...rects.map(r => r.y1)) + pad);
+    width = Math.max(1, ex - ox);
+    height = Math.max(1, ey - oy);
+  }
+
+  /** Renders one span's full-opacity RGBA bitmap once (cached on span.base). */
+  const renderBase = (span: SpanLayout): Uint8Array => {
+    if (span.base) return span.base;
+    const rgba = new Uint8Array(width * height * 4);
+    const rings = span.rings.map(r => ({ x0: r.x0 - ox, y0: r.y0 - oy, x1: r.x1 - ox, y1: r.y1 - oy }));
+    const cardRect = span.card
+      ? {
+          x0: span.card.rect.x0 - ox,
+          y0: span.card.rect.y0 - oy,
+          x1: span.card.rect.x1 - ox,
+          y1: span.card.rect.y1 - oy,
+        }
+      : null;
+
+    // 1. Optional .sim-dim veil with crisp rounded cutouts around every ring and the card.
+    if (span.dim) {
+      const dimA = Math.round(dimAlpha * 255);
+      const packed = dimRgb[0] | (dimRgb[1] << 8) | (dimRgb[2] << 16) | (dimA << 24);
+      new Uint32Array(rgba.buffer).fill(packed);
+      const cutouts: { rect: Rect; r: number }[] = [
+        ...rings.map(rect => ({ rect, r: Math.min(radius, (rect.x1 - rect.x0) / 2, (rect.y1 - rect.y0) / 2) })),
+        ...(cardRect
+          ? [
+              {
+                rect: cardRect,
+                r: Math.min(cardRadius, (cardRect.x1 - cardRect.x0) / 2, (cardRect.y1 - cardRect.y0) / 2),
+              },
+            ]
+          : []),
+      ];
+      for (const { rect, r } of cutouts) {
+        const px0 = Math.max(0, Math.floor(rect.x0 - 1));
+        const px1 = Math.min(width - 1, Math.ceil(rect.x1 + 1));
+        const py0 = Math.max(0, Math.floor(rect.y0 - 1));
+        const py1 = Math.min(height - 1, Math.ceil(rect.y1 + 1));
+        for (let py = py0; py <= py1; py++) {
+          const inY = py > rect.y0 + r + 1 && py < rect.y1 - r - 1;
+          for (let px = px0; px <= px1; px++) {
+            const o = (py * width + px) * 4;
+            if (inY && px > rect.x0 + r + 1 && px < rect.x1 - r - 1) {
+              rgba[o + 3] = 0;
+              continue;
+            }
+            const d = roundedBox(px + 0.5, py + 0.5, rect.x0, rect.y0, rect.x1, rect.y1, r);
+            if (d < 0.5) rgba[o + 3] = Math.round(rgba[o + 3] * clamp(d + 0.5));
+          }
+        }
+      }
+    }
+
+    // 2. Crisp #7bf1a8 rings with subtle interior tint and soft outer halo.
+    const ringReach = Math.ceil(glow + border + 2);
+    for (const rect of rings) {
+      const r = Math.min(radius, (rect.x1 - rect.x0) / 2, (rect.y1 - rect.y0) / 2);
+      const px0 = Math.max(0, Math.floor(rect.x0 - ringReach));
+      const px1 = Math.min(width - 1, Math.ceil(rect.x1 + ringReach));
+      const py0 = Math.max(0, Math.floor(rect.y0 - ringReach));
+      const py1 = Math.min(height - 1, Math.ceil(rect.y1 + ringReach));
+      for (let py = py0; py <= py1; py++) {
+        const inY = py > rect.y0 + r + border + 2 && py < rect.y1 - r - border - 2;
+        for (let px = px0; px <= px1; px++) {
+          const o = (py * width + px) * 4;
+          if (inY && px > rect.x0 + r + border + 2 && px < rect.x1 - r - border - 2) {
+            overRgb(rgba, o, accent, 0.04);
+            continue;
+          }
+          const d = roundedBox(px + 0.5, py + 0.5, rect.x0, rect.y0, rect.x1, rect.y1, r);
+          if (d > glow + 1) continue;
+          if (d < 0) overRgb(rgba, o, accent, 0.04 * clamp(0.5 - d));
+          if (d > -border - 1) {
+            const ring = clamp(0.5 - (Math.abs(d + border / 2) - border / 2));
+            if (ring > 0) overRgb(rgba, o, accent, 0.95 * ring);
+            if (d > 0) {
+              const halo = clamp(1 - d / glow) ** 2;
+              overRgb(rgba, o, accent, 0.18 * halo);
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Orthogonal .sim-wire rails (drawn over dim veil).
+    for (const [x0, y0, x1, y1] of span.rails)
+      drawRailSegment(rgba, width, height, x0 - ox, y0 - oy, x1 - ox, y1 - oy, wireW, accent, 0.95);
+
+    // 4. Clean dark Corgi label card (#1b1f27) with mint border, drop shadow and crisp text.
+    if (span.card && cardRect) {
+      const r = Math.min(cardRadius, (cardRect.x1 - cardRect.x0) / 2, (cardRect.y1 - cardRect.y0) / 2);
+      const reach = Math.ceil(shadowBlur + shadowDrop + cardBorder + 2);
+      const px0 = Math.max(0, Math.floor(cardRect.x0 - reach));
+      const px1 = Math.min(width - 1, Math.ceil(cardRect.x1 + reach));
+      const py0 = Math.max(0, Math.floor(cardRect.y0 - reach));
+      const py1 = Math.min(height - 1, Math.ceil(cardRect.y1 + reach));
+      for (let py = py0; py <= py1; py++) {
+        const inY = py > cardRect.y0 + r + cardBorder + 2 && py < cardRect.y1 - r - cardBorder - 2;
+        for (let px = px0; px <= px1; px++) {
+          const o = (py * width + px) * 4;
+          if (inY && px > cardRect.x0 + r + cardBorder + 2 && px < cardRect.x1 - r - cardBorder - 2) {
+            overRgb(rgba, o, cardBg, 0.95);
+            continue;
+          }
+          const ds = roundedBox(px + 0.5, py + 0.5 - shadowDrop, cardRect.x0, cardRect.y0, cardRect.x1, cardRect.y1, r);
+          if (ds > 0 && ds < shadowBlur) {
+            const sa = 0.42 * clamp(1 - ds / shadowBlur) ** 2;
+            overRgb(rgba, o, [0, 0, 0], sa);
+          }
+          const d = roundedBox(px + 0.5, py + 0.5, cardRect.x0, cardRect.y0, cardRect.x1, cardRect.y1, r);
+          if (d < 0.5) overRgb(rgba, o, cardBg, 0.95 * clamp(0.5 - d));
+          if (d > -cardBorder - 1 && d < 1) {
+            const edge = clamp(0.5 - (Math.abs(d + cardBorder / 2) - cardBorder / 2));
+            if (edge > 0) overRgb(rgba, o, accent, 0.92 * edge);
+          }
+        }
+      }
+      if (span.card.titleBmp)
+        blitRgba(rgba, width, height, span.card.titleBmp, span.card.titleX - ox, span.card.titleY - oy);
+      if (span.card.subBmp) blitRgba(rgba, width, height, span.card.subBmp, span.card.subX - ox, span.card.subY - oy);
+    }
+
+    // 5. Crisp mint junction dots over both ring and card anchor edges.
+    for (const [dx, dy] of span.dots) drawDot(rgba, width, height, dx - ox, dy - oy, dotR, accent, 1);
+    return (span.base = rgba);
+  };
+
+  const fadeIn = 200;
+  const fadeOut = 220;
+  type Active = { idx: number; alpha: number };
+  const looks: Active[][] = [];
+  const [xs, ys]: [number[], number[]] = [[], []];
+  for (let i = 0; i < times.length; i++) {
+    const c = clock[i];
+    const active: Active[] = [];
+    for (let k = 0; k < spans.length; k++) {
+      const span = spans[k];
+      if (c < span.start || c > span.end + fadeOut) continue;
+      const inK = clamp((c - span.start) / fadeIn);
+      const outK = c > span.end ? 1 - clamp((c - span.end) / fadeOut) : 1;
+      const alpha = Math.round((1 - (1 - inK) ** 3) * outK ** 2 * 100) / 100;
+      if (alpha > 0.005) active.push({ idx: k, alpha });
+    }
+    // Keep at most the latest two overlapping spans (for clean crossfades).
+    const kept = active.slice(-2);
+    looks.push(kept);
+    if (!kept.length) {
+      xs.push(-10000);
+      ys.push(-10000);
+    } else {
+      xs.push(ox);
+      ys.push(oy);
+    }
+  }
+
+  const blank = new Uint8Array(width * height * 4);
+  let previous: { key: string; tile: Uint8Array } | null = null;
+  const frame = (i: number) => {
+    const active = looks[i];
+    if (!active.length) return blank;
+    const key = active.map(a => `${a.idx}@${a.alpha}`).join("+");
+    if (previous?.key === key) return previous.tile;
+    let tile: Uint8Array;
+    if (active.length === 1) {
+      tile = scaleAlpha(renderBase(spans[active[0].idx]), active[0].alpha);
+    } else {
+      const [prev, next] = active;
+      tile = blendLayers(renderBase(spans[prev.idx]), prev.alpha, renderBase(spans[next.idx]), next.alpha);
+    }
+    previous = { key, tile };
+    return tile;
+  };
+  return { width, height, x: xs, y: ys, count: times.length, frame };
 }
 
 /** A speed-up's badge: a picture per frame, laid over the video at (x, y[i]). */
@@ -1279,29 +2466,61 @@ async function encode(
     : video(out) === "mp4"
       ? "pad=ceil(iw/2)*2:ceil(ih/2)*2"
       : "null";
+  const frameSize: [number, number] = [even(screen.width * scale), even(screen.height * scale)];
   const pointer = pointerTiles(take, times, scale, screen.cell[1], fps, speeds);
   const tile: Layer = { ...pointer, width: pointer.size, height: pointer.size };
+  const highlight = highlightTiles(take.highlights ?? [], times, scale, frameSize, fps, speeds);
   const badge = fast
     ? badgeTiles(
         times,
         speeds,
         frames.map(frame => frame.place),
         screen.cell[1] * scale,
-        [even(screen.width * scale), even(screen.height * scale)],
+        frameSize,
         fps,
       )
     : null;
-  // The badge rides under the pointer's tile in the one pipe, and is drawn under the pointer.
-  const both = badge && stack([tile, badge]);
-  const piped: Layer = both ?? tile;
-  const place = `overlay=format=gbrp:eof_action=pass:x='${perFrame(pointer.x, fps)}':y='${perFrame(pointer.y, fps)}'`;
-  const graph =
-    badge && both
-      ? `[1:v]split[a][b];[a]crop=${tile.width}:${tile.height}:0:0[pointer];` +
-        `[b]crop=${badge.width}:${badge.height}:0:${both.tops[1]}[badge];` +
-        `[0:v]${cut},${size}[screen];` +
-        `[screen][badge]overlay=format=gbrp:eof_action=pass:x=${badge.x}:y='${perFrame(badge.y, fps)}'[badged];[badged][pointer]${place}`
-      : `[0:v]${cut},${size}[screen];[screen][1:v]${place}`;
+  // Stack active overlay layers into one RGBA pipe; composite highlight -> badge -> pointer.
+  const extras: { name: string; layer: Layer; x: string; y: string }[] = [];
+  if (highlight)
+    extras.push({
+      name: "highlight",
+      layer: highlight,
+      x: `'${perFrame(highlight.x, fps)}'`,
+      y: `'${perFrame(highlight.y, fps)}'`,
+    });
+  if (badge)
+    extras.push({
+      name: "badge",
+      layer: badge,
+      x: String(badge.x),
+      y: `'${perFrame(badge.y, fps)}'`,
+    });
+  extras.push({
+    name: "pointer",
+    layer: tile,
+    x: `'${perFrame(pointer.x, fps)}'`,
+    y: `'${perFrame(pointer.y, fps)}'`,
+  });
+  let piped: Layer;
+  let graph: string;
+  if (extras.length === 1) {
+    piped = tile;
+    graph = `[0:v]${cut},${size}[screen];[screen][1:v]overlay=format=gbrp:eof_action=pass:x=${extras[0].x}:y=${extras[0].y}`;
+  } else {
+    const stacked = stack(extras.map(e => e.layer));
+    piped = stacked;
+    const splits = extras.map((_, i) => `[s${i}]`).join("");
+    const crops = extras.map(
+      (e, i) => `[s${i}]crop=${e.layer.width}:${e.layer.height}:0:${stacked.tops[i]}[${e.name}]`,
+    );
+    const chain: string[] = [`[1:v]split=${extras.length}${splits}`, ...crops, `[0:v]${cut},${size}[s_0]`];
+    extras.forEach((e, i) => {
+      const out = i + 1 < extras.length ? `[s_${i + 1}]` : "";
+      chain.push(`[s_${i}][${e.name}]overlay=format=gbrp:eof_action=pass:x=${e.x}:y=${e.y}${out}`);
+    });
+    graph = chain.join(";");
+  }
   const tiles = ["-f", "rawvideo", "-pixel_format", "rgba", "-video_size", `${piped.width}x${piped.height}`];
   await write(["-i", raw, ...tiles, "-framerate", String(fps), "-i", "pipe:0"], graph, out, dir, piped);
   return times;
@@ -1345,10 +2564,13 @@ export function timeline(take: Take, times: number[], fps: number, screen: Scree
   const px = (v: number) => Math.round(v * 10) / 10;
   const inside = (ms: number) => ms >= take.from && ms <= take.to;
   // Where the pointer rested as the take began, as a move there.
+  const lag = take.pointerLag ?? 0;
+  const shapeLag = Math.round(lag * 0.4);
+  const shifted = (ms: number, offset: number) => (offset > 0 && ms >= take.from ? Math.min(take.to, ms + offset) : ms);
   const rest = take.pointer.findLast(e => e.t < take.from);
   const pointer: PointerEvent[] = [
     ...(rest ? [{ t: take.from, x: rest.x, y: rest.y, action: "move" as const }] : []),
-    ...take.pointer.filter(e => inside(e.t)),
+    ...take.pointer.filter(e => inside(e.t)).map(e => ({ ...e, t: shifted(e.t, lag) })),
   ];
   const moments: Moment[] = [
     ...pointer.map((e): Moment => {
@@ -1364,7 +2586,11 @@ export function timeline(take: Take, times: number[], fps: number, screen: Scree
     }),
     ...take.shapes
       .filter(e => e.t <= take.to)
-      .map((e): Moment => ({ t: at(Math.max(e.t, take.from)), type: "shape", shape: e.name ?? "default" })),
+      .map((e): Moment => ({
+        t: at(Math.max(shifted(e.t, shapeLag), take.from)),
+        type: "shape",
+        shape: e.name ?? "default",
+      })),
     ...take.keys.filter(e => inside(e.t)).map((e): Moment => ({ t: at(e.t), type: e.kind, value: e.value })),
     ...take.opens.filter(e => inside(e.t)).map((e): Moment => ({ t: at(e.t), type: "open", value: e.target })),
     ...take.steps

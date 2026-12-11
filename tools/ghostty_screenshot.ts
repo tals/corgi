@@ -27,6 +27,17 @@
  *                            fast (4, x4 or 2.5, up to 1000), with a badge
  *                            centered at the bottom (default) or top
  *   speed reset              back to real time; the badge goes away
+ *   note TEXT [STRONG] [MS]  an annotation pill in the bottom-right corner
+ *   callout TARGET|COL ROW TEXT [STRONG] [MS]  an annotation pointing at an element
+ *   highlight COL1 ROW1 COL2 ROW2 [MS]  a glowing accent frame around a cell region
+ *   highlight text TARGET [NTH] [MS] | highlight clear
+ *   spot [dim|nodim] COL1,ROW1,COL2,ROW2 [...] [-- TITLE [SUBTITLE]] [MS] | spot clear
+ *                                       Corgi spotlight with mint rings, dim cutouts,
+ *                                       orthogonal connector rail and dark label card
+ *   curve natural|gentle|snappy|direct [arc N|auto] [tempo N] [ms N|auto]
+ *   curve X1 Y1 X2 Y2 [arc N|auto] [tempo N] [ms N|auto] | curve reset
+ *   glide COL ROW [via COL ROW ...] [ms N]   curved glide through optional waypoints
+ *   path COL ROW COL ROW [...] [ms N]        continuous spline through multiple cells
  * Code drives with capture(options, { drive }) or attach(), and driver.drive(script).
  *
  * Options:
@@ -57,7 +68,7 @@
  * Videos keep the time each script runs, cut the time between scripts down
  * to --idle seconds, and hold the first and last screens that long. The
  * pointer is drawn where it went, in the shape Ghostty gave it (arrow, hand,
- * I-beam, either resize or move): it grows while it moves, and a press leaves a
+ * grab, I-beam, either resize or move): it dips subtly on a press and leaves a
  * fading ring. While sped up, a badge rises in with ×N and the wall-clock time
  * since the speed-up began, and sinks away on speed reset; the holds stay at
  * real time. MP4s are H.264 with the screen's pixels doubled, so 4:2:0
@@ -133,7 +144,7 @@ const defaults: Options = {
   fps: video.FPS,
   wait: 20,
   out: null,
-  idle: 1,
+  idle: 0.6,
   command: null,
   steps: [],
   session: null,
@@ -349,8 +360,10 @@ async function start(o: Options, prepare?: Recipe["prepare"], serving = false): 
   try {
     if (!o.command) {
       const { Sandbox } = await import("./sandbox");
-      if (!/^[a-z0-9_-]+$/.test(o.sandbox)) throw Error("invalid sandbox name");
-      const { world } = (await import(join(ROOT, "tools/sandboxes", `${o.sandbox}.ts`))) as { world: World };
+      const custom = o.sandbox.includes("/") || o.sandbox.endsWith(".ts");
+      if (!custom && !/^[a-z0-9_-]+$/.test(o.sandbox)) throw Error("invalid sandbox name");
+      const worldPath = custom ? resolve(o.sandbox) : join(ROOT, "tools/sandboxes", `${o.sandbox}.ts`);
+      const { world } = (await import(worldPath)) as { world: World };
       // A unique sandbox name also isolates its socket from any interactive sandbox.
       const nested = process.env.CORGI_PANE;
       delete process.env.CORGI_PANE;
@@ -478,9 +491,9 @@ export async function capture(options: Partial<Options> = {}, recipe: Recipe = {
     }
     const out = o.out ?? "ghostty-screenshot.png";
     const steps = o.steps.join("; ");
-    // The viewer draws a step's last change after the step returns.
+    // Let the viewer draw the step's last change before closing the recording.
     const script = video.video(out)
-      ? `record start ${word(out)}; ${steps}; wait 1000; record stop`
+      ? `record start ${word(out)}; ${steps}; wait 350; record stop`
       : `${steps}; shot ${word(out)}`;
     for (const line of await session.driver.drive(script)) console.log(line);
   } finally {

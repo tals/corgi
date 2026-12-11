@@ -14,9 +14,11 @@ import type { FileSink } from "bun";
 import * as ghostty_host from "./ghostty_host";
 
 /** How late a frame may arrive and still land on its own tick. */
-const LATENESS = 100;
+const LATENESS = 200;
 /** How long a stop waits at most for the frames drawn before it. */
 const GIVE_UP = 3000;
+/** How many ticks to buffer before flushing to ffmpeg. */
+const FLUSH_EVERY = 15;
 
 const [socket, rate, out] = process.argv.slice(2);
 const fps = Number(rate);
@@ -82,25 +84,56 @@ let ticks = 0;
 
 /** Writes the current frame for every tick before (or, with through, at) t. */
 async function fill(t: number, through = false) {
+  let written = 0;
   while (through ? start + (ticks * 1000) / fps <= t : start + (ticks * 1000) / fps < t) {
     sink.write(current);
     ticks++;
-    await sink.flush();
+    if (++written % FLUSH_EVERY === 0) await sink.flush();
   }
+  if (written % FLUSH_EVERY !== 0) await sink.flush();
 }
 
-// Ticks and frames take turns, so each tick is written once, in order.
-let turn: Promise<unknown> = Promise.resolve();
-const queue = (work: () => Promise<unknown>) => (turn = turn.then(work));
+// Decouple reading /frames from ffmpeg writes so slow encodes never stall the
+// host socket, and idle ticks never run ahead of frames already queued.
+const pending: { time: number; pixels: Uint8Array }[] = [];
+let pumping: Promise<void> | null = null;
+function pump(): Promise<void> {
+  if (pumping) return pumping;
+  pumping = (async () => {
+    while (pending.length) {
+      const next = pending.shift()!;
+      await fill(next.time);
+      current = next.pixels;
+    }
+  })().finally(() => {
+    pumping = null;
+    if (pending.length) void pump();
+  });
+  return pumping;
+}
 
 await fill(start, true);
 console.log(JSON.stringify({ start }));
-// An idle screen draws nothing; ticks still go out while it holds, up to
-// when they were due, however late the queue gets to them.
-const idle = setInterval(() => {
-  const due = Math.min(Date.now() - LATENESS, stopAt ?? Infinity);
-  queue(() => fill(due, true));
-}, LATENESS);
+// An idle screen draws nothing; ticks still go out while it holds, but only
+// once every queued frame has been written.
+let idleTimer: Timer | null = null;
+let alive = true;
+const scheduleIdle = () => {
+  if (!alive) return;
+  idleTimer = setTimeout(async () => {
+    if (!alive) return;
+    if (!pending.length && !pumping) {
+      const due = Math.min(Date.now() - LATENESS, stopAt ?? Infinity);
+      pumping = fill(due, true).finally(() => {
+        pumping = null;
+        if (pending.length) void pump();
+      });
+      await pumping;
+    }
+    scheduleIdle();
+  }, LATENESS);
+};
+scheduleIdle();
 
 try {
   const stream = await host.request("GET", `/frames?after=${seq}`, undefined, stopping.signal);
@@ -136,12 +169,8 @@ try {
       }
       // A frame of another size can't go into this recording.
       if (done.width === width && done.height === height) {
-        const next = pack(pixels, width, height, done.stride);
-        // Waiting here holds the stream back; the host drops frames for a reader that falls behind.
-        await queue(async () => {
-          await fill(done.time);
-          current = next;
-        });
+        pending.push({ time: done.time, pixels: pack(pixels, width, height, done.stride) });
+        void pump();
       }
       recorded = done.seq;
       if (lastSeq !== null && recorded >= lastSeq) {
@@ -156,8 +185,10 @@ try {
     process.exitCode = 1;
   }
 }
-clearInterval(idle);
-await queue(() => fill(stopAt ?? Date.now(), true));
+alive = false;
+if (idleTimer) clearTimeout(idleTimer);
+while (pumping || pending.length) await (pumping ?? pump());
+await fill(stopAt ?? Date.now(), true);
 await sink.end();
 const code = await ffmpeg.exited;
 process.exit(code || (process.exitCode as number) || 0);

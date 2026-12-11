@@ -33,8 +33,9 @@ class Relay extends ui_driver.Driver {
   keys: video.KeyEvent[] = [];
   opens: video.OpenEvent[] = [];
   steps: video.Step[] = [];
-  /** The recording's speed commands. */
+  /** The recording's speed commands and visual element highlights. */
   private paces: video.PaceEvent[] = [];
+  private highlights: video.HighlightEvent[] = [];
   recording: video.Recording | null = null;
   /** When the recording began, once record start returned. */
   private recordingFrom = 0;
@@ -43,6 +44,12 @@ class Relay extends ui_driver.Driver {
   private running = 0;
   /** Where the pointer is in the frame, once a script has moved it. */
   private at: [number, number] | null = null;
+  /** Whether the current recording has received any real mouse input. */
+  private hadMouse = false;
+  /** Active motion curve profile for pointer glides. */
+  private motion: video.Motion = { ...video.DEFAULT_MOTION };
+  /** Monotonic counter seeding subtle deterministic aim and pause variation. */
+  private moveSeq = 0;
   /** Where and when a button last went down. */
   private pressed: { t: number; at: [number, number] } | null = null;
   /** Ends watching the pointer's shape, while recording. */
@@ -88,68 +95,214 @@ class Relay extends ui_driver.Driver {
   private log(t: number, event: Omit<video.PointerEvent, "t" | "x" | "y">) {
     this.pointer.push({ t, x: this.at![0], y: this.at![1], ...event });
   }
-  /** Moves the pointer to a cell's middle as a hand would, so Ghostty sees each step on the way. */
-  private async glide(col: number, row: number) {
-    const to = video.cellCenter(this.where(), col, row);
-    const path: [number, number, number][] = this.at ? video.glide(this.at, to) : [[0, ...to]];
-    const begin = Date.now();
-    for (const [ms, x, y] of path) {
-      await Bun.sleep(Math.max(0, begin + ms - Date.now()));
-      await this.place(x, y);
+  /** Subtle deterministic human pause around base ms, respecting active preset tempo. */
+  private pauseMs(base: number, spread: number): number {
+    const scale =
+      (this.motion.preset === "snappy" ? 0.8 : this.motion.preset === "gentle" ? 1.2 : 1) * (this.motion.tempo ?? 1);
+    if (this.motion.preset === "direct" || spread <= 0) return Math.max(20, Math.round(base * scale));
+    const n = ++this.moveSeq;
+    const u = (Math.imul(n ^ 0x9e3779b1, 0x85ebca77) >>> 0) / 4294967296;
+    return Math.max(20, Math.round((base + (u * 2 - 1) * spread) * scale));
+  }
+  /** Pixel target inside a cell: exact center for direct preset, subtle natural aim otherwise. */
+  private cellPoint(col: number, row: number): [number, number] {
+    return video.cellTarget(this.where(), col, row, ++this.moveSeq, this.motion.preset === "direct");
+  }
+  /** Moves the pointer to a cell (optionally curving through via waypoints) along the active motion curve. */
+  private async glide(
+    col: number,
+    row: number,
+    drag = false,
+    via: [number, number][] = [],
+    msOverride?: number,
+  ): Promise<boolean> {
+    const screen = this.where();
+    const center = video.cellCenter(screen, col, row);
+    if (
+      !via.length &&
+      this.at &&
+      Math.abs(this.at[0] - center[0]) < screen.cell[0] * 0.45 &&
+      Math.abs(this.at[1] - center[1]) < screen.cell[1] * 0.45
+    )
+      return false;
+    const to = this.cellPoint(col, row);
+    if (!this.at && !via.length) {
+      await this.place(to[0], to[1], false);
+      return true;
     }
+    const waypoints: [number, number][] = [
+      ...(this.at ? [this.at] : []),
+      ...via.map(([c, r]) => video.cellCenter(screen, c, r)),
+      to,
+    ];
+    return this.followPath(waypoints, drag, msOverride);
+  }
+  /** Glides continuously along pixel waypoints with zero stops at intermediate points. */
+  private async followPath(waypoints: [number, number][], drag = false, msOverride?: number): Promise<boolean> {
+    if (waypoints.length < 2) {
+      if (waypoints.length === 1) {
+        await this.place(waypoints[0][0], waypoints[0][1], false);
+        return true;
+      }
+      return false;
+    }
+    const motion = msOverride !== undefined ? { ...this.motion, ms: msOverride } : this.motion;
+    const sampler = video.pathSampler(waypoints, drag, motion);
+    if (!sampler) return false;
+    const begin = Date.now();
+    this.at = [waypoints[0][0], waypoints[0][1]];
+    this.log(begin, { action: "move", moving: true });
+    const stepMs = 12;
+    let nextTick = begin + stepMs;
+    for (;;) {
+      const wait = nextTick - Date.now();
+      if (wait > 0) await Bun.sleep(wait);
+      // Sample k and timestamp together before awaiting the host, so a slow
+      // redraw never stamps an old position with a late timestamp (freeze → jump).
+      const atTime = Date.now();
+      const k = Math.min(1, (atTime - begin) / sampler.ms);
+      const [x, y] = sampler.at(k);
+      await this.place(x, y, k < 1, atTime);
+      if (k >= 1) break;
+      nextTick = Math.max(nextTick + stepMs, Date.now() + 4);
+    }
+    return true;
+  }
+  /** Parses pairs of numeric cell coordinates (COL ROW ...), with optional trailing `ms N`. */
+  private parseWaypoints(args: string[], cmd: string): { cells: [number, number][]; ms?: number } {
+    let tokens = args;
+    let ms: number | undefined;
+    if (tokens.length >= 2 && tokens[tokens.length - 2] === "ms") {
+      const n = Number(tokens[tokens.length - 1]);
+      if (!Number.isFinite(n) || n < 40 || n > 5000) throw Error(`${cmd} ms expects a duration between 40 and 5000`);
+      ms = n;
+      tokens = tokens.slice(0, -2);
+    }
+    if (tokens.length < 2 || tokens.length % 2 !== 0)
+      throw Error(`${cmd} expects COL ROW pairs${cmd === "path" ? " (at least two)" : ""}`);
+    const cells: [number, number][] = [];
+    for (let i = 0; i < tokens.length; i += 2) {
+      const [c, r] = [Number(tokens[i]), Number(tokens[i + 1])];
+      if (!Number.isFinite(c) || !Number.isFinite(r) || c < 1 || r < 1)
+        throw Error(`${cmd} expects positive cell coordinates, got ${tokens[i]} ${tokens[i + 1]}`);
+      cells.push([c, r]);
+    }
+    return { cells, ms };
   }
   /** Puts the pointer at (x, y) in the frame in one step. */
-  private async place(x: number, y: number) {
+  private async place(x: number, y: number, moving = false, t?: number) {
+    const stamp = t ?? Date.now();
     await this.host().mouse({ action: "move", x, y });
     this.lastInput = Date.now();
     this.at = [x, y];
-    this.log(this.lastInput, { action: "move" });
+    this.hadMouse = true;
+    this.log(stamp, { action: "move", moving });
   }
   private async press(button: 1 | 2 | 3, down: boolean) {
     const action = down ? "press" : "release";
     await this.host().mouse({ action, button: buttons[button] });
     this.lastInput = Date.now();
+    this.hadMouse = true;
     if (down) this.pressed = { t: this.lastInput, at: this.at! };
-    this.log(this.lastInput, { action, button: buttons[button] });
+    this.log(this.lastInput, { action, button: buttons[button], moving: false });
   }
   private async tap(button: 1 | 3) {
     await this.press(button, true);
-    await Bun.sleep(30);
+    await Bun.sleep(this.pauseMs(72, 14));
     await this.press(button, false);
   }
   private async wheel(up: boolean) {
     const dy = up ? 1 : -1;
     await this.host().mouse({ action: "scroll", dy });
     this.lastInput = Date.now();
-    this.log(this.lastInput, { action: "scroll", dy });
+    this.hadMouse = true;
+    this.log(this.lastInput, { action: "scroll", dy, moving: false });
+  }
+  /** Aims near the middle of matched text rather than its leftmost cell. */
+  private aim(text: string, nth = 1): [number, number] {
+    const [col, row] = this.find(text, nth);
+    const offset = Math.floor(Math.max(0, [...text].length - 1) / 2);
+    return [Math.min(this.where().cols, col + offset), row];
   }
   /** Finds text on screen, noting its cell for the step's timeline entry. */
   private target(text: string, nth = 1): [number, number] {
-    return (this.found = this.find(text, nth));
+    return (this.found = this.aim(text, nth));
   }
   /** ui_driver's mouse commands, played with the real pointer. */
   private async play(op: string, args: string[]) {
     const nth = args[1] ? +args[1] : 1;
     switch (op) {
       case "move":
-        return this.glide(+args[0], +args[1]);
+      case "glide": {
+        let targetArgs = args;
+        let via: [number, number][] = [];
+        let ms: number | undefined;
+        const viaIdx = args.indexOf("via");
+        if (viaIdx >= 0) {
+          targetArgs = args.slice(0, viaIdx);
+          const parsed = this.parseWaypoints(args.slice(viaIdx + 1), `${op} via`);
+          via = parsed.cells;
+          ms = parsed.ms;
+        } else if (op === "glide" && args.length >= 4 && args[args.length - 2] === "ms") {
+          const n = Number(args[args.length - 1]);
+          if (!Number.isFinite(n) || n < 40 || n > 5000) throw Error("glide ms expects a duration between 40 and 5000");
+          ms = n;
+          targetArgs = args.slice(0, -2);
+        }
+        const [col, row] = [Number(targetArgs[0]), Number(targetArgs[1])];
+        if (!Number.isFinite(col) || !Number.isFinite(row) || col < 1 || row < 1)
+          throw Error(`${op} expects COL ROW [via COL ROW ...]${op === "glide" ? " [ms N]" : ""}`);
+        await this.glide(col, row, false, via, ms);
+        return;
+      }
+      case "path": {
+        const { cells, ms } = this.parseWaypoints(args, "path");
+        if (cells.length < 2) throw Error("path expects at least two COL ROW pairs");
+        const screen = this.where();
+        const points: [number, number][] = [
+          ...(this.at ? [this.at] : []),
+          ...cells.slice(0, -1).map(([c, r]) => video.cellCenter(screen, c, r)),
+          this.cellPoint(cells.at(-1)![0], cells.at(-1)![1]),
+        ];
+        await this.followPath(points, false, ms);
+        return;
+      }
       case "click":
-        await this.glide(+args[0], +args[1]);
+        if (await this.glide(+args[0], +args[1])) await Bun.sleep(this.pauseMs(55, 15));
         return this.tap(args[2] === "right" ? 3 : 1);
-      case "scroll":
-        await this.glide(+args[0], +args[1]);
-        return this.wheel(args[2] === "up");
+      case "scroll": {
+        const count = Math.max(1, Number(args[3] ?? 1) || 1);
+        const explicitPace = args[4] !== undefined ? Math.max(30, Number(args[4]) || 185) : null;
+        const basePace = explicitPace ?? 185;
+        if (await this.glide(+args[0], +args[1])) await Bun.sleep(this.pauseMs(65, 15));
+        const up = args[2] === "up";
+        for (let i = 0; i < count; i++) {
+          await this.wheel(up);
+          if (i + 1 < count) {
+            // Natural flick rhythm: brisker mid-burst, slight ease into the final notch.
+            let mult = 1;
+            if (count >= 3) {
+              if (i === count - 2) mult = 1.22;
+              else if (i > 0) mult = 0.88;
+            }
+            const gap = explicitPace !== null ? Math.round(basePace * mult) : this.pauseMs(basePace * mult, 20);
+            await Bun.sleep(gap);
+          }
+        }
+        return;
+      }
       case "hovertext":
-        return this.glide(...this.target(args[0], nth));
+        await this.glide(...this.target(args[0], nth));
+        return;
       case "clicktext":
       case "rclicktext":
-        await this.glide(...this.target(args[0], nth));
+        if (await this.glide(...this.target(args[0], nth))) await Bun.sleep(this.pauseMs(55, 15));
         return this.tap(op === "rclicktext" ? 3 : 1);
       case "holdclicktext": {
         const ms = Number(args[1]);
         if (!Number.isFinite(ms) || ms <= 0)
           throw new Error("holdclicktext expects text and a positive duration in ms");
-        await this.glide(...this.target(args[0]));
+        if (await this.glide(...this.target(args[0]))) await Bun.sleep(this.pauseMs(55, 15));
         await this.press(1, true);
         await Bun.sleep(ms);
         return this.press(1, false);
@@ -157,10 +310,12 @@ class Relay extends ui_driver.Driver {
       case "drag":
       case "dragtext": {
         const [x1, y1, x2, y2] =
-          op === "dragtext" ? [...this.target(args[0]), ...this.find(args[1])] : args.slice(0, 4).map(Number);
-        await this.glide(x1, y1);
+          op === "dragtext" ? [...this.target(args[0]), ...this.aim(args[1])] : args.slice(0, 4).map(Number);
+        if (await this.glide(x1, y1)) await Bun.sleep(this.pauseMs(65, 15));
         await this.press(1, true);
-        await this.glide(x2, y2);
+        await Bun.sleep(this.pauseMs(110, 20));
+        await this.glide(x2, y2, true);
+        await Bun.sleep(this.pauseMs(95, 18));
         return this.press(1, false);
       }
     }
@@ -218,16 +373,36 @@ class Relay extends ui_driver.Driver {
         return;
       }
       case "key":
-        for (const key of args) {
+        for (let i = 0; i < args.length; i++) {
+          const key = args[i];
           if (this.recording) this.keys.push({ t: Date.now(), kind: "key", value: key });
           await super.exec(["key", key]);
+          // super.exec sleeps 40 ms after a key; add human cadence between keys when recording.
+          if (this.recording && i + 1 < args.length) {
+            const extra = key.toLowerCase().startsWith("ctrl+") ? 15 : 45;
+            await Bun.sleep(extra);
+          }
         }
         return;
-      case "type":
+      case "type": {
+        const text = args.join(" ");
+        if (this.recording) {
+          this.keys.push({ t: Date.now(), kind: "type", value: text });
+          for (const char of text) {
+            this.send(char);
+            this.lastInput = Date.now();
+            await Bun.sleep(48);
+          }
+          return;
+        }
+        return super.exec(cmd);
+      }
       case "paste":
         if (this.recording) this.keys.push({ t: Date.now(), kind: op, value: args.join(" ") });
         return super.exec(cmd);
       case "move":
+      case "glide":
+      case "path":
       case "click":
       case "scroll":
       case "hovertext":
@@ -237,6 +412,22 @@ class Relay extends ui_driver.Driver {
       case "drag":
       case "dragtext":
         return this.play(op, args);
+      case "curve": {
+        const next = video.curveOf(args, this.motion);
+        if (!next)
+          throw Error(
+            "curve takes natural|gentle|snappy|direct, four cubic-bezier numbers (x1 y1 x2 y2), arc/tempo/ms, or reset",
+          );
+        this.motion = next;
+        return;
+      }
+      case "note":
+      case "callout":
+        return this.annotate(op === "callout", args);
+      case "highlight":
+        return this.highlight(args);
+      case "spot":
+        return this.spot(args);
       case "record":
         return this.record(args);
       case "speed": {
@@ -263,15 +454,18 @@ class Relay extends ui_driver.Driver {
       if (!Number.isInteger(fps) || fps < 1 || fps > 120)
         throw Error(`record start takes frames a second, not ${args[2]}`);
       // A pointer that hasn't moved is drawn resting in the middle, as a
-      // desktop's does, so the video shows it from the first frame and its
-      // first glide. Ghostty sees it only once it moves, so it hovers nothing.
+      // desktop's does, so a mouse video shows its first glide from frame 0.
+      // Keyboard-only takes drop this synthetic anchor on stop.
+      const hadAt = this.at !== null;
       if (!this.at) {
         this.at = [Math.round(this.where().width / 2), Math.round(this.where().height / 2)];
-        this.log(Date.now(), { action: "move" });
+        this.log(Date.now(), { action: "move", moving: false });
       }
+      this.hadMouse = hadAt;
       // Where the pointer rests as the recording begins is all it needs from before.
-      [this.pointer, this.shapes, this.keys, this.opens, this.steps, this.paces] = [
+      [this.pointer, this.shapes, this.keys, this.opens, this.steps, this.paces, this.highlights] = [
         this.pointer.slice(-1),
+        [],
         [],
         [],
         [],
@@ -296,15 +490,114 @@ class Relay extends ui_driver.Driver {
         from,
         to,
         scripts,
-        pointer: this.pointer,
+        pointer: this.hadMouse ? this.pointer : [],
         shapes: this.shapes,
         keys: this.keys,
         opens: this.opens,
         steps: this.steps,
         paces: this.paces,
+        highlights: this.highlights,
+        // Compensate for PTY -> viewer -> Ghostty render pipeline (~16 ms + half a frame)
+        // so hover highlights, cursor shapes and click rings lock to the painted frame.
+        pointerLag: 16 + Math.round(500 / recording.fps),
       };
       this.output.push(...(await recording.stop(take)));
     } else throw Error("record needs start or stop");
+  }
+  /**
+   * Shows an annotation pill via ghostty-host's native toast renderer:
+   *   note TEXT [STRONG] [MS]
+   *   callout TARGET TEXT [STRONG] [MS]
+   *   callout COL ROW TEXT [STRONG] [MS]
+   */
+  private async annotate(anchored: boolean, args: string[]) {
+    let at: [number, number] | null = null;
+    let rest = args;
+    if (anchored) {
+      if (/^\d+$/.test(args[0] ?? "") && /^\d+$/.test(args[1] ?? "")) {
+        at = video.cellCenter(this.where(), Number(args[0]), Number(args[1]));
+        rest = args.slice(2);
+      } else {
+        at = video.cellCenter(this.where(), ...this.target(args[0] ?? ""));
+        rest = args.slice(1);
+      }
+    }
+    const text = rest[0] ?? "";
+    if (!text) throw Error(`${anchored ? "callout" : "note"} needs text`);
+    let strong: string | undefined;
+    let ms = 3200;
+    if (rest.length === 2) {
+      if (/^\d+$/.test(rest[1])) ms = Number(rest[1]);
+      else strong = rest[1];
+    } else if (rest.length >= 3) {
+      strong = rest[1];
+      if (/^\d+$/.test(rest[2])) ms = Number(rest[2]);
+    }
+    await this.host().toast({ text, ...(strong && { strong }), ...(at && { at }), ms });
+  }
+  /**
+   * Highlights a visual element region while recording:
+   *   highlight COL1 ROW1 COL2 ROW2 [MS]
+   *   highlight text TARGET [NTH] [MS]
+   *   highlight clear
+   */
+  private highlight(args: string[]) {
+    const now = Date.now();
+    const prev = this.highlights.at(-1);
+    if (args[0] === "clear") {
+      if (prev && prev.end > now) prev.end = now;
+      return;
+    }
+    let box: [number, number, number, number];
+    let ms = 2800;
+    if (args[0] === "text") {
+      const text = args[1] ?? "";
+      if (!text) throw Error("highlight text needs a target");
+      const nth = args[2] && Number(args[2]) <= 20 ? Number(args[2]) : 1;
+      if (args[3] && /^\d+$/.test(args[3])) ms = Number(args[3]);
+      else if (args[2] && Number(args[2]) > 20) ms = Number(args[2]);
+      const [col, row] = this.find(text, nth);
+      const width = Math.max(1, [...text].length);
+      box = video.cellBox(this.where(), col, row, Math.min(this.where().cols, col + width - 1), row);
+    } else {
+      const [c1, r1, c2, r2] = args.slice(0, 4).map(Number);
+      if (![c1, r1, c2, r2].every(n => Number.isFinite(n) && n >= 1))
+        throw Error("highlight expects COL1 ROW1 COL2 ROW2 [MS], text TARGET, or clear");
+      if (args[4] !== undefined && /^\d+$/.test(args[4])) ms = Number(args[4]);
+      box = video.cellBox(this.where(), c1, r1, c2, r2);
+    }
+    if (prev && prev.end > now) prev.end = now;
+    if (this.recording) this.highlights.push({ t: now, end: now + ms, boxes: [box], dim: false });
+  }
+  /**
+   * Spotlights one or more cell boxes with Corgi's mint rings, optional dim
+   * veil, orthogonal connector rail and dark label card:
+   *   spot clear
+   *   spot [dim|nodim] COL1,ROW1,COL2,ROW2 [...] -- TITLE [SUBTITLE] [MS]
+   *   spot [dim|nodim] COL1,ROW1,COL2,ROW2 [...] [MS]
+   */
+  private spot(args: string[]) {
+    const spec = video.spotOf(args);
+    if (!spec) throw Error("spot expects clear, or [dim|nodim] COL1,ROW1,COL2,ROW2 [...] [-- TITLE [SUBTITLE]] [MS]");
+    const now = Date.now();
+    const prev = this.highlights.at(-1);
+    if (spec.clear) {
+      if (prev && prev.end > now) prev.end = now;
+      return;
+    }
+    const screen = this.where();
+    const boxes = spec.cells.map(([c1, r1, c2, r2]) => video.cellBox(screen, c1, r1, c2, r2));
+    if (prev && prev.end > now) prev.end = now;
+    if (this.recording) {
+      this.highlights.push({
+        t: now,
+        end: now + spec.ms,
+        boxes,
+        dim: spec.dim,
+        ...(spec.title && { title: spec.title }),
+        ...(spec.subtitle && { subtitle: spec.subtitle }),
+      });
+    }
   }
   /** Shows that the capture opened a link or file, which it didn't, and notes it while recording. */
   async opened(target: string) {
