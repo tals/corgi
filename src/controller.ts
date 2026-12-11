@@ -38,7 +38,8 @@ import { ResizeView, TabMenu, type Item as TabMenuItem } from "./commands";
 import { Dialog, View as NameView, name_limit } from "./name_dialog";
 import { ClickHistory, InlineRename, type RenameTarget } from "./inline_rename";
 import * as sidebar from "./sidebar";
-import type { Entry, Target, WorkspaceEntry, Scope } from "./sidebar";
+import * as topColumns from "./top_columns";
+import type { Entry, Target, WorkspaceEntry } from "./sidebar";
 import * as resources from "./trackers/resources";
 import * as agentNavigation from "./agent_navigation";
 import * as sidebarFocus from "./sidebar_focus";
@@ -487,6 +488,11 @@ export class Controller {
   }
   /** The "All" list's scroll; each workspace keeps its own list's. */
   all_offset = 0;
+  private sidebar_header_push: sidebar.HeaderPush | null = null;
+  private top_columns = new topColumns.Planner();
+  private top_columns_list: viewerRef.Workspace | null | undefined = undefined;
+  private right_agent_offset = 0;
+  private right_header_push: sidebar.HeaderPush | null = null;
   /** A tab this viewer launched or restored; its agent scrolls into view once listed. */
   launched = 0;
   private selected_pane: number | null = null;
@@ -537,6 +543,7 @@ export class Controller {
   /** When each listed agent entered its activity section. */
   agent_since = new agentSections.Since();
   scope_menu: sidebar.ScopeMenu | null = null;
+  private scope_preview_since: agentSections.Since | null = null;
   agent_picker: AgentPicker | null = null;
   agent_launcher: LauncherMenu | null = null;
   private account_removals = new Map<string, AccountRemoval>();
@@ -1264,9 +1271,27 @@ export class Controller {
   private moveWithin(to: Direction): boolean {
     const focus = this.sidebar_focus;
     if (focus) {
-      const toward = this.sidebarView([]).band ? lateral[to] : to;
-      if (toward !== "up" && toward !== "down") return false;
       const entries = this.sidebarEntries();
+      const view = this.sidebarView(entries);
+      if (view.hasColumns() && focus.section() === "agents" && (to === "left" || to === "right")) {
+        const cursor = focus.cursor;
+        const at = "entry" in cursor ? agentNavigation.indexOf(entries, cursor.entry) : null;
+        const col = at !== null ? view.entryColumn(at) : 0;
+        const target_col: 0 | 1 | null = to === "right" && col === 0 ? 1 : to === "left" && col === 1 ? 0 : null;
+        if (target_col !== null) {
+          const indices = target_col === 0 ? view.columns!.left : view.columns!.right;
+          const dest = indices.find(i => sidebarFocus.steps(entries[i]));
+          if (dest !== undefined) {
+            focus.cursor = { entry: entries[dest].target };
+            this.revealCursor(entries);
+            return true;
+          }
+          if (this.compactSidebar()) return false;
+        }
+      }
+      const toward = view.band ? lateral[to] : to;
+      // The compact tree is the sidebar's one list.
+      if ((toward !== "up" && toward !== "down") || this.compactSidebar()) return false;
       if (!focus.cross(this.workspaceRef(this.current().id), entries, toward === "up")) return false;
       this.revealCursor(entries);
       return true;
@@ -1292,6 +1317,8 @@ export class Controller {
    * current workspace. A folded sidebar opens only for a list, as its drawer. */
   private enterSidebar(list: sidebar.Section | null = null): void {
     this.closeMenu();
+    // The compact tree has no workspace list; its own lines name the workspaces.
+    if (list === "workspaces" && this.compactSidebar()) list = "agents";
     const folded = !this.sidebar_open;
     if (folded && list === null) return;
     this.sidebar_open = true;
@@ -1305,6 +1332,10 @@ export class Controller {
     this.cancelDividers();
     const entries = this.sidebarEntries(),
       current = this.workspaceRef(this.current().id);
+    if (this.compactSidebar() && entries.length === 0) {
+      this.sidebar_open = !folded;
+      return;
+    }
     const cursor = list === "workspaces" ? { workspace: current } : sidebarFocus.initial(current, entries);
     this.giveKeyboard({ sidebar: new sidebarFocus.State(cursor, folded ? list : null) });
     this.revealCursor(entries);
@@ -1314,7 +1345,8 @@ export class Controller {
     if (this.sidebar_focus) this.giveKeyboard("pane");
   }
   /** Focuses `list` in the sidebar; its key again puts its drawer away. */
-  private chooseIn(list: sidebar.Section): void {
+  private chooseIn(choice: sidebar.Section): void {
+    const list = choice === "workspaces" && this.compactSidebar() ? "agents" : choice;
     if (this.sidebar_focus?.drawer === list) this.leaveSidebar();
     else this.enterSidebar(list);
   }
@@ -1324,12 +1356,59 @@ export class Controller {
       if ((to === "right") !== this.archived_expanded) await this.perform({ name: "toggle-archived-workspaces" });
       return;
     }
+    if ((to === "left" || to === "right") && this.foldCompact(to === "right")) return;
     if (to === "right") return this.openSidebarRow(true);
     if (to === "left") return;
     const entries = this.sidebarEntries();
     this.sidebar_focus!.move(this.sidebarWorkspaceIds(), entries, to === "down", this.archivedHeaderIndex());
     this.revealCursor(entries);
     this.dirty = true;
+  }
+  /** In the compact tree, Right unfolds the folded line under the cursor and
+   * steps into it; Left folds an agent's workspace onto its line. False when
+   * the cursor's row has nothing to fold that way. */
+  private foldCompact(open: boolean): boolean {
+    const focus = this.sidebar_focus!,
+      cursor = focus.cursor;
+    if (!this.compactSidebar() || !("entry" in cursor)) return false;
+    const entries = this.sidebarEntries(),
+      at = entries.findIndex(e => sidebar.sameTarget(e.target, cursor.entry));
+    if (at < 0) return false;
+    const target = entries[at].target;
+    if (open) {
+      if (!sidebar.isHeading(target) || !entries[at].group.folded) return false;
+      if (sidebar.isGroup(target)) this.toggleGroup(target.group);
+      else if (sidebar.isMachine(target)) {
+        const machine = this.machines.find(m => m.name === target.machine);
+        if (!machine) return false;
+        this.toggleMachine(machine);
+        this.sidebar_rows.discard();
+      } else return false;
+      const opened = this.sidebarEntries(),
+        line = opened.findIndex(e => sidebar.sameTarget(e.target, target));
+      // Step into an opened workspace only if its first row is already visible.
+      const next =
+        line >= 0 && !sidebarFocus.steps(opened[line])
+          ? opened.findIndex((entry, index) => index > line && sidebarFocus.steps(entry))
+          : -1;
+      if (sidebar.isGroup(target)) {
+        const view = this.sidebarView(opened);
+        if (next >= 0 && view.entryVisible(next)) focus.cursor = { entry: opened[next].target };
+        return true;
+      }
+      if (next >= 0) focus.cursor = { entry: opened[next].target };
+    } else {
+      if (!sidebar.isGroup(target) && !sidebar.isAgent(target) && !sidebar.isLink(target)) return false;
+      const owner = sidebar.isGroup(target)
+        ? entries[at]
+        : entries.findLast((e, index) => index < at && sidebar.isGroup(e.target));
+      if (!owner || !sidebar.isGroup(owner.target) || owner.group.folded) return false;
+      this.toggleGroup(owner.target.group);
+      focus.cursor = { entry: owner.target };
+    }
+    this.revealCursor(this.sidebarEntries());
+    this.dirty = true;
+    return true;
   }
   private revealCursor(entries: Entry[]): void {
     const cursor = this.sidebar_focus!.cursor;
@@ -1347,7 +1426,7 @@ export class Controller {
       return;
     }
     const index = agentNavigation.indexOf(entries, cursor.entry);
-    if (index !== null) this.agentOffset().set(this.sidebarView(entries).reveal(index));
+    if (index !== null) this.revealEntry(entries, index);
   }
   /** Opens the cursor's row as a click would. → opens only a row that leads
    * to a pane; on a header it goes back to the focused pane. */
@@ -1361,14 +1440,26 @@ export class Controller {
     if ("archived" in cursor) return this.perform({ name: "toggle-archived-workspaces" });
     if ("workspace" in cursor) return this.selectRow(cursor.workspace);
     const target = cursor.entry;
-    const index = agentNavigation.indexOf(this.sidebarEntries(), target);
+    const entries = this.sidebarEntries();
+    const index = agentNavigation.indexOf(entries, target);
     if (index === null) return;
+    const link_pane = entries[index].link_pane;
+    if (arrow && link_pane) {
+      this.leaveSidebar();
+      return this.selectPane(link_pane.pane);
+    }
     if (sidebar.isAgent(target)) {
       this.leaveSidebar();
       return this.selectAgent(target);
     }
     if (arrow) return this.leaveSidebar();
-    if ("group" in target || "section" in target) return this.selectAgent(target);
+    if (sidebar.isLink(target)) {
+      const ws = this.portWorkspaceEntry(target.workspace),
+        machine = this.portMachine(ws);
+      if (machine && !ws.unavailable) this.openLink(target.url, machine);
+      return;
+    }
+    if ("group" in target || "section" in target || "machine" in target) return this.selectAgent(target);
     await this.perform({ name: "worktree-agent", value: index });
   }
   /** The agent under the sidebar's cursor, where entering it would put it,
@@ -1429,9 +1520,19 @@ export class Controller {
   }
   /** The list while the sidebar has focus, its cursor the one focused row. */
   private focusEntries(): Entry[] {
-    const entries = this.sidebarEntries();
-    this.sidebar_focus!.reconcile(this.sidebarWorkspaceIds(), entries, this.archivedHeaderIndex());
-    return this.sidebar_focus!.mark(entries);
+    const entries = this.sidebarEntries(),
+      focus = this.sidebar_focus!;
+    // A resize can bring in the compact tree under a cursor in the workspace list it hides.
+    if (this.compactSidebar() && focus.section() === "workspaces") {
+      if (entries.length === 0) {
+        this.giveKeyboard("pane");
+        return [];
+      }
+      if (focus.drawer === "workspaces") focus.drawer = "agents";
+      focus.cursor = sidebarFocus.initial(this.workspaceRef(this.current().id), entries);
+    }
+    focus.reconcile(this.sidebarWorkspaceIds(), entries, this.archivedHeaderIndex());
+    return focus.mark(entries);
   }
   /** Runs a prefixed binding. Prefixed commands act on panes, so any but one
    * that moves the keyboard gives it back to them; a repeatable one opens its
@@ -1545,19 +1646,22 @@ export class Controller {
       }
     }
   }
-  private wantsTop(): boolean {
+  private topBandHeight(): number {
     switch (this.prefs.sidebar_position) {
       case "left":
-        return false;
-      case "top":
-        return true;
+        return 0;
       case "auto":
-        return portrait(this.width, this.height, this.cell_pixels);
+        if (!portrait(this.width, this.height, this.cell_pixels)) return 0;
+        break;
     }
+    return sidebar.View.bandFor(this.width, this.height, true, this.prefs.sidebar_height);
+  }
+  /** Whether workspaces and agents share one list. */
+  compactSidebar(): boolean {
+    return this.prefs.compactSidebar();
   }
   sidebarBand(): number {
-    if (!this.wantsTop() || this.sidebar_focus?.drawer) return 0;
-    return sidebar.View.bandFor(this.width, this.height, this.sidebar_open, this.prefs.sidebar_height);
+    return this.sidebar_open && !this.sidebar_focus?.drawer ? this.topBandHeight() : 0;
   }
   /** The sidebar's outer geometry (width, band, panel, tab bar) without building row lists. */
   private sidebarFrame(): sidebar.View {
@@ -1569,6 +1673,7 @@ export class Controller {
       0,
       this.host.prefs.sidebar_split,
       this.sidebarBand(),
+      this.compactSidebar(),
     )
       .withSearch(this.agentSearch())
       .withWidth(this.host.prefs.sidebar_width);
@@ -1576,6 +1681,66 @@ export class Controller {
     view.drawer = this.sidebar_focus?.drawer ?? null;
     view.focus = this.sidebar_focus?.section() ?? null;
     return view;
+  }
+  private topBandHovered(): boolean {
+    const band = this.sidebarBand();
+    return (
+      band > 0 &&
+      this.pointer !== null &&
+      this.pointer.y >= 0 &&
+      this.pointer.y < band &&
+      this.agent_drag === null &&
+      this.workspace_drag === null &&
+      !this.overlayOpen()
+    );
+  }
+  /** Machine-qualified list key for top-band column planning. */
+  private topColumnsList(mode = this.agentListMode()): viewerRef.Workspace | null {
+    return mode.render === "dual_workspace" ? this.workspaceRef(this.current().id) : null;
+  }
+  private syncTopColumnsList(list = this.topColumnsList()): void {
+    if (this.top_columns_list === list) return;
+    this.top_columns_list = list;
+    this.right_agent_offset = 0;
+    this.right_header_push = null;
+    this.top_columns.reset();
+  }
+  private topColumnsView(
+    entries: Entry[],
+    mode = this.agentListMode(),
+    compact = this.compactSidebar(),
+    planner = this.top_columns,
+    frozen = this.topBandHovered() || this.agent_drag !== null || this.workspace_drag !== null,
+  ): sidebar.Columns | null {
+    const list = this.topColumnsList(mode);
+    if (planner === this.top_columns) this.syncTopColumnsList(list);
+    const band = this.sidebarBand();
+    if (band === 0 || this.agent_picker !== null || entries.length === 0) return null;
+    const frame = sidebar.View.init(
+      this.width,
+      this.height,
+      this.sidebar_open,
+      0,
+      0,
+      this.host.prefs.sidebar_split,
+      band,
+      compact,
+    ).withWidth(this.host.prefs.sidebar_width);
+    const agents = frame.agents();
+    if (agents.width < topColumns.min_width) return null;
+    const plan = planner.plan(entries, mode, agents.listRows(), frozen, list);
+    return {
+      left: plan.left,
+      right: plan.right,
+      right_offset: planner === this.top_columns ? this.right_agent_offset : 0,
+      right_push: planner === this.top_columns && !this.workspace_drag?.dragging ? this.right_header_push : null,
+      left_empty: plan.left_empty,
+      right_empty: plan.right_empty,
+    };
+  }
+  /** The sidebar view with the same animated and stabilized entries drawn in the frame. */
+  renderedSidebarView(): sidebar.View {
+    return this.compactSidebar() && !this.agent_picker ? this.sidebarView(this.sidebarEntries()) : this.sidebarView([]);
   }
   sidebarView(entries: Entry[], rows?: WorkspaceEntry[]): sidebar.View {
     const offset = this.agent_picker ? this.agent_picker.offset : this.agentOffset().get();
@@ -1587,6 +1752,7 @@ export class Controller {
       entries.length,
       this.host.prefs.sidebar_split,
       this.sidebarBand(),
+      this.compactSidebar(),
     )
       .withSearch(this.agentSearch())
       .withWidth(this.host.prefs.sidebar_width);
@@ -1610,25 +1776,50 @@ export class Controller {
         list.map(row => row.machine),
         list.map(row => row.collapsed),
       )
-      .withEntries(entries)
+      .withEntries(entries, this.agent_picker ? null : this.sidebar_header_push)
+      .withColumns(this.topColumnsView(entries))
       .withRename(this.inline_rename);
     view.scope_label = this.scopeLabel();
     view.workspace_scope = this.machineScope();
     view.corgi_badge = this.host.corgi_badge;
+    // A compact row's name starts past its agent's mark only where marks show.
+    view.supports_kitty_graphics = this.host.supports_kitty_graphics;
     return view;
   }
-  private agentOffset(): { get(): number; set(value: number): void } {
-    if (this.host.prefs.agents === "workspace") return this.navigation.agentOffset(this.runtime.workspaces);
+  private agentOffset(list = this.agentList()): { get(): number; set(value: number): void } {
+    if (list !== null) return this.navigation.agentOffset(this.runtime.workspaces);
     return {
       get: () => this.all_offset,
       set: (value: number) => {
+        if (value !== this.all_offset) this.sidebar_header_push = null;
         this.all_offset = value;
       },
     };
   }
-  /** The list the agent scroll belongs to: the current workspace's, or the "All" list (null). */
-  private agentList(): number | null {
-    return this.host.prefs.agents === "workspace" ? this.current().id : null;
+  private setColumnOffset(column: 0 | 1, offset: number): void {
+    if (column === 1) {
+      if (offset !== this.right_agent_offset) this.right_header_push = null;
+      this.right_agent_offset = offset;
+    } else this.agentOffset().set(offset);
+  }
+  private revealEntry(entries: Entry[], index: number, mode: "entry" | "group" | "section" = "entry"): void {
+    const shown = this.sidebarView(entries).revealInColumn(index, mode);
+    this.setColumnOffset(shown.column, shown.offset);
+  }
+  private scrollAgents(side: sidebar.View, delta: number): void {
+    const target = side.hasColumns() ? side.agentColumnView(0) : side;
+    const { offset, push } = target.scrollBy(delta);
+    this.agentOffset().set(offset);
+    this.sidebar_header_push = push;
+  }
+  private scrollRightAgents(side: sidebar.View, delta: number): void {
+    const { offset, push } = side.agentColumnView(1).scrollBy(delta);
+    this.right_agent_offset = offset;
+    this.right_header_push = push;
+  }
+  /** The workspace whose agents are shown, or null for a viewer-wide list. */
+  private agentList(mode = this.agentListMode()): number | null {
+    return mode.render === "dual_workspace" ? this.current().id : null;
   }
   /** Scrolls the agent list where the last viewer left it, when this one shows the same list. */
   restoreAgentScroll(): void {
@@ -1647,26 +1838,67 @@ export class Controller {
       preferences.update({ agent_scroll: scroll });
     } catch {}
   }
-  private scopeLabel(): string {
-    // With every workspace closed, no one workspace's agents are left to show.
-    return this.prefs.agents === "workspace" && this.current().id ? this.current().name : "all";
+  private agentListMode(): sidebar.AgentListMode {
+    return this.prefs.agentListMode();
   }
-  private inScope(id: number): boolean {
-    return this.host.prefs.agents === "workspace" ? id === this.current().id : true;
+  private scopeLabel(mode = this.agentListMode()): string {
+    switch (mode.render) {
+      case "unified_workspace":
+        return i18n.t`Unified`;
+      case "unified_all":
+        return i18n.t`All`;
+      case "dual_all":
+        return i18n.t`all`;
+      case "dual_workspace": {
+        const workspace = this.current();
+        return workspace.id ? workspace.name : i18n.t`This workspace`;
+      }
+    }
   }
-  private setAgentScope(choice: sidebar.ScopeChoice): void {
-    this.closeMenu();
-    const change: Partial<Preferences> =
-      choice === "activity" || choice === "manual" ? { agent_sort: choice } : { agents: choice };
-    Object.assign(this.prefs, change);
-    // The list's rows are new; nothing should glide from the old ones.
-    this.sidebar_rows.discard();
-    this.dirty = true;
+  private setAgentScope(choice: sidebar.AgentListMode): void {
+    if (this.scope_menu) this.closeMenu();
+    this.scope_preview_since = null;
+    if (sidebar.sameMode(choice, this.agentListMode())) return;
+    const change: Partial<Preferences> = { sidebar_render: choice.render, sidebar_sort: choice.sort };
+    this.applySidebarLayout(choice.render, choice.sort);
     try {
       preferences.update(change);
     } catch (error) {
       this.notice((error as Error).message);
     }
+  }
+  /** Turns the compact sidebar on or off and saves the choice. */
+  private setCompact(on: boolean): void {
+    if (on === this.compactSidebar()) return;
+    this.setAgentScope(
+      on ? { render: "unified_workspace", sort: "activity" } : { render: "dual_workspace", sort: "manual" },
+    );
+  }
+  /** Applies a sidebar layout locally without saving it. */
+  private applySidebarLayout(
+    render: sidebar.RenderMethod | undefined,
+    sort: sidebar.Sort | undefined,
+    close_menus = false,
+  ): void {
+    this.prefs.sidebar_render = render;
+    this.prefs.sidebar_sort = sort;
+    if (this.agent_drag) {
+      this.agent_drag.cancelled = true;
+      this.agent_drag.drop = null;
+      this.agent_drag.preview = null;
+    }
+    this.cancelWorkspaceDrag();
+    this.sidebar_header_push = null;
+    this.right_agent_offset = 0;
+    this.right_header_push = null;
+    this.top_columns.reset();
+    // The compact tree has no workspace list for the keyboard.
+    if (this.compactSidebar() && this.sidebar_focus !== null && !("entry" in this.sidebar_focus.cursor))
+      this.giveKeyboard("pane");
+    if (close_menus) this.closeMenu();
+    // The list's rows are new; nothing should glide from the old ones.
+    this.sidebar_rows.discard();
+    this.dirty = true;
   }
   loadPreferences(): void {
     this.prefs = preferences.load(true);
@@ -1737,6 +1969,12 @@ export class Controller {
       }
       this.dirty = true;
     }
+    if (
+      saved &&
+      (saved.sidebar_render !== this.prefs.sidebar_render || saved.sidebar_sort !== this.prefs.sidebar_sort)
+    ) {
+      this.applySidebarLayout(saved.sidebar_render, saved.sidebar_sort, true);
+    }
     if (saved) this.reportPreferences(reading.problems);
     this.wake?.();
   }
@@ -1778,22 +2016,27 @@ export class Controller {
     const folded = machine.folded_groups;
     const index = folded.indexOf(id);
     if (index >= 0) {
+      // Keep the visible offset if the folded list clamped the stored one.
+      const before = this.sidebarView(this.sidebarEntries());
+      this.agentOffset().set(before.offset);
+      if (before.columns) this.setColumnOffset(1, before.columns.right_offset);
       folded[index] = folded[folded.length - 1];
       folded.pop();
     } else if (folded.length < max_workspaces) folded.push(id);
+    this.top_columns.unfreeze();
     this.sidebar_rows.discard();
-    if (index >= 0) this.revealGroup({ group: key });
     this.dirty = true;
   }
   private toggleSection(kind: Section): void {
     const unfolded = this.folded_sections.delete(kind);
     if (!unfolded) this.folded_sections.add(kind);
+    this.top_columns.unfreeze();
     // Its rows fade out as it folds, and in as it opens.
     this.sidebar_rows.reveal = unfolded;
     if (unfolded) {
       const entries = this.sidebarEntries();
       const index = agentNavigation.indexOf(entries, { section: kind });
-      if (index !== null) this.agentOffset().set(this.sidebarView(entries).revealSection(index));
+      if (index !== null) this.revealEntry(entries, index, "section");
     }
     this.dirty = true;
   }
@@ -1804,21 +2047,31 @@ export class Controller {
     const key = worktreeAgents.key({ workspace: id, path: selection.path });
     const unfolded = machine.worktree_agents.folded.delete(key);
     if (!unfolded) machine.worktree_agents.folded.add(key);
+    this.top_columns.unfreeze();
     this.sidebar_rows.discard();
     // Folding from a pinned header leaves the header in its own row.
     const entries = this.sidebarEntries();
     const index = worktreeAgents.index(entries, selection);
-    if (index >= 0) {
-      const view = this.sidebarView(entries);
-      this.agentOffset().set(unfolded ? view.revealGroup(index) : view.reveal(index));
-    }
+    if (index >= 0) this.revealEntry(entries, index, unfolded ? "group" : "entry");
     this.dirty = true;
   }
-  /** Scrolls a group that just unfolded into view. */
-  private revealGroup(header: Target): void {
-    const entries = this.sidebarEntries();
-    const index = agentNavigation.indexOf(entries, header);
-    if (index !== null) this.agentOffset().set(this.sidebarView(entries).revealGroup(index));
+  /** Only the frame uses the hovered list. Hit regions, scroll and saved choices stay with the open menu. */
+  private scopePreview(): render.Ui["sidebar_preview"] {
+    const mode = this.scope_menu?.hovered ?? this.corgi_setup?.previewSidebar(this.runtime.inference, this.prefs);
+    if (!mode || sidebar.sameMode(mode, this.agentListMode())) return null;
+    const compact = sidebar.isCompact(mode.render);
+    const agents = this.agentEntries(
+      false,
+      mode,
+      sidebar.hasSections(mode) ? (this.scope_preview_since ??= this.agent_since.clone()) : this.agent_since,
+    );
+    return {
+      sidebar_compact: compact,
+      agents,
+      sidebar_offset: this.agentOffset(this.agentList(mode)).get(),
+      sidebar_columns: this.topColumnsView(agents, mode, compact, new topColumns.Planner(), false),
+      scope_label: this.scopeLabel(mode),
+    };
   }
   private openScopeMenu(pinned: boolean): void {
     this.closeMenu();
@@ -1946,6 +2199,7 @@ export class Controller {
   toggleMachine(machine: Machine): void {
     machine.collapsed = !machine.collapsed;
     this.cancelWorkspaceDrag();
+    this.top_columns.unfreeze();
     this.workspace_offset = this.sidebarView([]).workspace_offset;
     this.dirty = true;
   }
@@ -1970,6 +2224,39 @@ export class Controller {
   private dropWorkspace(drag: WorkspaceDrag): void {
     if (!drag.drop) return;
     const source = drag.ids[drag.source];
+    if (drag.compact) {
+      this.sidebar_rows.place();
+      this.top_columns.unfreeze();
+      // If dropped explicitly across the column boundary, adjust the split so it stays in the aimed column.
+      if (drag.drop.column !== undefined && drag.preview !== null) {
+        const split_key = this.top_columns.workspaceSplit();
+        const old_split = split_key ? drag.ids.findIndex(id => `g:${id}` === split_key) : -1;
+        const reordered = drag.ids.slice();
+        const [moved] = reordered.splice(drag.source, 1);
+        reordered.splice(drag.preview, 0, moved);
+        if (old_split >= 0 && drag.source === old_split && reordered.length >= 2) {
+          const next_split = Math.min(reordered.length - 1, Math.max(1, old_split + (drag.drop.column === 0 ? 1 : 0)));
+          this.top_columns.pinWorkspaceSplit(`g:${reordered[next_split]}`);
+        } else {
+          const split_idx = split_key ? reordered.findIndex(id => `g:${id}` === split_key) : -1;
+          if (
+            drag.drop.column === 0 &&
+            (split_idx < 0 || drag.preview >= split_idx) &&
+            drag.preview + 1 < reordered.length
+          ) {
+            this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview + 1]}`);
+          } else if (drag.drop.column === 1 && drag.preview > 0) {
+            if (split_idx === 0) this.top_columns.pinWorkspaceSplit(`g:${reordered[1]}`);
+            else if (split_idx < 0 || drag.preview < split_idx)
+              this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview]}`);
+          }
+        }
+      }
+      if (drag.preview === drag.source) {
+        this.dirty = true;
+        return;
+      }
+    }
     if (this.machines.length > 1) {
       const rows = this.workspaceRows(true)
         .map(row => row.id)
@@ -1993,65 +2280,91 @@ export class Controller {
   }
   cancelWorkspaceDrag(): boolean {
     if (!this.workspace_drag) return false;
-    this.workspace_drag.cancelled = true;
-    this.workspace_drag.drop = null;
-    this.workspace_drag.preview = null;
+    this.workspace_drag.cancel();
     this.dirty = true;
     return true;
   }
-  /** Workspace gestures stay local even while the selected endpoint is stalled. */
-  workspaceDragInput(x: number, y: number, button: number, release: boolean): boolean {
-    const side = this.sidebarView([]),
-      ids = this.workspaceIds();
-    if (!this.workspace_drag) {
-      // A rename field open takes its own clicks.
-      if (!this.workspaceNavigation() || this.copy_mode || this.overlayOpen() || this.inline_rename) return false;
-      const rows = this.workspaceRows();
-      if (sidebar.portWorkspace(side, rows, x, y) || sidebar.gitActionWorkspace(side, rows, this.git_hover, x, y))
-        return false;
-      const hit = side.hit(x, y);
-      if (release || button !== 0 || hit.tag !== "workspace" || y !== side.workspaceY(hit.workspace)) return false;
-      const row = rows[hit.workspace];
-      // The unread mark jumps to the first unread agent, as any click does.
-      if (side.unreadHit(row, x, y)) return false;
-      // Only presses on the name line make the double-click that renames.
-      const workspace = this.rowOf(row.id)!.id;
-      this.clicks.pressed();
-      if (!side.onNameLine(row.id, rows, x, y)) this.clicks.reset();
-      else if (this.clicks.press(row.id, milliTimestamp(), y)) {
-        this.beginInlineRename(row.id);
-        return true;
-      }
-      const key = ids[hit.workspace];
-      this.selectRow(key);
-      const after = this.sidebarView([]),
-        updated = this.workspaceIds(),
-        at = updated.indexOf(key);
-      if (after.workspace_offset === side.workspace_offset && at >= 0)
-        this.workspace_drag = WorkspaceDrag.init(after, updated, at, x, y);
-      return true;
-    }
-    const drag = this.workspace_drag;
-    // A press that becomes a drag is no click: the next press starts a new series.
-    if (button === 32 && (x !== drag.start_x || y !== drag.start_y)) {
-      drag.dragging = true;
-      this.clicks.reset();
-    }
+  private dragWorkspaceIds(entries: Entry[], compact: boolean): viewerRef.Workspace[] {
+    return compact ? entries.flatMap(e => (sidebar.isGroup(e.target) ? [e.target.group] : [])) : this.workspaceIds();
+  }
+  private continueWorkspaceDrag(x: number, y: number, button: number, release: boolean): void {
+    const drag = this.workspace_drag!;
+    const entries = drag.compact ? this.sidebarEntries() : [];
+    const ids = this.dragWorkspaceIds(entries, drag.compact);
+    let side = this.sidebarView(entries);
     if (!release && (button === 64 || button === 65) && drag.valid(side, ids)) {
-      this.workspace_offset = Math.max(
-        0,
-        Math.min(side.workspaceMaxOffset(), side.workspace_offset + (button === 64 ? -1 : 1)),
-      );
+      if (drag.compact) {
+        const col: 0 | 1 = side.hasColumns() ? side.agentColumnAt(x) : 0;
+        const target = side.hasColumns() ? side.agentColumnView(col) : side;
+        this.setColumnOffset(
+          col,
+          button === 64 ? sat(target.offset, 1) : Math.min(target.offset + 1, target.maxOffset()),
+        );
+      } else
+        this.workspace_offset =
+          button === 64
+            ? sat(side.workspace_offset, 1)
+            : Math.min(side.workspace_offset + 1, side.workspaceMaxOffset());
+      side = this.sidebarView(entries);
       drag.dragging = true;
-      this.clicks.reset();
+      if (drag.compact) {
+        this.sidebar_header_push = null;
+        this.right_header_push = null;
+      }
+      this.clicks.move();
     }
-    drag.update(this.sidebarView([]), this.workspaceIds(), x, y);
+    // A press that becomes a drag is no click: the next press starts a new series.
+    if (!release && button === 32 && (x !== drag.start_x || y !== drag.start_y)) {
+      drag.dragging = true;
+      if (drag.compact) {
+        this.sidebar_header_push = null;
+        this.right_header_push = null;
+      }
+      this.clicks.move();
+    }
+    if (!release && button === 35) drag.cancel();
+    drag.update(side, ids, x, y, milliTimestamp());
     if (release && (button & 3) === 0) {
       this.workspace_drag = null;
       this.ui_mouse_down = false;
-      this.dropWorkspace(drag);
+      if (drag.dragging && !drag.cancelled) this.dropWorkspace(drag);
+      else if (drag.compact && !drag.cancelled) this.clickCompactWorkspace(drag.ids[drag.source], entries);
     }
     this.dirty = true;
+  }
+  /** Workspace gestures stay local even while the selected endpoint is stalled. */
+  workspaceDragInput(x: number, y: number, button: number, release: boolean): boolean {
+    if (this.workspace_drag) {
+      this.continueWorkspaceDrag(x, y, button, release);
+      return true;
+    }
+    const side = this.sidebarView([]),
+      ids = this.workspaceIds();
+    // A rename field open takes its own clicks.
+    if (!this.workspaceNavigation() || this.copy_mode || this.overlayOpen() || this.inline_rename) return false;
+    const rows = this.workspaceRows();
+    if (sidebar.portWorkspace(side, rows, x, y) || sidebar.gitActionWorkspace(side, rows, this.git_hover, x, y))
+      return false;
+    const hit = side.hit(x, y);
+    if (release || button !== 0 || hit.tag !== "workspace" || y !== side.workspaceY(hit.workspace)) return false;
+    const row = rows[hit.workspace];
+    // The unread mark jumps to the first unread agent, as any click does.
+    if (side.unreadHit(row, x, y)) return false;
+    // Only presses on the name line make the double-click that renames.
+    const workspace = this.rowOf(row.id)!.id;
+    this.clicks.pressed();
+    if (!side.onNameLine(row.id, rows, x, y)) this.clicks.reset();
+    else if (this.clicks.press(row.id, milliTimestamp(), y)) {
+      this.beginInlineRename(row.id);
+      return true;
+    }
+    const key = ids[hit.workspace];
+    this.selectRow(key);
+    const after = this.sidebarView([]),
+      updated = this.workspaceIds(),
+      at = updated.indexOf(key);
+    if (after.workspace_offset === side.workspace_offset && at >= 0)
+      this.workspace_drag = WorkspaceDrag.init(after, updated, at, x, y);
     return true;
   }
   /** The readings a row's machine sampled, its workspace under the row's id. */
@@ -2171,11 +2484,13 @@ export class Controller {
       (a, b) => agentOrder.rank(ws.agent_order, a.entry.target) - agentOrder.rank(ws.agent_order, b.entry.target),
     );
   }
-  agentEntries(unfolded = false): Entry[] {
-    const sectioned = this.prefs.agentSort() === "activity",
-      grouped = !sectioned && this.prefs.agents === "all";
-    const machines =
-      this.prefs.agents !== "all" ? [this.machine] : this.machine_filter ? [this.machine_filter] : this.machines;
+  agentEntries(unfolded = false, mode = this.agentListMode(), since = this.agent_since): Entry[] {
+    // Unified By Workspace includes empty workspaces as well.
+    if (mode.render === "unified_workspace") return this.compactEntries(unfolded, mode.sort);
+    const all = sidebar.isAllScope(mode.render);
+    const sectioned = sidebar.hasSections(mode);
+    const compact = sidebar.isCompact(mode.render);
+    const machines = !all ? [this.machine] : this.machine_filter ? [this.machine_filter] : this.machines;
     const entries: Entry[] = [],
       items: agentSections.Item[] = [],
       held = new Set<string>(),
@@ -2183,52 +2498,23 @@ export class Controller {
     for (const machine of machines) {
       if (machine !== this.machine && !machine.presence().online) continue;
       const shown = machine === this.machine,
-        totals = grouped ? this.workspaceEntries(machine) : [],
+        totals = all && !sectioned ? this.workspaceEntries(machine) : [],
         conversations = subagentTooltip.indexConversations(machine.runtime.conversations);
       for (const ws of machine.runtime.workspaces.items) {
         if (ws.archived && (!shown || ws.id !== this.current().id)) continue;
-        if (this.prefs.agents !== "all" && !this.inScope(ws.id)) continue;
+        if (!all && ws.id !== this.current().id) continue;
         const workspace = this.workspaceRef(ws.id, machine);
-        if (grouped) {
+        if (all && !sectioned) {
           const total = totals.find(w => w.id === ws.id);
           if (!total || total.agents === 0) continue;
-          const folded = machine.folded_groups.includes(ws.id),
-            here = shown && ws.id === this.current().id;
           entries.push(
-            sidebar.entry({
-              target: { group: workspace },
-              name: ws.name,
-              focused: folded && here && this.focusedAgent() !== null,
-              group: {
-                agents: total.agents,
-                working: total.working,
-                attention: total.attention,
-                folded,
-                current: here,
-                machine: this.machineLabels() ? machine.name : "",
-              },
-            }),
+            ...this.workspaceTree(ws, machine, this.machineLabels() ? machine.name : "", unfolded, conversations),
           );
-          if (folded) continue;
+          continue;
         }
         const rows = this.machineAgents(ws.id, machine, conversations);
         if (!sectioned) {
-          const placed = rows.map(({ entry }) => {
-            const checkout = worktreeAgents.listedWorktree(ws.worktrees, entry.target, entry.cwd);
-            return {
-              entry: {
-                ...entry,
-                worktree: checkout === null ? null : { workspace: ws.id, path: checkout, ghost: false },
-              },
-              workspace: ws.id,
-              checkout,
-            };
-          });
-          entries.push(
-            ...agentSections
-              .labelled(placed, null, false, (id, checkout) => this.checkoutLabel(id, checkout, false, machine))
-              .map(e => agentRows.qualify(e, machine.id)),
-          );
+          entries.push(...this.placedAgents(ws, machine, rows));
           continue;
         }
         for (const { entry, start } of rows) {
@@ -2237,14 +2523,14 @@ export class Controller {
             pin = ws.pinned_agents.findIndex(t => agentOrder.equal(t, entry.target)),
             rank = ws.activity_order.findIndex(t => agentOrder.equal(t, entry.target)),
             kind = agentSections.section(entry),
-            shown = this.agent_since.shown(key, kind, entry.focused);
+            shown = since.shown(key, kind, entry.focused);
           items.push({
             key,
             entry: qualified,
             workspace,
             checkout: worktreeAgents.listedWorktree(ws.worktrees, entry.target, entry.cwd),
             section: shown,
-            since: this.agent_since.observe(key, shown, start, now_ms),
+            since: since.observe(key, shown, start, now_ms),
             pin: pin < 0 ? null : pin,
             rank: rank < 0 ? ws.activity_order.length : rank,
           });
@@ -2252,10 +2538,12 @@ export class Controller {
         }
       }
     }
-    if (!sectioned) return entries;
-    this.agent_since.place(items, held);
-    const all = this.prefs.agents === "all";
-    return agentSections.arrange(items, {
+    if (!sectioned) {
+      if (compact) for (const entry of entries) entry.compact = sidebar.isAgent(entry.target);
+      return entries;
+    }
+    since.place(items, held);
+    const arranged = agentSections.arrange(items, {
       all,
       folded: unfolded ? new Set() : this.folded_sections,
       workspaces: machines.flatMap(machine =>
@@ -2263,25 +2551,188 @@ export class Controller {
       ),
       label: (ref, checkout) => {
         const owner = this.rowOf(ref)!;
-        const name = this.checkoutLabel(owner.id, checkout, all, owner.machine);
-        return all && this.machineLabels() ? `${owner.machine.name} · ${name}` : name;
+        return this.checkoutLabel(owner.id, checkout, owner.machine);
       },
     });
+    if (compact) for (const entry of arranged) entry.compact = sidebar.isAgent(entry.target);
+    return arranged;
+  }
+  /** A workspace's header in the grouped list, then its agents unless it's folded
+   * and the caller did not ask for every agent. */
+  private workspaceTree(
+    ws: Workspace,
+    machine: Machine,
+    label: string,
+    unfolded: boolean,
+    conversations: subagentTooltip.ConversationIndex,
+    compact?: WorkspaceEntry,
+    sort: sidebar.Sort = "manual",
+  ): Entry[] {
+    const folded = machine.folded_groups.includes(ws.id),
+      here = machine === this.machine && ws.id === this.current().id,
+      counts = { agents: 0, working: 0, attention: 0, unread: 0 },
+      runtime = machine.runtime;
+    for (const p of runtime.panes) {
+      if (p.agent.provider === null || ws.model.tabForPane(p.id) === null) continue;
+      if (
+        sidebar.tally(counts, p.agent.state, p.agent.attention, p.agent.paused, unread(p.agent.observation)) ===
+        "unread"
+      )
+        counts.unread += 1;
+    }
+    for (const session of agentRows.sessions(runtime)) {
+      if (session.workspace !== ws.id) continue;
+      const paused = session.agent?.paused ?? false;
+      if (sidebar.tally(counts, session.state, session.attention, paused, unread(session.observation)) === "unread")
+        counts.unread += 1;
+    }
+    const header = sidebar.entry({
+      target: { group: this.workspaceRef(ws.id, machine) },
+      name: ws.name,
+      focused: folded && here && this.focusedAgent() !== null,
+      group: {
+        agents: counts.agents,
+        working: counts.working,
+        attention: counts.attention,
+        unread: counts.unread,
+        folded,
+        current: here,
+        machine: label,
+      },
+    });
+    if (folded && !unfolded) return [header];
+    const rows = this.machineAgents(ws.id, machine, conversations);
+    const links =
+      compact && !compact.unavailable
+        ? sidebar.workspaceLinks(compact).map(link =>
+            sidebar.entry({
+              target: { workspace: compact.id, url: link.url },
+              link_pane: this.linkPane(ws, machine, link.pane),
+              name: link.name ? `${link.name} · :${link.port}` : link.url.replace(/^https?:\/\//, ""),
+              attention: link.needs_attention ? "needs_input" : "none",
+            }),
+          )
+        : [];
+    return [
+      header,
+      ...links,
+      ...this.placedAgents(ws, machine, compact && sort === "activity" ? this.compactAgents(ws, rows) : rows),
+    ];
+  }
+  private linkPane(ws: Workspace, machine: Machine, pane: number | null): Entry["link_pane"] {
+    if (pane === null) return;
+    const index = ws.model.tabForPane(pane);
+    if (index === null) return;
+    let title = ws.model.tabs[index].title;
+    if (!title) {
+      const focus = machine.navigation.selection(machine.runtime.workspaces, ws).tabs[index].focus;
+      const focused = machine.runtime.pane(focus);
+      if (focused) title = render.untitledTab(focused);
+    }
+    const number = render.tabNumber(index, this.prefs.preset);
+    return { pane: viewerRef.pane(machine.id, pane), label: title ? `${number} ${title}` : String(number) };
+  }
+  /** A workspace's agents for the compact tree: starred first, then unstarred,
+   * each in recent order. */
+  private compactAgents(ws: Workspace, rows: ReturnType<Controller["machineAgents"]>) {
+    const starred = rows.filter(r => r.entry.starred),
+      unstarred = rows.filter(r => !r.entry.starred);
+    const byRecent = (a: (typeof rows)[number], b: (typeof rows)[number], fallback: OrderTarget[]) =>
+      agentOrder.rank(ws.recent_order, a.entry.target) - agentOrder.rank(ws.recent_order, b.entry.target) ||
+      agentOrder.rank(fallback, a.entry.target) - agentOrder.rank(fallback, b.entry.target);
+    starred.sort((a, b) => byRecent(a, b, ws.pinned_agents));
+    unstarred.sort((a, b) => byRecent(a, b, ws.agent_order));
+    return [...starred, ...unstarred];
+  }
+  /** A workspace's agents in their order, under labels for their worktrees. */
+  private placedAgents(ws: Workspace, machine: Machine, rows: ReturnType<Controller["machineAgents"]>): Entry[] {
+    const placed = rows.map(({ entry }) => {
+      const checkout = worktreeAgents.listedWorktree(ws.worktrees, entry.target, entry.cwd);
+      return {
+        entry: { ...entry, worktree: checkout === null ? null : { workspace: ws.id, path: checkout, ghost: false } },
+        workspace: ws.id,
+        checkout,
+      };
+    });
+    return agentSections
+      .labelled(placed, null, false, (id, checkout) => this.checkoutLabel(id, checkout, machine))
+      .map(e => agentRows.qualify(e, machine.id));
+  }
+  /** The compact sidebar's one tree, in the workspace list's order: each
+   * workspace, empty ones too, with its agents under it. While rows name
+   * machines, a machine's line goes above its workspaces, as in that list. */
+  private compactEntries(unfolded = false, sort: sidebar.Sort = "activity"): Entry[] {
+    const labels = this.machineLabels(),
+      entries: Entry[] = [],
+      indexes = new Map<Machine, subagentTooltip.ConversationIndex>(),
+      runs = new Map<string, number>();
+    let last: Machine | null = null;
+    for (const row of this.workspaceRows(false, unfolded || !labels)) {
+      const owner = this.rowOf(row.id);
+      if (!owner) continue;
+      const { machine, id } = owner;
+      if (labels && machine !== last) {
+        const run = runs.get(machine.name) ?? 0;
+        runs.set(machine.name, run + 1);
+        entries.push(
+          sidebar.entry({
+            target: run > 0 ? { machine: machine.name, run } : { machine: machine.name },
+            name: machine.name,
+            group: {
+              agents: 0,
+              working: 0,
+              attention: 0,
+              folded: machine.collapsed,
+              current: false,
+              gap: entries.length > 0,
+              link: { quality: row.link_quality, status: row.connection_status },
+            },
+          }),
+        );
+      }
+      last = machine;
+      if (labels && machine.collapsed && !unfolded) continue;
+      // An unreachable machine's rows are cached; its line says why.
+      if (machine !== this.machine && !machine.presence().online) continue;
+      const ws = machine.runtime.workspaces.items.find(ws => ws.id === id);
+      if (!ws) continue;
+      let conversations = indexes.get(machine);
+      if (!conversations) {
+        conversations = subagentTooltip.indexConversations(machine.runtime.conversations);
+        indexes.set(machine, conversations);
+      }
+      entries.push(...this.workspaceTree(ws, machine, "", unfolded, conversations, row, sort));
+    }
+    return entries.map(e => ({ ...e, compact: true }));
   }
   /** A subhead's text for checkout `checkout` of workspace `id`: a worktree's
-   * branch, or the workspace's own checkout's branch; in `all`, by workspace. */
-  private checkoutLabel(id: number, checkout: string | null, all: boolean, machine = this.machine): string {
+   * branch, or the workspace's own checkout's branch. */
+  private checkoutLabel(id: number, checkout: string | null, machine: Machine): string {
     const ws = machine.runtime.workspaces.items.find(ws => ws.id === id);
     const linked =
       checkout !== null && ws?.worktrees ? worktrees.linked(ws.worktrees).find(e => e.path === checkout) : null;
     const branch = linked ? worktreeAgents.label(linked) : null;
-    if (branch !== null) return all ? `${ws?.name ?? ""} · ${branch}` : branch;
-    const primary = !all && ws?.worktrees ? ws.worktrees.entries.find(e => e.primary) : null;
+    if (branch !== null) return branch;
+    const primary = ws?.worktrees ? ws.worktrees.entries.find(e => e.primary) : null;
     return primary ? worktreeAgents.label(primary) : (ws?.name ?? "");
   }
   private sidebarEntries(): Entry[] {
-    const list = this.host.prefs.agents === "workspace" ? this.current().id : 0xffffffff;
-    let entries = this.sidebar_rows.update(list, this.agentEntries(), [], milliTimestamp());
+    const owner = this.agentList();
+    const list = owner ?? 0xffffffff;
+    const list_key = this.topColumnsList();
+    this.syncTopColumnsList(list_key);
+    const live = this.agentEntries();
+    let entries: Entry[];
+    const frame = this.sidebarBand() > 0 && this.agent_picker === null ? this.sidebarFrame() : null;
+    if (frame && frame.agents().width >= topColumns.min_width && live.length > 0) {
+      const frozen = this.topBandHovered() || this.agent_drag !== null || this.workspace_drag !== null;
+      const stabilized = this.top_columns.stabilize(live, frozen);
+      const plan = this.top_columns.plan(stabilized, this.agentListMode(), frame.agents().listRows(), frozen, list_key);
+      entries = this.sidebar_rows.update(list, stabilized, [], milliTimestamp(), plan.column);
+    } else {
+      this.top_columns.unfreeze();
+      entries = this.sidebar_rows.update(list, live, [], milliTimestamp());
+    }
     const spot = this.spotlight(),
       selected = spot?.path != null ? { workspace: spot.workspace, path: spot.path } : null;
     if (!selected) {
@@ -2319,7 +2770,7 @@ export class Controller {
     }
     const key = worktreeAgents.key(selected);
     if (index >= 0 && this.worktree_agents.previewed !== key) {
-      this.agentOffset().set(this.sidebarView(entries).reveal(index));
+      this.revealEntry(entries, index);
       this.worktree_agents.previewed = key;
     }
     return entries;
@@ -2349,6 +2800,18 @@ export class Controller {
   }
   selectAgent(target: Target): void {
     if (!sidebar.isAgent(target)) {
+      // A machine's line folds its workspaces, as its header in the workspace list does.
+      if (sidebar.isMachine(target)) {
+        const machine = this.machines.find(m => m.name === target.machine);
+        if (machine) this.toggleMachine(machine);
+        this.sidebar_rows.discard();
+        return;
+      }
+      // In the compact tree, a workspace's line does what its row in the workspace list does.
+      if ("group" in target && this.agentListMode().render === "unified_workspace") {
+        this.selectRow(target.group);
+        return;
+      }
       if ("group" in target) this.toggleGroup(target.group);
       else if ("worktree" in target) {
         if (this.away(target)) this.toggleWorktree({ workspace: target.workspace, path: target.worktree });
@@ -2385,7 +2848,7 @@ export class Controller {
         this.noticeHeadlessSession(session);
       }
     }
-    if (this.prefs.agentSort() === "activity" && this.folded_sections.size > 0) {
+    if (sidebar.hasSections(this.agentListMode()) && this.folded_sections.size > 0) {
       const owner = this.agentWorkspace(target),
         id = owner && this.rowOf(owner)?.id;
       const e =
@@ -2399,7 +2862,7 @@ export class Controller {
     this.rememberAgent();
     const entries = this.sidebarEntries();
     const index = agentNavigation.indexOf(entries, target);
-    if (index !== null) this.agentOffset().set(this.sidebarView(entries).reveal(index));
+    if (index !== null) this.revealEntry(entries, index);
     this.dirty = true;
   }
   /** A launched agent shows up in the list only once it starts, so reveal it
@@ -2412,7 +2875,7 @@ export class Controller {
     }
     const index = agentNavigation.indexOf(entries, viewerRef.pane(this.machine.id, this.launched));
     if (index === null) return;
-    this.agentOffset().set(this.sidebarView(entries).reveal(index));
+    this.revealEntry(entries, index);
     this.launched = 0;
   }
   /** The workspace an agent's pane or session is in. */
@@ -3119,6 +3582,7 @@ export class Controller {
     this.agent_picker = null;
     this.closeLauncher();
     this.scope_menu = null;
+    this.scope_preview_since = null;
     this.corgi_setup?.close();
     this.corgi_setup = null;
     this.launcher_hover_blocked = true;
@@ -3245,6 +3709,7 @@ export class Controller {
       this.signin_exit ||
       this.sidebar_rows.fading(now) ||
       this.agent_drag?.scrolling() ||
+      this.workspace_drag?.scrolling() ||
       this.input_state.tab_drag?.dragging;
     return smooth ? 30 : corgiAnimation.frameDelay();
   }
@@ -3377,6 +3842,7 @@ export class Controller {
    * sidebar shows its workspaces drawer for a workspace, which goes away with
    * the field. False when no sidebar can show the row. */
   private beginInlineRename(target: RenameTarget): boolean {
+    if (viewerRef.isWorkspace(target) && this.compactSidebar()) return false;
     const owner = this.rowOf(target);
     if (!owner || owner.machine !== this.machine) return false;
     const id = owner.id;
@@ -3402,7 +3868,7 @@ export class Controller {
       const entries = this.sidebarEntries();
       const index = agentNavigation.indexOf(entries, target);
       if (!p || index === null) return false;
-      this.agentOffset().set(this.sidebarView(entries).reveal(index));
+      this.revealEntry(entries, index);
       text = this.renameText(p);
       fallback = providerName(p.agent);
     }
@@ -3986,6 +4452,9 @@ export class Controller {
         this.openLauncher(true);
         this.copy_mode = false;
         break;
+      case "compact-sidebar":
+        this.setCompact(!this.compactSidebar());
+        break;
       case "sidebar":
         this.sidebar_open = !this.sidebar_open;
         this.selection = null;
@@ -4133,12 +4602,14 @@ export class Controller {
         if ("pane" in target && !this.pane(id)?.agent.provider) break;
         const starred = !ws.pinned_agents.some(t => agentOrder.equal(t, target));
         await this.edit({ "agent.pin": { workspace: ws.id, target, pinned: starred } });
-        if (starred && this.prefs.agentSort() === "activity") {
-          this.folded_sections.delete("starred");
+        const mode = this.agentListMode();
+        if (starred && mode.sort === "activity") {
+          if (sidebar.hasSections(mode)) this.folded_sections.delete("starred");
+          this.top_columns.unfreeze();
           this.sidebar_rows.discard();
           const entries = this.sidebarEntries(),
             index = agentNavigation.indexOf(entries, ref);
-          if (index !== null) this.agentOffset().set(this.sidebarView(entries).reveal(index));
+          if (index !== null) this.revealEntry(entries, index);
         }
         break;
       }
@@ -6852,6 +7323,8 @@ export class Controller {
         this.openHelp();
         this.help.editPrefix();
         return;
+      case "sidebar_style":
+        return this.setAgentScope(apply.choice);
       case "sidebar_position":
         this.host.prefs.sidebar_position = apply.position;
         this.dirty = true;
@@ -7227,6 +7700,16 @@ export class Controller {
       return;
     }
     if (this.scope_menu !== null) {
+      if (byte === 13) {
+        if (this.scope_menu.hovered) this.setAgentScope(this.scope_menu.hovered);
+        else this.closeMenu();
+        return;
+      }
+      if (byte === 106 || byte === 107) {
+        this.scope_menu.move(this.agentListMode(), byte === 106 ? 1 : -1);
+        this.dirty = true;
+        return;
+      }
       this.closeMenu();
       if (byte === 27) return;
     }
@@ -8383,6 +8866,7 @@ export class Controller {
       cl.watched = false;
       this.moonlander?.release();
       if (this.agent_drag) this.agent_drag.cancelled = true;
+      this.cancelWorkspaceDrag();
       this.pointer = null;
       this.dirty = true;
     } else if (input.kind === "mouse") await this.mouse(input.mouse, steps);
@@ -8429,6 +8913,10 @@ export class Controller {
         before = open.field.raw();
       open.field.sequence(text);
       this.inlineEdited(open, before);
+    } else if (this.scope_menu) {
+      if (parsed_key === "up" || parsed_key === "down")
+        this.scope_menu.move(this.agentListMode(), parsed_key === "down" ? 1 : -1);
+      this.dirty = true;
     } else if (this.sidebar_focus) {
       if (parsed_key === "up" || parsed_key === "down" || parsed_key === "left" || parsed_key === "right")
         await this.steerSidebar(parsed_key);
@@ -8840,6 +9328,13 @@ export class Controller {
         entries = this.sidebarEntries(),
         found = this.sidebarView(entries).hit(x, y);
       this.dirty = true;
+      if (found.tag === "link_pane") {
+        if (button === 0) {
+          this.leaveSidebar();
+          this.selectPane(found.pane);
+        }
+        return;
+      }
       if (found.tag === "workspace") focus.cursor = { workspace: this.workspaceRows()[found.workspace].id };
       else if (found.tag === "archives") focus.cursor = { archived: true };
       else if (found.tag === "archived_workspace")
@@ -8886,7 +9381,7 @@ export class Controller {
     // Moving off the card, its badge and the triangle between closes it, pinned or not.
     if (moved && (button & 32) !== 0 && this.worktreeDetail() !== null && !this.worktreeHoverContains(x, y))
       await this.perform({ name: "worktree-close" });
-    if (this.worktreeDetail() !== null && this.worktreeAgentContains(x, y)) {
+    if (this.worktreeDetail() !== null && this.worktreeAgentContains(x, y, button)) {
       const agent_entries = this.sidebarEntries(),
         agent_side = this.sidebarView(agent_entries);
       this.pointer = { x, y };
@@ -8901,9 +9396,9 @@ export class Controller {
         this.ui_mouse_down = true;
       } else if (!release && (button === 64 || button === 65)) {
         this.worktree_card.pinned = true;
-        this.agentOffset().set(
-          button === 64 ? sat(agent_side.offset, 1) : Math.min(agent_side.offset + 1, agent_side.maxOffset()),
-        );
+        const delta = button === 64 ? -1 : 1;
+        if (agent_side.hasColumns() && agent_side.agentColumnAt(x) === 1) this.scrollRightAgents(agent_side, delta);
+        else this.scrollAgents(agent_side, delta);
       }
       if (release) this.ui_mouse_down = false;
       this.dirty = true;
@@ -8920,8 +9415,7 @@ export class Controller {
     if (resource_rect && resource_rect.contains(x, y)) {
       // The card can cover workspace rows on narrower screens. A
       // workspace press dismisses it and reaches normal navigation.
-      resource_workspace_press =
-        !release && (button === 0 || button === 2) && this.sidebarView([]).hit(x, y).tag === "workspace";
+      resource_workspace_press = !release && (button === 0 || button === 2) && this.workspacePressAt(x, y);
       if (!resource_workspace_press) {
         this.pointer = { x, y };
         if (!release && button === 0) await this.clickResource(resource_rect, x, y);
@@ -9081,7 +9575,12 @@ export class Controller {
       const live = this.sidebarEntries();
       let side = this.sidebarView(live);
       if (!release && (button === 64 || button === 65) && drag.valid(side, this.current().id)) {
-        this.agentOffset().set(button === 64 ? sat(side.offset, 1) : Math.min(side.offset + 1, side.maxOffset()));
+        const col: 0 | 1 = side.hasColumns() ? side.agentColumnAt(x) : 0;
+        const target = side.hasColumns() ? side.agentColumnView(col) : side;
+        this.setColumnOffset(
+          col,
+          button === 64 ? sat(target.offset, 1) : Math.min(target.offset + 1, target.maxOffset()),
+        );
         side = this.sidebarView(live);
         drag.dragging = true;
         this.clicks.move();
@@ -9113,9 +9612,12 @@ export class Controller {
               ? { "agent.move": place }
               : drag.action === "place"
                 ? { "agent.place": place }
-                : { "agent.pin": { ...place, pinned: true } },
+                : drag.action === "recent"
+                  ? { "agent.recent": place }
+                  : { "agent.pin": { ...place, pinned: true } },
             settle,
           );
+          this.top_columns.unfreeze();
           this.sidebar_rows.place();
         }
       }
@@ -9123,29 +9625,7 @@ export class Controller {
       return;
     }
     if (this.workspace_drag) {
-      const drag = this.workspace_drag;
-      const ids = this.workspaceIds();
-      let side = this.sidebarView([]);
-      if (!release && (button === 64 || button === 65) && drag.valid(side, ids)) {
-        this.workspace_offset =
-          button === 64
-            ? sat(side.workspace_offset, 1)
-            : Math.min(side.workspace_offset + 1, side.workspaceMaxOffset());
-        side = this.sidebarView([]);
-        drag.dragging = true;
-        this.clicks.move();
-      }
-      if (!release && button === 32 && (x !== drag.start_x || y !== drag.start_y)) {
-        drag.dragging = true;
-        this.clicks.move();
-      }
-      drag.update(side, ids, x, y);
-      if (release && (button & 3) === 0) {
-        this.workspace_drag = null;
-        this.ui_mouse_down = false;
-        this.dropWorkspace(drag);
-      }
-      this.dirty = true;
+      this.continueWorkspaceDrag(x, y, button, release);
       return;
     }
     if (this.review_drag) {
@@ -9515,8 +9995,11 @@ export class Controller {
         this.sidebar_drag = grip;
         return;
       }
-      // Do not activate Git or URL controls hidden behind the resource card.
-      const git_hit = resource_workspace_press ? null : sidebar.gitActionWorkspace(side, rows, this.git_hover, x, y);
+      // Do not activate Git or URL controls hidden behind the resource card or worktree connector.
+      const git_hit =
+        resource_workspace_press || this.worktreeHoverContains(x, y, side)
+          ? null
+          : sidebar.gitActionWorkspace(side, rows, this.git_hover, x, y);
       this.git_hover = git_hit ? git_hit.id : null;
       if (!release && button === 0 && git_hit !== null && !this.copy_mode) {
         this.ui_mouse_down = true;
@@ -9541,26 +10024,23 @@ export class Controller {
         return;
       }
       if (!release && button === 0 && !resource_workspace_press) {
-        const ws = sidebar.portWorkspace(side, rows, x, y);
-        if (ws) {
-          const click = portClick({ x, y, machine: this.portMachine(ws) });
-          if (sidebar.urlCount(ws) > 1) click.menu = ws.id;
-          else if (click.machine) {
-            const url = sidebar.workspaceUrl(ws, 0);
-            if (url === null) return;
-            click.url = url;
-          } else return;
+        const port = sidebar.portAt(side, rows, x, y);
+        if (port) {
+          const click = portClick({ x, y, machine: this.portMachine(port.workspace) });
+          if (port.url === null) click.menu = port.workspace.id;
+          else if (click.machine) click.url = port.url;
+          else return;
           cl.port_click = click;
           return;
         }
       }
       if (!release && (button === 64 || button === 65)) {
         const header = side.archivedHeader();
-        if (side.sectionAt(x, y) === "agents")
-          this.agentOffset().set(
-            button === 64 ? sat(side.offset, steps) : Math.min(side.offset + steps, side.maxOffset()),
-          );
-        else if (header !== null && this.archived_expanded && y >= header && y < side.middle() - 1)
+        if (side.sectionAt(x, y) === "agents") {
+          if (side.hasColumns() && side.agentColumnAt(x) === 1)
+            this.scrollRightAgents(side, button === 64 ? -steps : steps);
+          else this.scrollAgents(side, button === 64 ? -steps : steps);
+        } else if (header !== null && this.archived_expanded && y >= header && y < side.middle() - 1)
           this.archived_offset =
             button === 64
               ? sat(side.archived_offset, steps)
@@ -9576,6 +10056,9 @@ export class Controller {
         if (corgiBadge.hit(this.host.corgi_badge, side.width, x, y)) return this.openSetup();
         const found = side.hit(x, y);
         switch (found.tag) {
+          case "link_pane":
+            if (button === 0) this.selectPane(found.pane);
+            break;
           case "archives":
             await this.perform({ name: "toggle-archived-workspaces" });
             break;
@@ -9593,6 +10076,28 @@ export class Controller {
             const index = found.entry;
             if (entries[index].exit !== null) break;
             const target = entries[index].target;
+            if (sidebar.isLink(target)) break;
+            if (sidebar.isMachine(target)) {
+              this.clicks.reset();
+              this.selectAgent(target);
+              break;
+            }
+            // A compact tree's workspace bar: a click outside its inner buttons
+            // folds or unfolds it, dragging reorders it, and a right click opens its menu.
+            if (entries[index].compact && sidebar.isGroup(target)) {
+              this.clicks.reset();
+              const owner = this.rowOf(target.group);
+              if (button === 2) {
+                if (owner && owner.machine === this.machine) this.openWorkspaceMenu(owner.id, x, y);
+              } else {
+                const ids = this.dragWorkspaceIds(entries, true),
+                  at = ids.indexOf(target.group);
+                if (at >= 0) this.workspace_drag = WorkspaceDrag.init(side, ids, at, x, y);
+                else this.clickCompactWorkspace(target.group, entries);
+              }
+              this.dirty = true;
+              break;
+            }
             // Another machine's rows have no menus or drags here: they switch to it, or fold.
             if (button === 2 && sidebar.isSubhead(target)) {
               this.openWorktreeMenu(entries[index], x, y);
@@ -9636,10 +10141,14 @@ export class Controller {
               const updated = this.sidebarEntries();
               const view = this.sidebarView(updated);
               const at = agentNavigation.indexOf(updated, target);
-              if (at !== null && view.offset === side.offset) {
+              if (
+                at !== null &&
+                view.offset === side.offset &&
+                (!view.columns || view.columns.right_offset === side.columns?.right_offset)
+              ) {
                 const owner = this.agentWorkspace(target);
                 if (owner !== null)
-                  this.agent_drag = AgentDrag.init(view, at, x, y, owner, this.current().id, this.prefs.agentSort());
+                  this.agent_drag = AgentDrag.init(view, at, x, y, owner, this.current().id, this.agentListMode());
               }
             }
             break;
@@ -9661,7 +10170,7 @@ export class Controller {
             this.openScopeMenu(true);
             break;
           case "active":
-            this.agentOffset().set(found.offset);
+            this.setColumnOffset(found.column ?? 0, found.offset);
             break;
           case "workspace": {
             const index = found.workspace;
@@ -9700,7 +10209,14 @@ export class Controller {
                   this.selectAgent(target);
                   const updated = this.sidebarEntries();
                   const i = updated.findIndex(entry => sidebar.sameTarget(entry.target, target));
-                  if (i >= 0) this.agentOffset().set(Math.min(i, this.sidebarView(updated).maxOffset()));
+                  if (i >= 0) {
+                    const view = this.sidebarView(updated);
+                    if (view.hasColumns()) {
+                      const col = view.entryColumn(i);
+                      const pos = (col === 0 ? view.columns!.left : view.columns!.right).indexOf(i);
+                      if (pos >= 0) this.setColumnOffset(col, Math.min(pos, view.agentColumnView(col).maxOffset()));
+                    } else this.agentOffset().set(Math.min(i, view.maxOffset()));
+                  }
                 }
               } else {
                 const ids = this.workspaceIds();
@@ -10074,8 +10590,21 @@ export class Controller {
         now = milliTimestamp(),
         offset = this.agent_drag.scroll(this.sidebarView(entries), this.current().id, now);
       if (offset !== null) {
-        this.agentOffset().set(offset);
+        this.setColumnOffset(this.agent_drag.scroll_column, offset);
         this.agent_drag.scrolled(this.sidebarView(entries), this.current().id, now);
+        this.dirty = true;
+      }
+    }
+    if (this.workspace_drag?.scrolling()) {
+      const drag = this.workspace_drag,
+        entries = drag.compact ? this.sidebarEntries() : [],
+        ids = this.dragWorkspaceIds(entries, drag.compact),
+        now = milliTimestamp(),
+        offset = drag.scroll(this.sidebarView(entries), ids, now);
+      if (offset !== null) {
+        if (drag.compact) this.setColumnOffset(drag.scroll_column, offset);
+        else this.workspace_offset = offset;
+        drag.scrolled(this.sidebarView(entries), ids, now);
         this.dirty = true;
       }
     }
@@ -10204,7 +10733,8 @@ export class Controller {
     this.sidebar_open = true;
     this.setWorktreeOwner(owner);
     this.worktree_card.pinned = pinned;
-    this.worktree_card.anchor = sidebar.worktreeBadge(this.sidebarView([]), this.workspaceRows(), owner)?.y ?? 3;
+    const rows = this.workspaceRows();
+    this.worktree_card.anchor = sidebar.worktreeBadge(this.workspaceSidebarView(rows), rows, owner)?.y ?? 3;
     this.dirty = true;
   }
   private setWorktreeOwner(owner: viewerRef.Workspace): void {
@@ -10422,11 +10952,40 @@ export class Controller {
     const spot = this.agent_launcher?.spotlight();
     return spot ? { ...spot, workspace: this.workspaceRef(spot.workspace) } : null;
   }
-  private worktreeAgentContains(x: number, y: number): boolean {
+  /** A compact workspace click folds/unfolds when it has children, or selects
+   * an empty workspace in Unified View so mouse users can still switch to it. */
+  private clickCompactWorkspace(key: viewerRef.Workspace, entries: Entry[]): void {
+    const header = entries.find(e => sidebar.isGroup(e.target) && e.target.group === key);
+    const has_links = entries.some(e => sidebar.isLink(e.target) && e.target.workspace === key);
+    if (
+      this.agentListMode().render === "unified_workspace" &&
+      header &&
+      !header.group.folded &&
+      header.group.agents === 0 &&
+      !has_links
+    ) {
+      this.selectRow(key);
+      return;
+    }
+    this.toggleGroup(key);
+  }
+  private workspacePressAt(x: number, y: number): boolean {
+    if (!this.compactSidebar()) return this.sidebarView([]).hit(x, y).tag === "workspace";
+    const entries = this.sidebarEntries(),
+      hit = this.sidebarView(entries).hit(x, y);
+    return hit.tag === "entry" && hit.entry < entries.length && sidebar.isGroup(entries[hit.entry].target);
+  }
+  private worktreeAgentContains(x: number, y: number, button = 0): boolean {
     const side = this.sidebarView([]),
       list = side.agents(),
       lx = x - side.agentsX();
-    return list.width > 0 && lx >= 0 && lx < list.width - 1 && y >= list.middle() + 2 && y < list.rows;
+    if (!(list.width > 0 && lx >= 0 && lx < list.width - 1 && y >= list.middle() + 2 && y < list.rows)) return false;
+    if (!this.compactSidebar() || button === 64 || button === 65) return true;
+    const entries = this.sidebarEntries(),
+      hit = this.sidebarView(entries).hit(x, y);
+    if (hit.tag !== "entry" || hit.entry >= entries.length) return false;
+    const target = entries[hit.entry].target;
+    return !sidebar.isGroup(target) && !sidebar.isMachine(target) && !sidebar.isLink(target);
   }
   /** Keeps a browsed worktree in the agent list. One with no agents gets its
    * newest conversations back as hibernated agents, or, with none, the agent
@@ -10557,7 +11116,7 @@ export class Controller {
     this.folded_groups = this.folded_groups.filter(id => id !== selection.workspace);
     if (this.current().id !== selection.workspace) this.switchWorkspace(selection.workspace);
     this.closeMenu();
-    if (this.prefs.agentSort() === "activity") {
+    if (sidebar.hasSections(this.agentListMode())) {
       // Its agents may all be in folded sections; those open.
       const ws = this.runtime.workspaces.items.find(ws => ws.id === selection.workspace);
       for (const { entry } of this.machineAgents(selection.workspace))
@@ -10573,41 +11132,45 @@ export class Controller {
         e.worktree.path === selection.path,
     );
     if (focus && index >= 0) this.selectAgent(entries[index].target);
-    if (index >= 0) this.agentOffset().set(this.sidebarView(entries).reveal(index));
+    if (index >= 0) this.revealEntry(entries, index);
     this.dirty = true;
   }
   /** The section an agent's row shows in, from its entry in a workspace's list. */
   private shownSection(e: Entry): Section {
     return e.starred ? "starred" : this.agent_since.shown(sidebar.agentId(e)!, agentSections.section(e), e.focused);
   }
-  private worktreeRect(): Rect | null {
+  /** A sidebar view with workspace hit regions: raw entries included while compact
+   * (avoids `sidebarEntries()`'s spotlight recursion into `worktreeRect()`). */
+  private workspaceSidebarView(rows: WorkspaceEntry[]): sidebar.View {
+    return this.compactSidebar() ? this.sidebarView(this.agentEntries(), rows) : this.sidebarView([], rows);
+  }
+  private worktreeRect(side?: sidebar.View): Rect | null {
     const owner = this.resolveWorkspace(this.worktreeDetail());
     if (!owner) return null;
     const ws = owner.workspace;
-    const badge = sidebar.worktreeBadge(
-        this.sidebarView([]),
-        this.workspaceRows(),
-        this.workspaceRef(ws.id, owner.machine),
-      ),
+    const rows = this.workspaceRows(),
+      view = side ?? this.workspaceSidebarView(rows);
+    const badge = sidebar.worktreeBadge(view, rows, this.workspaceRef(ws.id, owner.machine)),
       shown = worktreeTooltip.listing(ws?.worktrees ?? null, this.worktree_card);
     return worktreeTooltip.geometry(
       this.width,
       this.height,
-      this.sidebarView([]).width,
+      view.width,
       badge?.y ?? this.worktree_card.anchor,
       shown.entries.length,
       shown.closed,
       this.worktree_card.lines(),
     );
   }
-  private worktreeHoverContains(x: number, y: number): boolean {
-    const rect = this.worktreeRect();
+  private worktreeHoverContains(x: number, y: number, side?: sidebar.View): boolean {
+    const rect = this.worktreeRect(side);
     const owner = this.resolveWorkspace(this.worktree_card.workspace);
     if (!rect || !owner) return false;
     if (rect.contains(x, y)) return true;
+    const rows = this.workspaceRows();
     const badge = sidebar.worktreeBadge(
-      this.sidebarView([]),
-      this.workspaceRows(),
+      side ?? this.workspaceSidebarView(rows),
+      rows,
       this.workspaceRef(owner.workspace.id, owner.machine),
     );
     return badge !== null && worktreeTooltip.between(rect, badge, x, y);
@@ -10642,9 +11205,12 @@ export class Controller {
   }
   private resourceBridgeContains(rect: Rect, x: number, y: number): boolean {
     const side = this.sidebarView([]).width;
+    if (rect.contains(x, y)) return true;
+    // In a full-width top band, the card opens below the hovered row.
+    if (side === this.width) return y === rect.y - 1 && x >= rect.x && x < rect.x + rect.w;
     // Bridge the resource row's right padding and sidebar divider so the
     // pointer can reach the card one cell at a time, including diagonally.
-    return rect.contains(x, y) || (x >= sat(side, 2) && x < rect.x && y >= rect.y && y < rect.y + rect.h);
+    return x >= sat(side, 2) && x < rect.x && y >= rect.y && y < rect.y + rect.h;
   }
   private resourceHoverContains(x: number, y: number): boolean {
     const rect = this.resourceRect();
@@ -10653,6 +11219,15 @@ export class Controller {
     const aim = this.resource_aim;
     if (!aim) return false;
     return resourceTooltip.aimed(rect, aim, x, y);
+  }
+  /** The workspace whose readings card the pointer at (x, y) opens: its
+   * readings row, or in the compact tree its line. */
+  private resourceRowAt(x: number, y: number): WorkspaceEntry | null {
+    if (!this.sidebarFrame().contains(x, y)) return null;
+    const rows = this.workspaceRows();
+    if (!this.compactSidebar()) return sidebar.resourceAt(this.sidebarView([], rows), rows, x, y);
+    const entries = this.sidebarEntries();
+    return sidebar.compactResourceAt(this.sidebarView(entries, rows), entries, rows, x, y);
   }
   /** Starts aiming when the pointer steps off the card's row toward the
    * card and keeps the card while each move stays inside the triangle. */
@@ -10663,17 +11238,14 @@ export class Controller {
       return;
     }
     const rect = this.resourceRect()!;
-    const entries = this.workspaceRows();
-    const view = this.sidebarView([]);
-    const on_row = sidebar.resourceAt(view, entries, x, y)?.id === id;
+    const on_row = this.resourceRowAt(x, y)?.id === id;
     if (on_row || this.resourceBridgeContains(rect, x, y)) {
       this.resource_aim = null;
       return;
     }
     if (this.pointer) {
       const from = this.pointer;
-      if (sidebar.resourceAt(view, entries, from.x, from.y)?.id === id)
-        this.resource_aim = { x: from.x, y: from.y, at: 0 };
+      if (this.resourceRowAt(from.x, from.y)?.id === id) this.resource_aim = { x: from.x, y: from.y, at: 0 };
     }
     if (this.resource_aim) {
       if (resourceTooltip.aimed(rect, this.resource_aim, x, y)) this.resource_aim.at = milliTimestamp();
@@ -10693,20 +11265,26 @@ export class Controller {
     return gitTooltip.geometry(ws, this.width, this.height, this.git_card.anchor.x, this.git_card.anchor.y);
   }
   /** The card, its label, and the label's row on to the card's right edge. */
-  private gitBridgeContains(ws: sidebar.WorkspaceEntry, rect: Rect, x: number, y: number): boolean {
+  private gitBridgeContains(
+    ws: sidebar.WorkspaceEntry,
+    rect: Rect,
+    x: number,
+    y: number,
+    side?: sidebar.View,
+  ): boolean {
     const at = this.git_card.anchor;
+    if (rect.contains(x, y) || (y === at.y && x >= at.x && x < rect.x + rect.w)) return true;
+    const rows = this.workspaceRows();
     return (
-      rect.contains(x, y) ||
-      (y === at.y && x >= at.x && x < rect.x + rect.w) ||
-      this.shownRow(sidebar.gitActionWorkspace(this.sidebarView([]), this.workspaceRows(), this.git_hover, x, y))
+      this.shownRow(sidebar.gitActionWorkspace(side ?? this.workspaceSidebarView(rows), rows, this.git_hover, x, y))
         ?.id === ws.id
     );
   }
-  private gitHoverContains(x: number, y: number): boolean {
+  private gitHoverContains(x: number, y: number, side?: sidebar.View): boolean {
     const ws = this.gitWorkspace(),
       rect = ws ? this.gitRect(ws) : null;
     if (!ws || !rect) return false;
-    if (this.gitBridgeContains(ws, rect, x, y)) return true;
+    if (this.gitBridgeContains(ws, rect, x, y, side)) return true;
     return this.git_aim !== null && gitTooltip.aimed(rect, this.git_aim, x, y);
   }
   /** Starts aiming when the pointer steps off the push label toward the
@@ -11209,8 +11787,7 @@ export class Controller {
           (!this.resourceHoverContains(x, y) && !this.worktreeHoverContains(x, y) && !this.gitHoverContains(x, y)))
       ) {
         const detail = this.signin ? null : this.resourceDetail();
-        if (detail === null || sidebar.resourceAt(this.sidebarView([]), this.workspaceRows(), x, y)?.id !== detail)
-          this.link_tooltip.move();
+        if (detail === null || this.resourceRowAt(x, y)?.id !== detail) this.link_tooltip.move();
         this.launcher_hover_blocked = false;
       }
     } else {
@@ -11236,16 +11813,20 @@ export class Controller {
   }
   /** The sidebar link under the pointer, on a row or in its open menu, with the row's machine. */
   private portLinkAt(x: number, y: number): { machine: Machine; url: string } | null {
-    const rows = this.workspaceRows(),
-      menu = this.port_menu;
-    const ws = menu
-      ? rows.find(row => row.id === menu.workspace)
-      : sidebar.portWorkspace(this.sidebarView([]), rows, x, y);
-    if (!ws) return null;
-    const index = menu ? menu.hit(ws, this.width, this.height, x, y) : sidebar.urlCount(ws) === 1 ? 0 : null,
-      url = index === null ? null : sidebar.workspaceUrl(ws, index),
-      machine = this.rowOf(ws.id)?.machine;
-    return url !== null && machine ? { machine, url } : null;
+    const menu = this.port_menu;
+    if (!menu && !this.sidebarFrame().contains(x, y)) return null;
+    const rows = this.workspaceRows();
+    if (menu) {
+      const ws = rows.find(row => row.id === menu.workspace);
+      const index = ws ? menu.hit(ws, this.width, this.height, x, y) : null;
+      const url = ws && index !== null ? sidebar.workspaceUrl(ws, index) : null;
+      const machine = ws && this.rowOf(ws.id)?.machine;
+      return url && machine ? { machine, url } : null;
+    }
+    const side = this.sidebarView(this.compactSidebar() ? this.sidebarEntries() : [], rows);
+    const port = sidebar.portAt(side, rows, x, y);
+    const machine = port && this.rowOf(port.workspace.id)?.machine;
+    return port?.url && machine ? { machine, url: port.url } : null;
   }
   /** The machine a sidebar row's links open on, when this viewer can open
    * them: this computer's, or a remote one's it forwards from. */
@@ -11258,11 +11839,13 @@ export class Controller {
     if (pointer && this.linkHoverIdle() && !this.ui_mouse_down) {
       if (this.linkHoverContains(pointer.x, pointer.y)) return true;
       if (!this.signin && !this.corgi_setup) {
-        if (this.worktreeHoverContains(pointer.x, pointer.y)) return true;
+        if (this.worktreeHoverContains(pointer.x, pointer.y, side)) return true;
         if (this.resourceHoverContains(pointer.x, pointer.y)) return true;
-        if (this.gitHoverContains(pointer.x, pointer.y)) return true;
+        if (this.gitHoverContains(pointer.x, pointer.y, side)) return true;
         if (side.contains(pointer.x, pointer.y)) {
-          const ws = sidebar.resourceAt(side, rows, pointer.x, pointer.y);
+          const ws = side.compact
+            ? sidebar.compactResourceAt(side, entries, rows, pointer.x, pointer.y)
+            : sidebar.resourceAt(side, rows, pointer.x, pointer.y);
           if (ws && resourceTooltip.geometry(this.width, this.height, side.width, pointer.y) !== null) {
             target = { resource: ws.id };
             this.resource_card.anchor = pointer.y;
@@ -11379,7 +11962,11 @@ export class Controller {
     this.readAhead(entries, side);
     this.revealTab();
     if (this.name_dialog instanceof newWorkspace.Dialog) this.name_dialog.catchUp();
-    if (this.pointer && side.contains(this.pointer.x, this.pointer.y)) {
+    if (
+      this.pointer &&
+      side.contains(this.pointer.x, this.pointer.y) &&
+      !this.worktreeHoverContains(this.pointer.x, this.pointer.y, side)
+    ) {
       const hit = sidebar.gitActionWorkspace(side, rows, this.git_hover, this.pointer.x, this.pointer.y);
       this.git_hover = hit ? hit.id : null;
     } else this.git_hover = null;
@@ -11390,10 +11977,7 @@ export class Controller {
       : [];
     if (this.agent_drag) this.agent_drag.valid(side, this.current().id);
     if (this.workspace_drag)
-      this.workspace_drag.valid(
-        side,
-        rows.map(w => w.id),
-      );
+      this.workspace_drag.valid(side, this.dragWorkspaceIds(entries, this.workspace_drag.compact));
     // The field goes with its row: off screen, out of the list, or under a menu or dialog.
     if (this.inline_rename) {
       const open = this.inline_rename,
@@ -11502,6 +12086,7 @@ export class Controller {
         agent_search: this.agentSearch(),
         agent_launcher: this.agent_launcher,
         scope_menu: this.scope_menu,
+        sidebar_preview: this.scopePreview(),
         scope_label: this.scopeLabel(),
         workspace_scope: this.machineScope(),
         corgi_setup: this.corgi_setup,
@@ -11516,6 +12101,7 @@ export class Controller {
         inline_rename: this.inline_rename,
         sidebar_open: this.sidebar_open,
         sidebar_band: this.sidebarBand(),
+        sidebar_compact: this.compactSidebar(),
         sidebar_drawer: this.sidebar_focus?.drawer ?? null,
         corgi_badge: this.corgi_badge,
         supports_kitty_graphics: this.supports_kitty_graphics,
@@ -11540,6 +12126,8 @@ export class Controller {
               ? this.input_state.divider.hit.axis
               : null,
         sidebar_offset: this.agent_picker ? this.agent_picker.offset : this.agentOffset().get(),
+        sidebar_header_push: this.agent_picker || this.workspace_drag?.dragging ? null : this.sidebar_header_push,
+        sidebar_columns: this.topColumnsView(entries),
         agents: entries,
         conversations: this.runtime.conversations,
         system_model: this.runtime.system_model,

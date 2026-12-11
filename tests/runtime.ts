@@ -1,5 +1,6 @@
 /** Isolated real Corgi runtime used by the integration scenarios. */
 import { colors } from "../src/palette";
+import * as preferences from "../src/preferences";
 import { adapter, Provider } from "../src/providers";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -179,11 +180,7 @@ export class Runtime extends TestCase {
     // A developer environment's own files must not stand in for the test's.
     delete this.env.CORGI_ENV_DIR;
     Object.assign(this.env, this.extraEnv);
-    const preferences = join(this.env.XDG_STATE_HOME!, "corgi/viewer.json");
-    mkdirSync(join(preferences, ".."), { recursive: true });
-    // Suites read the agent list by its rows; most expect it as sorted by hand.
-    // Those about activity sections ask for them.
-    writeFileSync(preferences, JSON.stringify({ onboarding_complete: true, agent_sort: "manual" }));
+    preferences.update({ onboarding_complete: true }, preferences.paths(this.env));
     this.client = null;
     this.viewers = [];
     this.proc = null;
@@ -193,17 +190,11 @@ export class Runtime extends TestCase {
   }
   /** config.json, where viewers keep shortcuts and the other settings a person chooses. */
   configFile(): string {
-    return join(this.env.XDG_CONFIG_HOME!, "corgi/config.json");
+    return preferences.configPath(this.env);
   }
-  /** Sets `changes` in config.json, as a hand edit would, keeping the rest. */
-  writeConfig(changes: Record<string, unknown>): void {
-    const file = this.configFile();
-    let saved: Record<string, unknown> = {};
-    try {
-      saved = JSON.parse(readFileSync(file, "utf8"));
-    } catch {}
-    mkdirSync(join(file, ".."), { recursive: true });
-    writeFileSync(file, JSON.stringify({ ...saved, ...changes }));
+  /** Updates preferences through the preferences subsystem, writing each setting to its file. */
+  writeConfig(changes: Partial<preferences.Preferences>): void {
+    preferences.update(changes, preferences.paths(this.env));
   }
   async tearDown() {
     const errors: unknown[] = [];
@@ -522,7 +513,7 @@ export class Runtime extends TestCase {
       const data = (await this.get_type("frame")).data,
         screen = screen_text(data);
       if (color && !data.includes(`\x1b[38;2;${color}m${icon}`)) continue;
-      for (let y = 13; y < 21; y += 2) {
+      for (let y = 13; y < screen.length - 2; y++) {
         // Column 0 is kept for the focused list's box; column 1 holds the focused agent's bar.
         if (!screen[y].slice(2, 27).startsWith(`${icon} `)) continue;
         const actual = screen[y + 1].slice(2, 5).trim();

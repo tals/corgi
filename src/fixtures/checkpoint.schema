@@ -245,6 +245,9 @@ $.workspaces[].star_bindings[].session: string
 $.workspaces[].activity_order[]: one of
 $.workspaces[].activity_order[]|pane: u32
 $.workspaces[].activity_order[]|headless: u32
+$.workspaces[].recent_order[]: one of
+$.workspaces[].recent_order[]|pane: u32
+$.workspaces[].recent_order[]|headless: u32
 $.workspaces[].last_agent: optional
 $.workspaces[].last_agent?: provider
 $.workspaces[].launcher_hidden[]: string

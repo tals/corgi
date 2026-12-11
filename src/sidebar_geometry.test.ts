@@ -4,7 +4,7 @@ import { Controller } from "./controller";
 import { Picker } from "./agent_navigation";
 import { transport } from "./fixtures/transport";
 import { Rect } from "./layout";
-import { View, workspaceEntry, resourceAt, type Section } from "./sidebar";
+import { View, entry, workspaceEntry, resourceAt, type Section } from "./sidebar";
 import { Writer } from "./text";
 import * as sidebarFocus from "./sidebar_focus";
 
@@ -83,6 +83,34 @@ test("sidebar geometry preserves compact, search, width, panel and drawer bounda
           }
 });
 
+test("Unified on top uses the whole band for agent hits, drag, and search while Dual retains its column width", () => {
+  const workspace = viewerRef.workspace(0, 1),
+    entries = [
+      entry({ target: { group: workspace }, compact: true }),
+      ...Array.from({ length: 20 }, (_, i) => entry({ target: viewerRef.pane(0, i + 1), compact: true })),
+    ];
+  const view = View.init(100, 40, true, 2, entries.length, null, 12, true).withWidth(35).withEntries(entries);
+  const top = view.middle() + 2;
+  expect(view.width).toBe(100);
+  expect(view.agentsX()).toBe(0);
+  expect(view.area()).toEqual(new Rect(0, 13, 100, 27));
+  for (const x of [5, 75]) {
+    expect(view.sectionAt(x, top)).toBe("agents");
+    expect(view.hit(x, top)).toEqual({ tag: "entry", entry: 0 });
+    expect(view.hit(x, top + 2)).toEqual({ tag: "entry", entry: 2 });
+    expect(view.agentDrop(x, top + 2)?.index).toBe(2);
+    expect(view.workspaceDrop(x, top)).not.toBeNull();
+  }
+  expect(view.withSearch({ text: "hello", cursor: 5, selection: null }).width).toBe(100);
+  expect(view.grip(34, top)).toBeNull();
+  expect(view.grip(99, top)).toBeNull();
+  expect(view.grip(50, 11)).toBe("height");
+  const dual = View.init(100, 40, true, 0, entries.length, null, 12).withWidth(35);
+  expect(dual.agentsX()).toBe(35);
+  expect(dual.grip(34, top)).toBe("width");
+  expect(dual.area()).toEqual(view.area());
+});
+
 test("controller pane geometry agrees with its complete sidebar without constructing it", () => {
   const view = new Controller(
     transport(async () => {
@@ -90,7 +118,8 @@ test("controller pane geometry agrees with its complete sidebar without construc
     }),
   );
   // This geometry does not depend on workspace or list contents.
-  view.prefs.agents = "all";
+  view.prefs.sidebar_render = "dual_all";
+  view.prefs.sidebar_sort = "manual";
   const picker = new Picker(1);
   const focus = new sidebarFocus.State({ workspace: view.workspaceRef(1) });
   try {

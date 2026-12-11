@@ -584,6 +584,7 @@ export interface Workspace {
   pinned_agents: ({ pane: number } | { headless: number })[];
   starred_sessions: StarredSession[];
   activity_order: ({ pane: number } | { headless: number })[];
+  recent_order: ({ pane: number } | { headless: number })[];
   /** Agents the daemon holds in working until their first turn. */
   starting_agents: ({ pane: number } | { headless: number })[];
   last_agent: Provider | null;
@@ -622,6 +623,7 @@ function workspace(value: any): Workspace {
     pinned_agents: value.pinned_agents ?? [],
     starred_sessions: starredSessions(value.starred_sessions),
     activity_order: value.activity_order ?? [],
+    recent_order: value.recent_order ?? [],
     starting_agents: value.starting_agents ?? [],
     last_agent: Provider.parse(value.last_agent),
     launcher_hidden: strings(value.launcher_hidden).flatMap(text => Row.parse(text) ?? []),

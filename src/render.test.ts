@@ -758,7 +758,7 @@ test("badge redraw preserves cached pixels and shifts only the workspace heading
   // The scope menu opens below the workspaces, clear of the badge.
   u.scope_menu = new sidebar.ScopeMenu();
   const scope = frame(view, [], 100, 30, u);
-  expect(scope).toContain("This workspace");
+  expect(scope).toContain("Unified View");
   expect(scope).toContain("a=p,i=730031");
   u.scope_menu = null;
   // A context menu leaves the badge up unless it opens over it.

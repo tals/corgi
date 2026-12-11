@@ -905,6 +905,10 @@ export async function request(server: Server, client: Peer, request: Request, re
       input.session = session.session;
     }
     session.send(input);
+    if (input.kind === "prompt" && !session.corgi) {
+      const ws = runtime.workspaces?.get(session.workspace_id);
+      if (ws && runtime.raiseRecent(ws, { headless: session.id })) runtime.changed();
+    }
     reply.send({ ok: true });
   } else if (request.op === "headless.events") {
     const after = BigInt(request.payload.after),

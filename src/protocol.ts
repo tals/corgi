@@ -340,6 +340,7 @@ const commands = {
   "agent.move": { workspace: "u32", target: "target", before: ["?target", null] },
   "agent.pin": { workspace: "u32", target: "target", before: ["?target", null], pinned: ["bool", true] },
   "agent.place": { workspace: "u32", target: "target", before: ["?target", null] },
+  "agent.recent": { workspace: "u32", target: "target", before: ["?target", null] },
   "agent.message": { target: "messageTarget", text: "string" },
   "agent.command": {
     index: "u64",

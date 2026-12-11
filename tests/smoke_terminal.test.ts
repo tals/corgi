@@ -700,10 +700,11 @@ appendFileSync(${JSON.stringify(played)}, JSON.stringify({hash:createHash('sha25
     await this.agent_frame("codex", "○", "");
   }
   async test_agent_startup_has_its_own_indicator_and_never_thinks() {
+    this.writeConfig({ sidebar_render: "dual_all", sidebar_sort: "manual" });
     const pane = await this.ordinary_agent("codex", false, true);
     await this.attach();
     const screen = await this.agent_frame("codex", "◌", "", PALETTE.muted);
-    this.assertIn("Starting session", screen[14]);
+    this.assertTrue(screen.some(row => row.slice(0, 27).includes("Starting session")));
     await sleep(0.8);
     this.assertEqual((await this.panes())[0].state, "initializing");
     await this.command("pane.input", { target: pane, data: "ready\r" });

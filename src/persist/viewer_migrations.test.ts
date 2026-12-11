@@ -16,7 +16,10 @@ test.each([
 ])("prefix migration preserves %s on upgrade and uses the old choices on downgrade", (before, after, down) => {
   const original = { viewer: { onboarding_complete: true }, config: { prefix: before, future: true } },
     up = history.up(original, "50cd70f93bfd") as ViewerFiles;
-  expect(up).toEqual({ ...original, config: { prefix: after, future: true } });
+  expect(up).toEqual({
+    viewer: { onboarding_complete: true },
+    config: { prefix: after, future: true },
+  });
   expect(history.up(up, "50cd70f93bfd")).toEqual(up);
   expect(history.down(up, "50cd70f93bfd")).toEqual({ ...original, config: { prefix: down, future: true } });
   expect(original.config.prefix).toBe(before);
@@ -39,7 +42,10 @@ test.each([copied, "d495e64414cb", "67a3f5d4cd43"])(
       config = { ...settings, future_config: 1 },
       original = { viewer: { ...state, ...settings, theme: "corgi" }, config };
     const up = history.up(original, copied) as ViewerFiles;
-    expect(up).toEqual({ viewer: state, config: { ...config, prefix: "ctrl+a" } });
+    expect(up).toEqual({
+      viewer: state,
+      config: { ...config, prefix: "ctrl+a" },
+    });
     expect(original.viewer.theme).toBe("corgi");
     const down = history.down(up, target) as ViewerFiles;
     expect(down.config).toEqual(config);
@@ -56,7 +62,7 @@ test("an absent config does not revive copied settings", () => {
   const state = { onboarding_complete: true },
     up = history.up({ viewer: { ...state, theme: "animal_style" }, config: null }, copied);
   expect(up).toEqual({ viewer: state, config: null });
-  expect(history.down(up, copied)).toEqual(up);
+  expect(history.down(up, copied)).toEqual({ viewer: state, config: null });
 });
 
 test.each([copied, "d495e64414cb", "67a3f5d4cd43"])(

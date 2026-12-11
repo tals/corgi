@@ -119,6 +119,7 @@ literals in UI code. Computed tints blend existing tokens.
 | --- | --- |
 | `bg` | Sidebar, cards, panels |
 | `surface` | Raised areas: launcher, menus, dialogs, limit-spark panel |
+| `workspace` | Workspace headers and bars in Unified View |
 | `selected` | Selected rows; inputs/buttons on `surface`; empty meter cells |
 | `line` | Borders, separators, keycap background |
 | `faint` | Labels, secondary numbers, footers |
@@ -137,6 +138,7 @@ use `muted` or brighter, not `faint`. Hovered agent rows blend `bg` toward
 ### Status
 
 These are the agent-row indicators in [src/sidebar.ts](../src/sidebar.ts).
+Unified View's one-line rows use the same glyphs.
 Unread names also use `strong`, bold. Ended rows use `muted` when selected.
 
 | State | Glyph | Token |

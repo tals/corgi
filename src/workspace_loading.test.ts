@@ -99,6 +99,7 @@ test("a selected cached workspace is highlighted immediately, before its metadat
 test("workspace and tab input runs while a network update is unresolved, and shell input waits for it", async () => {
   const endpoint = localEndpoint("/tmp/corgi-input-loading-test/control.sock", new Probe(), new Host());
   const view = new Controller(endpoint.machine);
+  view.prefs.sidebar_render = "dual_workspace";
   endpoint.controller = view;
   view.input_state.attached = true;
   view.receiveSnapshot(snapshot());

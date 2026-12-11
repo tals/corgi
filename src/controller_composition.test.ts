@@ -21,6 +21,7 @@ function fixture() {
   view.width = 100;
   view.height = 30;
   view.prefs.corgi_intensity = 0;
+  view.prefs.sidebar_render = "dual_workspace";
   const snapshot = {
     workspaces: [1, 2].map(id => ({
       id,
@@ -203,6 +204,9 @@ test.each(["agent name", "workspace name", "sidebar width", "star"] as const)(
 test("subagent metadata follows observation freshness without a dirty flag", () => {
   const f = fixture(),
     metadata = spyOn(f.view, "agentEntries");
+  const children = () =>
+    (metadata.mock.results.at(-1)!.value as ReturnType<Controller["agentEntries"]>).find(row => row.conversation === 91)
+      ?.children;
   try {
     f.at(20000);
     const observed = microTimestamp() - subagentTooltip.fresh_window + 100000;
@@ -223,13 +227,13 @@ test("subagent metadata follows observation freshness without a dirty flag", () 
       }),
     ];
     f.compose();
-    expect((metadata.mock.results.at(-1)!.value as ReturnType<Controller["agentEntries"]>)[0].children).toBe(1);
+    expect(children()).toBe(1);
     f.at(20075);
     f.compose();
-    expect((metadata.mock.results.at(-1)!.value as ReturnType<Controller["agentEntries"]>)[0].children).toBe(1);
+    expect(children()).toBe(1);
     f.at(20150);
     f.compose();
-    expect((metadata.mock.results.at(-1)!.value as ReturnType<Controller["agentEntries"]>)[0].children).toBe(0);
+    expect(children()).toBe(0);
   } finally {
     metadata.mockRestore();
     f.close();

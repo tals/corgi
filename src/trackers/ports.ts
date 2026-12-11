@@ -4,11 +4,12 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { networkInterfaces, endianness } from "node:os";
 import { open, readFile, readdir, readlink, stat } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { constants, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { identify } from "../detection";
 import { processTree } from "../os";
 import type { Runtime } from "../runtime";
+import type { Terminal } from "../pane/terminal";
 export type Kind = "loopback" | "tailscale" | "vpn" | "network";
 export type Interface = {
   name: string;
@@ -20,6 +21,7 @@ export type Scheme = "unknown" | "http" | "https";
 export type Endpoint = {
   label: string;
   label_pending: boolean;
+  needs_attention?: boolean;
   pid: number;
   pane: number;
   name: string;
@@ -94,7 +96,8 @@ export function browserResponse(status: number | null) {
   return status !== null && status >= 200 && status < 400;
 }
 export function url(e: Endpoint, remote: boolean, forwarded = false): string | null {
-  if (e.scheme === "unknown" || !browserResponse(e.http_status)) return null;
+  const failing = e.needs_attention && e.http_status !== null && e.http_status >= 500;
+  if (e.scheme === "unknown" || (!browserResponse(e.http_status) && !failing)) return null;
   const address = host(e, remote, forwarded);
   return address ? `${e.scheme}://${address.includes(":") ? "[" + address + "]" : address}:${e.port}` : null;
 }
@@ -210,6 +213,7 @@ export function sockets(text: string, list: Process[], roots: Root[], all?: Inte
     out.push({
       label: "",
       label_pending: false,
+      needs_attention: false,
       pid,
       pane: root.pane,
       name,
@@ -409,6 +413,27 @@ const stronger = (a: Announcement, than: Announcement | null) => strength[a] > (
 const serving = /\b(listen|serv|running|started|starting|ready|available|bound|open)/i;
 // A distributed job logs its own sockets; those are not for browsers.
 const internal = /\b(c10d|nccl|gloo|rdzv|rendezvous|tcpstore)\b/i;
+/** A trace in the last few lines of server output. A lone source location
+ * is common in ordinary logs, so require a header or a second frame. */
+export function recentStackTrace(output: string): boolean {
+  const lines = Bun.stripANSI(output.slice(-8192)).trimEnd().split(/\r?\n/).slice(-24);
+  const frame = /^\s*at\s+.*(?::\d+(?::\d+)?\)?|\(native\)|\(Native Method\))\s*$/;
+  const python = /^\s*File ".+", line \d+/;
+  let last_python = -Infinity;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i],
+      prev = lines[i - 1] ?? "";
+    if (frame.test(line) && (frame.test(prev) || /^\s*(?:[\w.]*Error|[\w.]*Exception)\s*:/i.test(prev))) return true;
+    if (python.test(line)) {
+      if (/^\s*Traceback \(most recent call last\):\s*$/.test(prev) || i - last_python <= 3) return true;
+      last_python = i;
+    }
+    if (/^goroutine \d+ \[.+\]:/.test(prev) && /\(.*\)$/.test(line) && /^\s+.*\.go:\d+/.test(lines[i + 1] ?? ""))
+      return true;
+    if (/^\s*stack backtrace:\s*$/.test(prev) && /^\s*0:\s+\S/.test(line)) return true;
+  }
+  return false;
+}
 /** Whether `text` says a server listens on `port`: a URL with the port, the
  * latest one if it printed several, or an address or "port N" on a line about
  * serving. Ports nobody printed, like the ones NCCL or ZMQ bind with port 0,
@@ -448,7 +473,7 @@ export function flagged(args: string[], port: number): boolean {
 }
 /** A listening process's command line, and the files its stdout and stderr
  * write to. An agent's background command writes to a file, not the pane. */
-export type Origin = { args: string[]; outputs: string[] };
+export type Origin = { args: string[]; outputs: string[]; incomplete?: boolean };
 export async function origins(pids: number[], signal?: AbortSignal): Promise<Map<number, Origin>> {
   const out = new Map(pids.map(pid => [pid, { args: [], outputs: [] } as Origin]));
   const words = (text: string) => text.split(/[\0\s]+/).filter(Boolean);
@@ -474,6 +499,7 @@ export async function origins(pids: number[], signal?: AbortSignal): Promise<Map
     const origin = out.get(Number(m[1]));
     if (origin) origin.args = words(m[2]);
   }
+  if (lsof === null) for (const origin of out.values()) origin.incomplete = true;
   let origin: Origin | undefined;
   for (const line of lsof?.split("\n") ?? []) {
     if (line.startsWith("p")) origin = out.get(Number(line.slice(1)));
@@ -485,18 +511,21 @@ export async function origins(pids: number[], signal?: AbortSignal): Promise<Map
 /** The start and end of an output file, where servers print their address.
  * Anything but a regular file reads as empty: reading a pipe would take the
  * output from its reader. */
-export async function outputText(path: string): Promise<string> {
+export async function outputText(path: string, tailOnly = false): Promise<string> {
   const window = 64 * 1024;
   try {
     if (!(await stat(path)).isFile()) return "";
-    const handle = await open(path, "r");
+    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
-      const { size } = await handle.stat(),
+      const info = await handle.stat();
+      if (!info.isFile()) return "";
+      const { size } = info,
         read = async (position: number, length: number) => {
           const buffer = Buffer.alloc(length),
             { bytesRead } = await handle.read(buffer, 0, length, position);
           return buffer.subarray(0, bytesRead).toString();
         };
+      if (tailOnly) return await read(Math.max(0, size - 8192), Math.min(size, 8192));
       if (size <= 2 * window) return await read(0, size);
       return (await read(0, window)) + "\n" + (await read(size - window, window));
     } finally {
@@ -568,6 +597,16 @@ export class Tracker {
    * every reload. */
   announcements = new Map<string, Announced>();
   origins = new Map<number, Origin>();
+  private pane_traces = new WeakMap<Terminal, { revision: bigint; found: boolean }>();
+  private paneTrace(terminal: Terminal | undefined): boolean {
+    if (!terminal) return false;
+    const revision = terminal.surface_revision,
+      cached = this.pane_traces.get(terminal);
+    if (cached?.revision === revision) return cached.found;
+    const found = recentStackTrace(terminal.history(8192));
+    this.pane_traces.set(terminal, { revision, found });
+    return found;
+  }
   /** Off, no port is probed and no link is offered. */
   enabled = true;
   configure(enabled: boolean) {
@@ -629,7 +668,10 @@ export class Tracker {
       });
     this.pending = new Snapshot();
     this.done = false;
-    this.thread = this.scan(pane => runtime.pane(pane)?.terminal.history(64 * 1024) ?? "")
+    this.thread = this.scan(
+      pane => runtime.pane(pane)?.terminal.history(64 * 1024) ?? "",
+      pane => this.paneTrace(runtime.pane(pane)?.terminal),
+    )
       .catch(() => {
         this.pending = new Snapshot();
       })
@@ -652,8 +694,8 @@ export class Tracker {
     });
     if (!pending.length) return;
     const unknown = [...new Set(pending.map(e => e.pid))].filter(pid => !this.origins.has(pid));
-    if (unknown.length)
-      for (const [pid, origin] of await origins(unknown, this.abort.signal)) this.origins.set(pid, origin);
+    const scanned = unknown.length ? await origins(unknown, this.abort.signal) : new Map<number, Origin>();
+    for (const [pid, origin] of scanned) if (!origin.incomplete) this.origins.set(pid, origin);
     const texts = new Map<string, string>(),
       read = async (source: string, load: () => string | Promise<string>) => {
         if (!texts.has(source)) texts.set(source, await load());
@@ -662,7 +704,7 @@ export class Tracker {
     for (const e of pending) {
       const key = leadKey(e),
         lead = this.leads.get(key) ?? { seen_at: now, checked_at: 0, failures: 0 },
-        origin = this.origins.get(e.pid),
+        origin = this.origins.get(e.pid) ?? scanned.get(e.pid),
         sources = [await read(`pane ${e.pane}`, () => paneText(e.pane))];
       for (const path of origin?.outputs ?? []) sources.push(await read(path, () => outputText(path)));
       let found: Announcement | null = origin && flagged(origin.args, e.port) ? "flag" : null;
@@ -696,7 +738,25 @@ export class Tracker {
       wait = e.http_status === null ? retryDelay(failures) : browserResponse(e.http_status) ? 60000 : 15000;
     return now - e.probed_at > wait;
   }
-  async scan(paneText: (pane: number) => string) {
+  /** Check each output once per scan. Background servers often redirect both
+   * streams to a log while their owning pane displays an agent conversation. */
+  async markAttention(listeners: Endpoint[], paneTrace: (pane: number) => boolean) {
+    const files = new Map<string, boolean>();
+    for (const e of listeners) {
+      e.needs_attention = false;
+      if (!browserResponse(e.http_status) && (e.http_status ?? 0) < 500) continue;
+      const outputs = this.origins.get(e.pid)?.outputs ?? [];
+      const logs = outputs.filter(path => path.startsWith("/") && !path.startsWith("/dev/"));
+      if (!outputs.length || outputs.some(path => /^\/dev\/(?:tty|pts\/)/.test(path) || !path.startsWith("/"))) {
+        e.needs_attention = paneTrace(e.pane);
+      }
+      for (const path of logs) {
+        if (!files.has(path)) files.set(path, recentStackTrace(await outputText(path, true)));
+        if (files.get(path)) e.needs_attention = true;
+      }
+    }
+  }
+  async scan(paneText: (pane: number) => string, paneTrace = (pane: number) => recentStackTrace(paneText(pane))) {
     const telemetry_started = telemetry.begin();
     try {
       const panes = new Set(this.roots.map(r => r.pane));
@@ -758,6 +818,18 @@ export class Tracker {
         oldest.probed_at = now;
         if (lead) lead.failures = result.status === null ? lead.failures + 1 : 0;
       }
+      const missing = [
+        ...new Set(
+          listeners
+            .filter(e => (browserResponse(e.http_status) || (e.http_status ?? 0) >= 500) && !this.origins.has(e.pid))
+            .map(e => e.pid),
+        ),
+      ];
+      if (missing.length) {
+        for (const [pid, origin] of await origins(missing, this.abort.signal))
+          if (!origin.incomplete) this.origins.set(pid, origin);
+      }
+      await this.markAttention(listeners, paneTrace);
       this.pending = Object.assign(new Snapshot(), {
         processes_available: true,
         ports_available: files !== null,

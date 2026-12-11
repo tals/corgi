@@ -258,10 +258,10 @@ function walk(x0: number, y0: number, x1: number, y1: number): [number, number][
 test("setup aims only at the options a click acts on", () => {
   const s = status(),
     prefs = new Preferences();
-  // UI Style's Intensity sits on rows 9 and 10, its preview below.
+  const rows = draw(Menu.open(), 100, 30, 0, s, prefs);
   for (const [y, kept] of [
-    [10, true],
-    [16, false],
+    [rows.findIndex(row => row.includes("○ All agents")), true],
+    [rows.findIndex(row => row.includes("Release notes")), false],
   ] as const) {
     const menu = Menu.open();
     menu.hover(100, 30, 15, 3, s, prefs, 0);
@@ -344,6 +344,7 @@ test("setup lists every setting beside the selected one's options", () => {
   const top = rows.findIndex(row => row.includes("Corgi setup"));
   expect(rows[top].indexOf("╭")).toBe(8);
   expect(rows[top + 2]).toMatch(/UI Style\s+│\s+Clever Corgi/);
+  expect(rows.join("\n")).not.toContain("Compact sidebar");
   expect(rows.join("\n")).toMatch(/Model +● Claude ▾/);
   for (const use of ["Activity summaries", "Worktree briefs", "Smart Links", "Auto-retry capacity errors"])
     expect(rows.join("\n")).toMatch(new RegExp(`${use} +● On`));
@@ -1032,7 +1033,7 @@ test("the automatic choice says whom it follows", () => {
   expect(text).toContain("Haiku 5.5");
 });
 
-test("on/off settings flip from the list and offer the opposite", () => {
+test("resource readings flip from the list and offer the opposite", () => {
   const menu = Menu.open(),
     prefs = new Preferences(),
     s = status();
@@ -1105,7 +1106,10 @@ test("UI Style puts the sidebar above the visual flourishes, whose slider takes 
     s = status();
   menu.item = "ui_style";
   const text = (now = 0) => draw(menu, 100, 30, now, s, prefs).join("\n");
-  expect(text()).toMatch(/Sidebar[^]*● Left[^]*Visual flourishes[^]*Intensity +50%/);
+  expect(text()).toMatch(/Sidebar position[^]*● Left[^]*Sidebar style[^]*╭─ Unified View ─+╮[^]*○ By Workspace/);
+  expect(text()).toMatch(
+    /○ All agents +manual[^]*├─ ⊟ Dual View ─+┤[^]*○ By Workspace +by ▶ ● ○[^]*● By Workspace +manual[^]*○ All agents +manual[^]*╰─+╯[^]*Visual flourishes[^]*Intensity +50%/,
+  );
   expect(text()).toContain("Intensity");
   expect(text()).toContain("━");
   expect(text()).toContain("agents: corgi ▾");
@@ -1121,7 +1125,7 @@ test("UI Style puts the sidebar above the visual flourishes, whose slider takes 
   menu.openOptions(s, prefs);
   expect(menu.intensityKey("left", s, prefs)).toBeNull();
   expect(menu.escape(s, prefs)).toBe(false);
-  for (let i = 0; i < 3; i++) menu.move(true, s, prefs);
+  menu.move(false, s, prefs);
   expect(menu.intensityKey("left", s, prefs)).toEqual({ kind: "corgi_intensity", value: 45 });
   expect(menu.intensityKey("right", s, prefs)).toEqual({ kind: "corgi_intensity", value: 55 });
   expect(menu.intensityKey("home", s, prefs)).toEqual({ kind: "corgi_intensity", value: 0 });
@@ -1131,6 +1135,34 @@ test("UI Style puts the sidebar above the visual flourishes, whose slider takes 
   expect(text()).not.toContain("~ᐯ");
   expect(text()).toContain("ᶻ");
   expect(text()).toContain("Release notes");
+});
+
+test("the sidebar style box encloses every choice and only its interior takes clicks", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  prefs.sidebar_render = "dual_workspace";
+  menu.openOptions(s, prefs);
+  for (const cols of [44, 100]) {
+    const rows = draw(menu, cols, 36, 0, s, prefs);
+    const top = rows.findIndex(row => row.includes("╭─ Unified View"));
+    expect(top).toBeGreaterThan(0);
+    const left = rows[top].indexOf("╭─"),
+      right = rows[top].indexOf("╮", left);
+    const bottom = rows.findIndex((row, y) => y > top && row[left] === "╰");
+    expect(rows[bottom][right]).toBe("╯");
+    for (let y = top + 1; y < bottom; y++) {
+      if (rows[y][left] === "├") {
+        expect(rows[y][right]).toBe("┤");
+        expect(menu.hit(cols, 36, left + 2, y, s, prefs)).toBeNull();
+      } else {
+        expect([rows[y][left], rows[y][right]]).toEqual(["│", "│"]);
+        expect(menu.hit(cols, 36, left, y, s, prefs)).toBeNull();
+        expect(menu.hit(cols, 36, right - 1, y, s, prefs)).toHaveProperty("option");
+      }
+    }
+    expect(bottom - top).toBe(7);
+  }
 });
 
 test("the intensity slider previews a drag, clamps outside its track, and cancels", () => {
@@ -1144,11 +1176,12 @@ test("the intensity slider previews a drag, clamps outside its track, and cancel
       s = status();
     menu.item = "ui_style";
     menu.openOptions(s, prefs);
+    menu.move(false, s, prefs);
     const rendered = draw(menu, cols, rows, 0, s, prefs);
     const y = rendered.findIndex(row => row.includes("━"));
+    expect(y).toBeGreaterThanOrEqual(0);
     const left = rendered[y].indexOf("━"),
       right = rendered[y].lastIndexOf("─");
-    expect(y).toBeGreaterThanOrEqual(0);
     expect(menu.hit(cols, rows, left, y, s, prefs)).toEqual({ intensity: 0 });
     expect(menu.hit(cols, rows, right, y, s, prefs)).toEqual({ intensity: 100 });
     expect(menu.click({ intensity: 25 }, s, prefs)).toBeNull();
@@ -1420,7 +1453,7 @@ test("the frame takes the terminal's height, and a short list scrolls", () => {
     s = status();
   let rows = draw(menu, 100, 40, 0, s, prefs);
   expect(rows.findIndex(row => row.includes("╭"))).toBe(1);
-  expect(rows.findIndex(row => row.includes("╰"))).toBe(38);
+  expect(rows.findLastIndex(row => row.includes("╰"))).toBe(38);
   // Too short for every row: the selected item and its heading stay in view.
   menu.item = items.at(-1)!;
   rows = draw(menu, 100, 14, 0, s, prefs);

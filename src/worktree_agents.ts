@@ -175,7 +175,10 @@ export function grouped(
   return [...agents.filter(e => !assigned.has(e)), ...groups];
 }
 export function index<W>(
-  entries: sidebar.Entry<sidebar.Heading<W> | sidebar.Asleep | viewerRef.Agent | agentOrder.Target, W>[],
+  entries: sidebar.Entry<
+    sidebar.Heading<W> | sidebar.Asleep | sidebar.LinkTarget | viewerRef.Agent | agentOrder.Target,
+    W
+  >[],
   selection: Selection<W>,
 ): number {
   return entries.findIndex(

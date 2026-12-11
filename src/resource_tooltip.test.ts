@@ -161,6 +161,8 @@ test("a host with GPUs gets a GPU row and columns that stay while workspaces go 
   expect([rect.w, rect.h]).toEqual([82, 32]);
   expect(geometry(160, 40, 28, 4)!.h).toBe(24);
   expect(geometry(160, 40, 28, 4, 8)!.h).toBe(36);
+  // In a full-width top band (side === cols), the card opens below the hovered row.
+  expect(geometry(120, 40, 120, 4)!.y).toBe(5);
   state.update(work, false, 2);
   let lines = shown();
   const top = rect.y + 11;

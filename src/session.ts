@@ -114,8 +114,19 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
       ws.activity_order.move(r.agentTargets(ws), request.payload.target, request.payload.before ?? null);
       break;
     }
+    case "agent.recent": {
+      const ws = r.getWorkspace(request.payload.workspace);
+      r.seedRecent(ws);
+      ws.recent_order.move(r.agentTargets(ws), request.payload.target, request.payload.before ?? null);
+      break;
+    }
     case "agent.message": {
       const { target, delivery, queued } = await agentMessage.send(r, request.payload.target, request.payload.text);
+      const ws =
+        "pane" in target
+          ? r.workspaces.owner(target.pane)
+          : r.workspaces.get(r.sessions.find(s => s.id === target.headless)?.workspace_id ?? 0);
+      if (ws && r.raiseRecent(ws, target)) r.changed();
       // Delivered is delivered, even if the pane closed while the channel answered.
       if ("pane" in target) return { ...(r.pane(target.pane) ? location(r, target.pane) : {}), delivery, queued };
       const headless = r.sessions.find(s => s.id === target.headless);
@@ -708,6 +719,7 @@ function build(r: Runtime, viewer: boolean) {
       pinned_agents: w.pinned_agents.slice(),
       starred_sessions: w.starred_sessions.slice(),
       activity_order: w.activity_order.slice(),
+      recent_order: w.recent_order.slice(),
       starting_agents: r.startingAgents(w),
       last_agent: w.last_agent,
       launcher_hidden: w.launcher_hidden,

@@ -738,6 +738,76 @@ test("a first Codex turn the screen saw finish before its title counts once", ()
   expect(actor.state.turnId()).toBe("next");
 });
 
+test("UserPromptSubmit raises a conversation in recent_order while stop, tool and continuation events do not", () => {
+  const server = new Server("/tmp/corgi-observer-test.sock", "corgi", "test");
+  const ws = new Workspace(1, "/tmp", "demo");
+  server.runtime.workspaces.items.push(ws);
+  const make = () => {
+    const id = ws.model.newTab("");
+    const pane = new Pane(id, Terminal.create(20, 4), ws.cwd);
+    server.runtime.panes.push(pane);
+    return pane;
+  };
+  const first = make(),
+    second = make();
+  try {
+    const firstActor = server.runtime.conversations.get("claude", "session-1"),
+      secondActor = server.runtime.conversations.get("claude", "session-2");
+    first.attachment.select(firstActor);
+    second.attachment.select(secondActor);
+    server.runtime.raiseEntered();
+    expect(ws.recent_order.slice()).toEqual([{ pane: second.id }, { pane: first.id }]);
+    const now = micros();
+    // Non-prompt hooks leave recent_order untouched.
+    for (const [offset, hook_event_name] of [
+      [1n, "PreToolUse"],
+      [2n, "Stop"],
+      [3n, "PreCompact"],
+    ] as const) {
+      hook(server, {
+        provider: "claude",
+        pane: first.id,
+        pid: 1,
+        seq: now + offset,
+        event: { session_id: "session-1", hook_event_name, tool_name: "Bash" },
+        background: false,
+      });
+    }
+    expect(ws.recent_order.slice()).toEqual([{ pane: second.id }, { pane: first.id }]);
+    // A user message bubbles the conversation to the top.
+    hook(server, {
+      provider: "claude",
+      pane: first.id,
+      pid: 1,
+      seq: now + 10n,
+      event: { session_id: "session-1", hook_event_name: "UserPromptSubmit" },
+      background: false,
+    });
+    expect(ws.recent_order.slice()).toEqual([{ pane: first.id }, { pane: second.id }]);
+    // A duplicate/old sequence does not reorder.
+    hook(server, {
+      provider: "claude",
+      pane: second.id,
+      pid: 2,
+      seq: now + 20n,
+      event: { session_id: "session-2", hook_event_name: "UserPromptSubmit" },
+      background: false,
+    });
+    expect(ws.recent_order.slice()).toEqual([{ pane: second.id }, { pane: first.id }]);
+    hook(server, {
+      provider: "claude",
+      pane: first.id,
+      pid: 1,
+      seq: now + 5n,
+      event: { session_id: "session-1", hook_event_name: "UserPromptSubmit" },
+      background: false,
+    });
+    expect(ws.recent_order.slice()).toEqual([{ pane: second.id }, { pane: first.id }]);
+  } finally {
+    server.runtime.destroy();
+  }
+});
+
 test("Antigravity live screen progress feeds summaries without ping-ponging with unchanged transcript polls", async () => {
   const { server, pane, terminal } = fixture(),
     agySession = "221da90c-20f4-462d-a39e-15edf4499261",

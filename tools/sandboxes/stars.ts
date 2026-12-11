@@ -1,5 +1,4 @@
 /** Starred agents in gold: three starred among others at work, waiting and done, sorted by activity. */
-import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { table, type World } from "../sandbox";
 import * as rpc from "../../src/rpc";
@@ -16,8 +15,7 @@ const agents: { name: string; state: "working" | "idle" | "blocked"; seen: boole
 
 export const world: World = {
   configure(s) {
-    const prefs = join(s.home, ".local/state/corgi/viewer.json");
-    writeFileSync(prefs, JSON.stringify({ ...JSON.parse(readFileSync(prefs, "utf8")), agent_sort: "activity" }));
+    s.settings({ sidebar_render: "dual_workspace", sidebar_sort: "activity" });
   },
   seed(s) {
     s.write(join(s.dir, "app", "README.md"), "# app\n\nA workspace for trying starred agents.\n");
@@ -94,7 +92,7 @@ export const world: World = {
       '"app" has three starred agents among others at work, waiting and done, sorted by activity.',
       ...table([
         ["Right-click", "an agent → Star or Unstar."],
-        ["Click", "the agents ▾ menu → Manual to see starred rows among the rest."],
+        ["Click", "the agents ▾ menu → By Workspace (manual) to see starred rows among the rest."],
         [`${s.prefixName} 1`, "the shell tab, so no agent row is focused."],
       ]),
     ];

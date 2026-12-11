@@ -736,6 +736,116 @@ test("a new agent goes on top though another was dragged before it was seen", ()
     r.destroy();
   }
 });
+test("waking a hibernated agent raises it to the top of recent_order, while asleep entries stay put", async () => {
+  const { r, w } = setup();
+  try {
+    const first = addPane(r, w),
+      second = addPane(r, w);
+    first.attachment.select(r.conversations.get("claude", "first"));
+    second.attachment.select(r.conversations.get("claude", "second"));
+    r.raiseEntered();
+    expect(w.recent_order.slice()).toEqual([{ pane: second.id }, { pane: first.id }]);
+    // A dormant agent added asleep does not jump above active conversations.
+    const sleeping = dormant(r, w, new Launch({ provider: "claude" }));
+    sleeping.dormant = true;
+    sleeping.attachment.select(r.conversations.get("claude", "sleeping"));
+    r.raiseEntered();
+    expect(w.recent_order.slice()).toEqual([{ pane: second.id }, { pane: first.id }]);
+    // Waking the hibernated agent bubbles it to the top.
+    await r.wake(sleeping.id, wakeOptions, false);
+    expect(w.recent_order.slice()[0]).toEqual({ pane: sleeping.id });
+    // Hibernating and waking a starred agent also bubbles it to the top of recent_order.
+    r.starAgent(w, { pane: first.id }, true);
+    first.dormant = true;
+    first.launch = new Launch({ provider: "claude" });
+    await r.wake(first.id, wakeOptions, false);
+    expect(w.recent_order.slice()[0]).toEqual({ pane: first.id });
+  } finally {
+    r.destroy();
+  }
+});
+test("unstarring places an agent at the top of the unstarred non-running conversations in recent_order", () => {
+  const { r, w } = setup();
+  try {
+    const running = addPane(r, w),
+      blocked = addPane(r, w),
+      idle1 = addPane(r, w),
+      idle2 = addPane(r, w),
+      starA = addPane(r, w),
+      starB = addPane(r, w);
+    for (const [p, name, state] of [
+      [running, "running", "working"],
+      [blocked, "blocked", "blocked"],
+      [idle1, "idle1", "idle"],
+      [idle2, "idle2", "idle"],
+      [starA, "starA", "idle"],
+      [starB, "starB", "idle"],
+    ] as const) {
+      const actor = r.conversations.get("claude", name);
+      actor.state.state = state;
+      actor.state.observation.completed = 1n;
+      actor.state.finished_since_activity = true;
+      p.attachment.select(actor);
+    }
+    r.raiseEntered();
+    w.agent_order.items = [
+      { pane: starA.id },
+      { pane: starB.id },
+      { pane: running.id },
+      { pane: blocked.id },
+      { pane: idle1.id },
+      { pane: idle2.id },
+    ];
+    w.recent_order.items = [
+      { pane: running.id },
+      { pane: blocked.id },
+      { pane: idle1.id },
+      { pane: idle2.id },
+      { pane: starA.id },
+      { pane: starB.id },
+    ];
+    r.starAgent(w, { pane: starA.id }, true);
+    r.starAgent(w, { pane: starB.id }, true);
+    const manualBefore = w.agent_order.slice();
+    // With running and blocked leading unstarred, unstarring starA lands right before idle1.
+    r.starAgent(w, { pane: starA.id }, false);
+    expect(w.recent_order.slice().filter(t => !w.pinned_agents.has(t))).toEqual([
+      { pane: running.id },
+      { pane: blocked.id },
+      { pane: starA.id },
+      { pane: idle1.id },
+      { pane: idle2.id },
+    ]);
+    // Manual agent_order is untouched.
+    expect(w.agent_order.slice()).toEqual(manualBefore);
+    // When no unstarred agents are running, unstarring starB puts it at the very top of unstarred.
+    running.agent().state = "idle";
+    blocked.agent().state = "idle";
+    r.starAgent(w, { pane: starB.id }, false);
+    expect(w.recent_order.slice().filter(t => !w.pinned_agents.has(t))).toEqual([
+      { pane: starB.id },
+      { pane: running.id },
+      { pane: blocked.id },
+      { pane: starA.id },
+      { pane: idle1.id },
+      { pane: idle2.id },
+    ]);
+    // When every unstarred agent is running, unstarring puts it after all of them.
+    for (const p of [running, blocked, idle1, idle2, starA]) p.agent().state = "working";
+    r.starAgent(w, { pane: starB.id }, true);
+    r.starAgent(w, { pane: starB.id }, false);
+    expect(w.recent_order.slice().at(-1)).toEqual({ pane: starB.id });
+    // A starting agent (idle before its first turn) is treated as running when placing an unstarred row.
+    for (const p of [running, blocked, idle1, idle2, starA]) p.agent().state = "idle";
+    w.starting.add(`pane:${running.id}`);
+    w.recent_order.items = [{ pane: running.id }, { pane: idle1.id }, { pane: starB.id }];
+    r.starAgent(w, { pane: starB.id }, true);
+    r.starAgent(w, { pane: starB.id }, false);
+    expect(w.recent_order.slice().slice(0, 3)).toEqual([{ pane: running.id }, { pane: starB.id }, { pane: idle1.id }]);
+  } finally {
+    r.destroy();
+  }
+});
 test("closing the pane that holds a prompt session stops it; others stay", () => {
   const { r, w } = setup();
   try {

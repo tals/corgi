@@ -2,7 +2,7 @@ import { bind } from "./action";
 import * as viewerRef from "./viewer_ref";
 import { transport } from "./fixtures/transport";
 import { expect, spyOn, test } from "bun:test";
-import { Controller } from "./fixtures/input";
+import { SplitController as Controller } from "./fixtures/input";
 import { Machine } from "./machine";
 import { worktreeSnapshot } from "./mirror";
 import { State, between, columnsFor, displayPath, draw, geometry, listing, sortAt } from "./worktree_tooltip";
@@ -18,6 +18,7 @@ import {
   spotlight_dim,
 } from "./sidebar";
 import { Style, bgRgb, colors, fg, fgRgb } from "./palette";
+import { Rect } from "./layout";
 import * as launcherResume from "./launcher_resume";
 import { Writer, ellipsis } from "./text";
 import * as screen from "./fixtures/screen";
@@ -828,7 +829,8 @@ test("browsing an offscreen group scrolls the existing sidebar without a duplica
 test("a section header folds its agents on click; a worktree's subhead opens its first agent", async () => {
   const { view } = browsing(),
     path = "/repo/.worktrees/1";
-  view.prefs.agent_sort = "activity";
+  view.prefs.sidebar_render = "dual_workspace";
+  view.prefs.sidebar_sort = "activity";
   await view.input(Buffer.from("\x1b[27u"));
   const rows = () => (view as any).sidebarEntries();
   const header = rows().findIndex((e: any) => e.target.section === "idle" && !("workspace" in e.target));
@@ -845,18 +847,21 @@ test("a section header folds its agents on click; a worktree's subhead opens its
 });
 test("entering a worktree in manual sorting preserves activity section folds", async () => {
   const { view } = browsing();
-  view.prefs.agent_sort = "manual";
+  view.prefs.sidebar_render = "dual_all";
+  view.prefs.sidebar_sort = "manual";
   view.folded_sections.add("idle");
   await view.perform({ name: "worktree-select", value: "/repo/.worktrees/1" });
   await view.perform({ name: "worktree-enter" });
   expect(view.headless_notice).toBe(7);
-  view.prefs.agent_sort = "activity";
+  view.prefs.sidebar_render = "dual_workspace";
+  view.prefs.sidebar_sort = "activity";
   expect(view.folded_sections.has("idle")).toBe(true);
 });
 test("entering a worktree whose agents are in a folded section opens it and focuses them", async () => {
   const { view } = browsing(),
     path = "/repo/.worktrees/1";
-  view.prefs.agent_sort = "activity";
+  view.prefs.sidebar_render = "dual_workspace";
+  view.prefs.sidebar_sort = "activity";
   await view.input(Buffer.from("\x1b[27u"));
   await (view as any).selectAgent({ section: "idle" });
   expect((view as any).sidebarEntries().some((e: any) => e.name === "Search agent" && e.exit === null)).toBe(false);
@@ -1019,6 +1024,19 @@ test("callout geometry keeps the agent pane and source badge uncovered", () => {
   expect(rect.x).toBeGreaterThan(side.width);
   expect(rect.contains(badge.x, badge.y)).toBe(false);
   expect(rect.h).toBe(10);
+  const top = View.init(120, 38, true, 0, 0, null, 12, true);
+  const below = geometry(120, 38, top.width, badge.y, 2)!;
+  expect(below.y).toBe(badge.y + 1);
+  expect(below.x + below.w).toBe(119);
+  // On wide terminals (>103 cols) a column-0 badge sits left of the top-band card:
+  // moving horizontally right from the badge keeps the card open, and no side ├ stem draws.
+  const wide = geometry(200, 38, 200, 5, 2)!;
+  const col0Badge = new Rect(60, 5, 5, 1);
+  expect(col0Badge.x + col0Badge.w).toBeLessThan(wide.x);
+  expect(between(wide, col0Badge, 80, 5)).toBe(true);
+  const w = new Writer();
+  draw(w, wide, "repo", "/repo", snapshot(2), new State(), col0Badge);
+  expect(w.buffered()).not.toContain("├");
 });
 test("callout stem matches the selected card background only over a highlighted workspace", () => {
   const view = new Controller(transport(async () => ({})));

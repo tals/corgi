@@ -22,7 +22,6 @@ import {
   type Entry,
   type WorkspaceEntry,
   type Search,
-  type Scope,
   type Section,
   type RenameState,
 } from "./sidebar";
@@ -273,6 +272,11 @@ export interface Ui {
   tab_menu: TabMenu | null;
   port_menu: PortMenu | null;
   scope_menu: ScopeMenu | null;
+  sidebar_preview:
+    | (Pick<Ui, "agents" | "sidebar_compact" | "sidebar_offset" | "scope_label"> & {
+        sidebar_columns?: sidebar.Columns | null;
+      })
+    | null;
   scope_label: string;
   workspace_scope: string;
   agent_search: Search | null;
@@ -283,6 +287,8 @@ export interface Ui {
   inline_rename: RenameState | null;
   sidebar_open: boolean;
   sidebar_band: number;
+  /** Whether the sidebar shows the compact tree. */
+  sidebar_compact: boolean;
   /** The folded sidebar's list that shows as a drawer over the panes. */
   sidebar_drawer: Section | null;
   corgi_badge: corgiBadge.Mode;
@@ -297,6 +303,8 @@ export interface Ui {
   /** The axis of a divider or sidebar edge being dragged. */
   resizing: Axis | null;
   sidebar_offset: number;
+  sidebar_header_push: sidebar.HeaderPush | null;
+  sidebar_columns: sidebar.Columns | null;
   agents: Entry[];
   conversations: subagentTooltip.Conversation[];
   system_model: string;
@@ -376,6 +384,7 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     tab_menu: null,
     port_menu: null,
     scope_menu: null,
+    sidebar_preview: null,
     scope_label: "",
     workspace_scope: "",
     agent_search: null,
@@ -386,6 +395,7 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     inline_rename: null,
     sidebar_open: true,
     sidebar_band: 0,
+    sidebar_compact: false,
     sidebar_drawer: null,
     corgi_badge: "none",
     supports_kitty_graphics: false,
@@ -396,6 +406,8 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     dragged_agent: null,
     resizing: null,
     sidebar_offset: 0,
+    sidebar_header_push: null,
+    sidebar_columns: null,
     agents: [],
     conversations: [],
     system_model: "",
@@ -440,6 +452,9 @@ export function tabBrand(p: Pane): Brand | null {
 }
 /** A brand mark a tab shows at column `x` of the top row. */
 type TabMark = { brand: Brand; x: number };
+export function tabNumber(index: number, preset: keymap.Preset): number {
+  return index + (preset === "tmux" ? 0 : 1);
+}
 /** A tab is a half cell of bar, its number, the badge's half cell, then its
  * label and a space. Untitled tabs keep one width, so they don't move when an
  * agent renames itself; a renamed tab fits its whole title. */
@@ -766,7 +781,7 @@ function drawTabs(
     const len = tabExtent(view, i, start, space - x);
     if (len === 0) break;
     const active = i === view.selection.active;
-    const number = `${i + (preset === "tmux" ? 0 : 1)}`;
+    const number = String(tabNumber(i, preset));
     const focus = view.selection.tabs[i]?.focus;
     const p = tab.title.length === 0 ? panes.find(p => p.id === focus) : undefined;
     // The label is cut to leave a space at its end, unless the bar already cuts the tab.
@@ -805,7 +820,11 @@ function drawTabs(
 }
 /** The sidebar a frame of `u` draws, so hit tests find what it shows. */
 export function sidebarView(u: Ui, width: number, height: number): SidebarView {
-  const entries = u.dragged_agent ? u.dragged_agent.apply(u.agents) : u.agents;
+  const entries = u.dragged_agent
+    ? u.dragged_agent.apply(u.agents)
+    : u.sidebar_compact && u.dragged_workspace
+      ? u.dragged_workspace.applyCompact(u.agents)
+      : u.agents;
   let side = SidebarView.init(
     width,
     height,
@@ -814,6 +833,7 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
     entries.length,
     u.prefs.sidebar_split,
     u.sidebar_band,
+    u.sidebar_compact,
   )
     .withSearch(u.agent_search)
     .withWidth(u.prefs.sidebar_width)
@@ -823,7 +843,36 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
   side.drawer = u.sidebar_drawer;
   side.focus = u.sidebar_focus;
   side = side.withArchives(u.archived_workspaces.length, u.archived_expanded, u.archived_offset, u.archived_focused);
-  const workspaces = u.dragged_workspace ? u.dragged_workspace.apply(u.workspaces) : u.workspaces;
+  const workspaces = !u.sidebar_compact && u.dragged_workspace ? u.dragged_workspace.apply(u.workspaces) : u.workspaces;
+  let columns = u.sidebar_columns;
+  if (columns && u.sidebar_compact && u.dragged_workspace) {
+    // Keep workspace blocks intact across the column boundary during compact drag preview.
+    const left_groups = columns.left.reduce((n, idx) => n + Number(sidebar.isGroup(u.agents[idx].target)), 0);
+    if (left_groups > 0) {
+      let seen = 0;
+      const left: number[] = [];
+      const right: number[] = [];
+      let pending_machines: number[] = [];
+      for (let i = 0; i < entries.length; i++) {
+        if (sidebar.isMachine(entries[i].target)) {
+          pending_machines.push(i);
+          continue;
+        }
+        if (sidebar.isGroup(entries[i].target)) {
+          seen++;
+          const target = seen <= left_groups ? left : right;
+          target.push(...pending_machines, i);
+          pending_machines = [];
+          continue;
+        }
+        const target = seen <= left_groups ? left : right;
+        target.push(...pending_machines, i);
+        pending_machines = [];
+      }
+      if (pending_machines.length > 0) (seen < left_groups ? left : right).push(...pending_machines);
+      columns = { ...columns, left, right };
+    }
+  }
   side = side
     .withWorkspaces(
       workspaces.length,
@@ -831,7 +880,8 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
       workspaces.map(row => row.machine),
       workspaces.map(row => row.collapsed),
     )
-    .withEntries(entries)
+    .withEntries(entries, u.sidebar_header_push)
+    .withColumns(columns)
     .withRename(u.inline_rename);
   side.corgi_badge = u.corgi_badge;
   side.supports_kitty_graphics = u.supports_kitty_graphics;
@@ -867,8 +917,12 @@ export function frame(
   const view = layout ?? new LayoutView(new Model(), new Selection());
   const model = view.model;
   const w = new Writer();
-  const entries = u.dragged_agent ? u.dragged_agent.apply(u.agents) : u.agents;
-  const workspaces = u.dragged_workspace ? u.dragged_workspace.apply(u.workspaces) : u.workspaces;
+  const entries = u.dragged_agent
+    ? u.dragged_agent.apply(u.agents)
+    : u.sidebar_compact && u.dragged_workspace
+      ? u.dragged_workspace.applyCompact(u.agents)
+      : u.agents;
+  const workspaces = !u.sidebar_compact && u.dragged_workspace ? u.dragged_workspace.apply(u.workspaces) : u.workspaces;
   const dragging = u.dragged_agent !== null || u.dragged_workspace !== null || u.docking?.dragging === true;
   const side = sidebarView(u, width, height);
   const signals: { quality: Quality; x: number; y: number }[] = [];
@@ -1005,9 +1059,10 @@ export function frame(
           break;
         }
       } else {
+        const port = sidebar.portAt(side, u.workspaces, pointer.x, pointer.y);
         link_pointer =
           sidebar.worktreeAt(side, u.workspaces, pointer.x, pointer.y) !== null ||
-          sidebar.portWorkspace(side, u.workspaces, pointer.x, pointer.y) !== null ||
+          port !== null ||
           corgiBadge.hit(u.corgi_badge, side.width, pointer.x, pointer.y);
         const found = side.hit(pointer.x, pointer.y);
         switch (found.tag) {
@@ -1017,6 +1072,7 @@ export function frame(
           case "agent_scope":
           case "agent_new":
           case "agent_options":
+          case "link_pane":
           case "active":
           case "archives":
           case "archived_workspace":
@@ -1036,9 +1092,7 @@ export function frame(
           const add_x = side.tabX() + addTabX(view, width - side.tabX() - side.panel);
           link_pointer = link_pointer || (pointer.x >= add_x && pointer.x < add_x + 3);
         }
-        const port = sidebar.portWorkspace(side, u.workspaces, pointer.x, pointer.y),
-          port_url = sidebar.portLink(side, u.workspaces, pointer.x, pointer.y);
-        hovered_uri = port && port_url ? sidebar.linkStatus(port, port_url) : null;
+        hovered_uri = port?.url ? sidebar.linkStatus(port.workspace, port.url) : null;
         // The sidebar's last column drags its width, ahead of any control there.
         const grip = side.grip(pointer.x, pointer.y);
         if (grip) resize_hover = grip === "width" ? "horizontal" : "vertical";
@@ -1191,18 +1245,33 @@ export function frame(
   if (u.docking) for (const rect of drawDocking(w, u.docking, panes, side.area())) cover(rect);
   // The host may leave its last mouse report at the window edge.
   if (u.pointer && u.pointer.x > 0 && !dragging && !on_card && noOverlay(u)) {
-    side.hovered = sidebar.agentIndexAt(side, entries, u.pointer.x, u.pointer.y);
+    side.hovered = sidebar.hoverIndexAt(side, entries, u.pointer.x, u.pointer.y);
     if (!on_link_card && !on_peek && !on_git && !u.connection_card?.rect.contains(u.pointer.x, u.pointer.y))
       side.machine_hover = sidebar.machineHeaderAt(side, u.pointer.x, u.pointer.y)?.rect.y ?? null;
   }
   side.spotlight = u.worktree_spotlight;
-  const archive_marks: { brand: Brand; x: number; y: number }[] = [];
+  const sidebar_marks: { brand: Brand; x: number; y: number }[] = [];
   const dim_sidebar = none !== null && u.archived_workspaces.length === 0;
-  if (!dim_sidebar && u.pictures && u.cell_pixels)
-    side.archive_marks = (brand, x, y) => {
-      archive_marks.push({ brand, x, y });
+  if (!dim_sidebar && !u.sidebar_preview && u.pictures && u.cell_pixels)
+    side.brand_marks = (brand, x, y) => {
+      sidebar_marks.push({ brand, x, y });
     };
-  if (dim_sidebar) {
+  if (u.sidebar_preview) {
+    const preview = u.sidebar_preview;
+    const ghost = sidebarView(
+      {
+        ...u,
+        ...preview,
+        sidebar_header_push: null,
+        sidebar_columns: preview.sidebar_columns ?? null,
+      },
+      width,
+      height,
+    );
+    const dimmed = new Writer();
+    ghost.draw(dimmed, preview.agents, workspaces, u.archived_workspaces);
+    sidebar.writeExit(w, dimmed.buffered(), 0.35);
+  } else if (dim_sidebar) {
     const dimmed = new Writer();
     side.draw(dimmed, entries, workspaces, u.archived_workspaces);
     sidebar.writeExit(w, dimmed.buffered(), noWorkspace.dim);
@@ -1211,7 +1280,7 @@ export function frame(
     side.draw(w, entries, workspaces, u.archived_workspaces);
     if (none) side.drawTitleRow(w, create_lit);
   }
-  if (u.git_hover !== null) sidebar.drawGitAction(w, side, u.workspaces, u.git_hover);
+  if (u.git_hover !== null && !u.sidebar_preview) sidebar.drawGitAction(w, side, u.workspaces, u.git_hover);
   if (u.review_draw) u.review_draw(w);
   const paste_at = u.paste_card ? placeCard(view, panes, area, u.paste_card, u) : null;
   if (paste_at && u.pointer && pasteCard.linkAt(u.paste_card!, paste_at, u.pointer.x, u.pointer.y)) link_pointer = true;
@@ -1243,7 +1312,7 @@ export function frame(
         : null;
     const chip_width = waiting?.rect.x ?? width;
     if (text || !u.prompt_cue)
-      cover(writeChip(w, text, chip_width, height, u.pointer, u.sidebar_focus ? side.width : 0));
+      cover(writeChip(w, text, chip_width, height, u.pointer, u.sidebar_focus ? side.beside() : 0));
     else cover(writeChip(w, u.prompt_cue.text, chip_width, height, u.pointer, 0, cue_mark[u.prompt_cue.tone]));
     if (waiting) {
       startupCard.drawBanner(w, waiting);
@@ -1413,7 +1482,7 @@ export function frame(
     cover(new Rect(box.x, box.y, box.width, box.height));
   }
   if (u.scope_menu) {
-    u.scope_menu.draw(w, side, width, height, u.workspaces, u.prefs.agents as Scope, u.prefs.agentSort());
+    u.scope_menu.draw(w, side, width, height, u.prefs.agentListMode());
     cover(ScopeMenu.bounds(side, width, height));
   }
   const managed = u.corgi_setup?.managing()
@@ -1508,7 +1577,7 @@ export function frame(
   if (u.pictures && u.cell_pixels && !u.signal_bars_hidden && !u.signin_draw && !u.signin_exit)
     for (const { quality, x, y } of signals) signalBars.place(u.pictures, quality, x, y, u.cell_pixels);
   if (u.pictures && u.cell_pixels && !u.agent_launcher && !u.corgi_setup && !u.signin_draw && !u.signin_exit)
-    for (const { brand, x, y } of archive_marks) tabIcons.place(u.pictures, brand, x, y, u.cell_pixels);
+    for (const { brand, x, y } of sidebar_marks) tabIcons.place(u.pictures, brand, x, y, u.cell_pixels);
   if (marks && u.pictures && u.cell_pixels && !u.agent_launcher && !u.corgi_setup && !u.signin_draw && !u.signin_exit)
     for (const { brand, x } of marks) tabIcons.place(u.pictures, brand, x, side.tabY(), u.cell_pixels);
   if (dragging) {

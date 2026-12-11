@@ -26,19 +26,22 @@ export function geometry(
   closed = 0,
   lines = 1,
 ): Rect | null {
-  const w = Math.min(100, cols - side - 3);
+  const below = side === cols;
+  const w = Math.min(100, cols - (below ? 0 : side) - 3);
   if (w < 52 || rows < 12) return null;
   const h = Math.min(rows - 2, 8 + Math.max(1, count) * lines - closed);
+  if (below) return new Rect(cols - w - 1, Math.min(anchor + 1, rows - h - 1), w, h);
   return new Rect(side + 2, Math.max(1, Math.min(anchor - 1, rows - h - 1)), w, h);
 }
 /** The triangle from the badge to the card's left edge, which the pointer
  * crosses between them; it includes the badge's own cells. */
 export function between(rect: Rect, badge: Rect, x: number, y: number): boolean {
+  if (badge.contains(x, y)) return true;
   const ax = badge.x,
     ay = badge.y,
     edge = rect.x;
   if (x < ax || x >= edge) return false;
-  const top = (rect.y - ay) * (x - ax),
+  const top = rect.y > ay ? 0 : (rect.y - ay) * (x - ax),
     bottom = (rect.y + rect.h - 1 - ay) * (x - ax),
     slope = (y - ay) * (edge - ax);
   return slope >= top && slope <= bottom;
@@ -600,6 +603,8 @@ export function draw(
     bar = scrollThumb.thumb(state.capacity(rect, shown.closed) * lines, entries.length * lines, offset * lines);
   if (bar) for (let k = bar.start; k < bar.start + bar.len; k++) grid.put(rect.w - 1, 5 + k, "┃", c.muted);
   line(rect.h - 1, 0, "╰" + "─".repeat(rect.w - 2) + "╯", rect.w, "line");
+  // A full-width top list opens the card directly under the badge.
+  if (badge && (badge.x + badge.w > rect.x || rect.y > badge.y)) badge = null;
   const port = badge ? Math.max(rect.y + 1, Math.min(badge.y, rect.y + rect.h - 2)) : 0;
   if (badge) grid.put(0, port - rect.y, "├", c.muted);
   w.write("\x1b7\x1b[?25l");

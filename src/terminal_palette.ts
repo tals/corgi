@@ -208,6 +208,20 @@ function gold(ansi: (Rgb | null)[], grounds: Rgb[], extreme: Rgb): Rgb | null {
   }
   return null;
 }
+/** A cool structural hue from the terminal's ANSI blue slots (`4`, `12`), lifted
+ * to read on `grounds` and kept apart from `accent` so workspace chrome never
+ * mimics working indicators. Null on monochrome or blue-less themes. */
+export function workspaceColor(c: Colors, grounds: Rgb[], accent: Rgb): Rgb | null {
+  const extreme: Rgb = light(c) ? [0, 0, 0] : [255, 255, 255];
+  const fits = (ink: Rgb) => grounds.every(ground => contrast(ink, ground) >= readable);
+  const candidates = [4, 12]
+    .map(slot => c.ansi[slot])
+    .filter((color): color is Rgb => color !== null && lch(oklab(color))[1] >= min_chroma)
+    .map(color => lift(color, extreme, fits))
+    .filter(candidate => distance(candidate.rgb, accent) >= apart);
+  if (candidates.length === 0) return null;
+  return candidates.reduce((best, next) => (next.moved < best.moved ? next : best)).rgb;
+}
 /** `color` turned toward `hue` by the least that makes it `distinct`, readable by `fits`. */
 function turn(
   color: Rgb,

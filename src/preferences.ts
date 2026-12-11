@@ -24,7 +24,7 @@ import { supportedPreset, parsePrefix, defaultPrefix, type Preset, type Prefix }
 import * as palette from "./palette";
 import { Provider } from "./providers";
 import * as effort from "./providers/effort";
-import type { Scope, Sort } from "./sidebar";
+import { isCompact, render_methods, sidebar_sorts, type AgentListMode, type RenderMethod, type Sort } from "./sidebar";
 import * as worktreeFolder from "./worktree_folder";
 import * as keybindings from "./keybindings";
 import * as ghosttyIntegration from "./ghostty_integration";
@@ -52,10 +52,6 @@ export type PromptModel = {
   effort: effort.Effort | null;
 };
 export class Preferences {
-  /** The agent scope persists across viewer restarts. */
-  agents: Scope = "workspace";
-  /** An explicit agent order; unset follows the default without saving it. */
-  agent_sort: Sort | undefined = undefined;
   /** The last dragged sidebar width seeds new viewers; open ones keep their own. */
   sidebar_width = 28;
   /** The last dragged agents header row, seeding new viewers like the width;
@@ -75,6 +71,10 @@ export class Preferences {
   /** Unset follows this viewer's locale; CORGI_LANG overrides an explicit choice. */
   language: locale.Locale | undefined = undefined;
   resources: Resources = { enabled: true };
+  /** Explicit sidebar render method; unset follows the default without saving it. */
+  sidebar_render: RenderMethod | undefined = undefined;
+  /** Explicit sidebar agent sort; unset follows the default without saving it. */
+  sidebar_sort: Sort | undefined = undefined;
   /** Decorative sidebar corgi brightness, from off (0) to full (100). */
   corgi_intensity = 50;
   /** The theme picked in setup or onboarding; unset, the terminal picks
@@ -90,8 +90,17 @@ export class Preferences {
    * model of the agent run most. */
   prompt_model: PromptModel | "auto" | undefined = undefined;
 
-  agentSort(): Sort {
-    return this.agent_sort ?? "manual";
+  sidebarRender(): RenderMethod {
+    return this.sidebar_render ?? "dual_workspace";
+  }
+  sidebarSort(): Sort {
+    return this.sidebar_sort ?? "manual";
+  }
+  compactSidebar(): boolean {
+    return isCompact(this.sidebarRender());
+  }
+  agentListMode(): AgentListMode {
+    return { render: this.sidebarRender(), sort: this.sidebarSort() };
   }
   bindings(): readonly Binding[] {
     let cached = binding_cache.get(this);
@@ -128,6 +137,8 @@ const settings: readonly string[] = [
   "theme",
   "corgi_intensity",
   "resources",
+  "sidebar_render",
+  "sidebar_sort",
   "worktree_folder",
   "sidebar_position",
 ];
@@ -526,8 +537,6 @@ type Skipped = { field: string; reason: string };
 function readState(d: Record<string, any>, v: Preferences): void {
   const whole = (value: unknown, min: number): value is number =>
     Number.isInteger(value) && (value as number) >= min && (value as number) <= 65535;
-  if (d.agents === "workspace" || d.agents === "all") v.agents = d.agents;
-  if (d.agent_sort === "activity" || d.agent_sort === "manual") v.agent_sort = d.agent_sort;
   // Only an explicit false runs onboarding: a garbled value comes from a hand edit after setup.
   if ("onboarding_complete" in d) v.onboarding_complete = d.onboarding_complete !== false;
   if (whole(d.sidebar_width, 0)) v.sidebar_width = Math.max(d.sidebar_width, 20);
@@ -554,6 +563,8 @@ function readState(d: Record<string, any>, v: Preferences): void {
 const enums = {
   preset: ["corgi", "tmux", "herdr", "cmux"],
   sidebar_position: sidebar_positions,
+  sidebar_render: render_methods,
+  sidebar_sort: sidebar_sorts,
 } as const;
 /** config.json's fields, each read alone: one this build can't use keeps its
  * default and names itself, without costing the others. */

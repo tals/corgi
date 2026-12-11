@@ -348,7 +348,18 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
     const shown = pane.agent(),
       previous_state = shown.state,
       completed = shown.observation.completed;
-    if (seen.shown && speaks && (claim || job)) ding = pane.detection.show(target, seen.shown, watched);
+    if (seen.shown && speaks && (claim || job)) {
+      ding = pane.detection.show(target, seen.shown, watched);
+      if (
+        (actor === null || pane.detection.screen_only) &&
+        !seen.compacting &&
+        previous_state === "idle" &&
+        pane.agent().state === "working"
+      ) {
+        const ws = runtime.workspaces.owner(pane.id);
+        if (ws) runtime.raiseRecent(ws, { pane: pane.id });
+      }
+    }
     if (actor) {
       if (target !== actor.state) actor.screen(pane.attachment.provisional, ding, now);
       if (actor.state.state === "working") actor.observeCompactionScreen(seen.compacting, now);
@@ -461,11 +472,13 @@ function apply(server: Server, actor: Actor, held: Held, now: number) {
   const runtime = server.runtime,
     workers = start(server);
   if (held.pid > 0) actor.pid = held.pid;
+  const prompted = held.event.kind === "prompt" && !held.event.continuation && held.seq > actor.state.last_seq;
   attention(
     server,
     runtime.conversations.observeHook(actor, held.event, held.seq, actorWatched(server, actor.id), now, held.presence),
     actor.state.state,
   );
+  if (prompted && actor.state.last_seq === held.seq) runtime.raiseActorRecent(actor);
   workers.summaries.reconcile(runtime.conversations.items, runtime.panes);
   if (held.event.initial_request) workers.summaries.names.offer(actor, held.event.initial_request);
   changed(server);
@@ -600,11 +613,26 @@ export async function tick(server: Server) {
           clock.milliTimestamp(),
           Date.now() / 1000,
         );
+        const previous_state = actor.state.state,
+          previous_turn = actor.state.turnId(),
+          previous_seq = actor.state.last_seq,
+          binding = previous_seq === 0n;
         attention(
           server,
           actor.observeSnapshot(snapshot, actorWatched(server, actor.id), clock.microTimestamp(), retry_at > 0),
           actor.state.state,
         );
+        if (
+          snapshot.lifecycle &&
+          !binding &&
+          !retry_at &&
+          !snapshot.compacting &&
+          snapshot.state === "working" &&
+          BigInt(snapshot.observed_at) > previous_seq &&
+          actor.state.last_seq === BigInt(snapshot.observed_at) &&
+          (previous_state === "idle" || (snapshot.turn.len > 0 && snapshot.turn.text() !== previous_turn))
+        )
+          runtime.raiseActorRecent(actor);
         if (snapshot.lifecycle || snapshot.children_complete || snapshot.children.length) {
           observeChildren(server, actor, snapshot, clock.microTimestamp());
         }

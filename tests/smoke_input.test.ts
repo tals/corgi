@@ -363,7 +363,7 @@ class SmokeInput extends Runtime {
     });
     screen = await this.agent_frame("claude", "▶", "🔧");
     this.assertEqual((await this.session()).panes[0].agent.cwd, "/a/very/long/working/directory/backend");
-    this.assertIn("Read", screen[14]);
+    this.assertTrue(screen.some(row => row.slice(0, 27).includes("Read")));
     await this.rpc({
       op: "hook",
       pane,
@@ -378,6 +378,7 @@ class SmokeInput extends Runtime {
     await this.agent_frame("claude", "▶", "thinking");
   }
   async test_sidebar_headless_updates_and_selection_keep_approvals_pending() {
+    this.writeConfig({ sidebar_render: "dual_all", sidebar_sort: "manual" });
     await this.open_pane({ cwd: this.temp.name, command: "sleep 30" });
     await this.attach();
     await this.get_type("frame");
@@ -409,6 +410,7 @@ class SmokeInput extends Runtime {
     await this.frame_with("Ctrl+T");
   }
   async test_headless_tool_activity_tracks_overlapping_calls_and_clears_on_turn_end() {
+    this.writeConfig({ sidebar_render: "dual_all", sidebar_sort: "manual" });
     await this.attach();
     await this.get_type("frame");
     for (const provider of ["codex", "claude"]) {

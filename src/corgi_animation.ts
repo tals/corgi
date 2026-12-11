@@ -6,7 +6,7 @@
 import * as palette from "./palette";
 import * as frames from "./corgi_frames";
 import * as i18n from "./i18n";
-import { displayWidth, ellipsis } from "./text";
+import { clamp, displayWidth, ellipsis } from "./text";
 const golden = 0x9e3779b9;
 /** Murmur3's 32-bit finalizer. Only 32-bit math, which QML's engine has too. */
 function mix(value: number): number {
@@ -841,10 +841,13 @@ export function herdScene(width: number, step: number) {
     finished: p >= 10 + curl.length - 1,
   };
 }
-export function writeHerd(width: number, step: number) {
+type HerdTimer = { text: string; tone: palette.Token };
+export function writeHerd(width: number, step: number, timer?: HerdTimer) {
   if (width < herdWidth()) return palette.fg("text") + ellipsis(i18n.t`Compacting…`, width);
   const scene = herdScene(width, step),
     dog = [...scene.dog];
+  const timer_x = timer ? width - displayWidth(timer.text) : width;
+  const reveal_timer = timer && timer_x > scene.x + displayWidth(scene.dog);
   let at = 0,
     letter = 0,
     out = "";
@@ -855,7 +858,10 @@ export function writeHerd(width: number, step: number) {
     return palette.fg(color);
   };
   for (let col = 0; col < width; col++) {
-    if (col >= scene.x && at < dog.length) {
+    if (reveal_timer && col === timer_x) {
+      out += tint(timer.tone) + timer.text;
+      break;
+    } else if (col >= scene.x && at < dog.length) {
       const glyph = dog[at++];
       out += tint(scene.finished ? "text" : "faint") + (glyph === "~" ? wagTail(Math.floor(step / 2)) : glyph);
     } else if (letter < scene.word.length && scene.letters[letter] === col) {
@@ -865,6 +871,54 @@ export function writeHerd(width: number, step: number) {
     } else out += " ";
   }
   return out;
+}
+
+export const unpack_ms = 1200;
+/** The context digits fold toward the right edge, where the letters come out.
+ * Positions count from the right so the title can yield as the letters move left. */
+export function unpack(
+  width: number,
+  elapsed: number,
+  figure: { text: string; color: palette.Rgb } | null,
+  background: palette.Rgb,
+) {
+  const cells: { right: number; width: number; glyph: string; color: palette.Rgb }[] = [];
+  const digits = figure?.text.length ?? 0;
+  if (figure) {
+    for (const [index, glyph] of Array.from(figure.text).entries()) {
+      const fade = clamp((elapsed - 80 - 85 * index) / 240, 0, 1);
+      if (fade >= 1) continue;
+      const right = 1 + Math.round((digits - 1 - index) * (1 - fade));
+      if (right > width) continue;
+      cells.push({ right, width: 1, glyph, color: palette.mix(figure.color, background, 100 * fade) });
+    }
+  }
+  const herd = width >= herdWidth() ? herdScene(width, 0) : null;
+  const word = herd?.word ?? (width > 1 ? wordCells(i18n.t`Compacting…`) : []);
+  let next = 0;
+  for (const [index, cell] of word.entries()) {
+    const age = elapsed - 200 - (index * 385) / Math.max(1, word.length - 1);
+    if (age <= 0) break;
+    const progress = clamp(age / 530, 0, 1);
+    const target = herd?.letters[index] ?? cell.start + 2;
+    const start = width - cell.width;
+    const at = Math.max(next, target + Math.round((start - target) * (1 - progress) ** 2));
+    if (at > start) break;
+    next = at + cell.width;
+    const right = width - at;
+    if (cells.some(painted => painted.right - painted.width < right && painted.right > right - cell.width)) continue;
+    const tone = progress < 0.55 ? "warm" : herd && !herd.lit[index] ? "faint" : "text";
+    const color = palette.mix(palette.colors[tone], background, 100 * (1 - clamp(age / 110, 0, 1)));
+    cells.push({ right, width: cell.width, glyph: cell.glyph, color });
+  }
+  if (!herd) {
+    const pile = clamp((elapsed - (width > 1 ? 1010 : 320)) / 150, 0, 1);
+    if (pile > 0 && !cells.some(cell => cell.right === width)) {
+      const color = palette.mix(palette.colors.faint, background, 100 * (1 - pile));
+      cells.push({ right: width, width: 1, glyph: spinner(true, elapsed), color });
+    }
+  }
+  return { cells, width: Math.min(width, Math.max(digits, ...cells.map(cell => cell.right))) };
 }
 export const farewell_tick_ms = 35;
 /** Ticks the corgi sits before it walks off, and its stop by the signpost:
@@ -1181,8 +1235,8 @@ export class Presentation {
   revealedColumns(room: number, now: number) {
     return Math.min(room, Math.floor(this.revealPosition(room, now)));
   }
-  writeHerding(room: number, now: number) {
-    return writeHerd(room, this.herdStep(now));
+  writeHerding(room: number, now: number, timer?: HerdTimer) {
+    return writeHerd(room, this.herdStep(now), timer);
   }
   /** Whether the corgi has curled into the ellipsis, leaving the row past it free. */
   herded(room: number, now: number) {

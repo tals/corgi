@@ -14,6 +14,13 @@ import { Writer, displayWidth, writeEllipsis, sat } from "./text";
 /** Part of a note in its own color; `at`, when given, learns the cell it
  * starts on, for a picture drawn over it. */
 export type Run = [string, Token, ((col: number, row: number) => void)?];
+export function writeRuns(w: Writer, runs: Run[], col: number, row: number, faint: Token): void {
+  for (const [part, token, at] of runs) {
+    at?.(col, row);
+    w.write(fg(token === "faint" ? faint : token) + part);
+    col += displayWidth(part);
+  }
+}
 export function sameRuns(a: Run[], b: Run[]): boolean {
   return a.length === b.length && a.every(([text, token], i) => text === b[i][0] && token === b[i][1]);
 }
@@ -32,7 +39,7 @@ export interface Choice {
   dim?: boolean;
   /** A non-selectable section heading inside a grouped menu. */
   heading?: boolean;
-  /** A rule across the box, joined to its border, between groups of choices. */
+  /** A rule across the box, with an optional section title in `text`. */
   divider?: boolean;
   /** Tree depth, with four cells per level. */
   depth?: number;
@@ -165,6 +172,11 @@ export function row(
   if (choice.divider) {
     w.write(`\x1b[${b.y + y + 1};${b.x + 1}H` + new Style({ fg: "line", bg: "surface" }).sgr());
     w.write("├" + "─".repeat(Math.max(0, b.w - 2)) + "┤");
+    if (choice.text && b.w >= 7) {
+      w.write(`\x1b[${b.y + y + 1};${b.x + 3}H ` + new Style({ fg: "strong", bg: "surface", bold: true }).sgr());
+      writeEllipsis(w, choice.text, b.w - 6);
+      w.write(" \x1b[22m");
+    }
     return;
   }
   if (choice.heading && note_column === undefined) {
@@ -218,14 +230,8 @@ export function row(
   if (displayWidth(choice.note) > note_room) {
     w.write(fg(faint));
     writeEllipsis(w, choice.note, note_room);
-  } else if (choice.runs) {
-    let col = right;
-    for (const [part, token, at] of choice.runs) {
-      at?.(col, b.y + y);
-      w.write(fg(token === "faint" ? faint : token) + part);
-      col += displayWidth(part);
-    }
-  } else w.write(fg(faint) + choice.note);
+  } else if (choice.runs) writeRuns(w, choice.runs, right, b.y + y, faint);
+  else w.write(fg(faint) + choice.note);
   w.write(style);
   w.write(`\x1b[${line};${b.x + 1 + indent + inset}H`);
   writeEllipsis(w, choice.text, sat(sat(right, b.x + indent + inset), 2));

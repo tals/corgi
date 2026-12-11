@@ -16,6 +16,7 @@ import {
   announcement,
   flagged,
   outputText,
+  recentStackTrace,
   retryDelay,
   Tracker,
   type Endpoint,
@@ -212,6 +213,53 @@ test("proc socket tables read like lsof's addresses", () => {
   expect(table.get("102")!.address).toBe("*:4000");
   expect(table.get("103")!.listening).toBe(false);
   expect(table.get("104")!.address).toBe("[::1]:9000");
+});
+
+test("recent trace frames flag server output without treating request logs and isolated locations as traces", () => {
+  const stack = "TypeError: failed\n    at handle (/app/server.ts:12:4)\n    at serve (/app/main.ts:42:3)";
+  for (const trace of [
+    stack,
+    stack.slice(stack.indexOf("    at")),
+    "Error: failed\n    at /app/server.ts:12:4",
+    'Traceback (most recent call last):\n  File "/app/web.py", line 12, in get\nValueError: invalid',
+    "java.lang.RuntimeException: failed\n\tat app.Server.run(Server.java:10)",
+    "panic: runtime error\ngoroutine 1 [running]:\nmain.main()\n\t/app/main.go:12 +0x10",
+    "panic: runtime error\r\ngoroutine 1 [running]:\r\nmain.main()\r\n\t/app/main.go:12 +0x10",
+    "stack backtrace:\n   0: std::panicking::begin_panic",
+  ])
+    expect(recentStackTrace(trace)).toBe(true);
+  for (const log of [
+    "GET /error 500\nGET /api 200",
+    "build error at src/main.ts:3:12",
+    "    at handle (/app/server.ts:12:4)",
+    "first request\n    at /app/main.ts:42:3\nrequest complete\n    at /app/main.ts:51:3",
+    stack + "\nGET /ok 200".repeat(24),
+  ])
+    expect(recentStackTrace(log)).toBe(false);
+});
+
+test("redirected server output is checked independently of other links in its pane and clears on recovery", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corgi-link-traces-")),
+    log = join(dir, "server.log");
+  const tracker = new Tracker(),
+    foreground = endpoint({ pid: 1 }),
+    background = endpoint({ pid: 2, port: 8080, http_status: 500 });
+  tracker.origins.set(2, { args: [], outputs: [log] });
+  const sample = async (pane: boolean) => tracker.markAttention([foreground, background], () => pane);
+  try {
+    writeFileSync(log, "Serving requests");
+    await sample(true);
+    expect([foreground.needs_attention, background.needs_attention]).toEqual([true, false]);
+    writeFileSync(log, "Error: offline\n    at connect (/app/db.ts:1:3)");
+    await sample(false);
+    expect([foreground.needs_attention, background.needs_attention]).toEqual([false, true]);
+    expect(url(background, false)).toBe("http://localhost:8080");
+    writeFileSync(log, "recovered");
+    await sample(false);
+    expect(background.needs_attention).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("servers announce ports by URL, address or port number", () => {

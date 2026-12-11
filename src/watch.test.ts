@@ -153,7 +153,8 @@ test("the summary lists each workspace's agents as the sidebar sorted by activit
     const viewer: any = new Controller({ request: transport(async () => ({})).request });
     try {
       viewer.receiveSnapshot(wire);
-      viewer.prefs.agent_sort = "activity";
+      viewer.prefs.sidebar_render = "dual_workspace";
+      viewer.prefs.sidebar_sort = "activity";
       expect(
         viewer
           .agentEntries()

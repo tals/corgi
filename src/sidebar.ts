@@ -15,7 +15,7 @@ import * as worktrees from "./worktrees";
 import type * as hostImages from "./host_images";
 import * as rowGlide from "./row_glide";
 import type { Summary as ArchiveSummary } from "./archive_summary";
-import type { Brand } from "./process_name";
+import { brandOf, type Brand } from "./process_name";
 import * as tabIcons from "./tab_icons";
 import type { Cell } from "./fork_hero";
 import { url as portUrl } from "./trackers/ports";
@@ -52,13 +52,31 @@ export interface Spotlight {
   workspace: viewerRef.Workspace;
   path: string | null;
 }
+/** Canonical key for a sidebar row target, matching `sameTarget`. */
+export function targetKey(t: Target): string {
+  if (typeof t === "string") return `a:${t}`;
+  if ("asleep" in t) return `z:${t.provider}\0${t.asleep}`;
+  if ("group" in t) return `g:${t.group}`;
+  if ("machine" in t) return t.run ? `m:${t.machine}\0${t.run}` : `m:${t.machine}`;
+  if ("worktree" in t) return `w:${t.workspace}\0${t.worktree}`;
+  if ("url" in t) return `l:${t.workspace}\0${t.url}`;
+  if ("section" in t && "workspace" in t) return `u:${t.section ?? ""}\0${t.workspace}\0${t.checkout ?? ""}\0${t.run}`;
+  if ("section" in t) return `s:${t.section}`;
+  return `h:${JSON.stringify(t)}`;
+}
+/** Canonical identity key for a sidebar entry, including its worktree path. */
+export function entryKey(e: Entry): string {
+  return `${targetKey(e.target)}\0${e.worktree?.path ?? ""}`;
+}
 /** Which rows fade around `spot`. In All, a row belongs to the workspace
  * whose header it follows; a one-workspace list is the spotlight's. */
 export function unlit(entries: Entry[], spot: Spotlight | null): boolean[] {
   let workspace: viewerRef.Workspace | null = null;
   return entries.map(e => {
+    if (isMachine(e.target)) workspace = null;
     if (isGroup(e.target)) workspace = e.target.group;
     if (spot === null) return false;
+    if (e.compact && isGroup(e.target) && e.target.group === spot.workspace) return false;
     if (e.worktree) return e.worktree.workspace !== spot.workspace || e.worktree.path !== spot.path;
     return spot.path !== null || (workspace ?? spot.workspace) !== spot.workspace;
   });
@@ -96,8 +114,15 @@ export let panel: string,
   /** Gold a quarter of the way into the panel: the starred heading's rules,
    * count and chevron, and the edge beside starred rows. */
   star_trim: string,
-  star_underline: string;
+  star_underline: string,
+  workspace_card_bg: string,
+  workspace_active_bg: string;
 let selected_bg: string,
+  workspace_underline: string,
+  workspace_active_underline: string,
+  workspace_chevron: string,
+  workspace_active_chevron: string,
+  workspace_rail: string,
   button: string,
   button_glyph: string,
   button_warm: string,
@@ -111,6 +136,13 @@ let selected_bg: string,
   rename_hint: string;
 palette.derived(() => {
   selected_bg = bg("selected");
+  workspace_card_bg = bgRgb(mix(mix(colors.bg, colors.surface, 65), palette.workspace, 7));
+  workspace_active_bg = bgRgb(mix(colors.selected, palette.workspace, 10));
+  workspace_underline = "\x1b[4m" + palette.underlineRgb(mix(colors.bg, palette.workspace, 32));
+  workspace_active_underline = "\x1b[4m" + palette.underlineRgb(mix(colors.line, palette.workspace, 55));
+  workspace_chevron = fgRgb(mix(colors.muted, palette.workspace, 45));
+  workspace_active_chevron = fgRgb(palette.workspace);
+  workspace_rail = fgRgb(mix(colors.line, palette.workspace, 35));
   rename_field = new Style({ fg: "text", bg: "surface" }).sgr();
   rename_hint = new Style({ fg: "muted", bg: "surface" }).sgr();
   machine_header = new Style({ fg: "text", bg: "surface", bold: true }).sgr();
@@ -147,22 +179,30 @@ export type Heading<Workspace = viewerRef.Workspace> =
   /** Neighbouring rows in one checkout: a linked worktree's, or in "all", a
    * workspace's own; in a section, or a hand-sorted list's null. `run` tells
    * apart two runs of one checkout. */
-  | { section: SectionKind | null; workspace: Workspace; checkout: string | null; run: number };
+  | { section: SectionKind | null; workspace: Workspace; checkout: string | null; run: number }
+  /** A machine's line above its workspaces in the compact tree. `run` tells
+   * apart repeated runs when workspaces from different machines interleave. */
+  | { machine: string; run?: number };
 export interface Asleep {
   asleep: string;
   provider: Provider;
 }
-export type Target = viewerRef.Agent | Heading | Asleep;
+export interface LinkTarget {
+  workspace: viewerRef.Workspace;
+  url: string;
+}
+export type Target = viewerRef.Agent | Heading | Asleep | LinkTarget;
+export const isLink = (t: Target): t is LinkTarget => typeof t !== "string" && "url" in t;
 export const isAgent = (t: Target): t is viewerRef.Agent => typeof t === "string";
-export const isHeading = (t: Target): t is Heading => typeof t !== "string" && !("asleep" in t);
+export const isHeading = (t: Target): t is Heading => typeof t !== "string" && !("asleep" in t) && !("url" in t);
 export const isSection = (t: Target): t is { section: SectionKind } =>
   isHeading(t) && "section" in t && !("workspace" in t);
 export const isSubhead = (
   t: Target,
 ): t is { section: SectionKind | null; workspace: viewerRef.Workspace; checkout: string | null; run: number } =>
   isHeading(t) && "section" in t && "workspace" in t;
-/** A header that starts a run of rows: a workspace group, or a section. */
-const isOuter = (t: Target): boolean => isGroup(t) || isSection(t);
+/** A header that starts a run of rows: a workspace group, a section, or a machine. */
+const isOuter = (t: Target): boolean => isGroup(t) || isSection(t) || isMachine(t);
 export function sameTarget(a: Target | null | undefined, b: Target | null | undefined): boolean {
   if (a === b) return true;
   if (!a || !b || isAgent(a) || isAgent(b)) return false;
@@ -172,6 +212,7 @@ export function sameTarget(a: Target | null | undefined, b: Target | null | unde
   );
 }
 export const isGroup = (t: Target): t is { group: viewerRef.Workspace } => isHeading(t) && "group" in t;
+export const isMachine = (t: Target): t is { machine: string; run?: number } => isHeading(t) && "machine" in t;
 /** The entity whose machine owns this target; activity headings have none. */
 export function owner(target: Target): viewerRef.Entity | null {
   if (isAgent(target)) return target;
@@ -202,10 +243,31 @@ export interface Search {
   /** The selected part of `text`, by the same indexes. */
   selection: [number, number] | null;
 }
-/** Viewer-local agent list filter. `workspace` follows the selected workspace. */
-export type Scope = "workspace" | "all";
+/** How the sidebar renders workspaces and agents: one compact tree or two lists,
+ * scoped to each workspace or all agents. */
+export const render_methods = ["unified_workspace", "unified_all", "dual_workspace", "dual_all"] as const;
+export type RenderMethod = (typeof render_methods)[number];
 /** How the agent list orders agents: in activity sections, or as dragged. */
-export type Sort = "activity" | "manual";
+export const sidebar_sorts = ["activity", "manual"] as const;
+export type Sort = (typeof sidebar_sorts)[number];
+/** A sidebar layout choice: how workspaces and agents render, and how agents sort. */
+export interface AgentListMode {
+  readonly render: RenderMethod;
+  readonly sort: Sort;
+}
+export function sameMode(a: AgentListMode | null, b: AgentListMode | null): boolean {
+  return a !== null && b !== null && a.render === b.render && a.sort === b.sort;
+}
+export function isCompact(render: RenderMethod): boolean {
+  return render === "unified_workspace" || render === "unified_all";
+}
+export function isAllScope(render: RenderMethod): boolean {
+  return render === "unified_all" || render === "dual_all";
+}
+/** Whether this mode groups agents into activity sections (starred/working/ready/idle/done). */
+export function hasSections(mode: AgentListMode): boolean {
+  return mode.render !== "unified_workspace" && mode.sort === "activity";
+}
 /** One of the sidebar's two lists. */
 export type Section = "workspaces" | "agents";
 export type Grip = "width" | "split" | "height";
@@ -213,20 +275,23 @@ type Band = { rows: number };
 const band_min = 10;
 const band_default = 24;
 const band_pane_rows = 12;
-const scope_top_width = 40;
+const scope_menu_width = 34;
 /** Header totals for a group entry; `current` marks the selected workspace. */
 export interface Group {
   agents: number;
   working: number;
   attention: number;
+  unread?: number;
   folded: boolean;
   current: boolean;
-  /** An activity section's header has a blank row above it. */
+  /** This heading has a blank row above it. */
   gap?: boolean;
   /** A subhead names a branch, under ⌥, rather than a workspace. */
   branch?: boolean;
   /** The machine it's on, while rows name their machines. */
   machine?: string;
+  /** A machine line's link: its reception, or what its connection is doing. */
+  link?: { quality: Quality | null; status: ConnectionStatus | null };
 }
 export interface Subagents {
   running: number;
@@ -277,6 +342,10 @@ export interface Entry<T = Target, Workspace = viewerRef.Workspace> {
   /** A new agent waiting for its first prompt, held in working. */
   starting: boolean;
   starred: boolean;
+  /** The server pane behind a compact link, labelled as its tab appears in the tab bar. */
+  link_pane?: { pane: viewerRef.Pane; label: string };
+  /** One row instead of two: the compact sidebar's name line alone. */
+  compact: boolean;
 }
 export type Data = Omit<Entry, "target" | "worktree">;
 export function entry<const T = Target, Workspace = viewerRef.Workspace>(
@@ -311,6 +380,7 @@ export function entry<const T = Target, Workspace = viewerRef.Workspace>(
     section: null,
     starting: false,
     starred: false,
+    compact: false,
     ...fields,
   };
 }
@@ -455,23 +525,47 @@ export const sections: Record<SectionKind, { glyph: string; token: palette.Token
 };
 /** A group's agents: how many work, how many need input; the rest idle. */
 export type Tally = Pick<Group, "agents" | "working" | "attention">;
-/** Counts an agent under the glyph its row shows. */
-export function tally(into: Tally, state: State, attention: Attention, paused = false): void {
+/** Counts an agent under the glyph its row shows, returning its bucket. */
+export function tally(
+  into: Tally,
+  state: State,
+  attention: Attention,
+  paused = false,
+  unread = attention === "finished",
+): "working" | "attention" | "unread" | "idle" {
   into.agents += 1;
-  if (state === "done") return;
-  if (state === "blocked" || attention === "needs_input") into.attention += 1;
-  else if (state === "working" || (state === "idle" && paused)) into.working += 1;
+  if (state === "done") return "idle";
+  if (state === "blocked" || attention === "needs_input") {
+    into.attention += 1;
+    return "attention";
+  }
+  if (state === "working" || (state === "idle" && paused)) {
+    into.working += 1;
+    return "working";
+  }
+  return attention === "finished" || unread ? "unread" : "idle";
 }
-/** A tally as its rows' glyphs, each after its count: "1▶ 1● 2○". */
-export function histogram(t: Tally): [string, palette.Token, boolean][] {
-  const bars: [number, string, palette.Token, boolean][] = [
-    [t.working, "▶", "accent", true],
-    [t.attention, "●", "warm", true],
-    [t.agents - t.working - t.attention, "○", "muted", false],
-  ];
+function formatBars(bars: [number, string, palette.Token, boolean][]): [string, palette.Token, boolean][] {
   return bars
     .filter(([n]) => n > 0)
     .map(([n, glyph, token, bold], i) => [`${i > 0 ? " " : ""}${compactCount(n)}${glyph}`, token, bold]);
+}
+/** A tally as its rows' glyphs, each after its count: "1▶ 1● 2○". */
+export function histogram(t: Tally): [string, palette.Token, boolean][] {
+  return formatBars([
+    [t.working, "▶", "accent", true],
+    [t.attention, "●", "warm", true],
+    [t.agents - t.working - t.attention, "○", "muted", false],
+  ]);
+}
+/** A workspace header's counts: working, needing input, and unread, without idle or completed agents. */
+function workspaceHistogram(g: Group, flagged_links: number): [string, palette.Token, boolean][] {
+  return formatBars([
+    [g.working, "▶", "accent", true],
+    [g.attention, "●", "warm", true],
+    [g.unread ?? 0, "●", "accent", true],
+    [flagged_links, "!", "warm", true],
+  ]);
 }
 
 export interface GitPush {
@@ -531,8 +625,10 @@ export function resourcesFor<Id>(snapshot: any, id: Id): Work<Id> {
   return work({ ...(found ?? {}), id });
 }
 export interface Endpoint {
+  pane?: number;
   label?: string;
   label_pending?: boolean;
+  needs_attention?: boolean;
   [key: string]: any;
 }
 export interface PortsSnapshot<Id = number> {
@@ -554,7 +650,10 @@ export function linkTarget<Id>(ws: WorkspaceEntry<Id>, url: string): string | nu
 /** `url` as the status line shows it, with where it opens when a forward moved it. */
 export function linkStatus<Id>(ws: WorkspaceEntry<Id>, url: string): string {
   const opens = linkTarget(ws, url);
-  return opens && opens !== url ? `${url}  →  ${opens}` : url;
+  const destination = opens && opens !== url ? `${url}  →  ${opens}` : url;
+  return workspaceLinks(ws).some(link => link.url === url && link.needs_attention)
+    ? `${i18n.t`Stack trace in server output`} · ${destination}`
+    : destination;
 }
 export interface ConnectionStatus {
   metrics?: string;
@@ -671,8 +770,9 @@ export type Hit =
   | { tag: "agent_new" }
   | { tag: "agent_options" }
   | { tag: "entry"; entry: number }
+  | { tag: "link_pane"; pane: viewerRef.Pane }
   /** A badge counting agents scrolled out of sight, and the scroll that shows the nearest. */
-  | { tag: "active"; offset: number }
+  | { tag: "active"; offset: number; column?: 0 | 1 }
   | { tag: "workspace_new" }
   | { tag: "archives" }
   | { tag: "archived_workspace"; workspace: number }
@@ -695,6 +795,23 @@ export interface FieldRect {
   message_y: number;
 }
 
+/** The visible rows of a header being pushed out by the incoming group. */
+export type HeaderPush = { incoming: Target; rows: number };
+
+/** Two-column partition of the top-band agent list. */
+export interface Columns {
+  /** Indices into `entries` shown in column 0 and column 1. */
+  left: number[];
+  right: number[];
+  /** Scroll offset in column 1 (column 0 uses `View.offset`). */
+  right_offset: number;
+  /** Header push state in column 1 (column 0 uses `View.header_push`). */
+  right_push: HeaderPush | null;
+  /** Subtle muted placeholders when a semantic column is empty. */
+  left_empty?: string;
+  right_empty?: string;
+}
+
 /** Render the prospective order without changing shared state or the stable
  * row geometry used by the captured gesture's hit testing. */
 export class Preview {
@@ -709,6 +826,57 @@ export class Preview {
     const item = out[p.source];
     out.splice(p.source, 1);
     out.splice(p.destination, 0, item);
+    return out;
+  }
+  /** Moves a compact workspace group (its header and children) to its previewed
+   * workspace slot, keeping each machine header above its workspaces. */
+  applyCompact(entries: readonly Entry[]): Entry[] {
+    const groups: { machine: Entry | null; rows: Entry[] }[] = [];
+    const lonely = new Map<number, Entry[]>();
+    let machine: Entry | null = null;
+    let pending: Entry | null = null;
+    for (const e of entries) {
+      if (isMachine(e.target)) {
+        if (pending) {
+          const list = lonely.get(groups.length) ?? [];
+          list.push(pending);
+          lonely.set(groups.length, list);
+        }
+        machine = e;
+        pending = e;
+      } else if (isGroup(e.target)) {
+        pending = null;
+        groups.push({ machine, rows: [e] });
+      } else if (groups.length > 0) {
+        groups[groups.length - 1].rows.push(e);
+      }
+    }
+    if (pending) {
+      const list = lonely.get(groups.length) ?? [];
+      list.push(pending);
+      lonely.set(groups.length, list);
+    }
+    if (this.source >= groups.length || this.destination >= groups.length) return entries.slice();
+    const moved = this.apply(groups);
+    const out: Entry[] = [];
+    const runs = new Map<string, number>();
+    let last_machine: string | null = null;
+    const pushMachine = (m: Entry) => {
+      const name = isMachine(m.target) ? m.target.machine : null;
+      const run = name === null ? 0 : (runs.get(name) ?? 0);
+      if (name !== null) runs.set(name, run + 1);
+      const target = name !== null ? (run > 0 ? { machine: name, run } : { machine: name }) : m.target;
+      out.push({ ...m, target, group: { ...m.group, gap: out.length > 0 } });
+      last_machine = name;
+    };
+    for (let i = 0; i <= moved.length; i++) {
+      for (const m of lonely.get(i) ?? []) pushMachine(m);
+      if (i === moved.length) break;
+      const g = moved[i];
+      const name = g.machine && isMachine(g.machine.target) ? g.machine.target.machine : null;
+      if (g.machine && name !== last_machine) pushMachine(g.machine);
+      out.push(...g.rows);
+    }
     return out;
   }
 }
@@ -726,7 +894,9 @@ export class View {
   cell: Cell | null = null;
   /** The frame's pictures, where the host shows Kitty images. */
   pictures: hostImages.FrameImages | null = null;
-  archive_marks: ((brand: Brand, col: number, row: number) => void) | null = null;
+  /** Places a brand mark `tabIcons.cols` wide at a cell, for archived
+   * programs and compact agent rows. Without it, they show no mark. */
+  brand_marks: ((brand: Brand, col: number, row: number) => void) | null = null;
   /** Places reception bars as an image `signalBars.cells` wide; without it they're blocks. */
   signal_marks: ((quality: Quality, col: number, row: number) => void) | null = null;
   /** Asks for a frame by `at_ms`, in `Date.now()` time, for what moves with time alone. */
@@ -738,6 +908,7 @@ export class View {
   width = 0;
   count = 0;
   offset = 0;
+  private header_push: HeaderPush | null = null;
   capacity = 1;
   /** When set, rows are measured per entry: group headers take one row. */
   entries: Entry[] = [];
@@ -764,6 +935,9 @@ export class View {
   corgi_intensity = 50;
   /** The agents header row as last dragged; null splits the sidebar in half. */
   split: number | null = null;
+  /** One tree of workspaces and their agents under the title, without the
+   * workspace list or a split to drag. */
+  compact = false;
   /** A lit checkout: its rows keep their colors while the rest of the list dims. */
   spotlight: Spotlight | null = null;
   /** A folded sidebar's one list, drawn over the panes from top to bottom.
@@ -779,6 +953,16 @@ export class View {
   rename: RenameState | null = null;
   band: Band | null = null;
   part: Section | null = null;
+  /** Preserved when `column()` clears `band` so top-band focus boxes keep the band rule as bottom edge. */
+  private in_band = false;
+  /** True inside a per-column subview produced by `colView`. */
+  private in_column = false;
+  /** True on column 1 when it continues a workspace group started in column 0 (flat split). */
+  private col_grouped = false;
+  /** True on column 0 when its trailing workspace group continues into column 1 (flat split). */
+  private col_continues = false;
+  /** Two-column partition of the agent list when shown in a wide top band. */
+  columns: Columns | null = null;
 
   clone(): View {
     return Object.assign(Object.create(View.prototype), this) as View;
@@ -803,8 +987,119 @@ export class View {
   single(): Section | null {
     return this.drawer ?? this.part;
   }
+  /** A top sidebar in Dual View has a separate column for each list. */
+  private get splitBand(): boolean {
+    return this.band !== null && !this.compact;
+  }
+  /** Divider column inside the agents `lists()` view: col 0 is [0, split), col 1 is [split, width). */
+  columnSplit(): number {
+    return Math.floor(this.width / 2);
+  }
+  /** Whether the top band splits its agent list into two columns. */
+  hasColumns(): boolean {
+    return this.band !== null && this.columns !== null;
+  }
+  /** Single-column view for column `col` inside `lists()`. */
+  colView(col: 0 | 1): View {
+    const cols = this.columns;
+    if (!cols) return this;
+    const split = this.columnSplit();
+    const indices = col === 0 ? cols.left : cols.right;
+    const subset = indices.map((entryIdx, pos) => {
+      const e = this.entries[entryIdx];
+      // A heading starting a column needs no blank separator row above it.
+      return pos === 0 && e.group.gap ? { ...e, group: { ...e.group, gap: false } } : e;
+    });
+    const v = this.clone();
+    v.columns = null;
+    v.in_column = true;
+    const first_right = cols.right.length > 0 ? this.entries[cols.right[0]] : null;
+    const continues =
+      first_right !== null &&
+      !isGroup(first_right.target) &&
+      !isMachine(first_right.target) &&
+      cols.left.some(idx => isGroup(this.entries[idx].target));
+    v.col_grouped = col === 1 && continues;
+    v.col_continues = col === 0 && continues;
+    v.width = col === 0 ? split : this.width - split;
+    v.offset = col === 0 ? this.offset : cols.right_offset;
+    v.header_push = col === 0 ? this.header_push : cols.right_push;
+    v.hovered = this.hovered !== null ? (i => (i >= 0 ? i : null))(indices.indexOf(this.hovered)) : null;
+    v.dragged = this.dragged !== null ? (i => (i >= 0 ? i : null))(indices.indexOf(this.dragged)) : null;
+    if (this.compact && this.dragged_workspace !== null) {
+      let seen = 0;
+      let target_entry = -1;
+      for (let i = 0; i < this.entries.length; i++)
+        if (isGroup(this.entries[i].target) && seen++ === this.dragged_workspace) {
+          target_entry = i;
+          break;
+        }
+      let local_group = 0;
+      let found = -1;
+      for (const idx of indices) {
+        if (isGroup(this.entries[idx].target)) {
+          if (idx === target_entry) {
+            found = local_group;
+            break;
+          }
+          local_group++;
+        }
+      }
+      v.dragged_workspace = found >= 0 ? found : null;
+    }
+    return v.withEntries(subset, v.header_push);
+  }
+  /** Which column of the agent list `(x, y)` sits over, in screen coordinates. */
+  agentColumnAt(x: number): 0 | 1 {
+    if (!this.columns) return 0;
+    const agents = this.agents().lists();
+    const lx = x - this.agentsX() - (this.agents().framed() ? lists_x : 0);
+    return lx >= agents.columnSplit() ? 1 : 0;
+  }
+  /** Single-column view for column `col` of the agent list, from an outer View. */
+  agentColumnView(col: 0 | 1): View {
+    const agents = this.agents().lists();
+    return agents.columns ? agents.colView(col) : agents;
+  }
+  /** Column index holding full-list entry `index`. */
+  entryColumn(index: number): 0 | 1 {
+    return this.columns && this.columns.right.includes(index) ? 1 : 0;
+  }
+  /** Smallest scroll change showing `index` within its assigned column. */
+  revealInColumn(index: number, mode: "entry" | "group" | "section" = "entry"): { column: 0 | 1; offset: number } {
+    const show = (view: View, pos: number) =>
+      mode === "group" ? view.revealGroup(pos) : mode === "section" ? view.revealSection(pos) : view.reveal(pos);
+    const cols = this.columns;
+    if (!cols) return { column: 0, offset: show(this, index) };
+    const left_pos = cols.left.indexOf(index);
+    if (left_pos >= 0) return { column: 0, offset: show(this.agentColumnView(0), left_pos) };
+    const right_pos = cols.right.indexOf(index);
+    if (right_pos >= 0) return { column: 1, offset: show(this.agentColumnView(1), right_pos) };
+    return { column: 0, offset: this.offset };
+  }
+  /** Whether full-list entry `index` is already visible without scrolling its column. */
+  entryVisible(index: number): boolean {
+    const shown = this.revealInColumn(index);
+    return shown.offset === (shown.column === 1 && this.columns ? this.columns.right_offset : this.offset);
+  }
+  withColumns(columns: Columns | null): View {
+    const result = this.clone();
+    if (!columns || !this.band) {
+      result.columns = null;
+      return result;
+    }
+    result.columns = { ...columns };
+    // Clamp per-column scroll offsets and header pushes against each column's own entries.
+    const left = result.agentColumnView(0);
+    const right = result.agentColumnView(1);
+    result.offset = left.offset;
+    result.header_push = left.header_push;
+    result.columns.right_offset = right.offset;
+    result.columns.right_push = right.header_push;
+    return result;
+  }
   agents(): View {
-    if (!this.band) return this;
+    if (!this.splitBand) return this;
     const v = this.column();
     v.part = "agents";
     v.inner = false;
@@ -818,10 +1113,10 @@ export class View {
     return v;
   }
   agentsX(): number {
-    return this.band ? this.width : 0;
+    return this.splitBand ? this.width : 0;
   }
   sectionAt(x: number, y: number): Section {
-    if (this.band) return x >= this.width ? "agents" : "workspaces";
+    if (this.band) return this.compact || x >= this.width ? "agents" : "workspaces";
     return y < this.middle() ? "workspaces" : "agents";
   }
   contains(x: number, y: number): boolean {
@@ -831,7 +1126,7 @@ export class View {
   grip(x: number, y: number): Grip | null {
     if (!this.contains(x, y)) return null;
     if (this.band && y === this.band.rows - 1) return "height";
-    if (x === this.width - 1) return "width";
+    if (x === this.width - 1 && (!this.band || this.splitBand)) return "width";
     return this.splitHandle(x, y) ? "split" : null;
   }
   beside(): number {
@@ -850,6 +1145,8 @@ export class View {
     // top, the band's rule closes the workspace list as the split rule does.
     if (this.single() === "workspaces") return this.drawer === null ? this.rows + 1 : this.rows;
     if (this.single() === "agents") return 1;
+    // The title, then the rule over the tree.
+    if (this.compact) return 2;
     return this.split === null ? Math.floor(sat(this.rows, 1) / 2) : View.splitFor(this.rows, this.split);
   }
   /** Keeps one workspace above the divider and an agent below it. */
@@ -860,7 +1157,7 @@ export class View {
   splitHandle(x: number, y: number): boolean {
     if (this.part !== null) return false;
     if (this.framed()) return this.lists().splitHandle(x - lists_x, y);
-    return this.width > 0 && x < this.width - 1 && y === this.middle() - 1;
+    return this.width > 0 && !this.compact && x < this.width - 1 && y === this.middle() - 1;
   }
   workspaceHeader(index: number, offset = this.workspace_offset): boolean {
     return (
@@ -909,7 +1206,7 @@ export class View {
     if (focus === null || this.width === 0) return null;
     return focus === "workspaces"
       ? { top: 1, bottom: this.middle() - 1 }
-      : { top: this.middle() - 1, bottom: this.part === null ? this.rows - 1 : this.rows };
+      : { top: this.middle() - 1, bottom: this.in_band || this.part !== null ? this.rows : this.rows - 1 };
   }
   /** The rule row below the workspace list. */
   workspaceEnd(): number {
@@ -921,7 +1218,7 @@ export class View {
     return Math.min(this.archived_count, Math.floor(room / 3), Math.max(1, Math.floor(room / 6)));
   }
   archivedHeader(): number | null {
-    return this.archived_count && this.single() !== "agents"
+    return this.archived_count && this.single() !== "agents" && !this.compact
       ? Math.max(1, this.middle() - 2 - this.archivedCapacity() * 3)
       : null;
   }
@@ -998,22 +1295,27 @@ export class View {
     count: number,
     split: number | null = null,
     band = 0,
+    compact = false,
   ): View {
     const v = new View();
     v.cols = cols;
     v.rows = rows;
     v.screen = rows;
     v.split = split;
+    v.compact = compact;
+    if (compact) v.scope_label = i18n.t`Unified`;
     v.width = View.widthFor(cols, open, rows);
     if (band > 0 && v.width > 0) {
       v.band = { rows: band };
+      v.in_band = true;
       v.rows = band - 1;
-      v.part = "workspaces";
+      if (compact) v.width = cols;
+      else v.part = "workspaces";
     }
     v.count = count;
     v.capacity = 1;
     v.offset = 0;
-    v.capacity = Math.max(1, Math.floor(v.listRows() / 2));
+    v.capacity = Math.max(1, Math.floor(v.listRows() / v.agentRows()));
     // Focus and search change the list's end, so `withEntries` clamps the rest.
     v.offset = Math.min(offset, sat(count, 1));
     return v;
@@ -1021,12 +1323,12 @@ export class View {
   /** The list runs to the bottom row unless the search hint or a box's
    * edge takes it; a drawer is always boxed. */
   listEnd(): number {
-    if (this.band) return this.agents().listEnd();
+    if (this.splitBand) return this.agents().listEnd();
     const boxed = this.drawer !== null || this.box()?.bottom === this.rows - 1;
     return this.search !== null || boxed ? sat(this.rows, 1) : this.rows;
   }
   listRows(): number {
-    if (this.band) return this.agents().listRows();
+    if (this.splitBand) return this.agents().listRows();
     return sat(this.listEnd(), this.middle() + 2);
   }
   /** Rows end here for drawing: above the bottom badge while it shows. */
@@ -1035,7 +1337,10 @@ export class View {
   }
   /** The row below entry `index` from the current scroll at `offset`. */
   private entryEnd(offset: number, index: number): number {
-    return this.middle() + 2 + this.pinned(offset).length + this.rowsBefore(index + 1) - this.rowsBefore(offset);
+    return this.entryTop(offset, index + 1);
+  }
+  private entryTop(offset: number, index: number): number {
+    return this.middle() + 2 + this.leadingRows(offset) + this.rowsBefore(index) - this.rowsBefore(offset);
   }
   /** Entries drawn from `offset`: those that fit, then any cut off at `drawEnd`. */
   shown(end: number): number {
@@ -1110,6 +1415,12 @@ export class View {
     return ` ${counts.join(" ")} ${b.side === "above" ? "↑" : "↓"} `;
   }
   drawBadges(w: Writer): void {
+    if (this.columns !== null) {
+      const split = this.columnSplit();
+      this.colView(0).drawBadges(w);
+      w.withColumns(split, () => this.colView(1).drawBadges(w));
+      return;
+    }
     for (const side of ["above", "below"] as const) {
       const b = this.badge(side);
       if (b === null) continue;
@@ -1118,16 +1429,23 @@ export class View {
     }
   }
   static height(e: Entry): number {
-    const content = isHeading(e.target) ? 1 + Number(e.group.gap === true) : 2;
+    const content = isHeading(e.target)
+      ? (e.compact && isGroup(e.target) ? 2 : 1) + Number(e.group.gap === true)
+      : e.compact
+        ? 1
+        : 2;
     return (
       content +
       (e.worktree?.ghost ? Number(isHeading(e.target) && "worktree" in e.target) + Number(e.worktree.end === true) : 0)
     );
   }
+  private static pinnedHeight(e: Entry): number {
+    return e.compact && isGroup(e.target) ? 2 : 1;
+  }
   /** The headers of the groups the entry at `from` belongs to, which stay
    * pinned above it: its workspace's in the grouped list, then its
-   * worktree's. Ghost groups scroll with the list. Near the list's end they
-   * give up rows, outermost first, so the last entries fill it. */
+   * worktree's. Ghost groups scroll with the list. Single-line headers
+   * give up rows near the end so the last entries fill it. */
   pinned(from: number): number[] {
     const first = this.entries[from];
     if (!first || isOuter(first.target)) return [];
@@ -1143,13 +1461,68 @@ export class View {
       index.worktree[from] >= 0
     )
       out.push(index.worktree[from]);
+    if (this.entries[index.group[from]]?.compact) return out;
     const room = this.listRows() - (this.rowsBefore(this.entries.length) - this.rowsBefore(from));
-    return room >= 0 && room < out.length ? out.slice(out.length - room) : out;
+    if (room >= 0) {
+      let total = out.reduce((n, i) => n + View.pinnedHeight(this.entries[i]), 0);
+      while (out.length > 0 && total > room) total -= View.pinnedHeight(this.entries[out.shift()!]);
+    }
+    return out;
+  }
+  /** Terminal rows occupied by the pinned headers above `from`. */
+  private pinnedRows(from: number): number {
+    return this.pinned(from).reduce((n, i) => n + View.pinnedHeight(this.entries[i]), 0);
+  }
+  private leadingRows(from: number): number {
+    return from === this.offset && this.header_push ? this.header_push.rows : this.pinnedRows(from);
+  }
+  private outgoing(from: number): number[] {
+    const group = this.index.group[from];
+    const next = this.entries[from];
+    const header = this.entries[group];
+    if (!next || !isOuter(next.target) || !header?.compact || !isGroup(header.target)) return [];
+    return group === from - 1 ? [group] : this.pinned(from - 1);
+  }
+  private pushRows(from: number): number {
+    const headers = this.outgoing(from);
+    const rows = headers.reduce((n, i) => n + View.pinnedHeight(this.entries[i]), 0);
+    // With adjacent workspace headers, the first step already moves the first header up.
+    return rows - Number(headers[0] === from - 1);
+  }
+  private pinnedSlots(): { index: number; y: number; height: number }[] {
+    const headers = this.header_push ? this.outgoing(this.offset) : this.pinned(this.offset);
+    let end = this.entryTop(this.offset, this.offset);
+    const slots = [];
+    for (const index of headers.reverse()) {
+      const height = View.pinnedHeight(this.entries[index]);
+      end -= height;
+      if (end + height > this.middle() + 2) slots.push({ index, y: end, height });
+    }
+    return slots.reverse();
+  }
+  /** Wheel steps include the rows where a new group pushes out the previous header. */
+  scrollBy(delta: number): { offset: number; push: HeaderPush | null } {
+    const last = this.maxOffset();
+    if (!this.compact || this.entries.length === 0) return { offset: clamp(this.offset + delta, 0, last), push: null };
+    let { offset } = this;
+    let rows = this.header_push?.rows ?? 0;
+    for (let remaining = Math.abs(delta); remaining > 0; remaining--) {
+      if (delta > 0) {
+        if (rows > 0) rows--;
+        else if (offset < last) rows = this.pushRows(++offset);
+        else break;
+      } else if (rows < this.pushRows(offset)) rows++;
+      else if (offset > 0) {
+        offset--;
+        rows = 0;
+      } else break;
+    }
+    return { offset, push: rows ? { incoming: this.entries[offset].target, rows } : null };
   }
   /** Entries that fit in the list starting at `from`, below its pinned headers. */
   fits(from: number): number {
-    if (this.band) return this.agents().fits(from);
-    let used = this.pinned(from).length;
+    if (this.splitBand) return this.agents().fits(from);
+    let used = this.leadingRows(from);
     let n = 0;
     for (const e of this.entries.slice(Math.min(from, this.entries.length))) {
       used += View.height(e);
@@ -1159,19 +1532,23 @@ export class View {
     return Math.max(1, n);
   }
   maxOffset(): number {
-    if (this.band) return this.agents().maxOffset();
+    if (this.splitBand) return this.agents().maxOffset();
     if (this.entries.length === 0) return sat(this.count, this.capacity);
     let used = 0;
     let start = this.entries.length;
     while (start > 0) {
       used += View.height(this.entries[start - 1]);
-      if (used + this.pinned(start - 1).length > this.listRows()) break;
+      if (used + this.pinnedRows(start - 1) > this.listRows()) break;
       start -= 1;
     }
     return start;
   }
+  /** Rows an agent takes: its name line, then its activity line unless compact. */
+  agentRows(): number {
+    return this.compact ? 1 : 2;
+  }
   rowsBefore(index: number): number {
-    if (this.entries.length === 0) return index * 2;
+    if (this.entries.length === 0) return index * this.agentRows();
     return this.index.rows[clamp(index, 0, this.entries.length)];
   }
   private static index(entries: Entry[]): Index {
@@ -1216,12 +1593,15 @@ export class View {
     const start = Math.floor(((track - len) * this.rowsBefore(this.offset) + Math.floor(last / 2)) / last);
     return { start: Math.min(start, track - len), len };
   }
-  withEntries(entries: Entry[]): View {
+  withEntries(entries: Entry[], push = this.header_push): View {
     const result = this.clone();
     result.entries = entries;
     result.index = View.index(entries);
     result.count = entries.length;
     result.offset = Math.min(this.offset, result.maxOffset());
+    const incoming = entries[result.offset]?.target;
+    const rows = push && sameTarget(push.incoming, incoming) ? Math.min(push.rows, result.pushRows(result.offset)) : 0;
+    result.header_push = rows && push ? { incoming: push.incoming, rows } : null;
     result.capacity = result.fits(result.offset);
     return result;
   }
@@ -1241,7 +1621,7 @@ export class View {
   }
   /** The smallest scroll change that shows entry `index`. */
   reveal(index: number): number {
-    if (this.band) return this.agents().reveal(index);
+    if (this.splitBand) return this.agents().reveal(index);
     if (index < this.offset) return index;
     let offset = this.offset;
     while (offset < index && index >= offset + (this.entries.length > 0 ? this.fits(offset) : this.capacity))
@@ -1250,7 +1630,7 @@ export class View {
   }
   withWidth(preferred: number): View {
     const result = this.clone();
-    result.width = View.fitWidth(this.cols, result.width, preferred);
+    if (!this.band || this.splitBand) result.width = View.fitWidth(this.cols, result.width, preferred);
     return result;
   }
   withSearch(search: Search | null): View {
@@ -1259,17 +1639,17 @@ export class View {
     // Search opens the same sidebar on compact terminals too, while
     // preserving at least twenty columns for the terminal pane.
     const width = View.widthFor(this.cols, false, this.rows, search !== null);
-    if (width > 0) result.width = width;
+    if (width > 0 && !this.band) result.width = width;
     return result;
   }
   searchOffset(): number {
-    if (this.band) return this.agents().searchOffset();
+    if (this.splitBand) return this.agents().searchOffset();
     const search = this.search;
     if (!search) return 0;
     return sat(search.cursor, sat(this.width, 5));
   }
   searchCursor(w: Writer): void {
-    if (this.band) return w.withColumns(this.width, () => this.agents().searchCursor(w));
+    if (this.splitBand) return w.withColumns(this.width, () => this.agents().searchCursor(w));
     const search = this.search;
     if (!search) return;
     if (this.width === 0) return;
@@ -1296,7 +1676,7 @@ export class View {
    * name, or the text typed into it, rather than filling the room before
    * the row's right side. Null while the row is not on screen. */
   fieldRect(target: RenameTarget, workspaces: WorkspaceEntry[]): FieldRect | null {
-    if (this.band && !viewerRef.isWorkspace(target)) {
+    if (this.splitBand && !viewerRef.isWorkspace(target)) {
       const rect = this.agents().fieldRect(target, workspaces);
       return rect && { ...rect, x: rect.x + this.width };
     }
@@ -1307,7 +1687,7 @@ export class View {
     const v = this;
     if (v.width === 0) return null;
     if (viewerRef.isWorkspace(target)) {
-      if (v.single() === "agents") return null;
+      if (v.single() === "agents" || v.compact) return null;
       const index = workspaces.findIndex(ws => ws.id === target);
       if (index < v.workspace_offset || index < 0 || v.workspace_collapsed[index]) return null;
       const y = v.workspaceY(index);
@@ -1319,15 +1699,21 @@ export class View {
       return { x: 1, y, width: renameColumns(open ? renameTextWidth(open) : name, room), message_y: y + 1 };
     }
     if (v.single() === "workspaces") return null;
+    if (v.columns !== null) {
+      const left = v.colView(0).fieldRect(target, workspaces);
+      if (left !== null) return left;
+      const right = v.colView(1).fieldRect(target, workspaces);
+      return right && { ...right, x: right.x + v.columnSplit() };
+    }
     const index = v.entries.findIndex(e => viewerRef.isPane(e.target) && e.target === target);
     if (index < 0 || index < v.offset) return null;
     const end = v.drawEnd(v.badge("below"));
-    const y = v.middle() + 2 + v.pinned(v.offset).length + v.rowsBefore(index) - v.rowsBefore(v.offset);
+    const y = v.entryTop(v.offset, index);
     if (y >= end) return null;
     const e = v.entries[index];
     const open = v.renaming(target);
     const width = renameColumns(open ? renameTextWidth(open) : displayWidth(agentName(e)), v.nameRoom(e));
-    return { x: 4, y, width, message_y: y + 1 < end ? y + 1 : y - 1 };
+    return { x: v.nameLead(e), y, width, message_y: y + 1 < end ? y + 1 : y - 1 };
   }
   /** Whether `x`, `y` lands where `target`'s rename field opens: the name
    * and a little past it, never the row's other lines, the workspace
@@ -1337,9 +1723,18 @@ export class View {
     const rect = this.fieldRect(target, workspaces);
     return rect !== null && y === rect.y && x >= rect.x && x < rect.x + rect.width;
   }
-  /** The columns an agent row's name has, before its context figure and notes. */
+  /** The columns an agent row's name has before its status and other details. */
   nameRoom(e: Entry): number {
-    return sat(this.width - 6, nameRight(e, contextFigure(e, false, colors.bg)));
+    const compacting = e.compact && e.state === "working" && e.compacting;
+    const figure = compacting ? null : contextFigure(e, false, colors.bg);
+    const room = sat(this.width - 2 - this.nameLead(e), rowRight(e, figure));
+    const compaction = compacting ? compactCompactionWidth(room) : 0;
+    return sat(room, compaction > 0 ? compaction + 1 : 0);
+  }
+  /** The columns before an agent row's name: the rail and
+   * status dot, then the agent's mark on a compact row where the host shows images. */
+  nameLead(e: Entry): number {
+    return 4 + (e.compact && this.supports_kitty_graphics ? tabIcons.cols : 0);
   }
   /** Shows the terminal caret in the rename field, as `searchCursor` does
    * for the search; nothing while no renamed row is on screen, or while
@@ -1386,7 +1781,7 @@ export class View {
     return this.width > 0 && this.drawer === null ? this.width : this.cols >= 64 ? 3 : 0;
   }
   hit(x: number, y: number): Hit {
-    if (this.band) return x >= this.width ? this.agents().hit(x - this.width, y) : this.column().hit(x, y);
+    if (this.splitBand) return x >= this.width ? this.agents().hit(x - this.width, y) : this.column().hit(x, y);
     if (this.framed()) return this.lists().hit(x - lists_x, y);
     const v = this;
     if (v.width === 0) return v.cols >= 64 && x < 3 && y === 0 ? hit("toggle") : hit("none");
@@ -1407,6 +1802,20 @@ export class View {
     if (y === v.middle() && x >= v.scopeStart()) {
       const qualifier = v.scopeQualifier();
       if (x < v.scopeStart() + displayWidth(qualifier) + displayWidth(v.scopeArrow())) return hit("agent_scope");
+    }
+    if (v.columns !== null && y >= v.middle() + 1) {
+      const split = v.columnSplit();
+      if (x === split - 1) return hit("none");
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      const lx = col === 0 ? x : x - split;
+      const sub = v.colView(col);
+      const res = sub.hit(lx, y);
+      if (res.tag === "active") return { ...res, column: col };
+      if (res.tag === "entry") {
+        const indices = col === 0 ? v.columns.left : v.columns.right;
+        return res.entry < indices.length ? { tag: "entry", entry: indices[res.entry] } : hit("none");
+      }
+      return res;
     }
     const below = v.badge("below");
     for (const b of [v.badge("above"), below]) {
@@ -1433,26 +1842,83 @@ export class View {
     }
     const end = v.drawEnd(below);
     if (y < v.middle() + 2 || y >= end) return hit("none");
-    let top = v.middle() + 2;
-    for (const index of v.pinned(v.offset)) {
-      top += 1;
-      if (y < top) return { tag: "entry", entry: index };
-    }
+    for (const slot of v.pinnedSlots())
+      if (y >= slot.y && y < slot.y + slot.height) return { tag: "entry", entry: slot.index };
     // Where rows are drawn, the one on top: a row stepping aside isn't where it lands yet.
     const shown = Math.min(v.count, v.offset + v.shown(end));
+    const list_top = v.entryTop(v.offset, v.offset);
+    let top = list_top;
     let found: number | null = null,
       layer = -1;
     for (let index = v.offset; index < shown; index++) {
       const e = v.entries.length > 0 ? v.entries[index] : null,
-        h = e ? View.height(e) : 2,
-        at = top + (e?.slide ?? 0);
-      if (y >= at && y < at + h && (e ? v.layer(e) : 2) >= layer) {
+        h = e ? View.height(e) : v.agentRows(),
+        at = top + (e?.slide ?? 0),
+        start = at + Number(e?.group.gap === true && isMachine(e.target));
+      if (y >= list_top && y >= start && y < at + h && (e ? v.layer(e) : 2) >= layer) {
         found = index;
         layer = e ? v.layer(e) : 2;
       }
       top += h;
     }
-    return found === null ? hit("none") : { tag: "entry", entry: found };
+    if (found === null) return hit("none");
+    const entry = v.entries[found];
+    if (entry?.link_pane && !entry.exit) {
+      const badge = v.linkPaneBadge(entry.link_pane.label);
+      if (x >= badge.start && x < v.width - 2) return { tag: "link_pane", pane: entry.link_pane.pane };
+    }
+    return { tag: "entry", entry: found };
+  }
+  /** Top row `y` (line 1) of a visible compact workspace entry (pinned or in-list)
+   * whose second line is on screen, or null when off screen or clipped. */
+  compactWorkspaceSlot(id: viewerRef.Workspace): { entry: Entry; y: number; underlined: boolean } | null {
+    if (this.framed()) return this.lists().compactWorkspaceSlot(id);
+    if (this.columns !== null) {
+      for (const col of [0, 1] as const) {
+        const found = this.colView(col).compactWorkspaceSlot(id);
+        if (found) return found;
+      }
+      return null;
+    }
+    if (!this.compact || this.width === 0) return null;
+    const end = this.drawEnd(this.badge("below"));
+    for (const { index, y } of this.pinnedSlots()) {
+      const e = this.entries[index];
+      if (e.compact && isGroup(e.target) && e.target.group === id && e.exit === null)
+        return y + 1 < end ? { entry: e, y, underlined: true } : null;
+    }
+    const index = this.entries.findIndex(
+      e => e.compact && isGroup(e.target) && e.target.group === id && e.exit === null,
+    );
+    if (index < 0 || index < this.offset) return null;
+    if (index >= this.offset + this.shown(end)) return null;
+    const e = this.entries[index];
+    const y = this.entryTop(this.offset, index) + e.slide;
+    const next = this.entries[index + 1];
+    const underlined = !next || !isLink(next.target);
+    return y + 1 >= this.entryTop(this.offset, this.offset) && y + 1 < end ? { entry: e, y, underlined } : null;
+  }
+  /** The compact workspace entry whose visible second line (git/worktree) is at
+   * `(x, y)` in list coordinates (pinned or in-list), or null. */
+  compactMetaAt(x: number, y: number): { id: viewerRef.Workspace; entry: Entry } | null {
+    if (this.framed()) return this.lists().compactMetaAt(x - lists_x, y);
+    if (this.columns !== null) {
+      const split = this.columnSplit();
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return this.colView(col).compactMetaAt(col === 0 ? x : x - split, y);
+    }
+    if (!this.compact || this.width === 0 || x < 0 || x >= this.width - 1) return null;
+    const end = this.drawEnd(this.badge("below"));
+    if (y < this.middle() + 2 || y >= end) return null;
+    const found = this.hit(x, y);
+    if (found.tag !== "entry" || found.entry >= this.entries.length) return null;
+    const e = this.entries[found.entry];
+    if (!e.compact || !isGroup(e.target) || e.exit !== null) return null;
+    const at =
+      found.entry < this.offset
+        ? this.pinnedSlots().find(slot => slot.index === found.entry)?.y
+        : this.entryTop(this.offset, found.entry) + e.slide;
+    return at !== undefined && y === at + 1 ? { id: e.target.group, entry: e } : null;
   }
   /** Which rows draw over which: a moved row still hidden while its tint
    * glides in goes under rows stepping aside, and those under rows in place. */
@@ -1464,21 +1930,47 @@ export class View {
   /** The header and spacer above the rows, and the terminal's last row.
    * Never scroll over workspaces or beside the list. */
   agentDragEdge(x: number, y: number): -1 | 0 | 1 {
-    if (this.band) return this.agents().agentDragEdge(x - this.width, y);
+    if (this.splitBand) return this.agents().agentDragEdge(x - this.width, y);
     if (this.framed()) return this.lists().agentDragEdge(x - lists_x, y);
+    if (this.columns !== null) {
+      const split = this.columnSplit();
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return this.colView(col).agentDragEdge(col === 0 ? x : x - split, y);
+    }
     if (this.width === 0 || x < 0 || x >= this.width - 1 || this.listRows() === 0 || this.count === 0) return 0;
     if (y >= this.middle() && y < this.middle() + 2) return -1;
     return y === this.rows - 1 ? 1 : 0;
   }
   /** Use the same row heights and viewport as hit testing. The marker sits
    * just above the destination row, including the gap after the last row. */
-  agentDrop(x: number, y: number): { index: number; y: number } | null {
-    if (this.band) return x < this.width ? null : this.agents().agentDrop(x - this.width, y);
+  agentDrop(x: number, y: number): { index: number; y: number; column?: 0 | 1 } | null {
+    if (this.splitBand) return x < this.width ? null : this.agents().agentDrop(x - this.width, y);
     if (this.framed()) return this.lists().agentDrop(x - lists_x, y);
     const v = this;
+    if (v.columns !== null) {
+      if (
+        v.width === 0 ||
+        x < 0 ||
+        x >= v.width - 1 ||
+        y < v.middle() + 2 ||
+        y >= v.listEnd() ||
+        v.entries.length === 0
+      )
+        return null;
+      const split = v.columnSplit();
+      if (x === split - 1) return null;
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      const lx = col === 0 ? x : x - split;
+      const indices = col === 0 ? v.columns.left : v.columns.right;
+      if (indices.length === 0) return { index: col === 0 ? 0 : v.entries.length, y: v.middle() + 1, column: col };
+      const drop = v.colView(col).agentDrop(lx, y);
+      if (!drop) return null;
+      const mapped = drop.index < indices.length ? indices[drop.index] : indices[indices.length - 1] + 1;
+      return { index: mapped, y: drop.y, column: col };
+    }
     if (v.width === 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.listEnd() || v.entries.length === 0)
       return null;
-    let top = v.middle() + 2 + v.pinned(v.offset).length;
+    let top = v.entryTop(v.offset, v.offset);
     const end = Math.min(v.count, v.offset + v.capacity);
     for (let i = v.offset; i < end; i++) {
       const h = View.height(v.entries[i]);
@@ -1488,11 +1980,36 @@ export class View {
     }
     return { index: end, y: top - 1 };
   }
-  /** `agentDrop` over the workspace slots in the upper list. */
-  workspaceDrop(x: number, y: number): { index: number; y: number } | null {
+  /** The title/spacer above workspaces and the rule/bottom row below them;
+   * in the compact tree, the rows above the tree and the terminal's last row. */
+  workspaceDragEdge(x: number, y: number): -1 | 0 | 1 {
+    if (this.splitBand) return x >= this.width ? 0 : this.column().workspaceDragEdge(x, y);
+    if (this.framed()) return this.lists().workspaceDragEdge(x - lists_x, y);
+    if (this.compact && this.columns !== null) {
+      const split = this.columnSplit();
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return this.colView(col).workspaceDragEdge(col === 0 ? x : x - split, y);
+    }
+    if (this.compact) {
+      if (this.width === 0 || x < 0 || x >= this.width - 1 || this.listRows() === 0 || this.count === 0) return 0;
+      if (y >= 0 && y < this.middle() + 2) return -1;
+      return y === this.rows - 1 ? 1 : 0;
+    }
+    if (this.width === 0 || x < 0 || x >= this.width - 1 || this.workspace_count === 0 || this.workspaceEnd() <= 2)
+      return 0;
+    if (y >= 0 && y < 2) return -1;
+    const bottom = this.workspaceEnd() >= this.rows ? this.rows - 1 : this.workspaceEnd();
+    return y === bottom ? 1 : 0;
+  }
+  /** `agentDrop` over the workspace slots in the upper list, or over the
+   * workspace groups in the compact tree. */
+  workspaceDrop(x: number, y: number): { index: number; y: number; column?: 0 | 1 } | null {
+    if (this.splitBand) return x >= this.width ? null : this.column().workspaceDrop(x, y);
     if (this.framed()) return this.lists().workspaceDrop(x - lists_x, y);
     const v = this;
-    if (v.width === 0 || x >= v.width - 1 || y < 2 || y >= v.workspaceEnd() || v.workspace_count === 0) return null;
+    if (v.compact) return v.compactWorkspaceDrop(x, y);
+    if (v.width === 0 || x < 0 || x >= v.width - 1 || y < 2 || y >= v.workspaceEnd() || v.workspace_count === 0)
+      return null;
     let top = 2;
     const end = Math.min(v.workspace_count, v.workspace_offset + v.workspaceCapacity());
     for (let i = v.workspace_offset; i < end; i++) {
@@ -1501,6 +2018,73 @@ export class View {
       top += v.workspace_collapsed[i] ? 0 : v.workspaceRows();
     }
     return { index: end, y: top - 1 };
+  }
+  /** Drop slot among visible workspace groups in the compact tree, using each
+   * group's visible span (header plus its visible agents) for midpoints. */
+  private compactWorkspaceDrop(x: number, y: number): { index: number; y: number; column?: 0 | 1 } | null {
+    const v = this;
+    if (v.columns !== null) {
+      if (
+        v.width === 0 ||
+        x < 0 ||
+        x >= v.width - 1 ||
+        y < v.middle() + 2 ||
+        y >= v.listEnd() ||
+        v.entries.length === 0
+      )
+        return null;
+      const split = v.columnSplit();
+      if (x === split - 1) return null;
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      const lx = col === 0 ? x : x - split;
+      const left_groups = v.columns.left.reduce((n, idx) => n + Number(isGroup(v.entries[idx].target)), 0);
+      const drop = v.colView(col).compactWorkspaceDrop(lx, y);
+      if (!drop) return null;
+      return { index: (col === 0 ? 0 : left_groups) + drop.index, y: drop.y, column: col };
+    }
+    if (v.width === 0 || x < 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.listEnd() || v.entries.length === 0)
+      return null;
+    const group_of = new Map<number, number>();
+    let total = 0;
+    for (let i = 0; i < v.entries.length; i++) if (isGroup(v.entries[i].target)) group_of.set(i, total++);
+    if (total === 0) return null;
+    const spans: { group: number; top: number; bottom: number }[] = [];
+    const addSpan = (group: number, top: number, bottom: number) => {
+      const clamped_top = Math.max(v.middle() + 2, top),
+        clamped_bottom = Math.min(v.listEnd(), bottom);
+      if (clamped_bottom <= clamped_top) return;
+      const last = spans[spans.length - 1];
+      if (last && last.group === group) last.bottom = Math.max(last.bottom, clamped_bottom);
+      else spans.push({ group, top: clamped_top, bottom: clamped_bottom });
+    };
+    for (const slot of v.pinnedSlots()) {
+      const group = group_of.get(slot.index);
+      if (group !== undefined) addSpan(group, slot.y, slot.y + slot.height);
+    }
+    let current_group: number | null = null;
+    for (let i = v.offset - 1; i >= 0; i--) {
+      if (isGroup(v.entries[i].target)) {
+        current_group = group_of.get(i)!;
+        break;
+      }
+      if (isMachine(v.entries[i].target)) break;
+    }
+    let top = v.entryTop(v.offset, v.offset);
+    const end = Math.min(v.count, v.offset + v.shown(v.listEnd()));
+    for (let i = v.offset; i < end; i++) {
+      const e = v.entries[i],
+        h = View.height(e);
+      if (isGroup(e.target)) current_group = group_of.get(i)!;
+      else if (isMachine(e.target)) current_group = null;
+      if (current_group !== null) addSpan(current_group, top, top + h);
+      top += h;
+    }
+    if (spans.length === 0) return null;
+    for (const span of spans) {
+      if (y < span.top + Math.floor((span.bottom - span.top + 1) / 2)) return { index: span.group, y: span.top - 1 };
+    }
+    const last = spans[spans.length - 1];
+    return { index: last.group + 1, y: last.bottom - 1 };
   }
   unreadRange(ws: WorkspaceEntry): { start: number; end: number } {
     if (this.framed()) {
@@ -1562,7 +2146,7 @@ export class View {
       // First, so the focused list's box draws its bottom edge over it.
       v.drawBandRule(w);
       v.column().drawFrame(w, entries, workspaces, now_ms, archived);
-      w.withColumns(v.width, () => v.agents().drawFrame(w, entries, workspaces, now_ms, archived));
+      if (v.splitBand) w.withColumns(v.width, () => v.agents().drawFrame(w, entries, workspaces, now_ms, archived));
       return;
     }
     if (v.framed()) {
@@ -1602,7 +2186,8 @@ export class View {
         w.write(new Style({ fg: "faint", bg: "bg" }).sgr() + " " + i18n.t`search`);
       }
     }
-    if (v.single() !== "agents") {
+    if (v.compact && v.drawer === null) v.drawTitle(w);
+    else if (v.single() !== "agents") {
       v.drawWorkspaces(w, workspaces, now_ms);
       v.drawArchives(w, archived);
     }
@@ -1616,18 +2201,30 @@ export class View {
       const boxed = v.focused() !== null,
         stroke = boxed ? "─" : "━",
         run = Math.max(0, v.width - 2),
-        grip = v.part === null && run >= split_grip.length + 4 ? split_grip : "",
+        grip = v.part === null && !v.compact && run >= split_grip.length + 4 ? split_grip : "",
         left = Math.floor((run - grip.length) / 2);
       w.write(w.cup(v.middle(), 2) + (boxed ? outline : panel + fg("line")) + stroke.repeat(left));
       if (grip) w.write(boxed ? grip : fg("faint") + grip + fg("line"));
       w.write(stroke.repeat(run - left - grip.length) + (!boxed ? "┥" : v.focused() === "agents" ? "┐" : "┘"));
     }
-    v.drawAgents(w, entries, now_ms);
+    v.drawAgents(w, entries, workspaces, now_ms);
   }
   private drawBandRule(w: Writer): void {
-    const corner = this.width - 1;
-    w.write(`${w.cup(this.rows + 1, 1)}${panel}${fg("line")}${"━".repeat(corner)}┷`);
-    w.write("━".repeat(sat(this.cols - 1, corner + 1)) + "┙\x1b[0m");
+    const joints: number[] = [];
+    const corner = this.agentsX();
+    if (corner > 0) joints.push(corner - 1);
+    if (this.columns !== null && this.entries.length > 0) {
+      const inner = this.agents().lists();
+      const divider = corner + (this.agents().framed() ? lists_x : 0) + inner.columnSplit() - 1;
+      if (divider > 0 && divider < this.cols - 1) joints.push(divider);
+    }
+    w.write(w.cup(this.rows + 1, 1) + panel + fg("line"));
+    let pos = 0;
+    for (const joint of joints) {
+      w.write("━".repeat(sat(joint, pos)) + "┷");
+      pos = joint + 1;
+    }
+    w.write("━".repeat(sat(this.cols - 1, pos)) + "┙\x1b[0m");
   }
   /** The focused list's box: the lists' view draws its right edge and the
    * rule; this closes it on the left and, off the rule, on top and bottom. */
@@ -1695,6 +2292,45 @@ export class View {
     } else v.line(w, 0, i18n.t`workspaces`, "\x1b[1m" + fg("strong"));
     w.write(w.cup(1, v.width - (scope ? 7 : 10)) + (create ? palette.call_to_action : button) + `[ + ]${panel}`);
   }
+  /** A machine's shaded header on row `y`: its fold chevron, its name, and
+   * its reception bars or what its connection is doing. */
+  private drawMachine(
+    w: Writer,
+    y: number,
+    name: string,
+    collapsed: boolean,
+    hovered: boolean,
+    link: { quality: Quality | null; status: ConnectionStatus | null },
+    tree = false,
+    focused = false,
+    place_marks = true,
+  ): void {
+    const v = this;
+    // The keyboard cursor takes the selected tint, as a workspace's line does.
+    w.write(w.cup(y + 1, 1) + (focused ? selected_bg : hovered ? machine_header_hover : machine_header));
+    w.splat(" ", sat(v.width, 1));
+    // In the compact tree it starts at the same edge as its workspaces.
+    const chevron = `${fg("muted")}${collapsed ? "▸" : "▾"}${tree ? " " : "  "}${fg(hovered || focused ? "strong" : "text")}`;
+    w.write(w.cup(y + 1, tree ? 1 : 2) + chevron);
+    const { quality, status } = link;
+    const bars = v.signal_marks ? signalBars.cells : 4;
+    const label = status ? machineStatusLabel(status, v.width, name) : "";
+    const status_width = displayWidth(label);
+    writeEllipsis(w, name, sat(v.width, status ? status_width + 7 : quality === null ? 6 : 8 + bars));
+    if (status) {
+      w.write(w.cup(y + 1, v.width - status_width - 1) + fg(status.color) + label);
+    } else if (quality !== null) {
+      w.write(w.cup(y + 1, v.width - 1 - bars));
+      if (v.signal_marks) {
+        if (place_marks) v.signal_marks(quality, w.column + v.width - 2 - bars, y);
+        w.splat(" ", bars);
+      } else {
+        const color = quality >= 3 ? "accent" : "warm";
+        for (const [i, bar] of [..."▂▄▆█"].entries()) w.write(fg(i < quality ? color : "line") + bar);
+      }
+    }
+    w.write(panel);
+  }
   /** The title row and the workspace list above the agents. */
   private drawWorkspaces(w: Writer, workspaces: WorkspaceEntry[], now_ms: number): void {
     const v = this;
@@ -1706,35 +2342,11 @@ export class View {
     shown.forEach((ws, index) => {
       const absolute = index + v.workspace_offset;
       const y = v.workspaceY(absolute);
-      if (v.workspaceHeader(absolute)) {
-        const hovered = v.machine_hover === y - 1;
-        w.write(w.cup(y, 1) + (hovered ? machine_header_hover : machine_header));
-        w.splat(" ", sat(v.width, 1));
-        w.write(`${w.cup(y, 2)}${fg("muted")}${ws.collapsed ? "▸" : "▾"}  ${fg(hovered ? "strong" : "text")}`);
-        const quality = ws.link_quality;
-        const bars = v.signal_marks ? signalBars.cells : 4;
-        const status = ws.connection_status;
-        const label = status ? machineStatusLabel(status, v.width, v.workspace_machines[absolute]) : "";
-        const status_width = displayWidth(label);
-        writeEllipsis(
-          w,
-          v.workspace_machines[absolute],
-          sat(v.width, status ? status_width + 7 : quality === null ? 6 : 8 + bars),
-        );
-        if (status) {
-          w.write(w.cup(y, v.width - status_width - 1) + fg(status.color) + label);
-        } else if (quality !== null) {
-          w.write(w.cup(y, v.width - 1 - bars));
-          if (v.signal_marks) {
-            v.signal_marks(quality, w.column + v.width - 2 - bars, y - 1);
-            w.splat(" ", bars);
-          } else {
-            const color = quality >= 3 ? "accent" : "warm";
-            for (const [i, bar] of [..."▂▄▆█"].entries()) w.write(fg(i < quality ? color : "line") + bar);
-          }
-        }
-        w.write(panel);
-      }
+      if (v.workspaceHeader(absolute))
+        v.drawMachine(w, y - 1, v.workspace_machines[absolute], ws.collapsed, v.machine_hover === y - 1, {
+          quality: ws.link_quality,
+          status: ws.connection_status,
+        });
       if (ws.collapsed) return;
       const out = w;
       if (ws.unavailable) w = new Writer(out.column);
@@ -1902,12 +2514,12 @@ export class View {
         const room = this.width - 2 - x;
         if (room <= 0) break;
         const prefix = `${x > 1 ? " " : ""}${compactCount(p.count)}× `;
-        const icon = p.brand && this.archive_marks ? tabIcons.cols : 0;
+        const icon = p.brand && this.brand_marks ? tabIcons.cols : 0;
         const name = p.name.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
         w.write(w.cup(y + 3, x + 1) + new Style({ fg: "muted", bg: ws.active ? "selected" : "surface" }).sgr() + rule);
         writeEllipsis(w, prefix + " ".repeat(icon) + name, room);
         if (p.brand && icon && displayWidth(prefix) + icon < room)
-          this.archive_marks!(p.brand, w.column + x + displayWidth(prefix), y + 2);
+          this.brand_marks!(p.brand, w.column + x + displayWidth(prefix), y + 2);
         x += displayWidth(prefix) + icon + displayWidth(name);
       }
       w.write(panel);
@@ -1921,8 +2533,24 @@ export class View {
     }
   }
   /** The agent list below its header. */
-  private drawAgents(w: Writer, entries: Entry[], now_ms: number): void {
+  private drawAgents(w: Writer, entries: Entry[], workspaces: WorkspaceEntry[], now_ms: number): void {
     const v = this;
+    if (v.columns !== null && entries.length > 0) {
+      const split = v.columnSplit();
+      for (let row = v.middle() + 2; row < v.listEnd(); row++)
+        w.write(`${w.cup(row + 1, split)}${panel}${fg("line")}│`);
+      const left = v.colView(0);
+      if (left.entries.length > 0) left.drawAgents(w, left.entries, workspaces, now_ms);
+      else if (v.columns.left_empty) left.line(w, left.middle() + 2, v.columns.left_empty, panel + fg("faint"));
+      const right = v.colView(1);
+      w.withColumns(split, () => {
+        if (right.entries.length > 0) right.drawAgents(w, right.entries, workspaces, now_ms);
+        else if (v.columns!.right_empty) right.line(w, right.middle() + 2, v.columns!.right_empty, panel + fg("faint"));
+      });
+      if (v.search !== null) v.line(w, v.rows - 1, i18n.t`↑↓  ↵ jump  Esc back`, panel);
+      w.write("\x1b[0m");
+      return;
+    }
     if (entries.length === 0) {
       if (v.search !== null) v.line(w, v.middle() + 2, i18n.t`No matching agents`, panel);
       else {
@@ -1941,36 +2569,67 @@ export class View {
         }
       }
     }
-    const grouped = entries.some(e => isGroup(e.target));
+    const grouped = v.col_grouped || entries.some(e => isGroup(e.target));
     // In the grouped list a workspace's rail runs past its worktree headers
     // to the next workspace. Ghost groups sit above the first workspace.
-    const first_group = entries.findIndex(e => isGroup(e.target));
-    const nested = (i: number) => first_group >= 0 && i > first_group;
+    const first_group = v.col_grouped ? -1 : entries.findIndex(e => isGroup(e.target));
+    const nested = (i: number) => v.col_grouped || (first_group >= 0 && i > first_group);
     const lastInGroup = (i: number) => {
       const next = entries[i + 1];
-      if (!next) return true;
-      if (nested(i)) return isGroup(next.target);
+      if (!next) return !v.col_continues;
+      if (nested(i)) return isGroup(next.target) || isMachine(next.target);
       return isHeading(next.target) || entries[i].worktree?.path !== next.worktree?.path;
     };
-    const heading = (out: Writer, i: number, y: number, stuck: boolean) => {
+    const workspace_by_id = v.compact ? new Map(workspaces.map(ws => [ws.id, ws])) : null;
+    const dragged_group_entry = (() => {
+      if (!v.compact || v.dragged_workspace === null) return -1;
+      let seen = 0;
+      for (let i = 0; i < entries.length; i++)
+        if (isGroup(entries[i].target) && seen++ === v.dragged_workspace) return i;
+      return -1;
+    })();
+    const hasChildren = (i: number) => {
+      const next = entries[i + 1];
+      return !!next && !isGroup(next.target) && !isMachine(next.target);
+    };
+    const heading = (out: Writer, i: number, y: number, stuck: boolean, place_marks = true) => {
       const e = entries[i];
+      if (isMachine(e.target))
+        return v.drawMachine(
+          out,
+          y,
+          e.name,
+          e.group.folded,
+          v.hovered === i,
+          e.group.link ?? { quality: null, status: null },
+          true,
+          e.focused,
+          place_marks,
+        );
       if (isSection(e.target)) return v.drawSection(out, e, e.target.section, y, stuck);
       if (isSubhead(e.target)) return v.drawSubhead(out, e, y, stuck);
       const lead = isGroup(e.target) ? "" : e.worktree?.ghost ? " " : !nested(i) ? "" : lastInGroup(i) ? "╰" : "├";
-      v.drawHeader(out, e, y, lead, stuck);
+      const ws = workspace_by_id && isGroup(e.target) ? workspace_by_id.get(e.target.group) : undefined;
+      const links_follow = entries[i + 1] && isLink(entries[i + 1].target);
+      v.drawHeader(out, e, y, lead, stuck, ws, hasChildren(i), i === dragged_group_entry, !links_follow || stuck);
     };
-    let next_y = v.middle() + 2;
     // Outside a lit checkout, rows fade most of the way into the panel.
     const dimmed = unlit(entries, v.spotlight);
-    const pinned = v.pinned(v.offset);
-    pinned.forEach((i, n) => {
-      const out = dimmed[i] ? new Writer(w.column) : w;
-      heading(out, i, next_y, n === pinned.length - 1);
-      if (out !== w) writeExit(w, out.buffered(), spotlight_dim);
-      next_y += 1;
-    });
-    const list_top = next_y;
+    const pinned = v.pinnedSlots();
+    const top = v.middle() + 2;
     const end = v.drawEnd(v.badge("below"));
+    pinned.forEach(({ index, y }, n) => {
+      const cut = y < top || y + View.height(entries[index]) > end;
+      const out = cut || dimmed[index] ? new Writer(w.column) : w;
+      heading(out, index, y, n === pinned.length - 1, y >= top && y < end && !dimmed[index]);
+      if (out !== w) {
+        const bytes = cut ? clipRows(out.buffered(), end, top) : out.buffered();
+        if (dimmed[index]) writeExit(w, bytes, spotlight_dim);
+        else w.write(bytes);
+      }
+    });
+    let next_y = v.entryTop(v.offset, v.offset);
+    const list_top = next_y;
     const visible = entries.slice(v.offset, Math.min(entries.length, v.offset + v.shown(end)));
     const sleepers: string[] = [];
     for (const e of visible) {
@@ -2033,8 +2692,26 @@ export class View {
           v.cell!,
         );
       }
+      if (isLink(e.target)) {
+        const ws = workspace_by_id?.get(e.target.workspace);
+        if (ws) {
+          const next = entries[absolute + 1];
+          v.drawWorkspaceLink(
+            row_writer,
+            y,
+            e,
+            e.target.url,
+            ws,
+            v.hovered === absolute,
+            !next || !isLink(next.target),
+          );
+        }
+        finish();
+        return;
+      }
+      const mark_visible = y >= list_top && y < end && (fade === null || fade <= 0.5);
       if (isHeading(e.target)) {
-        heading(row_writer, absolute, y, false);
+        heading(row_writer, absolute, y, false, mark_visible);
         v.drawGhost(row_writer, e, top);
         finish();
         return;
@@ -2058,11 +2735,17 @@ export class View {
         v.hovered === absolute,
         frame_ms,
         dream,
+        mark_visible,
       );
       v.drawGhost(row_writer, e, top);
       finish();
     });
-    if (v.search !== null) v.line(w, v.rows - 1, i18n.t`↑↓  ↵ jump  Esc back`, panel);
+    // A compact row's next line is the next row, so its rename message goes over it last.
+    visible.forEach((e, index) => {
+      if (e.compact && viewerRef.isPane(e.target))
+        v.drawRenameMessage(w, v.renaming(e.target), lands[index] + e.slide, bg("bg"));
+    });
+    if (v.search !== null && !v.in_column) v.line(w, v.rows - 1, i18n.t`↑↓  ↵ jump  Esc back`, panel);
     const t = v.thumb();
     if (t)
       for (let row = t.start; row < t.start + t.len; row++)
@@ -2081,6 +2764,7 @@ export class View {
     hovered: boolean,
     now_ms: number,
     dream: corgiAnimation.Dream | null,
+    mark_visible = true,
   ): void {
     const v = this;
     // Focused and dragged rows take the selected tint, and a hovered one
@@ -2088,7 +2772,8 @@ export class View {
     const selected = ghost || e.focused;
     const background = selected ? colors.selected : hovered ? hover_rgb : colors.bg;
     const row_bg = selected ? selected_bg : hovered ? hover_bg : bg("bg");
-    for (let row = 0; row < 2; row++) {
+    const rows = View.height(e);
+    for (let row = 0; row < rows; row++) {
       if (y + row >= v.listEnd()) break;
       w.write(`${w.cup(y + row + 1, x + 1)}\x1b[0m${row_bg}`);
       w.splat(" ", v.width - 1);
@@ -2101,14 +2786,17 @@ export class View {
       const branch = e.focused ? "┣" : last_in_group ? "╰" : "├";
       const through = e.focused || !last_in_group;
       w.write(`${w.cup(y + 1, x + 1)}${rail}${row_bg}${branch}`);
-      if (through && y + 1 < v.listEnd()) w.write(`${w.cup(y + 2, x + 1)}${e.focused ? "┃" : "│"}`);
+      if (through && rows > 1 && y + 1 < v.listEnd()) w.write(`${w.cup(y + 2, x + 1)}${e.focused ? "┃" : "│"}`);
       w.write(`\x1b[0m${row_bg}`);
     }
     const dot = indicator(e, selected);
     // At work but waiting on the user: its name takes the needs-input color.
     const waits = e.section !== null && (e.state === "blocked" || e.attention === "needs_input");
     w.write(`${w.cup(y + 1, x + 2)}\x1b[22m${dot.color}${dot.icon}`);
-    const room = v.width - 6;
+    const lead = v.nameLead(e);
+    const room = v.width - 2 - lead;
+    const brand = lead > 4 && e.provider ? brandOf(e.provider) : null;
+    if (brand && v.brand_marks && mark_visible && y < v.listEnd()) v.brand_marks(brand, w.column + x + 3, y);
     // Within a group, a dotted line under the text separates agents. Only
     // Kitty-graphics hosts get it; elsewhere the style could degrade to a
     // solid underline, so those terminals get no separator at all.
@@ -2135,36 +2823,81 @@ export class View {
       : napping && e.attention !== "finished"
         ? "\x1b[22m" + nap_fg
         : "\x1b[22m" + fg("faint");
-    const figure = contextFigure(e, compacting, background);
-    const figure_width = figure ? displayWidth(figure.text) : 0;
+    const context = contextFigure(e, compacting && !e.compact, background);
     const notes = noteLabel(e);
-    const right = nameRight(e, figure);
+    const badge = subagentBadge(e.subagents, e.children);
+    const badge_width = displayWidth(badge);
+    // A compact row has no activity line, so its subagents sit after the name.
+    const inline_badge = e.compact && badge_width > 0;
+    const compact_compaction = e.compact && compacting;
+    const figure = compact_compaction ? null : context;
+    const details = rowRight(e, figure);
+    const compaction = compact_compaction ? compactCompactionWidth(sat(room, details)) : 0;
+    const figure_width = figure ? displayWidth(figure.text) : 0;
     const rename = viewerRef.isPane(e.target) ? v.renaming(e.target) : null;
+    const started = e.compacting_since > 0 ? e.compacting_since / 1000 : undefined;
+    const compaction_presentation =
+      compaction > 0 ? corgiAnimation.observe(animationKey(e), "herding", now_ms, started) : null;
+    const compaction_age = now_ms - (compaction_presentation?.herd_started_ms ?? now_ms);
+    const unpack =
+      compaction_presentation && rename === null && compaction_age < corgiAnimation.unpack_ms
+        ? corgiAnimation.unpack(compaction, Math.max(0, compaction_age), context, background)
+        : null;
+    const occupied = unpack?.width ?? compaction;
+    const compaction_space = occupied > 0 ? occupied + 1 : 0;
+    const notes_right = nameRight(e, figure) + compaction_space,
+      right = details + compaction_space;
     const name_style = waits
       ? "\x1b[1m" + fg("warm")
       : dot.unread || (grouped && e.focused)
         ? "\x1b[1m" + fg("strong")
         : "\x1b[22m" + fg("text");
     // Outside the starred section, a star before the name marks it, in gold.
-    const star = rename === null && e.starred && e.section !== "starred" && sat(room, right) > 3;
-    w.write(`${w.cup(y + 1, x + 5)}${star ? "\x1b[1m" + fg("gold") + "★ " : ""}${name_style}`);
+    const star = rename === null && showStar(e) && sat(room, right) > 3;
+    w.write(`${w.cup(y + 1, x + lead + 1)}${star ? "\x1b[1m" + fg("gold") + "★ " : ""}${name_style}`);
     if (rename !== null) {
-      v.drawField(w, rename, x + 4, y, sat(room, right));
+      v.drawField(w, rename, x + lead, y, sat(room, right));
       w.write(row_bg);
     } else if (star) writeEllipsis(w, rowTitle(e), sat(room, right + 2));
     else writeEllipsis(w, agentName(e), sat(room, right));
     w.write("\x1b[22m");
     // Unsent review notes wait for the user, so they take warm.
     if (notes.length > 0 && room > right + 4)
-      w.write(`${w.cup(y + 1, x + v.width - right)}\x1b[1m${fg("warm")}${notes}\x1b[22m`);
+      w.write(`${w.cup(y + 1, x + v.width - notes_right)}\x1b[1m${fg("warm")}${notes}\x1b[22m`);
     if (figure) {
       w.write(w.cup(y + 1, x + v.width - 1 - figure_width));
       w.write(fgRgb(figure.color));
       w.write(figure.text);
     }
+    if (e.compact) {
+      if (inline_badge && room > right + 2) {
+        const color = e.subagents.blocked > 0 ? fg("warm") : fg("accent");
+        w.write(`${w.cup(y + 1, x + v.width - right)}${color}${badge}`);
+      }
+      if (unpack) {
+        if (e.exit === null) v.animate?.(now_ms + 40);
+        for (const cell of unpack.cells)
+          w.write(`${w.cup(y + 1, x + v.width - 1 - cell.right)}${fgRgb(cell.color)}${cell.glyph}`);
+      } else if (compaction_presentation) {
+        w.write(w.cup(y + 1, x + v.width - 1 - compaction));
+        if (compaction >= corgiAnimation.herdWidth()) {
+          w.write(
+            compaction_presentation.writeHerding(
+              compaction,
+              now_ms - corgiAnimation.unpack_ms,
+              started === undefined ? undefined : { text: elapsed(compaction_age), tone: selected ? "muted" : "faint" },
+            ),
+          );
+        } else {
+          w.write(activity_color + corgiAnimation.spinner(true, now_ms));
+          if (compaction > 1) w.write(` ${fg("text")}${i18n.t`Compacting…`}`);
+        }
+      }
+      w.write("\x1b[24;59m");
+      v.drawBar(w, e, x, y, rows, ghost, grouped, gilded, row_bg);
+      return;
+    }
     const detail = rowDetail(e, now_ms);
-    const badge = subagentBadge(e.subagents, e.children);
-    const badge_width = displayWidth(badge);
     const detail_room = sat(room, badge_width + (badge_width > 0 ? 1 : 0));
     const animation_key = animationKey(e);
     const mode = corgiMode(e, v.corgi_intensity, detail_room);
@@ -2179,12 +2912,7 @@ export class View {
       `${w.cup(y + 2, x + 2)}${dotted ? "\x1b[24m" : ""}${activity_color}${activity}${w.cup(y + 2, x + 5)}${dotted ? line : ""}` +
         fg("text"),
     );
-    const presentation = corgiAnimation.observe(
-      animation_key,
-      mode,
-      now_ms,
-      e.compacting_since > 0 ? e.compacting_since / 1000 : undefined,
-    );
+    const presentation = corgiAnimation.observe(animation_key, mode, now_ms, started);
     if (v.corgi_intensity === 0 && !herding) presentation?.hide();
     // Unseen and focused naps stay bright; only the list's dreamer puffs.
     const sleep = new corgiAnimation.Sleep({
@@ -2229,29 +2957,114 @@ export class View {
       w.write(`${w.cup(y + 2, x + v.width - 1 - badge_width)}${color}${badge}`);
     }
     w.write("\x1b[24;59m");
-    // Without the group rail, the focused agent takes the active workspace's bar.
+    v.drawBar(w, e, x, y, rows, ghost, grouped, gilded, row_bg);
+    v.drawRenameMessage(w, rename, y, row_bg);
+  }
+  /** Without the group rail, the focused agent takes the active workspace's bar. */
+  private drawBar(
+    w: Writer,
+    e: Entry,
+    x: number,
+    y: number,
+    rows: number,
+    ghost: boolean,
+    grouped: boolean,
+    gilded: boolean,
+    row_bg: string,
+  ): void {
     const bar = ghost ? ghost_bar : e.focused && !grouped ? active_bar : gilded ? row_bg + star_trim + "▏" : "";
-    if (bar.length > 0) for (let row = 0; row < 2; row++) w.write(`${w.cup(y + row + 1, x + 1)}${bar}\x1b[0m`);
-    if (rename !== null && rename.message !== null) {
-      const below = y + 1 < v.drawEnd(v.badge("below"));
-      v.drawMessage(w, rename.message, below ? y + 1 : y - 1, below ? row_bg : bg("bg"));
-    }
+    if (bar.length > 0) for (let row = 0; row < rows; row++) w.write(`${w.cup(y + row + 1, x + 1)}${bar}\x1b[0m`);
+  }
+  private drawRenameMessage(w: Writer, rename: RenameState | null, y: number, row_bg: string): void {
+    if (rename === null || rename.message === null) return;
+    const below = y + 1 < this.drawEnd(this.badge("below"));
+    this.drawMessage(w, rename.message, below ? y + 1 : y - 1, below ? row_bg : bg("bg"));
+  }
+  private linkPaneBadge(label: string) {
+    const text = ellipsis(label, Math.floor(sat(this.width, 6) / 2));
+    return { start: this.width - 2 - displayWidth(text), text };
+  }
+  private drawWorkspaceLink(
+    w: Writer,
+    y: number,
+    e: Entry,
+    url: string,
+    ws: WorkspaceEntry,
+    hovered: boolean,
+    last: boolean,
+  ) {
+    const background = e.focused || hovered ? selected_bg : ws.active ? workspace_active_bg : workspace_card_bg;
+    const rail = ws.active ? workspace_active_chevron + "┃" : workspace_rail + "│";
+    const rule = last ? (ws.active ? workspace_active_underline : workspace_underline) : "";
+    w.write(w.cup(y + 1, 1) + "\x1b[0m" + background + rail + rule);
+    w.splat(" ", sat(this.width, 2));
+    const opens = linkTarget(ws, url);
+    w.write(w.cup(y + 1, 3));
+    if (opens) w.write(`\x1b]8;;${opens}\x1b\\`);
+    const attention = e.attention === "needs_input";
+    w.write((attention ? fg("warm") + "!" : fg("accent") + "↗") + " " + fg(attention ? "warm" : "text"));
+    const badge = e.link_pane && this.linkPaneBadge(e.link_pane.label);
+    const room = badge ? sat(badge.start, 5) : sat(this.width, 6);
+    // Keep the port visible when the loopback hostname would crowd it out.
+    const label = badge && displayWidth(e.name) > room ? e.name.replace(/^localhost:(?=\d+$)/, ":") : e.name;
+    writeEllipsis(w, label, room);
+    if (opens) w.write("\x1b]8;;\x1b\\");
+    if (badge) w.write(w.cup(y + 1, badge.start + 1) + bg("surface") + fg("text") + badge.text);
+    w.write("\x1b[0m");
   }
   /** A workspace or worktree group's header. A worktree's under a workspace
    * branches off the workspace's rail with `lead`; a ghost's leaves that
    * column to the outline. `stuck` marks the lowest pinned header. */
-  drawHeader(w: Writer, e: Entry, y: number, lead: string, stuck: boolean): void {
+  drawHeader(
+    w: Writer,
+    e: Entry,
+    y: number,
+    lead: string,
+    stuck: boolean,
+    ws?: WorkspaceEntry,
+    has_children = false,
+    ghost = false,
+    underline_card = true,
+  ): void {
     const v = this;
     const g = e.group;
-    const row_bg = e.focused ? selected_bg : bg("bg");
-    // Pinned, it underlines its row where the list scrolls beneath.
-    w.write(`${w.cup(y + 1, 1)}\x1b[0m${row_bg}${stuck ? rule_underline : ""}`);
+    const compact_group = e.compact && isGroup(e.target);
+    const selected = e.focused || (compact_group && g.current);
+    // Compact workspace blocks take a subtle accent-tinted card shade, stronger when current.
+    // A dragged workspace takes the selected tint and strong underline, like a dragged agent row.
+    const row_bg = ghost
+      ? selected_bg
+      : compact_group
+        ? selected
+          ? workspace_active_bg
+          : workspace_card_bg
+        : selected
+          ? selected_bg
+          : bg("bg");
+    const card_rule = ghost
+      ? ghost_underline
+      : compact_group
+        ? selected
+          ? workspace_active_underline
+          : workspace_underline
+        : rule_underline;
+    // Pinned, it underlines its bottom row where the list scrolls beneath (line 2 for compact groups).
+    w.write(`${w.cup(y + 1, 1)}\x1b[0m${row_bg}${stuck && !compact_group ? card_rule : ""}`);
     w.splat(" ", v.width - 1);
     if (lead.length > 0) w.write(w.cup(y + 1, 1) + fg("line") + lead);
     const arrow_x = lead.length;
-    w.write(w.cup(y + 1, arrow_x + 1) + fg("muted") + (g.folded ? "▸" : "▾"));
-    // Its agents by state, as the worktree overview counts them.
-    const bars = histogram(g);
+    const arrow_color = ghost
+      ? fg("strong")
+      : compact_group
+        ? selected
+          ? workspace_active_chevron
+          : workspace_chevron
+        : fg("muted");
+    w.write(w.cup(y + 1, arrow_x + 1) + arrow_color + (g.folded ? "▸" : "▾"));
+    // Workspace headers show active and unread counts; worktree headers include idle agents as in the overview.
+    const flagged_links =
+      compact_group && g.folded && ws ? workspaceLinks(ws).filter(link => link.needs_attention).length : 0;
+    const bars = isGroup(e.target) ? workspaceHistogram(g, flagged_links) : histogram(g);
     const status_width = bars.reduce((n, [text]) => n + displayWidth(text), 0);
     const status_x = sat(v.width, status_width > 0 ? status_width + 2 : 1);
     if (status_width > 0) {
@@ -2278,11 +3091,33 @@ export class View {
       w.write("\x1b[22m" + fg("muted") + machine);
       name_end += displayWidth(machine);
     }
-    if (status_x > name_end + 2) {
+    // The compact tree has no rule, so its machines' lines stand out.
+    if (!e.compact && status_x > name_end + 2) {
       // A heavy, bright rule so each header stands out from its agents; a
       // worktree inside a workspace takes a thin one.
       w.write(`${w.cup(y + 1, name_end + 2)}\x1b[22m` + (lead.length > 0 ? fg("line") : fg("muted")));
       w.write((lead.length > 0 ? "─" : "━").repeat(Math.max(0, status_x - 1 - (name_end + 1))));
+    }
+    if (compact_group) {
+      w.write(`${w.cup(y + 2, 1)}\x1b[0m${row_bg}`);
+      if (has_children)
+        w.write(
+          `${ghost ? fg("strong") : selected ? workspace_active_chevron : workspace_rail}${ghost || selected ? "┃" : "│"}`,
+        );
+      if (underline_card) w.write(card_rule);
+      w.splat(" ", sat(v.width - 1, has_children ? 1 : 0));
+      if (ws) {
+        const git_range = compactGitRange(v, ws, false);
+        if (git_range) {
+          w.write(`${w.cup(y + 2, git_range.start + 1)}${gitColor(ws.git_push.phase)}`);
+          writeClipped(w, git_range.label, git_range.width);
+        }
+        const wt_range = compactWorktreeRange(v, ws);
+        if (wt_range) {
+          w.write(`${w.cup(y + 2, wt_range.start + 1)}${fg("muted")}`);
+          writeEllipsis(w, worktreeLabel(ws), wt_range.width);
+        }
+      }
     }
     w.write("\x1b[22;24;59m");
   }
@@ -2354,7 +3189,7 @@ export class View {
   }
   scopeArrow(): string {
     if (this.framed()) return this.lists().scopeArrow();
-    return this.width >= 22 ? " ▾" : "▾";
+    return this.width >= 22 && (!this.compact || this.width >= 28) ? " ▾" : "▾";
   }
   scopeQualifier(): string {
     if (this.framed()) return this.lists().scopeQualifier();
@@ -2429,14 +3264,31 @@ function renameTextWidth(state: RenameState): number {
   const field = state.field;
   return field.len > 0 ? displayWidth(field.raw()) : displayWidth(directoryLabel(state.fallback, null, 160));
 }
-/** An agent row's name line: its title, starred outside the starred section. */
+/** A row needs its own star when no starred heading labels it. */
+function showStar(e: Entry): boolean {
+  return e.starred && (e.compact || e.section !== "starred");
+}
 function agentName(e: Entry): string {
-  return (e.starred && e.section !== "starred" ? "★ " : "") + rowTitle(e);
+  return (showStar(e) ? "★ " : "") + rowTitle(e);
 }
 /** Unsent review notes on the name line, as "2 notes". */
 function noteLabel(e: Entry): string {
   const count = e.notes;
   return count > 0 ? (count === 1 ? i18n.t`${count} note` : i18n.t`${count} notes`) : "";
+}
+/** Columns right of an agent's name: `nameRight`, and on a compact row its subagent badge. */
+function rowRight(e: Entry, figure: { text: string } | null): number {
+  const badge = e.compact ? displayWidth(subagentBadge(e.subagents, e.children)) : 0;
+  return nameRight(e, figure) + (badge > 0 ? badge + 1 : 0);
+}
+/** Leave room for the title and a gap before the compact row's animation. */
+function compactCompactionWidth(room: number): number {
+  if (room < 2) return 0;
+  const available = room - 5;
+  const herd = corgiAnimation.herdWidth();
+  if (available >= herd) return herd;
+  const label = 2 + displayWidth(i18n.t`Compacting…`);
+  return available >= label ? label : 1;
 }
 /** The columns the context figure and the notes take at the name line's right. */
 function nameRight(e: Entry, figure: { text: string } | null): number {
@@ -2465,6 +3317,21 @@ export function machineHeaderAt(v: View, x: number, y: number): { machine: strin
     if (header) header.rect.x += lists_x;
     return header;
   }
+  if (v.compact) {
+    if (v.columns !== null) {
+      const split = v.columnSplit();
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      const header = machineHeaderAt(v.colView(col), col === 0 ? x : x - split, y);
+      if (header && col === 1) header.rect.x += split;
+      return header;
+    }
+    if (!v.width || x < 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.drawEnd(v.badge("below"))) return null;
+    const found = v.hit(x, y);
+    if (found.tag !== "entry" || found.entry >= v.entries.length) return null;
+    const e = v.entries[found.entry];
+    if (!isMachine(e.target) || e.exit !== null) return null;
+    return { machine: e.target.machine, rect: new Rect(0, y, v.width - 1, 1) };
+  }
   if (!v.width || x < 1 || x >= v.width - 1 || y >= v.workspaceEnd()) return null;
   for (let i = v.workspace_offset; i < v.workspace_offset + v.workspaceCapacity(); i++)
     if (v.workspaceHeader(i) && y === v.workspaceY(i) - 1)
@@ -2483,6 +3350,25 @@ export function resourceAt(v: View, workspaces: WorkspaceEntry[], x: number, y: 
   const ws = workspaces[i];
   if (ws.unavailable) return null;
   if (!resourceCardFits(v)) return null;
+  for (let reading = 0; reading < 3; reading++) if (shownReading(v.resources, ws.resources, reading)) return ws;
+  return null;
+}
+/** In the compact tree, a workspace's line opens its readings card, as its
+ * readings row does in the full sidebar. */
+export function compactResourceAt(
+  v: View,
+  entries: Entry[],
+  workspaces: WorkspaceEntry[],
+  x: number,
+  y: number,
+): WorkspaceEntry | null {
+  if (worktreeAt(v, workspaces, x, y) !== null || gitActionWorkspace(v, workspaces, null, x, y) !== null) return null;
+  const found = v.hit(x, y);
+  const e = found.tag === "entry" ? entries[found.entry] : null;
+  if (!e?.compact || !isGroup(e.target)) return null;
+  const target = e.target;
+  const ws = workspaces.find(w => w.id === target.group);
+  if (!ws || ws.unavailable || !resourceCardFits(v)) return null;
   for (let reading = 0; reading < 3; reading++) if (shownReading(v.resources, ws.resources, reading)) return ws;
   return null;
 }
@@ -2554,15 +3440,15 @@ export function drawResources(w: Writer, work: Work, v: View, hovered: boolean, 
 }
 
 export function agentAt(v: View, entries: Entry[], x: number, y: number): Entry | null {
-  const index = agentIndexAt(v, entries, x, y);
-  return index === null ? null : entries[index];
+  const index = hoverIndexAt(v, entries, x, y);
+  return index !== null && isAgent(entries[index].target) ? entries[index] : null;
 }
-/** `agentAt` as an index into `entries`. */
-export function agentIndexAt(v: View, entries: Entry[], x: number, y: number): number | null {
+/** The agent or link row that takes the hover tint. */
+export function hoverIndexAt(v: View, entries: Entry[], x: number, y: number): number | null {
   const found = v.hit(x, y);
   if (found.tag !== "entry" || found.entry >= entries.length) return null;
   const e = entries[found.entry];
-  return e.exit === null && isAgent(e.target) ? found.entry : null;
+  return e.exit === null && (isAgent(e.target) || isLink(e.target)) ? found.entry : null;
 }
 
 // Fade both the card background and its foreground/underline colors into the
@@ -2699,44 +3585,47 @@ export function linkRange(v: View, ws: WorkspaceEntry, workspaces: WorkspaceEntr
   const width = count > 0 ? Math.min(displayWidth(label), sat(end, 4)) : 0;
   return { start: end - width, end };
 }
-/** Resolve names through the same deduplicated URL selection used by clicks. */
-export function workspaceUrlName<Id>(ws: WorkspaceEntry<Id>, index: number): string {
-  const target = workspaceUrl(ws, index);
-  if (target === null) return "";
+/** Coalesce duplicate binds in discovery order, keeping the first available name
+ * and any trace reported for the URL. */
+export function workspaceLinks<Id>(ws: WorkspaceEntry<Id>) {
+  const links = new Map<
+    string,
+    { url: string; port: number; pane: number | null; name: string; pending: boolean; needs_attention: boolean }
+  >();
   for (const endpoint of portEndpoints(ws.ports, ws.id)) {
-    const candidate = endpointUrl(ws, endpoint);
-    if (candidate === null) continue;
-    if (target === candidate && (endpoint.label ?? "").length > 0) return endpoint.label!;
+    const url = endpointUrl(ws, endpoint);
+    if (url === null) continue;
+    const link = links.get(url) ?? {
+      url,
+      port: endpoint.port,
+      pane: null,
+      name: "",
+      pending: false,
+      needs_attention: false,
+    };
+    if (endpoint.pane != null && (link.pane === null || (endpoint.needs_attention && !link.needs_attention)))
+      link.pane = endpoint.pane;
+    link.name ||= endpoint.label ?? "";
+    link.pending ||= endpoint.label_pending === true;
+    link.needs_attention ||= endpoint.needs_attention === true;
+    links.set(url, link);
   }
-  return "";
+  return [...links.values()];
+}
+export function workspaceUrlName<Id>(ws: WorkspaceEntry<Id>, index: number): string {
+  return workspaceLinks(ws)[index]?.name ?? "";
 }
 function workspaceUrlPending<Id>(ws: WorkspaceEntry<Id>, index: number): boolean {
-  if (workspaceUrlName(ws, index).length > 0) return false;
-  const target = workspaceUrl(ws, index);
-  if (target === null) return false;
-  for (const endpoint of portEndpoints(ws.ports, ws.id)) {
-    const candidate = endpointUrl(ws, endpoint);
-    if (candidate === null) continue;
-    if (target === candidate && endpoint.label_pending) return true;
-  }
-  return false;
-}
-function portPending<Id>(ws: WorkspaceEntry<Id>): boolean {
-  for (let i = 0; i < urlCount(ws); i++) if (workspaceUrlPending(ws, i)) return true;
-  return false;
+  const link = workspaceLinks(ws)[index];
+  return !!link && !link.name && link.pending;
 }
 /** The link button's name, empty when it has none, or null while inference is
  * still naming it. */
 export function portName<Id>(ws: WorkspaceEntry<Id>): string | null {
-  let name = workspaceUrlName(ws, 0);
-  // A common name is useful for duplicate app endpoints; distinct apps keep
-  // the generic chooser label and their individual names inside the menu.
-  for (let i = 1; i < Math.max(1, urlCount(ws)); i++)
-    if (name !== workspaceUrlName(ws, i)) {
-      name = "";
-      break;
-    }
-  return name.length === 0 && portPending(ws) ? null : name;
+  const links = workspaceLinks(ws);
+  const first = links[0]?.name ?? "";
+  const name = links.every(link => link.name === first) ? first : "";
+  return !name && links.some(link => !link.name && link.pending) ? null : name;
 }
 export function portLabel<Id>(ws: WorkspaceEntry<Id>): string {
   const count = urlCount(ws);
@@ -2787,17 +3676,80 @@ export function worktreeLabel(ws: WorkspaceEntry): string {
   const count = worktrees.linked(ws.worktrees).length;
   return count ? (count === 1 ? i18n.t`${count} worktree` : i18n.t`${count} worktrees`) : "";
 }
+/** Horizontal span of a compact workspace's git badge on its second line, in `lists()` columns. */
+function compactGitRange(
+  v: View,
+  ws: WorkspaceEntry,
+  expanded: boolean,
+): { start: number; width: number; label: string } | null {
+  const label = gitLabel(ws, expanded).trimStart();
+  if (!label) return null;
+  const start = 2;
+  const room = sat(v.width - 2, start);
+  const width = Math.min(displayWidth(label), room);
+  return width > 0 ? { start, width, label } : null;
+}
+/** Horizontal span of a compact workspace's worktree label on its second line, in `lists()` columns. */
+function compactWorktreeRange(v: View, ws: WorkspaceEntry): { start: number; width: number } | null {
+  const label = worktreeLabel(ws);
+  if (!label) return null;
+  const git = compactGitRange(v, ws, false);
+  const left = git ? git.start + git.width + 1 : 2;
+  const end = v.width - 2;
+  const room = sat(end, left);
+  const width = Math.min(displayWidth(label), room);
+  return width > 0 ? { start: end - width, width } : null;
+}
 export function worktreeBadge(v: View, workspaces: WorkspaceEntry[], id: viewerRef.Workspace): Rect | null {
+  if (v.width === 0) return null;
+  if (v.compact) {
+    const inner = v.lists();
+    const base_x = v.framed() ? lists_x : 0;
+    if (inner.columns !== null) {
+      for (const col of [0, 1] as const) {
+        const sub = inner.colView(col);
+        const slot = sub.compactWorkspaceSlot(id);
+        if (!slot) continue;
+        const ws = workspaces.find(row => row.id === id);
+        if (!ws || ws.unavailable) return null;
+        const range = compactWorktreeRange(sub, ws);
+        return range
+          ? new Rect(base_x + (col === 1 ? inner.columnSplit() : 0) + range.start, slot.y + 1, range.width, 1)
+          : null;
+      }
+      return null;
+    }
+    const slot = inner.compactWorkspaceSlot(id);
+    if (!slot) return null;
+    const ws = workspaces.find(row => row.id === id);
+    if (!ws || ws.unavailable) return null;
+    const range = compactWorktreeRange(inner, ws);
+    return range ? new Rect(base_x + range.start, slot.y + 1, range.width, 1) : null;
+  }
   const index = workspaces.findIndex(ws => ws.id === id),
     slot = index - v.workspace_offset;
-  if (v.width === 0 || index < 0 || slot < 0 || slot >= v.workspaceCapacity() || workspaces[index].collapsed)
-    return null;
+  if (index < 0 || slot < 0 || slot >= v.workspaceCapacity() || workspaces[index].collapsed) return null;
   const width = displayWidth(worktreeLabel(workspaces[index]));
   return width ? new Rect(v.width - 2 - width, v.workspaceY(index) + 1, width, 1) : null;
 }
 export function worktreeAt(v: View, workspaces: WorkspaceEntry[], x: number, y: number): WorkspaceEntry | null {
   if (v.framed()) return worktreeAt(v.lists(), workspaces, x - lists_x, y);
-  if (v.width === 0 || v.workspaceAt(y, 1) === null) return null;
+  if (v.width === 0) return null;
+  if (v.compact) {
+    if (v.columns !== null) {
+      const split = v.columnSplit();
+      if (x === split - 1) return null;
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return worktreeAt(v.colView(col), workspaces, col === 0 ? x : x - split, y);
+    }
+    const found = v.compactMetaAt(x, y);
+    if (!found) return null;
+    const ws = workspaces.find(row => row.id === found.id);
+    if (!ws || ws.unavailable) return null;
+    const range = compactWorktreeRange(v, ws);
+    return range && x >= range.start && x < range.start + range.width ? ws : null;
+  }
+  if (v.workspaceAt(y, 1) === null) return null;
   const hit = v.hit(x, y);
   if (hit.tag !== "workspace") return null;
   const ws = workspaces[hit.workspace];
@@ -2806,38 +3758,35 @@ export function worktreeAt(v: View, workspaces: WorkspaceEntry[], x: number, y: 
   return width && x >= v.width - 2 - width && x < v.width - 2 ? ws : null;
 }
 export function portLink(v: View, workspaces: WorkspaceEntry[], x: number, y: number): string | null {
-  const ws = portWorkspace(v, workspaces, x, y);
-  if (ws === null) return null;
-  return urlCount(ws) === 1 ? workspaceUrl(ws, 0) : null;
+  return portAt(v, workspaces, x, y)?.url ?? null;
 }
-// Only confirmed browser URLs participate; duplicate binds collapse to one link.
 export function workspaceUrl<Id>(ws: WorkspaceEntry<Id>, wanted: number): string | null {
-  const endpoints = portEndpoints(ws.ports, ws.id);
-  let count = 0;
-  for (let i = 0; i < endpoints.length; i++) {
-    const target = endpointUrl(ws, endpoints[i]);
-    if (target === null) continue;
-    let duplicate = false;
-    for (const previous of endpoints.slice(0, i)) {
-      const other = endpointUrl(ws, previous);
-      if (other !== null && target === other) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (duplicate) continue;
-    if (count === wanted) return target;
-    count += 1;
-  }
-  return null;
+  return workspaceLinks(ws)[wanted]?.url ?? null;
 }
 export function urlCount<Id>(ws: WorkspaceEntry<Id>): number {
-  let count = 0;
-  while (workspaceUrl(ws, count) !== null) count += 1;
-  return count;
+  return workspaceLinks(ws).length;
 }
 export function portWorkspace(v: View, workspaces: WorkspaceEntry[], x: number, y: number): WorkspaceEntry | null {
-  if (v.framed()) return portWorkspace(v.lists(), workspaces, x - lists_x, y);
+  return portAt(v, workspaces, x, y)?.workspace ?? null;
+}
+/** A compact link row opens its own URL. The split sidebar's shared button
+ * opens a chooser when the workspace serves several URLs. */
+export function portAt(
+  v: View,
+  workspaces: WorkspaceEntry[],
+  x: number,
+  y: number,
+): { workspace: WorkspaceEntry; url: string | null } | null {
+  if (v.framed()) return portAt(v.lists(), workspaces, x - lists_x, y);
+  if (v.compact) {
+    if (x < 0 || v.width === 0) return null;
+    const hit = v.hit(x, y);
+    const entry = hit.tag === "entry" ? v.entries[hit.entry] : null;
+    if (!entry || entry.exit || !isLink(entry.target)) return null;
+    const target = entry.target;
+    const workspace = workspaces.find(ws => ws.id === target.workspace && !ws.unavailable);
+    return workspace ? { workspace, url: target.url } : null;
+  }
   if (v.width === 0 || x < 1) return null;
   const index = v.workspaceAt(y, 0);
   if (index === null || index >= workspaces.length) return null;
@@ -2845,7 +3794,7 @@ export function portWorkspace(v: View, workspaces: WorkspaceEntry[], x: number, 
   if (ws.unavailable) return null;
   const link = linkRange(v, ws, workspaces);
   if (x < link.start || x >= link.end) return null;
-  return ws;
+  return { workspace: ws, url: urlCount(ws) === 1 ? workspaceUrl(ws, 0) : null };
 }
 function portLine(
   w: Writer | null,
@@ -2873,101 +3822,97 @@ function portLine(
   return null;
 }
 
-/** A row of the agent list's menu: which agents it lists, or how it orders them. */
-export type ScopeChoice = Scope | Sort;
-/** The menu's rows, top to bottom: the choices, a blank row and the sort heading. */
-const scope_rows: (ScopeChoice | "gap" | "sort")[] = ["workspace", "all", "gap", "sort", "activity", "manual"];
+/** A row of the agent list's menu: a render+sort choice, or a section heading. */
+type MenuRow = AgentListMode | "unified_heading" | "dual_heading";
+const layout_rows: readonly MenuRow[] = [
+  "unified_heading",
+  { render: "unified_workspace", sort: "activity" },
+  { render: "unified_all", sort: "manual" },
+  "dual_heading",
+  { render: "dual_workspace", sort: "activity" },
+  { render: "dual_workspace", sort: "manual" },
+  { render: "dual_all", sort: "manual" },
+];
+function selectable(row: MenuRow): row is AgentListMode {
+  return typeof row !== "string";
+}
 /** Hover popover under the agents header for choosing which agents are
  * listed and how they're ordered. */
 export class ScopeMenu {
   pinned = false;
-  hovered: ScopeChoice | null = null;
+  hovered: AgentListMode | null = null;
   constructor(fields: Partial<ScopeMenu> = {}) {
     Object.assign(this, fields);
   }
   /** Under the agents header, or moved up as far as it must to fit. */
   static bounds(side: View, cols: number, rows: number): Rect {
     const agents = side.agents(),
-      x = side.agentsX() + 1 + lists_x;
-    const wide = Math.max(sat(agents.width, 2 + lists_x), 26),
-      width = Math.min(sat(cols, x), side.band ? Math.min(wide, scope_top_width) : wide);
-    const height = Math.min(scope_rows.length + 2, sat(rows, 1));
+      wide = Math.max(sat(agents.width, 2 + lists_x), scope_menu_width),
+      width = Math.min(cols, side.band ? scope_menu_width : wide),
+      x = Math.min(side.agentsX() + 1 + lists_x, cols - width);
+    const height = Math.min(layout_rows.length + 2, sat(rows, 1));
     const y = Math.min(agents.middle() + 1, sat(sat(rows, 1), height));
     return new Rect(x, y, width, height);
   }
-  static hit(side: View, cols: number, rows: number, x: number, y: number): ScopeChoice | null {
-    const b = ScopeMenu.bounds(side, cols, rows);
-    if (b.h < scope_rows.length + 2) return null;
-    const index = dropdown.hit(b, scope_rows.length, x, y),
-      row = index === null ? null : scope_rows[index];
-    return row === null || row === "gap" || row === "sort" ? null : row;
+  static hit(side: View, cols: number, rows: number, x: number, y: number): AgentListMode | null {
+    const items = layout_rows,
+      b = ScopeMenu.bounds(side, cols, rows);
+    if (b.h < items.length + 2) return null;
+    const index = dropdown.hit(b, items.length, x, y),
+      row = index === null ? null : items[index];
+    return row !== null && selectable(row) ? row : null;
   }
-  draw(
-    w: Writer,
-    side: View,
-    cols: number,
-    rows: number,
-    workspaces: WorkspaceEntry[],
-    scope: Scope,
-    sort: Sort,
-  ): void {
-    const b = ScopeMenu.bounds(side, cols, rows);
-    if (b.h < scope_rows.length + 2 || b.w < 16) return;
-    let total = 0;
-    let current = 0;
-    for (const ws of workspaces) {
-      total += ws.agents;
-      if (ws.active) current = ws.agents;
-    }
+  move(current: AgentListMode, step: number): void {
+    const choices = layout_rows.filter(selectable);
+    const index = choices.findIndex(choice => sameMode(choice, this.hovered ?? current));
+    this.hovered = choices[mod((index < 0 ? 0 : index) + step, choices.length)];
+    this.pinned = true;
+  }
+  draw(w: Writer, side: View, cols: number, rows: number, mode: AgentListMode): void {
+    const items = layout_rows,
+      b = ScopeMenu.bounds(side, cols, rows);
+    if (b.h < items.length + 2 || b.w < 16) return;
     dropdown.draw(
       w,
       b,
-      scope_rows.map(option =>
-        option === "gap" || option === "sort"
-          ? { text: option === "sort" ? i18n.t`Sort` : "", note: "", heading: true, current: false, hovered: false }
-          : {
-              text: scope_labels[option],
-              note: option === "workspace" ? compactCount(current) : option === "all" ? compactCount(total) : "",
-              ...scope_notes[option],
-              current: option === scope || option === sort,
-              hovered: this.hovered === option,
-            },
-      ),
+      scopeOptions(mode).map(row => ({
+        ...row,
+        divider: row.choice === null,
+        hovered: row.choice !== null && sameMode(this.hovered, row.choice),
+      })),
     );
   }
 }
-/** What each sort does, at a glance: activity's sections by their glyphs. */
-const scope_notes: Partial<Record<ScopeChoice, { note: string; runs?: dropdown.Run[] }>> = {
-  activity: {
-    note: "▶ ● ○",
-    runs: [
-      [sections.working.glyph, sections.working.token],
-      [" ", "faint"],
-      [sections.ready.glyph, sections.ready.token],
-      [" ", "faint"],
-      [sections.idle.glyph, sections.idle.token],
-    ],
-  },
-  manual: {
-    get note() {
-      return i18n.t`as dragged`;
-    },
-  },
-};
-const scope_labels: Record<ScopeChoice, string> = {
-  get workspace() {
-    return i18n.t`This workspace`;
-  },
-  get all() {
-    return i18n.t`All`;
-  },
-  get activity() {
-    return i18n.t`By activity`;
-  },
-  get manual() {
-    return i18n.t`Manual`;
-  },
-};
+/** The same layout and scope choices appear in the agents dropdown and UI Style. */
+export function scopeOptions(mode: AgentListMode) {
+  return layout_rows.map(choice => {
+    if (!selectable(choice)) {
+      const text = choice === "unified_heading" ? i18n.t`Unified View` : `⊟ ${i18n.t`Dual View`}`;
+      return { choice: null, text, note: "", current: false };
+    }
+    return {
+      choice,
+      text: isAllScope(choice.render) ? i18n.t`All agents` : i18n.t`By Workspace`,
+      ...scopeNote(choice.sort),
+      current: sameMode(choice, mode),
+    };
+  });
+}
+function scopeNote(sort: Sort): Pick<dropdown.Choice, "note" | "runs"> {
+  if (sort === "manual") return { note: i18n.t`manual` };
+  const activity = "\0";
+  const [before, after] = i18n.t`by ${activity}`.split(activity);
+  const runs: dropdown.Run[] = [
+    [before, "faint"],
+    [sections.working.glyph, sections.working.token],
+    [" ", "faint"],
+    [sections.ready.glyph, sections.ready.token],
+    [" ", "faint"],
+    [sections.idle.glyph, sections.idle.token],
+    [after, "faint"],
+  ];
+  return { note: runs.map(([part]) => part).join(""), runs };
+}
 
 function newAgentLabel(width: number): string {
   const label = ` ${i18n.t`New`}  ▾ `;
@@ -3064,7 +4009,22 @@ export function gitActionWorkspace(
   y: number,
 ): WorkspaceEntry | null {
   if (v.framed()) return gitActionWorkspace(v.lists(), workspaces, expanded, x - lists_x, y);
-  if (v.width === 0 || v.workspaceAt(y, 0) === null) return null;
+  if (v.width === 0) return null;
+  if (v.compact) {
+    if (v.columns !== null) {
+      const split = v.columnSplit();
+      if (x === split - 1) return null;
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return gitActionWorkspace(v.colView(col), workspaces, expanded, col === 0 ? x : x - split, y);
+    }
+    const found = v.compactMetaAt(x, y);
+    if (!found) return null;
+    const ws = workspaces.find(row => row.id === found.id);
+    if (!ws || ws.unavailable) return null;
+    const range = compactGitRange(v, ws, expanded === ws.id);
+    return range && x >= range.start && x < range.start + range.width ? ws : null;
+  }
+  if (v.workspaceAt(y, 0) === null) return null;
   const found = v.hit(x, y);
   if (found.tag !== "workspace" || found.workspace >= workspaces.length) return null;
   const ws = workspaces[found.workspace];
@@ -3075,6 +4035,46 @@ export function gitActionWorkspace(
 }
 export function drawGitAction(w: Writer, v: View, workspaces: WorkspaceEntry[], id: viewerRef.Workspace): void {
   if (v.width === 0) return;
+  if (v.compact) {
+    const inner = v.lists();
+    const base_x = v.framed() ? lists_x : 0;
+    let target_view = inner;
+    let x_offset = 0;
+    let slot = inner.columns === null ? inner.compactWorkspaceSlot(id) : null;
+    if (inner.columns !== null) {
+      for (const col of [0, 1] as const) {
+        const sub = inner.colView(col);
+        const found = sub.compactWorkspaceSlot(id);
+        if (found) {
+          target_view = sub;
+          x_offset = col === 1 ? inner.columnSplit() : 0;
+          slot = found;
+          break;
+        }
+      }
+    }
+    if (!slot) return;
+    const ws = workspaces.find(row => row.id === id);
+    if (!ws || ws.unavailable) return;
+    const range = compactGitRange(target_view, ws, true);
+    if (!range) return;
+    const style =
+      ws.git_push.phase === "idle"
+        ? new Style({ fg: "warm", bg: "selected", bold: true }).sgr()
+        : ws.git_push.phase === "failed"
+          ? new Style({ fg: "hot", bg: "selected", bold: true }).sgr()
+          : new Style({ fg: "accent", bg: "selected", bold: true }).sgr();
+    const col = base_x + x_offset + range.start + 1;
+    const rule = !slot.underlined
+      ? ""
+      : slot.entry.focused || slot.entry.group.current
+        ? workspace_active_underline
+        : workspace_underline;
+    w.write(`\x1b]8;;\x1b\\${w.cup(slot.y + 2, col)}${style}${rule}`);
+    writeClipped(w, range.label, range.width);
+    w.write("\x1b[0m");
+    return;
+  }
   const shown = workspaces.slice(
     v.workspace_offset,
     Math.min(workspaces.length, v.workspace_offset + v.workspaceCapacity()),
@@ -3287,6 +4287,22 @@ export function relativeTime(timestamp: number, now: number): string {
 /** The diagnostic badge shares the header's clipping and placement. */
 export function machineDiagnosticAt(v: View, rows: WorkspaceEntry[], x: number, y: number): boolean {
   if (v.framed()) return machineDiagnosticAt(v.lists(), rows, x - lists_x, y);
+  if (v.compact) {
+    if (v.columns !== null) {
+      const split = v.columnSplit();
+      const col: 0 | 1 = x >= split ? 1 : 0;
+      return machineDiagnosticAt(v.colView(col), rows, col === 0 ? x : x - split, y);
+    }
+    if (!v.width || x < 0 || x >= v.width - 1 || y < v.middle() + 2 || y >= v.drawEnd(v.badge("below"))) return false;
+    const found = v.hit(x, y);
+    if (found.tag !== "entry" || found.entry >= v.entries.length) return false;
+    const e = v.entries[found.entry];
+    if (!isMachine(e.target) || e.exit !== null) return false;
+    const status = e.group.link?.status;
+    if (!status?.diagnostic) return false;
+    const label = machineStatusLabel(status, v.width, e.target.machine);
+    return x >= v.width - displayWidth(label) - 2 && x < v.width - 2;
+  }
   if (!machineHeaderAt(v, x, y)) return false;
   for (let i = v.workspace_offset; i < v.workspace_offset + v.workspaceCapacity(); i++) {
     const status = rows[i]?.connection_status;
