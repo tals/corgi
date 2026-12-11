@@ -9999,6 +9999,155 @@ test("coalesced round-trip hover in one batch still re-arms suppressed hover", a
   }
 });
 
+test("starting a top-band drag keeps hover-stabilized order instead of cancelling", async () => {
+  const s = controller();
+  s.width = 120;
+  s.height = 40;
+  s.prefs.sidebar_position = "top";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.prefs.sidebar_sort = "activity";
+  s.receiveSnapshot({
+    workspaces: [
+      { id: 1, name: "alpha", cwd: "/alpha", model: { nodes: [{ pane: 1 }], tabs: [{ id: 1, root: 0 }], revision: 0 } },
+      { id: 2, name: "beta", cwd: "/beta", model: { nodes: [{ pane: 2 }], tabs: [{ id: 2, root: 0 }], revision: 0 } },
+      { id: 3, name: "gamma", cwd: "/gamma", model: { nodes: [{ pane: 3 }], tabs: [{ id: 3, root: 0 }], revision: 0 } },
+    ],
+    panes: [1, 2, 3].map(id => ({
+      id,
+      workspace: id,
+      tab: id,
+      cols: 80,
+      rows: 20,
+      label: `a${id}`,
+      cwd: `/w${id}`,
+      agent: { provider: "claude", state: "idle", observation: { completed: 0, read: 0 } },
+    })),
+    conversations: [],
+    headless_sessions: [],
+  });
+  try {
+    const groupNames = (entries: sidebar.Entry[]) => entries.filter(e => sidebar.isGroup(e.target)).map(e => e.name);
+    // Hover inside the top band so stabilize() freezes the workspace order.
+    s.pointer = { x: 4, y: 4 };
+    const before: sidebar.Entry[] = s.sidebarEntries();
+    expect(groupNames(before)).toEqual(["alpha", "beta", "gamma"]);
+    // Reorder workspaces underneath while hovered: stabilized list holds [alpha, beta, gamma].
+    s.runtime.workspaces.items.reverse();
+    const held: sidebar.Entry[] = s.sidebarEntries();
+    expect(groupNames(held)).toEqual(["alpha", "beta", "gamma"]);
+    // Press on alpha's bar to start a compact workspace drag; motion must stay stabilized and not cancel.
+    const side = s.sidebarView(held);
+    const alpha_y = side.entryTop(0, 0);
+    await mouseInput(s, `\x1b[<0;5;${alpha_y + 1}M`);
+    expect(s.workspace_drag).not.toBeNull();
+    await mouseInput(s, `\x1b[<32;5;${alpha_y + 3}M`);
+    expect(s.workspace_drag).not.toBeNull();
+    expect(groupNames(s.sidebarEntries())).toEqual(["alpha", "beta", "gamma"]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("interleaved multi-machine compact workspaces keep distinct machine headings while hovered", () => {
+  const s = controller(),
+    other = new Machine({ request: transport(async () => ({})).request }, "work", true);
+  s.width = 120;
+  s.height = 40;
+  s.prefs.sidebar_position = "top";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.prefs.sidebar_sort = "activity";
+  s.adopt(other);
+  s.receiveSnapshot({
+    workspaces: [
+      { id: 1, name: "l1", cwd: "/l1", model: { nodes: [{ pane: 1 }], tabs: [{ id: 1, root: 0 }], revision: 0 } },
+      { id: 2, name: "l2", cwd: "/l2", model: { nodes: [{ pane: 2 }], tabs: [{ id: 2, root: 0 }], revision: 0 } },
+    ],
+    panes: [1, 2].map(id => ({
+      id,
+      workspace: id,
+      tab: id,
+      cols: 80,
+      rows: 20,
+      label: `l${id}`,
+      cwd: `/l${id}`,
+      agent: { provider: "claude", state: "idle", observation: { completed: 0, read: 0 } },
+    })),
+    conversations: [],
+    headless_sessions: [],
+  });
+  s.receiveSnapshot(
+    {
+      workspaces: [
+        { id: 10, name: "w1", cwd: "/w1", model: { nodes: [{ pane: 10 }], tabs: [{ id: 10, root: 0 }], revision: 0 } },
+      ],
+      panes: [
+        {
+          id: 10,
+          workspace: 10,
+          tab: 10,
+          cols: 80,
+          rows: 20,
+          label: "w1",
+          cwd: "/w1",
+          agent: { provider: "claude", state: "idle", observation: { completed: 0, read: 0 } },
+        },
+      ],
+      conversations: [],
+      headless_sessions: [],
+    },
+    other,
+  );
+  s.prefs.workspace_order = [
+    JSON.stringify([s.machine.name, 1]),
+    JSON.stringify([other.name, 10]),
+    JSON.stringify([s.machine.name, 2]),
+  ];
+  try {
+    s.pointer = { x: 4, y: 4 };
+    const first: sidebar.Entry[] = s.sidebarEntries();
+    const second: sidebar.Entry[] = s.sidebarEntries();
+    const machineTargets = (entries: sidebar.Entry[]) =>
+      entries.filter(e => sidebar.isMachine(e.target)).map(e => e.target);
+    expect(machineTargets(first)).toEqual([
+      { machine: s.machine.name },
+      { machine: "work" },
+      { machine: s.machine.name, run: 1 },
+    ]);
+    expect(machineTargets(second)).toEqual([
+      { machine: s.machine.name },
+      { machine: "work" },
+      { machine: s.machine.name, run: 1 },
+    ]);
+    expect(second.filter(e => sidebar.isMachine(e.target)).map(e => e.group.gap)).toEqual([false, true, true]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("renaming a workspace while the compact sidebar is folded does not leak the agents drawer", () => {
+  const s = controller();
+  s.width = 120;
+  s.height = 40;
+  s.prefs.sidebar_render = "unified_workspace";
+  s.prefs.sidebar_sort = "activity";
+  s.sidebar_open = false;
+  s.receiveSnapshot({
+    workspaces: [
+      { id: 1, name: "alpha", cwd: "/alpha", model: { nodes: [{ pane: 1 }], tabs: [{ id: 1, root: 0 }], revision: 0 } },
+    ],
+    panes: [{ id: 1, workspace: 1, tab: 1, cols: 80, rows: 20, label: "shell", cwd: "/alpha" }],
+    conversations: [],
+    headless_sessions: [],
+  });
+  try {
+    expect((s as any).beginInlineRename(s.workspaceRef(1))).toBe(false);
+    expect(s.sidebar_open).toBe(false);
+    expect(s.sidebar_focus).toBeNull();
+  } finally {
+    viewer.close(s);
+  }
+});
+
 function mouseInput(view: any, sequence: string): Promise<void> {
   const event = new terminalInput.Parser().feed(Buffer.from(sequence))[0];
   if (event.kind !== "mouse") throw Error("InvalidMouseFixture");

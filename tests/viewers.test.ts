@@ -1411,11 +1411,7 @@ process.stdin.resume();
   }
 
   async test_ended_agent_keeps_row_until_pane_closes_then_fades_without_stale_clicks() {
-    this.writeConfig({ sidebar_render: "dual_all", sidebar_sort: "manual" });
-    writeFileSync(
-      join(this.env.XDG_STATE_HOME!, "corgi/viewer.json"),
-      JSON.stringify({ onboarding_complete: true, sidebar_split: 13 }),
-    );
+    this.writeConfig({ sidebar_render: "dual_all", sidebar_sort: "manual", sidebar_split: 13 });
     await this.new();
     const first = await this.new(),
       second = await this.new();

@@ -18,6 +18,8 @@ import {
   View,
   Preview,
   entry,
+  isMachine,
+  targetKey,
   tally,
   badgeKind,
   animationKey,
@@ -2943,4 +2945,22 @@ test("Kitty brand_marks and signal_marks skip clipped and heavily faded rows", (
   // Row 7 is the fading agent (exit.progress = 0.8 > 0.5) and must not place a full-opacity brand mark.
   expect(brands).not.toContain(7);
   expect(signals).toEqual([4]);
+});
+
+test("applyCompact assigns distinct machine run targets when a drag interleaves machines", () => {
+  const entries = [
+    entry({ target: { machine: "local" }, name: "local", compact: true }),
+    entry({ target: { group: viewerRef.workspace(0, 1) }, name: "l1", compact: true }),
+    entry({ target: { group: viewerRef.workspace(0, 2) }, name: "l2", compact: true }),
+    entry({ target: { machine: "work" }, name: "work", compact: true }),
+    entry({ target: { group: viewerRef.workspace(1, 1) }, name: "w1", compact: true }),
+  ];
+  const preview = new Preview(2, 1).applyCompact(entries);
+  const machines = preview.filter(e => isMachine(e.target));
+  expect(machines.map(e => e.target)).toEqual([
+    { machine: "local" },
+    { machine: "work" },
+    { machine: "local", run: 1 },
+  ]);
+  expect(new Set(machines.map(e => targetKey(e.target))).size).toBe(3);
 });

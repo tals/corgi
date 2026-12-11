@@ -57,7 +57,7 @@ export function targetKey(t: Target): string {
   if (typeof t === "string") return `a:${t}`;
   if ("asleep" in t) return `z:${t.provider}\0${t.asleep}`;
   if ("group" in t) return `g:${t.group}`;
-  if ("machine" in t) return `m:${t.machine}`;
+  if ("machine" in t) return t.run ? `m:${t.machine}\0${t.run}` : `m:${t.machine}`;
   if ("worktree" in t) return `w:${t.workspace}\0${t.worktree}`;
   if ("url" in t) return `l:${t.workspace}\0${t.url}`;
   if ("section" in t && "workspace" in t) return `u:${t.section ?? ""}\0${t.workspace}\0${t.checkout ?? ""}\0${t.run}`;
@@ -180,8 +180,9 @@ export type Heading<Workspace = viewerRef.Workspace> =
    * workspace's own; in a section, or a hand-sorted list's null. `run` tells
    * apart two runs of one checkout. */
   | { section: SectionKind | null; workspace: Workspace; checkout: string | null; run: number }
-  /** A machine's line above its workspaces in the compact tree. */
-  | { machine: string };
+  /** A machine's line above its workspaces in the compact tree. `run` tells
+   * apart repeated runs when workspaces from different machines interleave. */
+  | { machine: string; run?: number };
 export interface Asleep {
   asleep: string;
   provider: Provider;
@@ -211,7 +212,7 @@ export function sameTarget(a: Target | null | undefined, b: Target | null | unde
   );
 }
 export const isGroup = (t: Target): t is { group: viewerRef.Workspace } => isHeading(t) && "group" in t;
-export const isMachine = (t: Target): t is { machine: string } => isHeading(t) && "machine" in t;
+export const isMachine = (t: Target): t is { machine: string; run?: number } => isHeading(t) && "machine" in t;
 /** The entity whose machine owns this target; activity headings have none. */
 export function owner(target: Target): viewerRef.Entity | null {
   if (isAgent(target)) return target;
@@ -858,10 +859,15 @@ export class Preview {
     if (this.source >= groups.length || this.destination >= groups.length) return entries.slice();
     const moved = this.apply(groups);
     const out: Entry[] = [];
+    const runs = new Map<string, number>();
     let last_machine: string | null = null;
     const pushMachine = (m: Entry) => {
-      out.push({ ...m, group: { ...m.group, gap: out.length > 0 } });
-      last_machine = isMachine(m.target) ? m.target.machine : null;
+      const name = isMachine(m.target) ? m.target.machine : null;
+      const run = name === null ? 0 : (runs.get(name) ?? 0);
+      if (name !== null) runs.set(name, run + 1);
+      const target = name !== null ? (run > 0 ? { machine: name, run } : { machine: name }) : m.target;
+      out.push({ ...m, target, group: { ...m.group, gap: out.length > 0 } });
+      last_machine = name;
     };
     for (let i = 0; i <= moved.length; i++) {
       for (const m of lonely.get(i) ?? []) pushMachine(m);

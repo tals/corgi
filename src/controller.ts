@@ -2047,6 +2047,7 @@ export class Controller {
     const key = worktreeAgents.key({ workspace: id, path: selection.path });
     const unfolded = machine.worktree_agents.folded.delete(key);
     if (!unfolded) machine.worktree_agents.folded.add(key);
+    this.top_columns.unfreeze();
     this.sidebar_rows.discard();
     // Folding from a pinned header leaves the header in its own row.
     const entries = this.sidebarEntries();
@@ -2663,16 +2664,19 @@ export class Controller {
   private compactEntries(unfolded = false, sort: sidebar.Sort = "activity"): Entry[] {
     const labels = this.machineLabels(),
       entries: Entry[] = [],
-      indexes = new Map<Machine, subagentTooltip.ConversationIndex>();
+      indexes = new Map<Machine, subagentTooltip.ConversationIndex>(),
+      runs = new Map<string, number>();
     let last: Machine | null = null;
     for (const row of this.workspaceRows(false, unfolded || !labels)) {
       const owner = this.rowOf(row.id);
       if (!owner) continue;
       const { machine, id } = owner;
-      if (labels && machine !== last)
+      if (labels && machine !== last) {
+        const run = runs.get(machine.name) ?? 0;
+        runs.set(machine.name, run + 1);
         entries.push(
           sidebar.entry({
-            target: { machine: machine.name },
+            target: run > 0 ? { machine: machine.name, run } : { machine: machine.name },
             name: machine.name,
             group: {
               agents: 0,
@@ -2685,6 +2689,7 @@ export class Controller {
             },
           }),
         );
+      }
       last = machine;
       if (labels && machine.collapsed && !unfolded) continue;
       // An unreachable machine's rows are cached; its line says why.
@@ -2720,12 +2725,12 @@ export class Controller {
     let entries: Entry[];
     const frame = this.sidebarBand() > 0 && this.agent_picker === null ? this.sidebarFrame() : null;
     if (frame && frame.agents().width >= topColumns.min_width && live.length > 0) {
-      const hovered = this.topBandHovered();
-      const stabilized = this.top_columns.stabilize(live, hovered);
-      const frozen = hovered || this.agent_drag !== null || this.workspace_drag !== null;
+      const frozen = this.topBandHovered() || this.agent_drag !== null || this.workspace_drag !== null;
+      const stabilized = this.top_columns.stabilize(live, frozen);
       const plan = this.top_columns.plan(stabilized, this.agentListMode(), frame.agents().listRows(), frozen, list_key);
       entries = this.sidebar_rows.update(list, stabilized, [], milliTimestamp(), plan.column);
     } else {
+      this.top_columns.unfreeze();
       entries = this.sidebar_rows.update(list, live, [], milliTimestamp());
     }
     const spot = this.spotlight(),
@@ -3837,6 +3842,7 @@ export class Controller {
    * sidebar shows its workspaces drawer for a workspace, which goes away with
    * the field. False when no sidebar can show the row. */
   private beginInlineRename(target: RenameTarget): boolean {
+    if (viewerRef.isWorkspace(target) && this.compactSidebar()) return false;
     const owner = this.rowOf(target);
     if (!owner || owner.machine !== this.machine) return false;
     const id = owner.id;
