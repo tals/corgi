@@ -14,6 +14,7 @@ import { Text as SummaryText } from "../../activity/summary";
 import type { State } from "../../agents";
 import type { Pane, Runtime } from "../../runtime";
 import type { Location } from "../../worktrees";
+const batch_size = 64;
 export type Request = ObserverRequest & { prefix: Text; previous?: string };
 export function paneRequest(pane: Pane, prefix: Text, revision: bigint): Request {
   const pid = pane.detection.pid;
@@ -279,7 +280,8 @@ export async function snapshot(client: Client, req: Request, session: string) {
 export class Worker implements Observer {
   stopping = false;
   requests: Request[] = [];
-  cursor = 0;
+  private cursor = 0;
+  private next_cursor = 0;
   results: Snapshot[] = [];
   missed: Lost[] = [];
   socket: string;
@@ -317,36 +319,29 @@ export class Worker implements Observer {
     if (req.previous && !req.previous.startsWith(req.prefix.text()))
       this.missed.push({ ...req, session: req.previous });
   }
+  private requestPane(pane: Pane): Request | null {
+    if (
+      pane.terminal.exited ||
+      pane.agent().provider !== "codex" ||
+      pane.account() !== this.account ||
+      pane.detection.pid <= 0 ||
+      pane.detection.missing
+    )
+      return null;
+    const title = pane.terminal.titleInfo();
+    if (title.pid !== pane.detection.pid) return null;
+    const prefix = titleSession(title.text),
+      actor = pane.attachment.actor;
+    if (!prefix) return null;
+    // Behind a side conversation, follow the conversation it forked.
+    if (pane.attachment.side && actor)
+      return { pane: 0, pid: 0, prefix: new Text(actor.state.sessionId()), actor: actor.id, generation: 0n };
+    return paneRequest(pane, prefix, title.revision);
+  }
   reconcile(runtime: Runtime) {
     this.requests = [];
-    const panes = runtime.panes;
-    for (const p of panes) {
-      if (
-        p.terminal.exited ||
-        p.agent().provider !== "codex" ||
-        p.account() !== this.account ||
-        p.detection.pid <= 0 ||
-        p.detection.missing
-      )
-        continue;
-      const title = p.terminal.titleInfo();
-      if (title.pid !== p.detection.pid) continue;
-      const prefix = titleSession(title.text),
-        actor = p.attachment.actor;
-      if (!prefix) continue;
-      // Behind a side conversation, follow the conversation it forked.
-      if (p.attachment.side && actor)
-        this.requests.push({
-          pane: 0,
-          pid: 0,
-          prefix: new Text(actor.state.sessionId()),
-          actor: actor.id,
-          generation: 0n,
-        });
-      else this.requests.push(paneRequest(p, prefix, title.revision));
-      if (this.requests.length === 64) break;
-    }
-    const actors = runtime.conversations.items,
+    const panes = runtime.panes,
+      actors = runtime.conversations.items,
       shown = (actor: (typeof actors)[number]) => panes.find(p => !p.terminal.exited && p.attachment.actor === actor);
     /** The account of the nearest conversation up from `actor` that a pane shows; "" without one. */
     const account = (actor: (typeof actors)[number]) => {
@@ -357,8 +352,16 @@ export class Worker implements Observer {
       }
       return "";
     };
-    for (let offset = 0; offset < actors.length && this.requests.length < 64; offset++) {
-      const actor = actors[(this.cursor + offset) % actors.length];
+    const total = panes.length + actors.length;
+    let scanned = 0;
+    for (; scanned < total && this.requests.length < batch_size; scanned++) {
+      const slot = (this.cursor + scanned) % total;
+      if (slot < panes.length) {
+        const req = this.requestPane(panes[slot]);
+        if (req) this.requests.push(req);
+        continue;
+      }
+      const actor = actors[slot - panes.length];
       if (
         actor.state.provider !== "codex" ||
         actor.state.session.len !== 36 ||
@@ -374,17 +377,20 @@ export class Worker implements Observer {
         generation: 0n,
       });
     }
-    if (actors.length) this.cursor = (this.cursor + 1) % actors.length;
+    this.next_cursor = total ? (this.cursor + scanned) % total : 0;
   }
   async run() {
     if (this.running || this.stopping || !this.requests.length) return;
     this.running = true;
+    // Several reconciliations can run between polls. Advance only when consuming a batch.
+    this.cursor = this.next_cursor;
+    const requests = this.requests;
     let client: Client | null = null;
     try {
       try {
         client = await Client.open(this.socket);
       } catch (error) {
-        for (const req of this.requests) {
+        for (const req of requests) {
           const local = await this.local.read(req);
           if (local) this.results.push(local);
           else if (errors.is(error, "ConnectFailed") && !req.actor) this.miss(req);
@@ -401,7 +407,7 @@ export class Worker implements Observer {
         },
         "TooManyThreads",
       );
-      for (const req of [...this.requests]) {
+      for (const req of requests) {
         if (this.stopping) return;
         const session = req.actor ? req.prefix.text() : unique(ids, req.prefix);
         if (!session) {
