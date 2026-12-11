@@ -10,6 +10,7 @@ import { Provider } from "./providers";
 import * as sim from "./providers/sim";
 import { Path } from "./bounded_text";
 import * as codex from "./providers/codex";
+import { Client as CodexClient } from "./providers/codex/socket";
 import * as checklist from "./activity/checklist";
 import * as tools from "./activity/tools";
 import * as omp from "./providers/omp";
@@ -99,6 +100,63 @@ test("Codex title observation reads current identity once per reconciliation", (
   expect(terminal.titleReads).toBe(3);
   expect(worker.requests[0].current?.(pane)).toBe(true);
   expect(worker.requests[0].prefix.text()).toBe(terminal.title);
+});
+
+test("Codex polls panes and background conversations beyond the first batch", async () => {
+  const { server, pane, terminal, registry } = fixture();
+  const latest = "22222222-2222-4222-8222-222222222222";
+  const latestTerminal = new ObserverTerminal(60, 8);
+  const worker = new Worker();
+  let name = "First title";
+  const client = spyOn(CodexClient, "open").mockResolvedValue({
+    close() {},
+    async call(method: string, params: { threadId: string }) {
+      if (method === "thread/loaded/list") return { result: { data: [id, latest], nextCursor: null } };
+      if (method === "thread/read")
+        return { result: { thread: { id: params.threadId, name, status: { type: "idle" } } } };
+      return { result: { data: [], nextCursor: null } };
+    },
+  } as CodexClient);
+  try {
+    for (let i = 2; i <= 65; i++) {
+      const other = new Pane(i, i === 65 ? latestTerminal : terminal, "/tmp");
+      other.detection.pid = pane.detection.pid;
+      other.attachment.provisional.provider = "codex";
+      server.runtime.panes.push(other);
+    }
+    latestTerminal.title = latest;
+    const child = registry.get("codex", "33333333-3333-4333-8333-333333333333");
+    child.state.state = "working";
+
+    worker.reconcile(server.runtime);
+    expect(worker.requests).toHaveLength(64);
+    await worker.run();
+    expect(worker.take().some(result => result.session === latest)).toBe(false);
+
+    worker.reconcile(server.runtime);
+    worker.reconcile(server.runtime);
+    await worker.run();
+    const results = worker.take();
+    expect(results.find(result => result.request.pane === 65)?.name.text()).toBe(name);
+    expect(results.some(result => result.request.actor === child.id)).toBe(true);
+
+    name = "Updated title";
+    const updates: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      worker.reconcile(server.runtime);
+      await worker.run();
+      updates.push(
+        ...worker
+          .take()
+          .filter(result => result.session === latest)
+          .map(result => result.name.text()),
+      );
+    }
+    expect(updates).toContain(name);
+  } finally {
+    client.mockRestore();
+    latestTerminal.destroy();
+  }
 });
 
 test("foreground detection shares its title read with local reattachment", () => {
