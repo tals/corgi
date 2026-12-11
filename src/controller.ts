@@ -1738,6 +1738,10 @@ export class Controller {
       right_empty: plan.right_empty,
     };
   }
+  /** The sidebar view with the same animated and stabilized entries drawn in the frame. */
+  renderedSidebarView(): sidebar.View {
+    return this.compactSidebar() ? this.sidebarView(this.sidebarEntries()) : this.sidebarView([]);
+  }
   sidebarView(entries: Entry[], rows?: WorkspaceEntry[]): sidebar.View {
     const offset = this.agent_picker ? this.agent_picker.offset : this.agentOffset().get();
     let view = sidebar.View.init(
@@ -2240,8 +2244,10 @@ export class Controller {
             drag.preview + 1 < reordered.length
           ) {
             this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview + 1]}`);
-          } else if (drag.drop.column === 1 && (split_idx < 0 || drag.preview < split_idx) && drag.preview > 0) {
-            this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview]}`);
+          } else if (drag.drop.column === 1 && drag.preview > 0) {
+            if (split_idx === 0) this.top_columns.pinWorkspaceSplit(`g:${reordered[1]}`);
+            else if (split_idx < 0 || drag.preview < split_idx)
+              this.top_columns.pinWorkspaceSplit(`g:${reordered[drag.preview]}`);
           }
         }
       }

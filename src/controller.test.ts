@@ -2559,6 +2559,19 @@ test("two-column top band supports independent column wheel scroll, keyboard col
     await s.input(bytes(`\x1b[<32;6;5M`));
     await s.input(bytes(`\x1b[<0;6;5m`));
     expect(s.top_columns.workspaceSplit()).toBe(before_split);
+
+    // Dragging col 0's sole workspace into col 1 between col 1's first two workspaces keeps it in col 1.
+    const ids3 = s.runtime.workspaces.items.map((w: { id: number }) => s.workspaceRef(w.id));
+    s.top_columns.pinWorkspaceSplit(`g:${ids3[1]}`);
+    s.setColumnOffset(0, 0);
+    s.setColumnOffset(1, 0);
+    const soleView = view();
+    const soleSlot = soleView.compactWorkspaceSlot(ids3[0])!;
+    const targetSlot = soleView.compactWorkspaceSlot(ids3[2])!;
+    await s.input(bytes(`\x1b[<0;6;${soleSlot.y + 1}M`));
+    await s.input(bytes(`\x1b[<32;${split + 8};${targetSlot.y + 1}M`));
+    await s.input(bytes(`\x1b[<0;${split + 8};${targetSlot.y + 1}m`));
+    expect(s.top_columns.workspaceSplit()).toBe(`g:${ids3[0]}`);
   } finally {
     viewer.close(s);
   }
