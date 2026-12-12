@@ -501,9 +501,10 @@ export class Panes {
     files: fileAccess.Files,
     now = Date.now(),
     failed?: (reason: string) => void,
+    latency = 0,
   ): void {
     this.shown.get(pane)?.close();
-    const entry = { file, files, until: now + pending_open_ms, failed };
+    const entry = { file, files, until: now + pending_open_ms + Math.max(0, latency), failed };
     this.pending.set(pane, entry);
     this.shown.set(
       pane,

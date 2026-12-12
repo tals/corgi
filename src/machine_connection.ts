@@ -241,6 +241,7 @@ export class Endpoint {
     // Links point at the daemon's machine: another one, or this one when the
     // viewer itself runs over SSH.
     this.machine.remote_links = remote || sshViewer();
+    this.machine.latency = () => (remote ? this.stats.latencyMs : 0);
     this.machine.presence = () => {
       const { status, quiet } = this.display();
       return {

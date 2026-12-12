@@ -97,6 +97,8 @@ export interface Target {
   link?: Link;
   /** The link names a file on this machine, which a peek shows. */
   file?: boolean;
+  /** A file:// link whose check on its machine is still in flight. */
+  pending_file?: boolean;
   resource?: viewerRef.Workspace | null;
   git?: viewerRef.Workspace | null;
   worktree?: viewerRef.Workspace | null;
@@ -117,10 +119,14 @@ function same(a: Target, b: Target) {
     (a.agent ?? null) === (b.agent ?? null)
   );
 }
+/** Cap on the extra hover wait while a file:// link's machine check is in flight. */
+export const max_pending_latency_ms = 5_000;
 /** How long the pointer rests on a target before its card opens; a file's
- * peek waits as a link's card does. */
-function delay(target: Target | null): number {
-  return target?.resource != null || target?.link != null ? 150 : 500;
+ * peek waits as a link's card does, and a file:// link still waiting on its
+ * machine's check counts past `latency`. */
+function delay(target: Target | null, latency = 0): number {
+  const base = target?.resource != null || target?.link != null ? 150 : 500;
+  return target?.pending_file ? base + Math.min(max_pending_latency_ms, Math.max(0, latency)) : base;
 }
 /** The keycap column, which a ✓ takes once the link is copied. */
 const cap = 3;
@@ -265,10 +271,14 @@ export class State {
     this.copied_until = 0;
     this.chosen = null;
   }
-  due(now: number) {
-    return !this.suppressed && this.target !== null && !this.shown && now - this.since >= delay(this.target);
+  dueAt(latency = 0): number {
+    if (this.suppressed || this.target === null || this.shown) return Infinity;
+    return this.since + delay(this.target, latency);
   }
-  ready(target: Target | null, now: number) {
+  due(now: number, latency = 0) {
+    return now >= this.dueAt(latency);
+  }
+  ready(target: Target | null, now: number, latency = 0) {
     if (this.suppressed || !target) {
       this.target = null;
       this.shown = false;
@@ -277,15 +287,20 @@ export class State {
       return false;
     }
     if (!this.target || !same(this.target, target)) {
+      const upgraded = this.shown && sameLink(this.target?.link, target.link) && !!target.file;
       this.target = target;
       this.since = now;
-      this.shown = false;
+      this.shown = upgraded;
       this.copied_until = 0;
       this.chosen = null;
-      return false;
+      return this.shown;
     }
-    if (!this.shown && target.file && target.link) this.target = target;
-    this.shown = now - this.since >= delay(target);
+    if (!this.shown && target.link) {
+      if (target.file) this.target = target;
+      else if (this.target.pending_file !== target.pending_file)
+        this.target = { ...this.target, pending_file: target.pending_file };
+    }
+    if (!this.shown) this.shown = now - this.since >= delay(this.target, latency);
     return this.shown;
   }
 }

@@ -1,6 +1,6 @@
 import * as viewerRef from "./viewer_ref";
 import { test, expect, setSystemTime, spyOn } from "bun:test";
-import { State, geometry, copyAt, draw, filePath } from "./link_tooltip";
+import { State, geometry, copyAt, draw, filePath, max_pending_latency_ms } from "./link_tooltip";
 import type { Controller } from "./controller";
 import { attached, mouse, onePane } from "./fixtures/viewer";
 import * as viewer from "./viewer";
@@ -53,6 +53,41 @@ test("a link found to name a file waits for its peek rather than showing its cop
   expect(s.target?.file).toBe(true);
   expect(s.ready({ link: pointed, file: true }, 249)).toBe(false);
   expect(s.ready({ link: pointed, file: true }, 250)).toBe(true);
+});
+test("a pending file check counts its hover wait past the machine's latency", () => {
+  const s = new State();
+  s.move();
+  expect(s.ready({ link: pointed, pending_file: true }, 0, 250)).toBe(false);
+  expect(s.dueAt(250)).toBe(400);
+  expect(s.due(399, 250)).toBe(false);
+  expect(s.ready({ link: pointed, pending_file: true }, 399, 250)).toBe(false);
+  expect(s.due(400, 250)).toBe(true);
+  expect(s.ready({ link: pointed, pending_file: true }, 400, 250)).toBe(true);
+  // Once open, a higher latency reading cannot un-show the card.
+  expect(s.ready({ link: pointed, pending_file: true }, 401, 2000)).toBe(true);
+  // Upgrading an already-open copy card on the same link to a file peek stays shown immediately.
+  expect(s.ready({ link: pointed, file: true }, 402, 250)).toBe(true);
+  expect(s.target?.file).toBe(true);
+  // Clearing pending_file before 150 ms shrinks the due time without resetting `since`.
+  s.move();
+  expect(s.ready({ link: pointed, pending_file: true }, 500, 250)).toBe(false);
+  expect(s.dueAt(250)).toBe(900);
+  expect(s.ready({ link: pointed }, 600, 250)).toBe(false);
+  expect(s.dueAt(250)).toBe(650);
+  expect(s.ready({ link: pointed }, 650, 250)).toBe(true);
+  // Clearing pending_file after 150 ms opens immediately without restarting the clock.
+  s.move();
+  expect(s.ready({ link: pointed, pending_file: true }, 700, 250)).toBe(false);
+  expect(s.ready({ link: pointed }, 900, 250)).toBe(true);
+  // Extra pending latency is capped so a stalled stat still degrades to Copy path.
+  s.move();
+  expect(s.ready({ link: pointed, pending_file: true }, 1000, 30_000)).toBe(false);
+  expect(s.dueAt(30_000)).toBe(1000 + 150 + max_pending_latency_ms);
+  // A non-pending web link keeps its 150 ms delay even on a high-latency machine.
+  s.move();
+  expect(s.ready({ link: pointed }, 2000, 250)).toBe(false);
+  expect(s.dueAt(250)).toBe(2150);
+  expect(s.ready({ link: pointed }, 2150, 250)).toBe(true);
 });
 test("tooltip waits for rest and requires fresh movement after interaction", () => {
   const s = new State(),

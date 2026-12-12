@@ -256,8 +256,7 @@ export class Connection {
         if (this.stats) {
           this.stats.pending--;
           const now = performance.now();
-          // Hello may include SSH authentication; it is not an established-path round trip.
-          this.stats.answer(now - started, failed, now, message.op !== "hello");
+          this.stats.answer(now - started, failed, now, protocol.learnsLatency(message));
         }
         if (telemetry.enabled && this.trace)
           telemetry.end("remote.rpc", started, 0, {

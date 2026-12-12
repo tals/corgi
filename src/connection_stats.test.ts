@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Stats } from "./connection_stats";
 import { Menu } from "./connectivity_menu";
 import { Endpoint, localEndpoint } from "./machine_connection";
+import * as machine_path from "./machine_path";
 import { Host } from "./host";
 import { Probe } from "./terminal_info";
 
@@ -110,4 +111,33 @@ test("latency heatmap preserves mixed response times and keeps failures separate
   expect(stats.recent(1000)[0].latency).toEqual([2, 2, 2, 2, 2]);
   expect(stats.recent(1000)[0].failed).toBe(1);
   expect(stats.recent(1000)[0].count).toBe(10);
+});
+
+test("latencyMs tracks round-trip time and jitter, ignores failures, and only applies on remote endpoints", () => {
+  const stats = new Stats();
+  expect(stats.latencyMs).toBe(0);
+  for (let i = 0; i < 30; i++) stats.answer(200, false, 1000 + i * 100);
+  expect(stats.latencyMs).toBeGreaterThanOrEqual(195);
+  expect(stats.latencyMs).toBeLessThanOrEqual(210);
+  const steady = stats.latencyMs;
+  stats.answer(10000, true, 5000);
+  expect(stats.latencyMs).toBe(steady);
+  for (let i = 0; i < 30; i++) stats.answer(i % 2 ? 350 : 150, false, 6000 + i * 100);
+  expect(stats.latencyMs).toBeGreaterThan(350);
+
+  const local = localEndpoint("/tmp/unused-latency.sock", new Probe(), new Host());
+  const remote = new Endpoint(
+    "work",
+    true,
+    ["work"],
+    machine_path.local("/tmp/unused-latency.sock"),
+    new Probe(),
+    new Host(),
+  );
+  local.stats.answer(300, false, 1000);
+  remote.stats.answer(300, false, 1000);
+  expect(local.machine.latency()).toBe(0);
+  expect(local.machine.timeout(150)).toBe(150);
+  expect(remote.machine.latency()).toBe(remote.stats.latencyMs);
+  expect(remote.machine.timeout(150)).toBe(150 + remote.stats.latencyMs);
 });

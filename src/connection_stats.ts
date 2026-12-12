@@ -67,6 +67,10 @@ export class Stats {
     // One broken connection can reject many requests in the same instant.
     if (now - (this.disruptions.at(-1) ?? -Infinity) >= 1000) this.disruptions.push(now);
   }
+  /** Expected round-trip latency including ordinary jitter; 0 until learned. */
+  get latencyMs(): number {
+    return this.answers ? Math.min(30000, Math.max(0, Math.round(this.mean + 2 * this.deviation))) : 0;
+  }
   /** A conservative budget, learned from successful application round trips. */
   get stallMs(): number {
     return this.answers ? Math.min(30000, Math.max(4000, 1000 + 3 * this.mean + 4 * this.deviation)) : 4000;

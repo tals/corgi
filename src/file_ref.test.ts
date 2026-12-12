@@ -181,3 +181,38 @@ test("checks names in the background and only files count", async () => {
   await Promise.all(resolver.checks);
   expect(resolver.get({ path: "a/src/a.ts", line: 3, end_line: null, column: null }, dir, 0).kind).toBe("file");
 });
+
+test("a slow background check stays fresh after answering rather than expiring while in flight", async () => {
+  let clock = 0,
+    calls = 0;
+  const gate = Promise.withResolvers<void>();
+  const files: fileAccess.Files = {
+    ...fileAccess.here,
+    async find(path) {
+      calls++;
+      if (calls === 1) await gate.promise;
+      return { path, size: 10, mtime: 0, id: "1", binary: false };
+    },
+  };
+  const resolver = new fileRef.Resolver(
+    () => {},
+    files,
+    () => clock,
+  );
+  const ref = { path: "/work/a.ts", line: null, end_line: null, column: null };
+  expect(resolver.get(ref, "/work").kind).toBe("pending");
+  expect(calls).toBe(1);
+  // Stat takes longer than fresh_ms to return.
+  clock = fileRef.fresh_ms + 500;
+  gate.resolve();
+  await Promise.all(resolver.checks);
+  // Immediately after completing (and until fresh_ms later), it stays cached instead of re-checking.
+  expect(resolver.get(ref, "/work").kind).toBe("file");
+  expect(calls).toBe(1);
+  clock += fileRef.fresh_ms - 1;
+  expect(resolver.get(ref, "/work").kind).toBe("file");
+  expect(calls).toBe(1);
+  clock += 1;
+  expect(resolver.get(ref, "/work").kind).toBe("file");
+  expect(calls).toBe(2);
+});
