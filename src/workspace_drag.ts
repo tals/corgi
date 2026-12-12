@@ -17,6 +17,8 @@ export class Drag {
   compact: boolean;
   private source_column: 0 | 1 | null;
   private pointer: { x: number; y: number } | null = null;
+  /** Whether the dragged row may land above another, as `update` last got it. */
+  private allowed: (source: viewerRef.Workspace, before: viewerRef.Workspace) => boolean = () => true;
   private scroll_direction: -1 | 0 | 1 = 0;
   private scroll_at = 0;
   /** The column last scrolled by `scroll()` in compact two-column mode. */
@@ -62,7 +64,18 @@ export class Drag {
     }
     return !this.cancelled;
   }
-  update(view: View, ids: viewerRef.Workspace[], x: number, y: number, now = 0) {
+  /** `allowed` says whether the dragged row may land above another, or last
+   * when that is itself; a refused drop shows nowhere. Edge scrolling reuses
+   * the last one given. */
+  update(
+    view: View,
+    ids: viewerRef.Workspace[],
+    x: number,
+    y: number,
+    now = 0,
+    allowed?: (source: viewerRef.Workspace, before: viewerRef.Workspace) => boolean,
+  ) {
+    if (allowed) this.allowed = allowed;
     this.pointer = { x, y };
     this.drop = null;
     this.preview = null;
@@ -78,9 +91,15 @@ export class Drag {
         : Math.max(2, Math.min(y, view.workspaceEnd() - 1));
     const drop = view.workspaceDrop(x, y);
     if (!drop) return;
-    this.preview = drop.index - Number(drop.index > this.source);
+    const preview = drop.index - Number(drop.index > this.source);
     const same_column = drop.column === undefined || this.source_column === null || drop.column === this.source_column;
-    if (this.preview === this.source && same_column) return;
+    // A move that changes the order must be one the list allows.
+    if (preview !== this.source) {
+      const source = this.ids[this.source];
+      if (!this.allowed(source, drop.index === this.count ? source : this.ids[drop.index])) return;
+    }
+    this.preview = preview;
+    if (preview === this.source && same_column) return;
     this.drop = drop;
   }
   /** Whether the pointer rests at an edge of the list mid-drag. */
