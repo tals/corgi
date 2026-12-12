@@ -7589,7 +7589,8 @@ test("a reloaded viewer goes on with its own prompt session; another viewer's st
   }
 });
 
-test("the field closes when its row scrolls out of the agent list", async () => {
+/** Thirty agent tabs, numbered 10 through 39. */
+function agentTabs() {
   const snapshot = pair();
   const ids = Array.from({ length: 30 }, (_, i) => i + 10);
   snapshot.workspaces[0].model = {
@@ -7611,7 +7612,98 @@ test("the field closes when its row scrolls out of the agent list", async () => 
       observation: { completed: 0, read: 0 },
     },
   }));
+  return snapshot;
+}
+
+test("tab and agent navigation center once, leaving manual scrolling and mouse selection alone", async () => {
+  const { s } = recording(agentTabs());
+  s.width = 100;
+  s.height = 24;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_sorts = { dual_workspace: "manual" };
+  const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
+  const nameRow = (id: number) => view().fieldRect(viewerRef.pane(s.machine.id, id), s.workspaceRows())?.y;
+  try {
+    await s.perform({ name: "tab", value: 16 });
+    expect(nameRow(25)).toBe(17);
+    await s.perform({ name: "next-agent" });
+    expect(nameRow(26)).toBe(17);
+    await s.input(bytes("\x1b[<65;5;18M".repeat(6)));
+    s.frame();
+    expect(nameRow(26)).toBeUndefined();
+    const offset = view().offset;
+    await s.input(bytes("\x1b[<0;6;14M\x1b[<0;6;14m"));
+    expect(s.focused().id).toBe(30);
+    expect(view().offset).toBe(offset);
+    await s.perform({ name: "tab", value: 30 });
+    expect(view().offset).toBe(view().maxOffset());
+    expect(nameRow(39)).toBe(21);
+    await s.perform({ name: "tab", value: 1 });
+    expect(view().offset).toBe(0);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("search opens a folded workspace and centers its agent below the sticky heading", () => {
+  const { s } = recording(agentTabs());
+  s.width = 100;
+  s.height = 17;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.machine.folded_groups.push(1, 2);
+  try {
+    s.openAgentPicker();
+    s.agent_picker.query = Dialog.init({ pane: 0 }, "agent 25");
+    s.acceptAgentPicker();
+    expect(s.machine.folded_groups).toEqual([2]);
+    const lines = screen.lines(s.frame(), s.width, s.height);
+    expect(lines[4]).toContain("/a");
+    expect(lines[10]).toContain("agent 25");
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("a delayed launch and both arrow badges center in the agent's own column", async () => {
+  const snapshot = agentTabs();
+  snapshot.panes[9].agent.state = "working";
+  snapshot.panes[23].agent.attention = "finished";
   const { s } = recording(snapshot);
+  s.width = 160;
+  s.height = 48;
+  s.prefs.sidebar_position = "top";
+  s.prefs.sidebar_height = 14;
+  s.prefs.sidebar_sorts = { dual_workspace: "manual" };
+  const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
+  const row = (id: number) => view().fieldRect(viewerRef.pane(s.machine.id, id), s.workspaceRows())?.y;
+  const click = async (side: "above" | "below") => {
+    const list = view(),
+      badge = list.agentColumnView(1).badge(side)!;
+    const x = list.agentsX() + sidebar.lists_x + list.agents().lists().columnSplit() + badge.x + 1;
+    await s.input(bytes(`\x1b[<0;${x};${badge.y + 1}M\x1b[<0;${x};${badge.y + 1}m`));
+  };
+  try {
+    s.runtime.pane(25).agent.provider = null;
+    s.showLaunched(25);
+    s.frame();
+    expect(view().columns?.right_offset).toBe(0);
+    s.receiveSnapshot(snapshot);
+    s.frame();
+    expect(row(25)).toBe(7);
+    await click("below");
+    expect(row(33)).toBe(7);
+    await click("above");
+    expect(row(19)).toBe(7);
+    expect(view().offset).toBe(0);
+    expect(s.focused().id).toBe(25);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("the field closes when its row scrolls out of the agent list", async () => {
+  const { s } = recording(agentTabs());
   try {
     setSystemTime(new Date(1000));
     const at = s.sidebarView(s.sidebarEntries()).fieldRect(viewerRef.pane(s.machine.id, 10), s.workspaceRows());

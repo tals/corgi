@@ -764,9 +764,6 @@ export function workspaceEntry<Id>(
     ...fields,
   };
 }
-/** Agents scrolled out of sight past an edge of the agent list that are
- * working, need the user or finished unseen, and the scroll that shows the
- * nearest. */
 /** Running sums over the entries, each indexed by entry: rows and badge
  * counts before it, the group and worktree headers above it, and the
  * nearest counted agent before it and from it on; -1 for none. */
@@ -780,12 +777,14 @@ interface Index {
 }
 type BadgeKind = "working" | "attention" | "unread";
 type BadgeCounts = Record<BadgeKind, number>;
+/** Active agents beyond one edge of the list and the nearest one to reveal. */
 export interface Badge extends BadgeCounts {
   x: number;
   y: number;
   side: "above" | "below";
-  offset: number;
+  nearest: number;
 }
+export type Reveal = "entry" | "group" | "section" | "center";
 /** What an agent counts as in a badge, by the precedence `indicator` shows. */
 export function badgeKind(e: Entry): BadgeKind | null {
   if (!isAgent(e.target) || e.exit !== null || e.state === "done") return null;
@@ -1095,10 +1094,20 @@ export class View {
   entryColumn(index: number): 0 | 1 {
     return this.columns && this.columns.right.includes(index) ? 1 : 0;
   }
-  /** Smallest scroll change showing `index` within its assigned column. */
-  revealInColumn(index: number, mode: "entry" | "group" | "section" = "entry"): { column: 0 | 1; offset: number } {
-    const show = (view: View, pos: number) =>
-      mode === "group" ? view.revealGroup(pos) : mode === "section" ? view.revealSection(pos) : view.reveal(pos);
+  /** Reveal an entry within its assigned column. */
+  revealInColumn(index: number, mode: Reveal = "entry"): { column: 0 | 1; offset: number } {
+    const show = (view: View, pos: number) => {
+      switch (mode) {
+        case "center":
+          return view.center(pos);
+        case "group":
+          return view.revealGroup(pos);
+        case "section":
+          return view.revealSection(pos);
+        case "entry":
+          return view.reveal(pos);
+      }
+    };
     const cols = this.columns;
     if (!cols) return { column: 0, offset: show(this, index) };
     const left_pos = cols.left.indexOf(index);
@@ -1389,14 +1398,11 @@ export class View {
     // Rows end above a bottom badge.
     const y = sat(this.rows, 1);
     let found: BadgeCounts;
-    let offset: number;
+    let nearest: number;
     if (side === "above") {
-      const nearest = prev[this.offset];
+      nearest = prev[this.offset];
       if (nearest < 0) return null;
       found = counts[this.offset];
-      // Scrolls to the farthest that keeps the nearest in view, so the rest come into view with it.
-      offset = next[0];
-      while (offset < nearest && this.entryEnd(offset, nearest) > y) offset = next[offset + 1];
     } else {
       // It shows for an agent past the list's end, then also counts one it covers.
       if (next[Math.min(this.offset + this.capacity, this.count)] < 0) return null;
@@ -1408,28 +1414,14 @@ export class View {
         attention: total.attention - counts[covered].attention,
         unread: total.unread - counts[covered].unread,
       };
-      // Scrolls the farthest that keeps the nearest in view to the bottom, so
-      // the rest come into view with it.
-      const nearest = next[covered],
-        bottom = (last: number) => {
-          let at = this.offset;
-          while (at < last && this.entryEnd(at, last) > y) at += 1;
-          return at;
-        };
-      // The farthest row that fits from any scroll still showing the nearest agent.
-      const end = this.rowsBefore(nearest + 1);
-      let reach = -Infinity;
-      for (let at = this.offset; at <= nearest; at++) reach = Math.max(reach, end + y - this.entryEnd(at, nearest));
-      let last = prev[this.count];
-      while (last > nearest && this.rowsBefore(last + 1) > reach) last = prev[last];
-      offset = Math.min(bottom(last), this.maxOffset());
+      nearest = next[covered];
     }
     const badge: Badge = {
       x: 0,
       y: side === "above" ? this.middle() + 1 : this.rows - 1,
       side,
       ...found,
-      offset,
+      nearest,
     };
     badge.x = Math.floor(sat(this.width - 1, displayWidth(View.badgeText(badge))) / 2);
     return badge;
@@ -1658,6 +1650,44 @@ export class View {
       offset += 1;
     return offset;
   }
+  /** Center an agent, or as many agents counted by a badge as fit together
+   * with the nearest. Only offsets within one screen of the target can win. */
+  private center(index: number, side?: Badge["side"]): number {
+    if (this.splitBand) return this.agents().center(index, side);
+    const { prev, next } = this.index;
+    const height = this.listRows();
+    const last_active = prev[this.count];
+    let first = index,
+      last = index;
+    let best = Math.min(index, this.maxOffset()),
+      distance = Infinity;
+    for (let from = best; from >= 0; from--) {
+      if (this.rowsBefore(from) + height < this.rowsBefore(index + 1)) break;
+      const top = this.rowsBefore(from) - this.leadingRows(from);
+      let bottom = top + height;
+      // A remaining down badge takes the last row unless the focus box already did.
+      if (this.listEnd() === this.rows && this.rowsBefore(last_active + 1) > bottom) bottom--;
+      if (this.rowsBefore(last + 1) > bottom) continue;
+
+      if (side === "above" && next[from] < first) {
+        first = next[from];
+        distance = Infinity;
+      }
+      if (side === "below") {
+        while (next[last + 1] >= 0 && this.rowsBefore(next[last + 1] + 1) <= bottom) {
+          last = next[last + 1];
+          distance = Infinity;
+        }
+      }
+      const above = this.rowsBefore(first) - top,
+        below = bottom - this.rowsBefore(last + 1);
+      if (Math.abs(above - below) < distance) {
+        best = from;
+        distance = Math.abs(above - below);
+      }
+    }
+    return best;
+  }
   withWidth(preferred: number): View {
     const result = this.clone();
     if (!this.band || this.splitBand) result.width = View.fitWidth(this.cols, result.width, preferred);
@@ -1850,7 +1880,7 @@ export class View {
     const below = v.badge("below");
     for (const b of [v.badge("above"), below]) {
       if (b && y === b.y && x >= b.x && x < b.x + displayWidth(View.badgeText(b)))
-        return { tag: "active", offset: b.offset };
+        return { tag: "active", offset: v.center(b.nearest, b.side) };
     }
     if (y < v.middle()) {
       const header = v.archivedHeader();

@@ -838,6 +838,7 @@ export class Controller {
     // Its link under the pointer isn't anymore.
     this.machine.forwards?.hover(null);
     this.machine = machine;
+    this.launched = 0;
     this.model_cache.close();
     this.model_cache = this.modelCache();
     // The panel and its notes stay with the machine they were on.
@@ -1196,6 +1197,12 @@ export class Controller {
     });
   }
   switchWorkspace(id: number): void {
+    const changed = id !== this.current().id;
+    this.changeWorkspace(id);
+    // A workspace's own list keeps the scroll the user left there.
+    if (changed && this.agentList() === null) this.revealAgent();
+  }
+  private changeWorkspace(id: number): void {
     if (this.runtime.workspaces.loaded && this.runtime.workspaces.index(id) === null) throw Error("NoWorkspace");
     this.observeFocus();
     this.rememberAgent();
@@ -1591,6 +1598,11 @@ export class Controller {
     else this.focusPane(id);
   }
   focusPane(id: number, remember = true): void {
+    const changed = this.focused()?.id !== id || this.headless_notice !== null;
+    this.enterPane(id, remember);
+    if (changed) this.revealAgent();
+  }
+  private enterPane(id: number, remember = true): void {
     this.closeWorktreeCard();
     this.updatePaneFocus(id, remember);
   }
@@ -1602,7 +1614,7 @@ export class Controller {
     this.opening = null;
     this.observeFocus();
     this.rememberAgent();
-    if (owner.id !== this.current().id) this.switchWorkspace(owner.id);
+    if (owner.id !== this.current().id) this.changeWorkspace(owner.id);
     this.navigation.focus(this.runtime.workspaces, id, remember);
     if (this.pane(id)?.view) this.rememberFilePane(id);
     this.headless_notice = null;
@@ -1807,7 +1819,7 @@ export class Controller {
       this.right_agent_offset = offset;
     } else this.agentOffset().set(offset);
   }
-  private revealEntry(entries: Entry[], index: number, mode: "entry" | "group" | "section" = "entry"): void {
+  private revealEntry(entries: Entry[], index: number, mode: sidebar.Reveal = "entry"): void {
     const shown = this.sidebarView(entries).revealInColumn(index, mode);
     this.setColumnOffset(shown.column, shown.offset);
   }
@@ -2832,7 +2844,7 @@ export class Controller {
   private listedSessions(): Headless[] {
     return agentRows.sessions(this.runtime);
   }
-  selectAgent(target: Target): void {
+  selectAgent(target: Target, origin: "jump" | "sidebar" = "jump"): void {
     if (!sidebar.isAgent(target)) {
       // A machine's line folds its workspaces, as its header in the workspace list does.
       if (sidebar.isMachine(target)) {
@@ -2870,46 +2882,53 @@ export class Controller {
     this.selection = null;
     this.cancelDividers();
     this.message = "";
-    if (viewerRef.isPane(target)) this.selectPane(target);
-    else {
+    if (viewerRef.isPane(target)) {
+      if (!this.pane(resolved.id)) return;
+      this.enterPane(resolved.id);
+    } else {
       const id = resolved.id,
         session = this.listedSessions().find(s => s.id === id);
       if (session?.corgi && session.pane !== null && this.pane(session.pane)) this.focusPane(session.pane);
       else if (session?.corgi) {
         if (!this.prompt.open) void this.perform({ name: "prompt" });
       } else if (session) {
-        if (session.workspace !== this.current().id) this.switchWorkspace(session.workspace);
+        if (session.workspace !== this.current().id) this.changeWorkspace(session.workspace);
         this.noticeHeadlessSession(session);
       }
     }
-    if (sidebar.hasSections(this.agentListMode()) && this.folded_sections.size > 0) {
-      const owner = this.agentWorkspace(target),
-        id = owner && this.rowOf(owner)?.id;
-      const e =
-        id == null
-          ? undefined
-          : this.machineAgents(id)
-              .map(({ entry }) => agentRows.qualify(entry, this.machine.id))
-              .find(e => e.target === target);
-      if (e && this.folded_sections.delete(this.shownSection(e))) this.sidebar_rows.reveal = true;
-    }
     this.rememberAgent();
-    const entries = this.sidebarEntries();
-    const index = agentNavigation.indexOf(entries, target);
-    if (index !== null) this.revealEntry(entries, index);
+    // Keep the row under a press for dragging and double-clicking.
+    if (origin === "jump") this.revealAgent(target);
     this.dirty = true;
+  }
+  private revealAgent(target = this.focusedAgent()): void {
+    if (!target) return;
+    const mode = this.agentListMode(),
+      id = this.current().id;
+    if (!sidebar.hasSections(mode) && mode.render !== "dual_workspace") {
+      if (mode.render === "unified_workspace" && this.machine.collapsed) this.toggleMachine(this.machine);
+      if (this.groupFolded(id)) this.toggleGroup(this.workspaceRef(id));
+    }
+    let entries = this.sidebarEntries();
+    let index = agentNavigation.indexOf(entries, target);
+    if ((index === null || entries[index].exit) && sidebar.hasSections(mode) && this.folded_sections.size) {
+      const section = this.agentEntries(true).find(e => e.target === target)?.section;
+      if (!section || !this.folded_sections.delete(section)) return;
+      this.sidebar_rows.reveal = true;
+      entries = this.sidebarEntries();
+      index = agentNavigation.indexOf(entries, target);
+    }
+    if (index !== null) this.revealEntry(entries, index, "center");
   }
   /** A launched agent shows up in the list only once it starts, so reveal it
    * then, unless focus has moved on. */
-  private revealLaunched(entries: Entry[]): void {
+  private revealLaunched(): void {
     if (this.launched === 0) return;
-    if (this.model().count === 0 || this.nav().tab().focus !== this.launched) {
-      this.launched = 0;
-      return;
+    if (this.focused()?.id === this.launched && this.headless_notice === null) {
+      const target = this.focusedAgent();
+      if (!target) return;
+      this.revealAgent(target);
     }
-    const index = agentNavigation.indexOf(entries, viewerRef.pane(this.machine.id, this.launched));
-    if (index === null) return;
-    this.revealEntry(entries, index);
     this.launched = 0;
   }
   /** The workspace an agent's pane or session is in. */
@@ -2924,7 +2943,7 @@ export class Controller {
         : agentRows.sessions(runtime).find(s => s.id === target.headless)?.workspace;
     return id == null ? null : this.workspaceRef(id, machine);
   }
-  private focusedAgent(): Target | null {
+  private focusedAgent(): viewerRef.Agent | null {
     if (this.headless_notice !== null) {
       const id = this.headless_notice;
       for (const session of this.runtime.sessions)
@@ -4148,8 +4167,7 @@ export class Controller {
     for (const priority of ["needs_input", "finished"])
       for (const session of this.runtime.sessions)
         if (session.attention === priority && !this.archivedAway(session.workspace)) {
-          if (session.workspace !== this.current().id) this.switchWorkspace(session.workspace);
-          this.noticeHeadlessSession(session);
+          this.selectAgent(viewerRef.headless(this.machine.id, session.id));
           return;
         }
     this.notice(i18n.t` Nothing needs your attention`);
@@ -5133,7 +5151,7 @@ export class Controller {
     return this.folded_groups.includes(id);
   }
   private showLaunched(pane: number): void {
-    this.focusPane(pane);
+    this.enterPane(pane);
     this.launched = pane;
     this.dirty = true;
   }
@@ -10203,7 +10221,7 @@ export class Controller {
               (await this.doubleClickAgent(viewerRef.parts(name).id))
             )
               break;
-            this.selectAgent(target);
+            this.selectAgent(target, "sidebar");
             if (button === 2 && viewerRef.isPane(target) && !this.away(target))
               this.openAgentMenu(viewerRef.parts(target).id, x, y);
             else if (button === 2 && viewerRef.isHeadless(target) && !this.away(target)) {
@@ -10284,22 +10302,9 @@ export class Controller {
               }
               const jump = !resource_workspace_press && side.unreadHit(row, x, y);
               const target = jump ? this.firstUnreadAgent(workspace) : null;
-              this.switchWorkspace(workspace);
-              if (jump) {
-                if (target) {
-                  this.selectAgent(target);
-                  const updated = this.sidebarEntries();
-                  const i = updated.findIndex(entry => sidebar.sameTarget(entry.target, target));
-                  if (i >= 0) {
-                    const view = this.sidebarView(updated);
-                    if (view.hasColumns()) {
-                      const col = view.entryColumn(i);
-                      const pos = (col === 0 ? view.columns!.left : view.columns!.right).indexOf(i);
-                      if (pos >= 0) this.setColumnOffset(col, Math.min(pos, view.agentColumnView(col).maxOffset()));
-                    } else this.agentOffset().set(Math.min(i, view.maxOffset()));
-                  }
-                }
-              } else {
+              if (target) this.selectAgent(target);
+              else this.switchWorkspace(workspace);
+              if (!jump) {
                 const ids = this.workspaceIds();
                 // Switching can scroll the list; capture the post-switch viewport.
                 const after = this.sidebarView([]);
@@ -11160,8 +11165,7 @@ export class Controller {
   }
   /** Focuses a worktree's new reviewer and pins the review panel to it. */
   private showReviewer(selection: worktreeAgents.Selection, pane: number): void {
-    this.focusPane(pane);
-    this.launched = pane;
+    this.showLaunched(pane);
     this.revealWorktree(selection, false);
     if (!this.review.open) this.openReview();
     else {
@@ -11215,7 +11219,7 @@ export class Controller {
         e.worktree.path === selection.path,
     );
     if (focus && index >= 0) this.selectAgent(entries[index].target);
-    if (index >= 0) this.revealEntry(entries, index);
+    else if (index >= 0) this.revealEntry(entries, index);
     this.dirty = true;
   }
   /** The section an agent's row shows in, from its entry in a workspace's list. */
@@ -12072,12 +12076,12 @@ export class Controller {
       );
     }
     this.rememberAgent();
+    if (!this.agent_picker) this.revealLaunched();
     const entries = this.agent_picker
       ? this.pickerEntries()
       : this.sidebar_focus
         ? this.focusEntries()
         : this.sidebarEntries();
-    if (!this.agent_picker) this.revealLaunched(entries);
     const rows = this.workspaceRows();
     const side = this.sidebarView(entries, rows);
     this.readAhead(entries, side);

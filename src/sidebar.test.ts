@@ -2115,7 +2115,7 @@ test("the agent list draws into the bottom row and cuts off the entry that runs 
   expect(hostText(draw(focused, entries, []), 80, 20).split("\n")[19]).not.toContain("agent 4");
 });
 
-test("badges count agents scrolled out of sight and point at the farthest, so the rest show with it", () => {
+test("badges reveal all the agents they count when those agents fit at the ends of the list", () => {
   const working = new Set([0, 1, 7]);
   const entries = Array.from({ length: 10 }, (_, i) =>
     entry({
@@ -2144,21 +2144,48 @@ test("badges count agents scrolled out of sight and point at the farthest, so th
   expect(searching.lists().badge("below")).toBeNull();
 });
 
-test("a badge scrolls no farther than keeps the nearest it counts in view", () => {
+test("both badges center the nearest agent when the others are too far away", () => {
   const working = new Set([2, 25, 40, 60]);
   const entries = Array.from({ length: 64 }, (_, i) =>
     entry({ target: viewerRef.pane(0, i + 1), name: `agent ${i}`, state: working.has(i) ? "working" : "idle" }),
   );
-  const view = View.init(80, 21, true, 30, entries.length).withEntries(entries);
-  const above = view.lists().badge("above")!,
-    below = view.lists().badge("below")!;
-  expect(above.offset).toBe(25);
-  // The farthest, 60, would scroll 40 out of sight above; 40 goes to the bottom.
-  const scrolled = View.init(80, 21, true, below.offset, entries.length).withEntries(entries);
-  const shown = hostText(draw(scrolled, entries, []), 80, 21);
-  expect(shown).toContain("agent 40");
-  expect(shown).not.toContain("agent 60");
-  expect(scrolled.lists().badge("below")).not.toBeNull();
+  const view = View.init(80, 25, true, 30, entries.length).withEntries(entries);
+  for (const [side, target] of [
+    ["above", 25],
+    ["below", 40],
+  ] as const) {
+    const badge = view.lists().badge(side)!;
+    const hit = view.hit(badge.x + lists_x + 1, badge.y);
+    // Five two-line agents fit above the bottom badge.
+    expect(hit).toEqual({ tag: "active", offset: target - 2 });
+    const scrolled = View.init(80, 25, true, target - 2, entries.length).withEntries(entries);
+    expect(scrolled.hit(5, 18)).toEqual({ tag: "entry", entry: target });
+    expect(scrolled.lists().badge(side)).not.toBeNull();
+  }
+});
+
+test("the arrow badges center nearby agents together without skipping the nearest", () => {
+  const active = new Set([2, 16, 18, 55, 57, 80]);
+  const entries = Array.from({ length: 90 }, (_, i) =>
+    entry({ target: viewerRef.pane(0, i + 1), compact: true, state: active.has(i) ? "working" : "idle" }),
+  );
+  const view = View.init(80, 16, true, 30, entries.length, null, 0, true).withEntries(entries);
+  for (const [side, offset] of [
+    ["above", 12],
+    ["below", 51],
+  ] as const) {
+    const badge = view.lists().badge(side)!;
+    expect(view.hit(badge.x + lists_x, badge.y)).toEqual({ tag: "active", offset });
+  }
+});
+
+test("centering a two-line agent clamps to the first and last full screen", () => {
+  const entries = agents(30);
+  const view = View.init(80, 24, true, 10, entries.length).withEntries(entries);
+  expect(view.revealInColumn(0, "center")).toEqual({ column: 0, offset: 0 });
+  expect(view.revealInColumn(14, "center")).toEqual({ column: 0, offset: 12 });
+  expect(view.revealInColumn(29, "center")).toEqual({ column: 0, offset: 25 });
+  expect(view.revealInColumn(14)).toEqual({ column: 0, offset: 10 });
 });
 
 test("a focused agent list scrolls its last agent fully into view", () => {

@@ -82,6 +82,10 @@ Use **prefix w** to choose a workspace, **prefix a** to choose an agent, and
 **prefix g** to search agents in the Corgi preset; in the focused agent list,
 `/` searches and Esc returns to the list. Arrow focus crosses between
 the sidebar, panes and review panel. **prefix b** hides or shows the sidebar.
+Opening an agent from a tab, search, or a shortcut unfolds its group and
+centers its row when space allows. Clicking a row in the sidebar keeps it
+under the pointer. Click an ↑ or ↓ badge to center the nearest offscreen
+agents it counts without changing focus.
 [Workspace activity and worktrees](workspaces.md) explains its indicators.
 
 You can also switch layouts with `corgi action compact-sidebar`.
