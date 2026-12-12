@@ -103,6 +103,18 @@ function inventory(runtime: Runtime, workspace: number): { result: Preview; root
   return { result, roots };
 }
 
+/** What the archive dialog would list as running, for auto-archive to wait on. */
+export function inventoryStatus(
+  runtime: Runtime,
+  workspace: number,
+): { processes: number; available: boolean; partial: boolean } {
+  const { result } = inventory(runtime, workspace);
+  return {
+    processes: result.processes.length,
+    available: result.processes_available,
+    partial: result.processes_partial,
+  };
+}
 export function summary(runtime: Runtime, workspace: number): archiveSummary.Summary {
   const { result } = inventory(runtime, workspace);
   return archiveSummary.capture(result.agents, result.processes);
@@ -153,7 +165,25 @@ export function compareAgents(
   return bucket(left) - bucket(right) || right.since - left.since;
 }
 
-/** Shells and agents are not useful process rows; their non-agent children are. */
+const shell = (name: string) => processName.program([name]).name === "";
+/** Where a shell's `argv` names the script it runs; null at its prompt, and
+ * for a `-c` command, whose own processes are listed instead. */
+function scriptAt(argv: string[]): number | null {
+  // The options whose value is the next argument, such as a command fish
+  // runs before its prompt.
+  const valued = /fish$/.test(argv[0])
+    ? /^(-[^-]*[Cdfo]|--(init-command|debug|debug-output|features|profile|profile-startup))$/
+    : /^([-+][^-]*[oO]|--rcfile|--init-file)$/;
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i];
+    if (/^(--command(=|$)|-[^-]*[cs])/.test(arg)) return null;
+    if (valued.test(arg)) i++;
+    else if (!/^[-+]/.test(arg)) return i;
+  }
+  return null;
+}
+/** Agents, and shells not running a script, are not useful process rows;
+ * their non-agent children are. */
 export function processes(
   items: native.Identity[],
   roots: resources.Root[],
@@ -163,20 +193,19 @@ export function processes(
   return items
     .filter(p => {
       const root = resources.owner(p.pid, items, index, roots);
-      return (
-        root &&
-        p.pid !== root.agent_pid &&
-        !(root.provider && p.pid === root.pid) &&
-        processName.program([p.name]).name !== "" &&
-        !Provider.owning(p.name)
-      );
+      return root && p.pid !== root.agent_pid && !(root.provider && p.pid === root.pid) && !Provider.owning(p.name);
     })
     .sort((a, b) => (a.start > b.start ? -1 : a.start < b.start ? 1 : b.pid - a.pid))
     .flatMap(p => {
       const argv = args(p.pid),
         command = argv.length ? argv : [p.name];
-      if (processName.program([command[0]]).name === "") return [];
-      const program = processName.program(command);
+      let run = command;
+      if (shell(command[0])) {
+        const at = scriptAt(command);
+        if (at === null) return [];
+        run = [command[0], ...command.slice(at)];
+      } else if (shell(p.name)) return [];
+      const program = processName.program(run);
       return program.name && !Provider.owning(program.name) ? [{ pid: p.pid, ...program }] : [];
     });
 }
