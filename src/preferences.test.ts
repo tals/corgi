@@ -404,6 +404,15 @@ test("sidebar layout migrates legacy scope and order to render and sort and expo
       "8f9e6461d4c9",
     );
     expect(singleSort.config).toEqual({ sidebar_render: "dual_all", sidebar_sort: "manual" });
+    // Downgrading when only another view has an explicit sort still exports the active view's effective Adaptive sort.
+    const defaultActiveSort = downgrade(
+      {
+        viewer: { format: current },
+        config: { sidebar_render: "dual_all", sidebar_sorts: { unified_all: "manual" } },
+      },
+      "8f9e6461d4c9",
+    );
+    expect(defaultActiveSort.config).toEqual({ sidebar_render: "dual_all", sidebar_sort: "activity" });
     // Downgrading Unified layouts strips sidebar_render/sidebar_sorts without reviving legacy dual fields.
     for (const render of ["unified_workspace", "unified_all"] as const) {
       const unified = downgrade(

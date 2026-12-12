@@ -1117,4 +1117,26 @@ describe("keystrokeTiles", () => {
     // Long after hold + fadeOut (t = 3100ms, frame 126): completely faded out.
     expect(alpha(layer.frame(126))).toBe(0);
   });
+
+  test("renders a pointerLag-delayed final key during the closing hold", () => {
+    // Source runs 1000..1100, then holds 1100 for 30 frames (500ms closing hold).
+    const at = [...times(1000, 7), ...Array(30).fill(1100)];
+    const layer = video.keystrokeTiles(
+      { keys: [{ t: 1080, kind: "key", value: "right" }], pointerLag: 60 },
+      at,
+      1,
+      [600, 400],
+      video.FPS,
+    )!;
+    // t=1080 + 60ms lag lands 40ms into the closing hold (around frame 9), so frame 15 shows it clearly.
+    expect(alpha(layer.frame(15))).toBeGreaterThan(0);
+  });
+
+  test("fallback font renders distinct glyphs for arrows, multipliers, and modifiers", () => {
+    const glyphs = ["←", "→", "↑", "↓", "×", "⇧", "⌘", "⌥", "?"];
+    const bitmaps = glyphs.map(g =>
+      Buffer.from(video.rasterizeFallbackText(g, "#ffffff", 14, false, 100).rgba).toString("hex"),
+    );
+    expect(new Set(bitmaps).size).toBe(glyphs.length);
+  });
 });

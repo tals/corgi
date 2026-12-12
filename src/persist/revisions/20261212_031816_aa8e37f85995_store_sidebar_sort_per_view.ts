@@ -36,7 +36,7 @@ export const revision: Revision = {
             ? config.sidebar_render
             : "dual_workspace";
         const sort = sorts[render];
-        if (isSort(sort)) config.sidebar_sort = sort;
+        config.sidebar_sort = isSort(sort) ? sort : "activity";
       }
       delete config.sidebar_sorts;
     }

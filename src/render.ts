@@ -1582,11 +1582,13 @@ export function frame(
       grips.map(g => g.rect).filter(r => r.w === 4),
       u.cell_pixels!,
     );
+  const preview_fade = u.sidebar_preview ? 0.35 : 0;
   if (u.pictures && u.cell_pixels && !u.signal_bars_hidden && !u.signin_draw && !u.signin_exit)
-    for (const { quality, x, y } of signals) signalBars.place(u.pictures, quality, x, y, u.cell_pixels);
+    for (const { quality, x, y } of signals)
+      signalBars.place(u.pictures, quality, x, y, u.cell_pixels, false, preview_fade);
   if (u.pictures && u.cell_pixels && !u.agent_launcher && !u.corgi_setup && !u.signin_draw && !u.signin_exit) {
-    const fade = u.sidebar_preview ? 0.35 : 0;
-    for (const { brand, x, y } of sidebar_marks) tabIcons.place(u.pictures, brand, x, y, u.cell_pixels, false, fade);
+    for (const { brand, x, y } of sidebar_marks)
+      tabIcons.place(u.pictures, brand, x, y, u.cell_pixels, false, preview_fade);
   }
   if (marks && u.pictures && u.cell_pixels && !u.agent_launcher && !u.corgi_setup && !u.signin_draw && !u.signin_exit)
     for (const { brand, x } of marks) tabIcons.place(u.pictures, brand, x, side.tabY(), u.cell_pixels);

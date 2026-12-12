@@ -202,7 +202,11 @@ process.stdout.write("PREFIX_READY");
   }
 
   async test_top_sidebar_previews_and_restores_unified_and_dual_views() {
-    this.writeConfig({ sidebar_position: "top", sidebar_render: "dual_workspace", sidebar_sort: "manual" });
+    this.writeConfig({
+      sidebar_position: "top",
+      sidebar_render: "dual_workspace",
+      sidebar_sorts: { dual_workspace: "manual" },
+    });
     const pane = await this.new();
     await this.mark_agent(pane, "Alpha");
     let viewer = await this.newViewer(100, 40);
@@ -244,7 +248,11 @@ process.stdout.write("PREFIX_READY");
   }
 
   async test_ui_style_and_agents_dropdown_share_sidebar_settings() {
-    this.writeConfig({ sidebar_position: "left", sidebar_render: "unified_workspace", sidebar_sort: "activity" });
+    this.writeConfig({
+      sidebar_position: "left",
+      sidebar_render: "unified_workspace",
+      sidebar_sorts: { unified_workspace: "activity" },
+    });
     const pane = await this.new();
     await this.mark_agent(pane, "Alpha");
     const viewer = await this.newViewer(140, 40);
@@ -1435,7 +1443,7 @@ process.stdin.resume();
   }
 
   async test_ended_agent_keeps_row_until_pane_closes_then_fades_without_stale_clicks() {
-    this.writeConfig({ sidebar_render: "dual_all", sidebar_sort: "manual", sidebar_split: 13 });
+    this.writeConfig({ sidebar_render: "dual_all", sidebar_sorts: { dual_all: "manual" }, sidebar_split: 13 });
     await this.new();
     const first = await this.new(),
       second = await this.new();

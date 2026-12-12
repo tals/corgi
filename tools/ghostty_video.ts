@@ -1681,6 +1681,13 @@ const FALLBACK_FONT: Record<string, readonly number[]> = {
   "–": [0, 0, 0, 31, 0, 0, 0],
   "—": [0, 0, 0, 31, 0, 0, 0],
   "→": [0, 4, 2, 31, 2, 4, 0],
+  "←": [0, 4, 8, 31, 8, 4, 0],
+  "↑": [4, 14, 21, 4, 4, 4, 4],
+  "↓": [4, 4, 4, 4, 21, 14, 4],
+  "×": [0, 17, 10, 4, 10, 17, 0],
+  "⇧": [4, 14, 21, 10, 10, 14, 0],
+  "⌘": [27, 27, 14, 10, 14, 27, 27],
+  "⌥": [24, 4, 4, 2, 1, 7, 0],
   "▾": [0, 0, 31, 14, 4, 0, 0],
   "▸": [0, 8, 12, 14, 12, 8, 0],
   "…": [0, 0, 0, 0, 0, 21, 0],
@@ -2659,26 +2666,7 @@ export function keystrokeTiles(
   const keyEvents = (take.keys ?? []).filter(k => k.kind === "key" && formatKeycap(k.value).length > 0);
   if (!keyEvents.length || !times.length) return null;
 
-  const dt = 1000 / fps;
-  const clock: number[] = [0];
-  for (let i = 1; i < times.length; i++) {
-    const wallDt = times[i] - times[i - 1];
-    const pace = speeds?.[i] ?? 1;
-    clock.push(clock[i - 1] + (wallDt > 0 ? wallDt / pace : dt));
-  }
-  const clockAt = (ms: number): number => {
-    if (ms <= times[0]) return clock[0];
-    if (ms >= times.at(-1)!) return clock.at(-1)!;
-    let [lo, hi] = [0, times.length - 1];
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (times[mid] <= ms) lo = mid;
-      else hi = mid - 1;
-    }
-    const span = times[lo + 1] - times[lo];
-    if (span <= 0) return clock[lo];
-    return clock[lo] + ((ms - times[lo]) / span) * (clock[lo + 1] - clock[lo]);
-  };
+  const { clock, clockAt } = buildClock(times, fps, speeds);
 
   const lag = take.pointerLag ?? 0;
   const repeatWindow = 550;
