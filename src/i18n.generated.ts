@@ -462,6 +462,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Check failed"]': () => `检查失败`,
     '["Check flag quotes; shell operators and expansions aren\'t supported."]': () =>
       `请检查参数中的引号；不支持 Shell 运算符和展开。`,
+    '["Checking again. Try "," in a moment."]': v0 => `正在重新检查。请稍后再按 ${v0}。`,
     '["Checking signed-in models…"]': () => `正在检查已登录账号的模型…`,
     '["Checking…"]': () => `正在检查…`,
     '["Choose"]': () => `选择`,
@@ -530,6 +531,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Copying into Corgi"]': () => `正在复制到 Corgi`,
     '["Corgi and your agents keep running."]': () => `Corgi 和智能体会继续运行。`,
     '["Corgi can\'t read your Ghostty config."]': () => `Corgi 无法读取你的 Ghostty 配置。`,
+    '["Corgi couldn\'t enable image paste."]': () => `Corgi 未能启用图片粘贴。`,
     '["Corgi keeps your background when it\'s dark and paints its own otherwise."]': () =>
       `终端背景为深色时 Corgi 会保留它，否则使用自己的背景色。`,
     '["Corgi pastes PNG, JPEG, GIF and WebP images"]': () => `Corgi 支持粘贴 PNG、JPEG、GIF 和 WebP 图片`,
@@ -1988,6 +1990,7 @@ ${v1} 使用该账号。
     '["Check failed"]': () => `確認に失敗しました`,
     '["Check flag quotes; shell operators and expansions aren\'t supported."]': () =>
       `オプションの引用符を確認してください。シェルの演算子や展開は使えません。`,
+    '["Checking again. Try "," in a moment."]': v0 => `再確認中です。少し待ってからもう一度${v0}を押してください。`,
     '["Checking signed-in models…"]': () => `利用可能なモデルを確認中…`,
     '["Checking…"]': () => `確認中…`,
     '["Choose"]': () => `選択`,
@@ -2058,6 +2061,7 @@ ${v1} 使用该账号。
     '["Copying into Corgi"]': () => `Corgiにコピー中`,
     '["Corgi and your agents keep running."]': () => `Corgiとエージェントは動作を続けます。`,
     '["Corgi can\'t read your Ghostty config."]': () => `Ghosttyの設定を読み込めません。`,
+    '["Corgi couldn\'t enable image paste."]': () => `Corgiで画像の貼り付けを有効にできませんでした。`,
     '["Corgi keeps your background when it\'s dark and paints its own otherwise."]': () =>
       `背景が暗い場合はそのまま使い、それ以外はCorgiの背景色にします。`,
     '["Corgi pastes PNG, JPEG, GIF and WebP images"]': () => `PNG、JPEG、GIF、WebP画像を貼り付けられます`,
@@ -3535,6 +3539,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Check failed"]': () => `확인 실패`,
     '["Check flag quotes; shell operators and expansions aren\'t supported."]': () =>
       `옵션의 따옴표를 확인하세요. 셸 연산자와 확장은 지원하지 않습니다.`,
+    '["Checking again. Try "," in a moment."]': v0 => `다시 확인 중입니다. 잠시 후 ${v0} 키를 다시 누르세요.`,
     '["Checking signed-in models…"]': () => `로그인 계정의 모델 확인 중…`,
     '["Checking…"]': () => `확인 중…`,
     '["Choose"]': () => `선택`,
@@ -3604,6 +3609,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Copying into Corgi"]': () => `Corgi로 복사 중`,
     '["Corgi and your agents keep running."]': () => `Corgi와 에이전트는 계속 실행됩니다.`,
     '["Corgi can\'t read your Ghostty config."]': () => `Corgi가 Ghostty 설정을 읽을 수 없습니다.`,
+    '["Corgi couldn\'t enable image paste."]': () => `Corgi에서 이미지 붙여넣기를 활성화하지 못했습니다.`,
     '["Corgi keeps your background when it\'s dark and paints its own otherwise."]': () =>
       `터미널 배경이 어두우면 유지하고, 그렇지 않으면 Corgi의 배경을 사용합니다.`,
     '["Corgi pastes PNG, JPEG, GIF and WebP images"]': () =>
@@ -5501,6 +5507,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Check failed"]': () => `Проверка не удалась`,
     '["Check flag quotes; shell operators and expansions aren\'t supported."]': () =>
       `Проверьте кавычки во флагах; операторы и подстановки оболочки не поддерживаются.`,
+    '["Checking again. Try "," in a moment."]': v0 => `Проверяем ещё раз. Через несколько секунд нажмите ${v0}.`,
     '["Checking signed-in models…"]': () => `Проверка доступных моделей…`,
     '["Checking…"]': () => `Проверка…`,
     '["Choose"]': () => `Выбрать`,
@@ -5597,6 +5604,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Copying into Corgi"]': () => `Копирование в Corgi`,
     '["Corgi and your agents keep running."]': () => `Corgi и ваши агенты продолжают работать.`,
     '["Corgi can\'t read your Ghostty config."]': () => `Corgi не может прочитать настройки Ghostty.`,
+    '["Corgi couldn\'t enable image paste."]': () => `Corgi не удалось включить вставку изображений.`,
     '["Corgi keeps your background when it\'s dark and paints its own otherwise."]': () =>
       `Corgi сохраняет тёмный фон терминала, иначе использует свой.`,
     '["Corgi pastes PNG, JPEG, GIF and WebP images"]': () => `Corgi вставляет изображения PNG, JPEG, GIF и WebP`,

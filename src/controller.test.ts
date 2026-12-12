@@ -1193,6 +1193,32 @@ test("an image pasted into the prompt becomes a chip, from the terminal or this 
   }
 });
 
+test("a remote paste card cannot follow a pane ID onto the local machine", async () => {
+  const s = controller(),
+    local = s.machine,
+    remote = workMachine();
+  s.receiveSnapshot(folders("/local"));
+  s.adopt(remote);
+  s.receiveSnapshot(folders("/remote"), remote);
+  s.input_state.attached = true;
+  s.host.clipboard = Object.assign(new hostClipboard.State(), { support: "unsupported" });
+  remote.remote_links = true;
+  try {
+    s.switchMachine(remote);
+    await s.input(bytes("\x1b[118;9u"));
+    expect(s.paste_card?.pane).toBe(1);
+    s.switchMachine(local);
+    expect(s.focused()?.id).toBe(1);
+    expect(s.paste_card).toBeNull();
+    await s.input(bytes("\x1b[118;9u"));
+    expect(s.paste_card).toBeNull();
+  } finally {
+    s.switchMachine(local);
+    remote.runtime.destroy();
+    viewer.close(s);
+  }
+});
+
 test("esc closes the paste card and does nothing else; a click or another key also closes it", async () => {
   expect(cardEffect("\x1b[27u")).toBe("dismiss");
   expect(cardEffect("\x1b[<0;5;5M")).toBe("close");

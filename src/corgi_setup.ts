@@ -293,6 +293,7 @@ type Found = "yes" | "no" | "fix" | "checking";
 /** Image paste's support, as Terminal capabilities marks it. */
 const paste_found: Record<ClipboardState["support"], Found> = {
   probing: "checking",
+  unconfirmed: "fix",
   on: "yes",
   denied: "fix",
   unsupported: "no",

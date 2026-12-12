@@ -80,7 +80,56 @@ test("paste events turn on only when the host supports them and allows reads", (
   silent.tick(2999);
   expect(silent.support).toBe("probing");
   silent.tick(3000);
-  expect(silent.support).toBe("unsupported");
+  expect(silent.support).toBe("unconfirmed");
+  expect(silent.diagnosis()).toBe("Corgi couldn't enable image paste.");
+});
+test("late mode and clipboard replies can still enable paste without reattaching", () => {
+  const s = new State();
+  s.start(0);
+  s.takeOutput();
+  s.tick(3100);
+  s.terminalName("ghostty 1.4.0");
+  s.modeReport(2, 3200);
+  expect(s.support).toBe("probing");
+  expect(s.takeOutput()).toContain("id=corgi-probe");
+  s.tick(6300);
+  expect(s.support).toBe("unconfirmed");
+  s.packet("type=read:status=DONE:id=corgi-probe", 6400);
+  expect(s.takeOutput()).toBe(enable);
+  expect(s.support).toBe("on");
+  expect(s.notice("cmd", "Codex", "work")).toBeNull();
+});
+test("a missed probe or transient error rechecks on paste without recommending an installed version", () => {
+  for (const [terminal, reply] of [
+    ["other", "timeout"],
+    ["ghostty 1.4.0", "unsupported"],
+    ["ghostty 1.10.0", "unsupported"],
+    ["ghostty 2.0.0", "unsupported"],
+    ["other", "EBUSY"],
+  ]) {
+    const s = new State();
+    s.start(0);
+    const query = s.takeOutput();
+    s.terminalName(terminal);
+    if (reply === "timeout") s.tick(3000);
+    else if (reply === "unsupported") s.modeReport(0, 1);
+    else {
+      s.modeReport(2, 1);
+      s.takeOutput();
+      s.packet(`type=read:status=${reply}:id=corgi-probe`, 2);
+    }
+    const notice = s.notice("cmd", "Codex", "work")!;
+    expect(fix(notice)).toBe("Checking again. Try ⌘+V in a moment.");
+    expect(s.takeOutput()).toBe(query);
+    expect(s.notice("cmd", "Codex", "work")).toBeNull();
+    expect(s.takeOutput()).toBe("");
+    s.modeReport(2, 4000);
+    s.takeOutput();
+    s.packet("type=read:status=EPERM:id=corgi-probe", 4100);
+    s.packet("type=read:status=DONE:id=corgi-probe", 4200);
+    expect(s.support).toBe("denied");
+    expect(s.takeOutput()).toBe("");
+  }
 });
 test("a paste reads with its one-time password and saves an image under its hash", () => {
   const folder = mkdtempSync("/tmp/corgi-clipboard-");
