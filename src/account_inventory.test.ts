@@ -1046,4 +1046,23 @@ test("passive observeModels does not create accounts.json, ignores unknown dirs,
     }),
   );
   expect(inventory.observeModels("codex", "", [{ id: "gpt-6.3-sol" }])).toBe(false);
+
+  // When only launches.default overrides model, a named launch without its own model still inherits state.launch.model and upgrades.
+  accounts.configure("claude", "", "", { flags: "", env: [], model: "claude-opus-4-6" });
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/default": {
+          provider: "claude",
+          dir: accounts.directory("claude", ""),
+          launches: {
+            default: { model: "claude-opus-4-7" },
+            inherited: { label: "inherited" },
+          },
+        },
+      },
+    }),
+  );
+  expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(true);
+  expect(profiles.list().find(p => p.name === "inherited")?.options.model).toBe("claude-opus-4-7");
 });

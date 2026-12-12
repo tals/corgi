@@ -268,8 +268,13 @@ export function isNonFrontier(
 function defaultOverridesModel(definition: Definition | undefined): boolean {
   return Boolean(definition?.launches?.default && Object.hasOwn(definition.launches.default, "model"));
 }
-function inventorySetsModel(definition: Definition | undefined): boolean {
-  return Boolean(definition && (Object.hasOwn(definition, "model") || defaultOverridesModel(definition)));
+function inventoryShadowsPrivateModel(definition: Definition | undefined): boolean {
+  if (!definition) return false;
+  if (Object.hasOwn(definition, "model")) return true;
+  if (!defaultOverridesModel(definition)) return false;
+  return Object.entries(definition.launches ?? {}).every(
+    ([name, item]) => name === "default" || !item || Object.hasOwn(item, "model"),
+  );
 }
 function upgradesDefinition(
   definition: Definition,
@@ -321,9 +326,8 @@ function hasUpgrade(
       }
     }
   }
-  return Boolean(
-    !accountPinned && !inventorySetsModel(definition) && launch?.model && modelUpgrade.upgraded(launch.model, observed),
-  );
+  const skipPrivate = (accountPinned && !defaultOverridesModel(definition)) || inventoryShadowsPrivateModel(definition);
+  return Boolean(!skipPrivate && launch?.model && modelUpgrade.upgraded(launch.model, observed));
 }
 const checkedObserved = new WeakMap<object, Set<string>>();
 
@@ -393,7 +397,10 @@ export function observeModels(
         for (const def of defs) {
           if (upgradesDefinition(def, pair.state, observed)) upgraded = true;
         }
-        if (!isPinned(pair.state, provider, dir) && !defs.some(inventorySetsModel)) {
+        const skipPrivate =
+          (isPinned(pair.state, provider, dir) && !defs.some(defaultOverridesModel)) ||
+          defs.some(inventoryShadowsPrivateModel);
+        if (!skipPrivate) {
           for (const entry of pair.state.launch) {
             if (entry.provider !== provider || entry.account !== dir || !entry.options.model) continue;
             const next = modelUpgrade.upgraded(entry.options.model, observed);
