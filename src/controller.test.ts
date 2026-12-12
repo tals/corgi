@@ -186,8 +186,8 @@ test("a remote sidebar trick is pressed in place, and its focus request switches
       content: { kind: "button", spans: [{ text: "Go" }], action: "remote-instance.go" },
     },
   ];
-  s.host.prefs.agents = "all";
-  s.host.prefs.agent_sort = "manual";
+  s.host.prefs.sidebar_render = "dual_all";
+  s.host.prefs.sidebar_sorts = { dual_all: "manual" };
   s.sidebar_open = true;
   s.input_state.attached = true;
   const chosen: unknown[] = [];
