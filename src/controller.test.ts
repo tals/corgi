@@ -4640,7 +4640,7 @@ test("the prompt's conversation is a Corgi agent while a Corgi pane holds it, an
     // It goes on in it.
     expect([s.prompt.conversation.provider, s.prompt.conversation.session]).toEqual(["claude", "c1"]);
     // In a pane: a Corgi agent, counted, jumped to, and chosen it goes to the pane.
-    s.receiveSnapshot({ ...folders("/a"), headless_sessions: [{ ...corgi, pane: 1 }, agent] });
+    s.receiveSnapshot({ ...folders("/a", "/b"), headless_sessions: [{ ...corgi, pane: 1 }, agent] });
     const entries = s.agentEntries();
     expect(entries.map((e: sidebar.Entry) => [e.target, e.name])).toContainEqual([
       viewerRef.headless(s.machine.id, 7),
@@ -4649,9 +4649,10 @@ test("the prompt's conversation is a Corgi agent while a Corgi pane holds it, an
     expect(entries.find((e: sidebar.Entry) => e.name === "Corgi")).toMatchObject({ state: "blocked", unread: true });
     expect(s.workspaceEntries()[0]).toMatchObject({ agents: 2, attention: 1, unread: 1 });
     expect(s.firstUnreadAgent(1)).toEqual(viewerRef.headless(s.machine.id, 7));
-    const focus = spyOn(s, "focusPane");
+    s.switchWorkspace(2);
+    expect(s.focused().id).toBe(2);
     s.selectAgent(viewerRef.headless(s.machine.id, 7));
-    expect(focus).toHaveBeenCalledWith(1);
+    expect(s.focused().id).toBe(1);
     expect(s.prompt.open).toBe(false);
     // Its row's menu stays open while the row does.
     const menu = new TabMenu({ tab: 7, headless: true, anchor_x: 0 });
@@ -7589,7 +7590,8 @@ test("a reloaded viewer goes on with its own prompt session; another viewer's st
   }
 });
 
-test("the field closes when its row scrolls out of the agent list", async () => {
+/** Thirty agent tabs, numbered 10 through 39. */
+function agentTabs() {
   const snapshot = pair();
   const ids = Array.from({ length: 30 }, (_, i) => i + 10);
   snapshot.workspaces[0].model = {
@@ -7611,7 +7613,128 @@ test("the field closes when its row scrolls out of the agent list", async () => 
       observation: { completed: 0, read: 0 },
     },
   }));
+  return snapshot;
+}
+
+test("tab and agent navigation only scroll for offscreen agents", async () => {
+  const { s } = recording(agentTabs());
+  s.width = 100;
+  s.height = 24;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_sorts = { dual_workspace: "manual" };
+  const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
+  const nameRow = (id: number) => view().fieldRect(viewerRef.pane(s.machine.id, id), s.workspaceRows())?.y;
+  try {
+    expect(nameRow(25)).toBeUndefined();
+    await s.perform({ name: "tab", value: 16 });
+    expect(nameRow(25)).toBe(17);
+    const centered = view().offset;
+    await s.perform({ name: "next-agent" });
+    expect(s.focused().id).toBe(26);
+    expect(view().offset).toBe(centered);
+    await s.perform({ name: "tab", value: 14 });
+    expect(s.focused().id).toBe(23);
+    expect(view().offset).toBe(centered);
+    await s.input(bytes("\x1b[<65;5;18M".repeat(7)));
+    s.frame();
+    expect(nameRow(23)).toBeUndefined();
+    const offset = view().offset;
+    await s.input(bytes("\x1b[<0;6;14M\x1b[<0;6;14m"));
+    expect(s.focused().id).toBe(30);
+    expect(view().offset).toBe(offset);
+    await s.perform({ name: "tab", value: 30 });
+    expect(view().offset).toBe(view().maxOffset());
+    expect(nameRow(39)).toBe(21);
+    await s.perform({ name: "tab", value: 1 });
+    expect(view().offset).toBe(0);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("switching to a Corgi tab reveals the live conversation held by its pane", async () => {
+  const snapshot = agentTabs();
+  const chat = { id: 7, workspace: 1, provider: "claude", corgi: true, session: "chat", pane: 25 };
+  const { s } = recording({
+    ...snapshot,
+    panes: snapshot.panes.map(p => (p.id === chat.pane ? { ...p, agent: undefined } : p)),
+    headless_sessions: [{ ...chat, id: 6, session: "old", exited: true }, chat],
+  });
+  s.width = 100;
+  s.height = 17;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.current().agent_order = snapshot.panes.map(p => (p.id === chat.pane ? { headless: chat.id } : { pane: p.id }));
+  s.machine.folded_groups.push(1);
+  try {
+    await s.perform({ name: "tab", value: 16 });
+    expect(s.focused().id).toBe(chat.pane);
+    expect(s.machine.folded_groups).toEqual([]);
+    expect(screen.lines(s.frame(), s.width, s.height)[10]).toContain("Corgi");
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("search opens a folded workspace and centers its agent below the sticky heading", () => {
+  const { s } = recording(agentTabs());
+  s.width = 100;
+  s.height = 17;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.machine.folded_groups.push(1, 2);
+  try {
+    s.openAgentPicker();
+    s.agent_picker.query = Dialog.init({ pane: 0 }, "agent 25");
+    s.acceptAgentPicker();
+    expect(s.machine.folded_groups).toEqual([2]);
+    const lines = screen.lines(s.frame(), s.width, s.height);
+    expect(lines[4]).toContain("/a");
+    expect(lines[10]).toContain("agent 25");
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("a delayed launch and both arrow badges center in the agent's own column", async () => {
+  const snapshot = agentTabs();
+  snapshot.panes[9].agent.state = "working";
+  snapshot.panes[23].agent.attention = "finished";
   const { s } = recording(snapshot);
+  s.width = 160;
+  s.height = 48;
+  s.prefs.sidebar_position = "top";
+  s.prefs.sidebar_height = 14;
+  s.prefs.sidebar_sorts = { dual_workspace: "manual" };
+  const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
+  const row = (id: number) => view().fieldRect(viewerRef.pane(s.machine.id, id), s.workspaceRows())?.y;
+  const click = async (side: "above" | "below") => {
+    const list = view(),
+      badge = list.agentColumnView(1).badge(side)!;
+    const x = list.agentsX() + sidebar.lists_x + list.agents().lists().columnSplit() + badge.x + 1;
+    await s.input(bytes(`\x1b[<0;${x};${badge.y + 1}M\x1b[<0;${x};${badge.y + 1}m`));
+  };
+  try {
+    s.runtime.pane(25).agent.provider = null;
+    s.showLaunched(25);
+    s.frame();
+    expect(view().columns?.right_offset).toBe(0);
+    s.receiveSnapshot(snapshot);
+    s.frame();
+    expect(row(25)).toBe(7);
+    await click("below");
+    expect(row(33)).toBe(7);
+    await click("above");
+    expect(row(19)).toBe(7);
+    expect(view().offset).toBe(0);
+    expect(s.focused().id).toBe(25);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("the field closes when its row scrolls out of the agent list", async () => {
+  const { s } = recording(agentTabs());
   try {
     setSystemTime(new Date(1000));
     const at = s.sidebarView(s.sidebarEntries()).fieldRect(viewerRef.pane(s.machine.id, 10), s.workspaceRows());
