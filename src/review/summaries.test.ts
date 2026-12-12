@@ -150,15 +150,21 @@ test("a slow checkout is read only when a menu asks", async () => {
 
 test("a remote checkout's slow threshold counts past connection latency", async () => {
   let clock = 0,
-    reads = 0;
+    reads = 0,
+    latency = 500;
   const s = new Summaries(
     async () => {
       reads++;
-      clock += reads === 1 ? slow_ms + 300 : slow_ms + 600;
+      if (reads === 1) clock += slow_ms + 300;
+      else {
+        clock += slow_ms + 600;
+        // Even if latency jumps before the read returns, the checkout is judged against its pre-read budget.
+        latency = 2000;
+      }
       return { root: "/repo", runs: line(reads) };
     },
     () => clock,
-    () => slow_ms + 500,
+    () => slow_ms + latency,
   );
   s.want("/repo");
   await settle();
@@ -168,7 +174,7 @@ test("a remote checkout's slow threshold counts past connection latency", async 
   s.want("/repo");
   await settle();
   expect(reads).toBe(2);
-  // Took slow_ms + 600, past slow_ms + 500: now treated as slow and skipped until asked.
+  // Took slow_ms + 600, past pre-read slow_ms + 500: now treated as slow and skipped until asked.
   clock += fresh_ms;
   s.want("/repo");
   await settle();
