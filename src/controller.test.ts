@@ -6682,6 +6682,252 @@ test("on another computer, a file's name peeks through that computer's daemon an
   }
 });
 
+test("on a high-latency machine, an OSC 8 file link waits past latency before Copy path and upgrades late replies to a peek", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-peek-latency-")));
+  const first = join(dir, "one.ts"),
+    second = join(dir, "two.ts"),
+    third = join(dir, "three.ts"),
+    fourth = join(dir, "four.ts"),
+    fifth = join(dir, "five.ts"),
+    sixth = join(dir, "six.ts"),
+    bin = join(dir, "archive.bin"),
+    missing = join(dir, "missing.ts");
+  writeFileSync(first, "const first = 1;\n");
+  writeFileSync(second, "const second = 2;\n");
+  writeFileSync(third, "const third = 3;\n");
+  writeFileSync(fourth, "const fourth = 4;\n");
+  writeFileSync(fifth, "const fifth = 5;\n");
+  writeFileSync(sixth, "const sixth = 6;\n");
+  writeFileSync(bin, Buffer.from([0x00, 0x01, 0x02, 0x03]));
+  const pending = new Map<string, () => void>(),
+    gated = new Set<string>();
+  const s: any = new Controller({ request: transport(async () => ({})).request });
+  const other = new Machine(
+    {
+      request: transport(async (op, fields) => {
+        if (op === "file.stat") {
+          const path = (fields as { path: string }).path;
+          if (!gated.has(path)) {
+            gated.add(path);
+            await new Promise<void>(resolve => pending.set(path, resolve));
+          }
+          return fileAccess.answer(protocol.decoded(op, fields) as any);
+        }
+        if (op.startsWith("file.")) return fileAccess.answer(protocol.decoded(op, fields) as any);
+        return {};
+      }).request,
+    },
+    "work",
+    true,
+  );
+  other.latency = () => 250;
+  s.adopt(other);
+  const snapshot: any = folders(dir);
+  snapshot.panes[0].cwd = dir;
+  s.receiveSnapshot(folders("/a"));
+  s.receiveSnapshot(snapshot, other);
+  s.switchMachine(other);
+  s.width = 120;
+  s.height = 40;
+  s.input_state.attached = true;
+  setSystemTime(new Date(1000));
+  const rect = s.layoutView().placements(s.area())[0].rect;
+  const native = NativeTerminal.create(rect.w, rect.h);
+  const mouse = (button: number, [x, y]: number[], release = false) =>
+    mouseInput(s, `\x1b[<${button};${x};${y}${release ? "m" : "M"}`);
+  const plain = () => s.frame().replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+  try {
+    native.feed(
+      `  \x1b]8;;file://${first}\x1b\\one.ts\x1b]8;;\x1b\\\r\n` +
+        `  \x1b]8;;file://${second}\x1b\\two.ts\x1b]8;;\x1b\\\r\n` +
+        `  \x1b]8;;file://${third}\x1b\\three.ts\x1b]8;;\x1b\\\r\n\r\n\r\n\r\n` +
+        `  \x1b]8;;file://${fourth}\x1b\\four.ts\x1b]8;;\x1b\\\r\n\r\n\r\n\r\n` +
+        `  \x1b]8;;file://${fifth}\x1b\\five.ts\x1b]8;;\x1b\\\r\n\r\n\r\n\r\n` +
+        `  \x1b]8;;file://${sixth}\x1b\\six.ts\x1b]8;;\x1b\\\r\n\r\n\r\n\r\n` +
+        `  \x1b]8;;file://${bin}\x1b\\archive.bin\x1b]8;;\x1b\\\r\n\r\n\r\n\r\n\r\n` +
+        `  \x1b]8;;file://${missing}\x1b\\missing.ts\x1b]8;;\x1b\\`,
+    );
+    s.pane(1).terminal.receive(native.surface(1));
+    // 1) Stat returns at 200 ms (past base 150 ms, inside latency + 150 ms): never shows Copy path, opens peek.
+    await mouse(35, [rect.x + 4, rect.y + 1]);
+    s.frame();
+    expect(s.nextFrame()).toBe(Date.now() + 400);
+    clock.advance(200);
+    expect(plain()).not.toContain("Copy path");
+    pending.get(first)!();
+    await Promise.all(s.file_refs.checks);
+    s.frame();
+    await s.file_peeks.current.opened;
+    clock.advance(150);
+    const peeked = plain();
+    expect(peeked).toContain("const first = 1;");
+    expect(peeked).not.toContain("Copy path");
+
+    // 2) Spike past latency + 150 ms shows Copy path as fallback, then upgrades immediately to peek when stat resolves.
+    await mouse(35, [rect.x + 4, rect.y + 2]);
+    s.frame();
+    clock.advance(400);
+    expect(plain()).toContain("Copy path");
+    pending.get(second)!();
+    await Promise.all(s.file_refs.checks);
+    const immediate = plain();
+    expect(immediate).toContain("two.ts");
+    expect(immediate).not.toContain("Copy path");
+    await s.file_peeks.current.opened;
+    const upgraded = plain();
+    expect(upgraded).toContain("const second = 2;");
+    expect(upgraded).not.toContain("Copy path");
+
+    // 3) Moving onto the fallback Copy path card keeps it under the pointer even when stat resolves.
+    await mouse(35, [rect.x + 4, rect.y + 3]);
+    s.frame();
+    clock.advance(400);
+    expect(plain()).toContain("Copy path");
+    const card_rect = s.linkCardRect(s.linkCard());
+    await mouse(35, [card_rect.x + 4, card_rect.y + 2]);
+    s.frame();
+    pending.get(third)!();
+    await Promise.all(s.file_refs.checks);
+    clock.advance(200);
+    const kept = plain();
+    expect(kept).toContain("Copy path");
+    expect(kept).not.toContain("const third = 3;");
+
+    // 4) Arrow-key selection on the fallback Copy path card keeps it from upgrading out from under keyboard control.
+    await mouse(35, [rect.x + 4, rect.y + 7]);
+    s.frame();
+    clock.advance(400);
+    expect(plain()).toContain("Copy path");
+    await s.perform({ name: "link-next" });
+    expect(s.linkCard()?.selected).toBe("copy");
+    pending.get(fourth)!();
+    await Promise.all(s.file_refs.checks);
+    const selected = plain();
+    expect(selected).toContain("Copy path");
+    expect(selected).not.toContain("const fourth = 4;");
+
+    // 5) An active mouse press dragged from the fallback card back onto the link cannot be upgraded mid-press.
+    await mouse(35, [rect.x + 4, rect.y + 11]);
+    s.frame();
+    clock.advance(400);
+    expect(plain()).toContain("Copy path");
+    const press_rect = s.linkCardRect(s.linkCard());
+    await mouse(0, [press_rect.x + 4, press_rect.y + 2]);
+    expect(s.link_press).not.toBeNull();
+    await mouse(32, [rect.x + 4, rect.y + 11]);
+    pending.get(fifth)!();
+    await Promise.all(s.file_refs.checks);
+    const pressing = plain();
+    expect(pressing).toContain("Copy path");
+    expect(pressing).not.toContain("const fifth = 5;");
+    await mouse(0, [rect.x + 4, rect.y + 11], true);
+
+    // 6) A copied confirmation stays visible while `card.copied` holds.
+    await mouse(35, [rect.x + 4, rect.y + 15]);
+    s.frame();
+    clock.advance(400);
+    expect(plain()).toContain("Copy path");
+    await s.perform({ name: "copy-link" });
+    expect(s.linkCard()?.copied).toBe(true);
+    pending.get(sixth)!();
+    await Promise.all(s.file_refs.checks);
+    const copied = plain();
+    expect(copied).toContain("Copied");
+    expect(copied).not.toContain("const sixth = 6;");
+
+    // 7) A remote binary link waits past latency so Download appears together with Copy path.
+    await mouse(35, [rect.x + 4, rect.y + 19]);
+    s.frame();
+    clock.advance(200);
+    expect(plain()).not.toContain("Copy path");
+    pending.get(bin)!();
+    await Promise.all(s.file_refs.checks);
+    const binary_card = plain();
+    expect(binary_card).toContain("Copy path");
+    expect(binary_card).toContain("Download");
+
+    // 8) A missing file link drops back to the base 150 ms wait as soon as stat finishes.
+    await mouse(35, [rect.x + 4, rect.y + 24]);
+    s.frame();
+    clock.advance(200);
+    expect(plain()).not.toContain("Copy path");
+    pending.get(missing)!();
+    await Promise.all(s.file_refs.checks);
+    expect(plain()).toContain("Copy path");
+  } finally {
+    for (const resolve of pending.values()) resolve();
+    native.destroy();
+    setSystemTime();
+    clock.reset();
+    viewer.close(s);
+    other.runtime.destroy();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reusing a remote file pane forwards the machine's latency to the optimistic hold", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-file-pane-latency-")));
+  const first_file = join(dir, "first.ts"),
+    second_file = join(dir, "second.ts");
+  writeFileSync(first_file, "const first = 1;\n");
+  writeFileSync(second_file, "const second = 2;\n");
+  const s: any = new Controller({ request: transport(async () => ({})).request });
+  const other = new Machine(
+    {
+      request: transport(async (op, fields) =>
+        op.startsWith("file.") ? fileAccess.answer(protocol.decoded(op, fields) as any) : {},
+      ).request,
+    },
+    "work",
+    true,
+  );
+  other.latency = () => 600;
+  s.adopt(other);
+  const snapshot: any = {
+    workspaces: [
+      {
+        id: 1,
+        name: dir,
+        cwd: dir,
+        model: {
+          nodes: [{ split: { axis: "horizontal", ratio: 500, first: 1, second: 2 } }, { pane: 1 }, { pane: 2 }],
+          tabs: [{ id: 1, root: 0, title: "" }],
+          revision: 0,
+        },
+      },
+    ],
+    panes: [
+      { id: 1, cwd: dir, view: null },
+      { id: 2, cwd: dir, view: { path: first_file, line: 1, end_line: null, column: null, switchable: true } },
+    ],
+  };
+  s.receiveSnapshot(folders("/a"));
+  s.receiveSnapshot(snapshot, other);
+  s.switchMachine(other);
+  s.width = 120;
+  s.height = 40;
+  s.input_state.attached = true;
+  setSystemTime(new Date(1000));
+  try {
+    await s.openFile(second_file, 1, null, null);
+    // Past the 2 s base hold, still inside 2 s + 600 ms remote latency, stale snapshot keeps the new file.
+    setSystemTime(new Date(3200));
+    s.receiveSnapshot(snapshot, other);
+    s.frame();
+    expect(s.file_panes.get(2).file.path).toBe(second_file);
+    // Once past 2 s + 600 ms without confirmation, the snapshot's file takes over again.
+    setSystemTime(new Date(3700));
+    s.receiveSnapshot(snapshot, other);
+    s.frame();
+    expect(s.file_panes.get(2).file.path).toBe(first_file);
+  } finally {
+    setSystemTime();
+    viewer.close(s);
+    other.runtime.destroy();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("on another computer, an image link's card shows the picture that computer's daemon shrank and opens it here", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-thumb-remote-")));
   const path = join(dir, "shot.png");

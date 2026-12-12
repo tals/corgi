@@ -245,6 +245,19 @@ test("hosted viewer highlights every line of a range and holds optimistic switch
   // Once confirmed, a later daemon change updates normally.
   panes.sync([{ id: 3, view: first }], fileAccess.here, undefined, 1700);
   expect(panes.get(3)).not.toBe(switched);
+  // A remote latency baseline extends the optimistic hold past 2000 ms.
+  const failures: string[] = [];
+  ready = new Promise<void>(resolve => (woke = resolve));
+  panes.open(3, second, fileAccess.here, 2000, reason => failures.push(reason), 800);
+  const remote_switched = panes.get(3)!;
+  panes.sync([{ id: 3, view: first }], fileAccess.here, undefined, 4500);
+  expect(panes.get(3)).toBe(remote_switched);
+  expect(failures).toEqual([]);
+  await ready;
+  opened.push(remote_switched.view!.reader.source);
+  panes.sync([{ id: 3, view: first }], fileAccess.here, undefined, 4800);
+  expect(panes.get(3)).not.toBe(remote_switched);
+  expect(failures).toHaveLength(1);
   panes.clear();
 });
 

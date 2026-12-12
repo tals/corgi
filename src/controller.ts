@@ -766,7 +766,12 @@ export class Controller {
     let kept = this.reviewing.get(machine);
     if (!kept) {
       const read = reviewReader.daemon((op, payload) => call(machine.connection, op as Op, payload as never)),
-        made = { panel: new panel.Panel(read), summaries: new summaries.Summaries(summaries.reading(read)) };
+        made = {
+          panel: new panel.Panel(read),
+          summaries: new summaries.Summaries(summaries.reading(read), Date.now, () =>
+            machine.timeout(summaries.slow_ms),
+          ),
+        };
       made.panel.tree_rows = this.prefs.review_tree_rows;
       made.panel.changed = () => {
         this.dirty = true;
@@ -10618,7 +10623,7 @@ export class Controller {
     if (launcher) await launcher;
     if (!valid()) return;
     this.pollScopeMenu(hover === "scope");
-    if (this.link_tooltip.due(milliTimestamp())) this.dirty = true;
+    if (this.link_tooltip.due(milliTimestamp(), this.machine.latency())) this.dirty = true;
     if (this.link_tooltip.copied_until !== 0 && milliTimestamp() >= this.link_tooltip.copied_until) {
       this.link_tooltip.copied_until = 0;
       this.dirty = true;
@@ -11419,21 +11424,32 @@ export class Controller {
    * from the folder its agent or shell works in, or a file:// link. An
    * image, or a binary file on another computer, shows in the link's card
    * rather than a peek. */
-  private linkFile(uri: string, path: boolean, pane: Pane | null): LinkedFile | null {
-    if (pane === null) return null;
+  private linkFileStatus(uri: string, path: boolean, pane: Pane | null): { file: LinkedFile | null; pending: boolean } {
+    if (pane === null) return { file: null, pending: false };
     const ref = fileRef.parse(uri, path, this.machine.remote ? null : undefined);
-    if (!ref) return null;
+    if (!ref) return { file: null, pending: false };
     const status = this.file_refs.get(ref, pane.agent.cwd || pane.cwd);
-    return status.kind === "file"
-      ? { path: status.path, ref, image: linkThumbnail.isImage(status.path), binary: status.binary }
-      : null;
+    if (status.kind === "pending") return { file: null, pending: true };
+    return {
+      file:
+        status.kind === "file"
+          ? { path: status.path, ref, image: linkThumbnail.isImage(status.path), binary: status.binary }
+          : null,
+      pending: false,
+    };
   }
-  private hoveredFile(link: linkTooltip.Link): LinkedFile | null {
-    return this.linkFile(
+  private linkFile(uri: string, path: boolean, pane: Pane | null): LinkedFile | null {
+    return this.linkFileStatus(uri, path, pane).file;
+  }
+  private hoveredFileStatus(link: linkTooltip.Link): { file: LinkedFile | null; pending: boolean } {
+    return this.linkFileStatus(
       link.uri,
       link.path === true,
       this.runtime.panes.find(p => p.terminal === link.source) ?? null,
     );
+  }
+  private hoveredFile(link: linkTooltip.Link): LinkedFile | null {
+    return this.hoveredFileStatus(link).file;
   }
   /** The peek open over a file's name, and where it is. */
   private fileCard(): { peek: filePeek.Peek; rect: Rect } | null {
@@ -11542,8 +11558,13 @@ export class Controller {
       const file: FileView = { path, line, end_line: end, column },
         name = basename(path);
       this.rememberFilePane(reuse.id);
-      this.file_panes.open(reuse.id, file, this.filesOn(this.machine).files, Date.now(), reason =>
-        this.notice(i18n.t` Couldn't open ${name}: ${reason}`),
+      this.file_panes.open(
+        reuse.id,
+        file,
+        this.filesOn(this.machine).files,
+        Date.now(),
+        reason => this.notice(i18n.t` Couldn't open ${name}: ${reason}`),
+        this.machine.latency(),
       );
       reuse.terminal.send(filePane.openRequest(file));
       this.showCreated(reuse.id);
@@ -11833,11 +11854,27 @@ export class Controller {
   private portMachine(ws: WorkspaceEntry): Machine | null {
     return ws.remote_links && !ws.link_forwards ? null : (this.rowOf(ws.id)?.machine ?? null);
   }
+  /** Whether `file` opens as an image or remote-binary link card rather than a file peek. */
+  private isCardFile(file: LinkedFile | null): boolean {
+    return file !== null && (file.image || (this.machine.remote && file.binary));
+  }
+  /** Whether an open copy card sits on a link whose background check just
+   * resolved to a peekable file while the pointer still rests on the link. */
+  private upgradesToPeek(side: sidebar.View): boolean {
+    if (this.link_tooltip.target?.file || this.link_press !== null || !this.pointer) return false;
+    const card = this.linkCard();
+    if (!card || card.copied || card.selected !== undefined) return false;
+    if (this.linkCardRect(card)?.contains(this.pointer.x, this.pointer.y)) return false;
+    const link = !this.paste_card ? this.linkAt(this.pointer.x, this.pointer.y, side) : null;
+    if (!link || !linkTooltip.sameLink(link, card.link)) return false;
+    const file = this.hoveredFile(link);
+    return file !== null && !this.isCardFile(file) && filePeek.geometry(this.width, this.height, link) !== null;
+  }
   private linkTooltipReady(entries: Entry[], rows: WorkspaceEntry[], side: sidebar.View): boolean {
     let target: linkTooltip.Target | null = null;
     const pointer = this.pointer;
     if (pointer && this.linkHoverIdle() && !this.ui_mouse_down) {
-      if (this.linkHoverContains(pointer.x, pointer.y)) return true;
+      if (this.linkHoverContains(pointer.x, pointer.y) && !this.upgradesToPeek(side)) return true;
       if (!this.signin && !this.corgi_setup) {
         if (this.worktreeHoverContains(pointer.x, pointer.y, side)) return true;
         if (this.resourceHoverContains(pointer.x, pointer.y)) return true;
@@ -11886,20 +11923,26 @@ export class Controller {
         }
       }
       const link = !this.paste_card ? this.linkAt(pointer.x, pointer.y, side) : null;
-      const file = link ? this.hoveredFile(link) : null;
-      const card_file = file !== null && (file.image || (this.machine.remote && file.binary));
+      const checked = link ? this.hoveredFileStatus(link) : null;
+      const file = checked?.file ?? null;
+      const card_file = this.isCardFile(file);
       if (link && file && !card_file && filePeek.geometry(this.width, this.height, link)) {
         target = { link, file: true };
         // Read while the peek waits to open.
         this.file_peeks.get(file.path, file.ref, this.filesOn(this.machine).files);
       } else if (link && (!link.path || card_file) && linkTooltip.geometry(this.width, this.height, link)) {
-        target = { link };
+        target = checked?.pending ? { link, pending_file: true } : { link };
         // Loads while the card waits to open.
         this.linkThumbnail(file);
       }
     }
     if (!target?.file) this.file_peeks.clear();
-    return this.link_tooltip.ready(target, milliTimestamp());
+    const now = milliTimestamp(),
+      latency = this.machine.latency(),
+      shown = this.link_tooltip.ready(target, now, latency),
+      due = this.link_tooltip.dueAt(latency);
+    if (due < Infinity) this.next_frame = Math.min(this.next_frame, Date.now() + Math.max(1, due - now));
+    return shown;
   }
   frame(): string {
     const frame = this.compose(false);

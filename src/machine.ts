@@ -117,6 +117,12 @@ export class Machine {
   profiles = new Profiles();
   /** A remote machine's home folder, as its daemon last said; "" until then. */
   home = "";
+  /** Current round-trip latency baseline in ms; 0 on this machine or until measured. */
+  latency: () => number = () => 0;
+  /** `ms` measured past this machine's current round-trip latency. */
+  timeout(ms: number): number {
+    return ms + Math.max(0, this.latency());
+  }
   presence: () => Presence = () => ({
     online: true,
     link_quality: null,

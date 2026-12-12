@@ -1,9 +1,10 @@
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { createConnection, createServer, type Socket } from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, type ConnectionInit } from "./rpc";
+import { Stats } from "./connection_stats";
 import { lines } from "./fixtures/lines";
 import { listen } from "./fixtures/tcp";
 import { until } from "./fixtures/until";
@@ -433,5 +434,56 @@ test("a streamed reply's parts reach their callback before the reply, and stray 
     );
   } finally {
     await remote.close();
+  }
+});
+
+test("server-work RPCs record history without inflating learned connection latency", async () => {
+  let now = 1000;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const stats = new Stats();
+  let remote: Awaited<ReturnType<typeof peer>> | undefined;
+  try {
+    remote = await peer(
+      (message, socket) => {
+        const fast = message.op === "ping" || (message.op === "session.command" && "pane.close" in message.command);
+        now += fast ? 100 : 2000;
+        if (message.op === "conversation.grep")
+          send(socket, { more: true, matches: [], request_id: message.request_id });
+        send(socket, { ok: true, request_id: message.request_id });
+      },
+      { stats },
+    );
+    // Non-RTT ops arriving on a fresh Stats do not seed latencyMs or quality.
+    await remote.conn.request("hello");
+    await remote.conn.request("review.summary", { cwd: "/repo" });
+    expect(stats.latencyMs).toBe(0);
+    expect(stats.qualityAt(now)).toBeNull();
+
+    for (let i = 0; i < 20; i++) await remote.conn.request("ping");
+    const settled = stats.latencyMs,
+      stall = stats.stallMs,
+      quality = stats.qualityAt(now);
+    expect(settled).toBeGreaterThanOrEqual(95);
+    expect(settled).toBeLessThanOrEqual(110);
+
+    await remote.conn.request("review.summary", { cwd: "/repo" });
+    await remote.conn.request("review.diffs", { root: "/repo", source: {}, files: [] });
+    await remote.conn.request("file.scan", { path: "/repo/app.log", id: "1:1", line: 1, budget: 1024 });
+    await remote.conn.request("headless.start", { provider: "codex", prompt: "hi" });
+    await remote.conn.streamed("conversation.grep", { patterns: ["x"], workspace: "*" }, () => {});
+    await remote.conn.request("session.command", {
+      command: { "agent.message": { target: { pane: 1 }, text: "hi" } },
+    });
+    expect(stats.latencyMs).toBe(settled);
+    expect(stats.stallMs).toBe(stall);
+    expect(stats.qualityAt(now)).toBe(quality);
+    // Slow ops still appear in response history for diagnostics (2 + 20 + 6 = 28).
+    expect(stats.recent(now).reduce((n, sample) => n + sample.count, 0)).toBe(28);
+    // Fast session commands remain learnable.
+    expect(protocol.learnsLatency({ op: "session.command", command: { "pane.close": { target: 1 } } })).toBe(true);
+    expect(protocol.learnsLatency({ op: "session.command", command: { "agent.fork": { target: 1 } } })).toBe(false);
+  } finally {
+    clock.mockRestore();
+    await remote?.close();
   }
 });

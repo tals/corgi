@@ -279,6 +279,53 @@ export function once(op: Op): boolean {
       return false;
   }
 }
+/** Requests whose reply time reflects server-side work, waiting, or auth rather
+ * than established-path round-trip latency. */
+const non_rtt_ops: ReadonlySet<string> = new Set<Op>([
+  "hello",
+  "server.reload",
+  "review.read",
+  "review.diffs",
+  "review.summary",
+  "review.recognize",
+  "git.push",
+  "git.branches",
+  "worktree.add",
+  "worktree.remove",
+  "worktree.brief",
+  "workspace.archive.preview",
+  "file.scan",
+  "file.thumbnail",
+  "file.count",
+  "job.poll",
+  "folder.list",
+  "folder.find",
+  "folder.open",
+  "conversation.grep",
+  "onboarding.copy",
+  "headless.start",
+  "launcher.models",
+  "launcher.catalog",
+  "agent.discover",
+  "agent.preview",
+  "agent.subscribe",
+  "agent.track_usage",
+  "account.remove",
+  "account.signin.sync",
+  "recovery.save",
+]);
+/** Deferred session commands whose reply waits on provider work rather than RTT. */
+const non_rtt_commands: ReadonlySet<string> = new Set<CommandName>(["agent.message", "agent.fork"]);
+/** Whether `message`'s reply duration represents path round-trip latency. */
+export function learnsLatency(message: { op?: unknown; command?: unknown }): boolean {
+  if (typeof message.op !== "string") return true;
+  if (non_rtt_ops.has(message.op)) return false;
+  if (message.op === "session.command" && message.command && typeof message.command === "object") {
+    const cmd = Object.keys(message.command as Record<string, unknown>)[0];
+    if (cmd && non_rtt_commands.has(cmd)) return false;
+  }
+  return true;
+}
 export function envelope(op: string, payload: Record<string, unknown> = {}): object {
   const fields = op === "viewer.open" ? { cwd: "", onboarding: false, theme: null, ...payload } : payload;
   return {

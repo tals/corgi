@@ -48,6 +48,7 @@ export class Summaries {
   constructor(
     private read: Read,
     private now: () => number = Date.now,
+    private slowAfter: () => number = () => slow_ms,
   ) {}
 
   /** The line for `cwd`'s checkout, if one was read. */
@@ -116,7 +117,8 @@ export class Summaries {
     // directory outside git is read again too, since `git init` can make it one.
     const known = this.key(job.cwd);
     if (!job.asked && known !== null && (this.slow.has(known) || this.good(known))) return;
-    const start = this.now();
+    const start = this.now(),
+      budget = this.slowAfter();
     let read: Awaited<ReturnType<Read>>;
     try {
       read = await this.read(job.cwd);
@@ -136,7 +138,7 @@ export class Summaries {
     this.roots.set(job.cwd, root);
     this.failed.delete(job.cwd);
     if (root === null) return this.keep(job.cwd, [["Not in a git checkout", "faint"]]);
-    if (this.now() - start > slow_ms) this.slow.add(root);
+    if (this.now() - start > budget) this.slow.add(root);
     else this.slow.delete(root);
     this.keep(root, runs);
   }
