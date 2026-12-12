@@ -836,6 +836,8 @@ export async function request(server: Server, client: Peer, request: Request, re
       throw error;
     }
     runtime.sessions.push(session);
+    // A prompt submitted to Corgi ends a pause but is no workspace's work.
+    if (session.corgi) runtime.markActivity(null);
     runtime.unarchiveWorkspace(workspace.id);
     runtime.next_session = Session.Id.next(runtime.next_session);
     runtime.changed();
@@ -909,6 +911,7 @@ export async function request(server: Server, client: Peer, request: Request, re
       const ws = runtime.workspaces?.get(session.workspace_id);
       if (ws && runtime.raiseRecent(ws, { headless: session.id })) runtime.changed();
     }
+    if (session.corgi && input.kind === "prompt") runtime.markActivity(null);
     reply.send({ ok: true });
   } else if (request.op === "headless.events") {
     const after = BigInt(request.payload.after),
