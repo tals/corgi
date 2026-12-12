@@ -1,5 +1,6 @@
 import type * as viewerRef from "./viewer_ref";
 import {
+  hasFlatActivity,
   hasSections,
   isAgent,
   isGroup,
@@ -62,15 +63,15 @@ export class Drag {
     this.count = view.entries.length;
     this.ids = view.entries.map(e => e.target);
     this.target = this.ids[source];
-    // Hand-sorted and compact rows stay with their workspace; worktree labels never stop them.
-    const compact_recent = mode.render === "unified_workspace" && mode.sort === "activity";
+    // Hand-sorted and flat-adaptive rows stay with their workspace; worktree labels never stop them.
+    const flat_recent = hasFlatActivity(mode);
     const bound = hasSections(mode) ? isSection : (t: Target) => isGroup(t) || isMachine(t) || isLink(t);
     let first = source;
     while (first > 0 && !bound(view.entries[first - 1].target)) first--;
     let end = source + 1;
     while (end < view.entries.length && !bound(view.entries[end].target)) end++;
-    this.starred = compact_recent ? view.entries[source].starred : view.entries[source].section === "starred";
-    if (compact_recent) {
+    this.starred = flat_recent ? view.entries[source].starred : view.entries[source].section === "starred";
+    if (flat_recent) {
       let last_starred = -1;
       for (let i = first; i < end; i++)
         if (isAgent(view.entries[i].target) && view.entries[i].starred) last_starred = i;
@@ -111,12 +112,7 @@ export class Drag {
     if (!this.cancelled)
       for (let i = 0; i < view.entries.length; i++)
         if (!sameTarget(this.ids[i], view.entries[i].target) || view.entries[i].exit != null) this.cancelled = true;
-    if (
-      !this.cancelled &&
-      this.mode.render === "unified_workspace" &&
-      this.mode.sort === "activity" &&
-      view.entries[this.source].starred !== this.starred
-    )
+    if (!this.cancelled && hasFlatActivity(this.mode) && view.entries[this.source].starred !== this.starred)
       this.cancelled = true;
     if (this.cancelled) {
       this.drop = null;
@@ -140,7 +136,7 @@ export class Drag {
     if (!drop) return;
     if (!hasSections(this.mode)) {
       if (drop.index < this.first || drop.index > this.end) return;
-      this.reorder(drop, this.mode.render === "unified_workspace" && this.mode.sort === "activity" ? "recent" : "move");
+      this.reorder(drop, hasFlatActivity(this.mode) ? "recent" : "move");
       return;
     }
     if (drop.index === this.first - 1 && isSection(this.ids[drop.index]))

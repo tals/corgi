@@ -809,7 +809,7 @@ test("folding an interleaved machine in compact view emits its heading once and 
   } = world("local", "work");
   local.status = remote.status = "online";
   view.prefs.sidebar_render = "unified_workspace";
-  view.prefs.sidebar_sort = "activity";
+  view.prefs.sidebar_sorts = { unified_workspace: "activity" };
   const empty = { nodes: [], tabs: [], revision: 0 };
   view.receiveSnapshot(
     {

@@ -1157,3 +1157,47 @@ test("setup's model picker places the same brand marks, only where the host show
   expect(setup.marks!("claude", 4, 4)).toBe(true);
   expect(pictures.commands()).toContain("\x1b[5;5H\x1b_Ga=p");
 });
+
+test("sidebar preview keeps Kitty brand marks on uncovered rows while clipping under the scope menu", () => {
+  const cell = { width: 9, height: 18 },
+    ws = viewerRef.workspace(0, 1),
+    entries = Array.from({ length: 12 }, (_, i) =>
+      sidebar.entry({
+        target: viewerRef.pane(0, i + 1),
+        name: `agent-${i}`,
+        provider: "claude",
+        compact: true,
+      }),
+    ),
+    workspaces = [sidebar.workspaceEntry({ id: ws, name: "dev", cwd: "", active: true })],
+    scope_menu = new sidebar.ScopeMenu({ editing: "unified_workspace", edit_hovered: "manual", pinned: true }),
+    store = new hostImages.Store();
+  let pictures = store.frame(cell);
+  frame(
+    emptyView(),
+    [],
+    100,
+    30,
+    ui({
+      message: "",
+      copy_mode: false,
+      supports_kitty_graphics: true,
+      sidebar_compact: true,
+      workspaces,
+      agents: entries,
+      scope_menu,
+      sidebar_preview: {
+        agents: entries,
+        sidebar_compact: true,
+        sidebar_offset: 0,
+        scope_label: "Unified",
+      },
+      pictures,
+      cell_pixels: cell,
+    }),
+  );
+  const commands = pictures.commands();
+  // Rows below the 5-row Agent sort options menu keep their brand marks, while covered rows above them are cut.
+  expect(commands).toContain("\x1b[10;5H\x1b_Ga=p");
+  expect(commands).not.toContain("\x1b[5;5H\x1b_Ga=p");
+});

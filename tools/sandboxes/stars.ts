@@ -15,7 +15,7 @@ const agents: { name: string; state: "working" | "idle" | "blocked"; seen: boole
 
 export const world: World = {
   configure(s) {
-    s.settings({ sidebar_render: "dual_workspace", sidebar_sort: "activity" });
+    s.settings({ sidebar_render: "dual_workspace", sidebar_sorts: { dual_workspace: "activity" } });
   },
   seed(s) {
     s.write(join(s.dir, "app", "README.md"), "# app\n\nA workspace for trying starred agents.\n");
@@ -92,7 +92,7 @@ export const world: World = {
       '"app" has three starred agents among others at work, waiting and done, sorted by activity.',
       ...table([
         ["Right-click", "an agent → Star or Unstar."],
-        ["Click", "the agents ▾ menu → By Workspace (manual) to see starred rows among the rest."],
+        ["Click", "the agents ▾ menu → By Workspace's Adaptive › → Manual to see starred rows among the rest."],
         [`${s.prefixName} 1`, "the shell tab, so no agent row is focused."],
       ]),
     ];
