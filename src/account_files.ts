@@ -13,10 +13,16 @@ import { Provider, adapter } from "./providers";
 import * as options from "./agent_options";
 import * as agentName from "./agent_name";
 import * as accountLabel from "./account_label";
+import * as text from "./text";
 
+export type SeenModels = { provider: Provider; account: string; models: string[] };
+export type PinnedModel = { provider: Provider; account: string; launch?: string };
 export type State = {
   preset_ids?: Record<string, string>;
   presets_imported?: true;
+  readonly?: string;
+  seen_models?: SeenModels[];
+  pinned_models?: PinnedModel[];
   owners: { provider: Provider; dir: string; created: string }[];
   // A running agent cannot re-register a directory omitted by a later replacement.
   seen: Partial<Record<Provider, string[]>>;
@@ -50,9 +56,17 @@ function track(state: State, rows: inventory.Account[]) {
       }
   return changed;
 }
+export function validOwner(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const name = value.trim();
+  if (!name || name.length > 120 || /[\x00-\x1f\x7f-\x9f]/.test(name)) return null;
+  return name;
+}
 function privateState(raw: Partial<State> | null): State {
   const state = empty().state;
   if (raw?.presets_imported === true) state.presets_imported = true;
+  const owner = validOwner(raw?.readonly);
+  if (owner) state.readonly = owner;
   if (raw?.preset_ids)
     state.preset_ids = Object.fromEntries(
       Object.entries(raw.preset_ids).filter(
@@ -65,6 +79,42 @@ function privateState(raw: Partial<State> | null): State {
     state.owners = raw.owners.filter(a => Provider.parse(a?.provider) && dir(a.dir) && typeof a.created === "string");
   if (Array.isArray(raw?.removed))
     state.removed = raw.removed.filter(a => Provider.parse(a?.provider) && dir(a.dir) && agentName.valid(a.name));
+  if (Array.isArray(raw?.seen_models)) {
+    const byAccount = new Map<string, SeenModels>();
+    for (const entry of raw.seen_models) {
+      const provider = Provider.parse(entry?.provider);
+      if (!provider || (entry.account !== "" && !dir(entry.account)) || !Array.isArray(entry.models)) continue;
+      const models = entry.models.filter(
+        (m: unknown): m is string =>
+          typeof m === "string" && m.length > 0 && text.byteLength(m) <= 512 && !/[\s\x00-\x1f\x7f]/.test(m),
+      );
+      if (!models.length) continue;
+      const key = `${provider}\0${entry.account}`;
+      if (byAccount.size >= 64 && !byAccount.has(key)) continue;
+      const existing = byAccount.get(key);
+      const merged = [...new Set([...(existing?.models ?? []), ...models])].slice(0, 128);
+      byAccount.set(key, { provider, account: entry.account, models: merged });
+    }
+    if (byAccount.size) state.seen_models = [...byAccount.values()];
+  }
+  if (Array.isArray(raw?.pinned_models)) {
+    const seenPins = new Set<string>();
+    const pins: PinnedModel[] = [];
+    for (const entry of raw.pinned_models) {
+      const provider = Provider.parse(entry?.provider);
+      if (!provider || (entry.account !== "" && !dir(entry.account))) continue;
+      if (entry.launch !== undefined && (!agentName.valid(entry.launch) || entry.launch === "default")) continue;
+      const key = `${provider}\0${entry.account}\0${entry.launch ?? ""}`;
+      if (seenPins.has(key)) continue;
+      seenPins.add(key);
+      pins.push({
+        provider,
+        account: entry.account,
+        ...(entry.launch !== undefined ? { launch: entry.launch } : {}),
+      });
+    }
+    if (pins.length) state.pinned_models = pins;
+  }
   if (Array.isArray(raw?.launch))
     for (const entry of raw.launch) {
       const provider = Provider.parse(entry?.provider),
@@ -262,7 +312,7 @@ export function prepareRollback(socket: string, readable: readonly string[] = []
       }
     } else {
       const pair = formats.accounts.down({ inventory: files.inventory, state: files.state }, target) as Files;
-      commit(pair, true, true, target);
+      commit(pair, JSON.stringify(pair.inventory) !== JSON.stringify(files.inventory), true, target);
     }
     return true;
   });
@@ -289,6 +339,7 @@ function readDisk(replace: boolean): Snapshot {
   if (!stamp(profiles.path()) || stamp(rollbackPath())) return readAccounts(replace);
   if (!locked) return withLock(() => readDisk(replace));
   const before = readAccounts(replace);
+  if (before.state.readonly) return before;
   if (!before.state.presets_imported) {
     const legacy = legacyProfiles();
     const migrated = { inventory: before.inventory, state: before.state };
@@ -346,7 +397,8 @@ function readAccounts(replace: boolean): Snapshot {
     }
     const result = snapshot(files);
     track(files.state, result.rows);
-    if (!backup) commit(files, true, true);
+    if (!backup)
+      commit(files, legacy || raw === undefined || JSON.stringify(files.inventory) !== JSON.stringify(raw), true);
     return result;
   }
   const state = privateState(meta ?? backup?.state);
@@ -375,7 +427,20 @@ export function read(strict = false): Snapshot {
     return cache?.key.split("\0")[0] === path() ? cache.value : snapshot(empty());
   }
 }
-export function update<T>(edit: (files: Files) => T, replace = false): T {
+export function readonlyOwner(): string | null {
+  return read().state.readonly ?? null;
+}
+export function assertWritable(): void {
+  if (readonlyOwner()) throw Error("InventoryReadOnly");
+}
+export function unlock(): boolean {
+  return update(pair => {
+    if (!pair.state.readonly) return false;
+    delete pair.state.readonly;
+    return true;
+  });
+}
+export function update<T>(edit: (files: Files) => T, replace = false, passive = false): T {
   return withLock(() => {
     const before = readDisk(replace),
       files: Files = { inventory: structuredClone(before.inventory), state: structuredClone(before.state) };
@@ -383,25 +448,38 @@ export function update<T>(edit: (files: Files) => T, replace = false): T {
     track(files.state, inventory.decode(files.inventory));
     const publicChange = replace || JSON.stringify(files.inventory) !== JSON.stringify(before.inventory),
       stateChange = JSON.stringify(files.state) !== JSON.stringify(before.state);
+    if (!replace && before.state.readonly && publicChange) throw Error("InventoryReadOnly");
     const rollback = json(rollbackPath());
     if (rollback) {
-      if (publicChange || stateChange) exportLegacy(files, rollback.sockets);
+      if (publicChange || (stateChange && !passive)) exportLegacy(files, rollback.sockets);
       return result;
     }
     // Record the format on first creation, even for an inventory-only import.
     commit(
       files,
-      publicChange || (stateChange && !stamp(path())),
+      publicChange || (!passive && stateChange && !before.state.readonly && !stamp(path())),
       stateChange || (!stamp(statePath()) && (publicChange || replace)),
     );
     return result;
   });
 }
 /** Read the public bytes before another writer can replace them, including during rollback. */
-export function replaceInventory(document: inventory.Document) {
+export function replaceInventory(document: inventory.Document, readonly: string | null = null) {
+  const owner = readonly === null ? null : validOwner(readonly);
+  if (readonly !== null && !owner) throw Error("InvalidReadonlyOwner");
   return withLock(() => {
     update(pair => {
       pair.inventory = document;
+      delete pair.state.pinned_models;
+      if (pair.state.seen_models?.length) {
+        const keep = new Set(Object.values(document.accounts).map(a => `${a.provider}\0${inventory.directory(a)}`));
+        for (const l of pair.state.launch) keep.add(`${l.provider}\0${l.account}`);
+        const pruned = pair.state.seen_models.filter(e => !e.account || keep.has(`${e.provider}\0${e.account}`));
+        if (pruned.length) pair.state.seen_models = pruned;
+        else delete pair.state.seen_models;
+      }
+      if (owner) pair.state.readonly = owner;
+      else delete pair.state.readonly;
     }, true);
     const destination = path();
     return { path: destination, contents: readFileSync(destination, "utf8") };

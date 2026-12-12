@@ -158,14 +158,17 @@ export function configure(r: Runtime, q: Edit): Row {
     yolo = q.yolo ?? agent.yolo,
     id = Row.profile(agent.row);
   if (q.clone || id) {
-    const saved = profiles.save({
-      ...(q.clone ? {} : { id: id! }),
-      provider: agent.provider,
-      account: agent.account,
-      name,
-      options: clean,
-      yolo,
-    });
+    const saved = profiles.save(
+      {
+        ...(q.clone ? {} : { id: id! }),
+        provider: agent.provider,
+        account: agent.account,
+        name,
+        options: clean,
+        yolo,
+      },
+      q.clone ? agent.options.model : undefined,
+    );
     return Row.ofProfile(saved.id);
   }
   accounts.configure(agent.provider, agent.account, name, clean, q.yolo ?? undefined);

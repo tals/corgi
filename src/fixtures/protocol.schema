@@ -214,6 +214,9 @@ $.requests|launcher.catalog.cwd: string
 $.requests|launcher.catalog.preview: bool
 $.requests|account.refresh.input: optional
 $.requests|account.refresh.input?: string
+$.requests|account.refresh.readonly: optional
+$.requests|account.refresh.readonly?: string
+$.requests|account.unlock: {}
 $.requests|account.restore.provider: enum claude codex pi omp opencode2
 $.requests|account.restore.account: string
 $.requests|account.remove.provider: enum claude codex pi omp opencode2

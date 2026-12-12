@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -499,6 +500,26 @@ test("deleting a folder yields and keeps account edits made during cleanup", asy
   expect(await pending).toBe(true);
   expect(accounts.defaultName("claude")).toBe("personal");
   expect(accounts.known()).toEqual([added]);
+});
+
+test("a failed folder deletion preserves registration, launch options, and ownership for retry", async () => {
+  if (process.getuid?.() === 0) return;
+  const owned = await accounts.adopt(accounts.stage("claude"), "locked-dir");
+  accounts.configure("claude", owned.dir, "locked-dir", { flags: "--verbose", env: [], model: "claude-opus-4-6" });
+  const nested = join(owned.dir, "locked");
+  mkdirSync(nested);
+  writeFileSync(join(nested, "file"), "keep");
+  chmodSync(nested, 0o500);
+  try {
+    await expect(accounts.remove(owned)).rejects.toThrow();
+    expect(accounts.find("claude", owned.dir)).toMatchObject({ name: "locked-dir", managed: true });
+    expect(accounts.owns(owned)).toBe(true);
+    expect(accounts.launchOptions("claude", owned.dir)).toMatchObject({ flags: "--verbose", model: "claude-opus-4-6" });
+  } finally {
+    chmodSync(nested, 0o700);
+  }
+  expect(await accounts.remove(owned)).toBe(true);
+  expect(accounts.find("claude", owned.dir)).toBeNull();
 });
 
 test("account edits persist privately and apply only to new launches of that account", async () => {

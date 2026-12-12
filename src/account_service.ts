@@ -34,9 +34,11 @@ export async function data(r: Runtime): Promise<launcherData.Wire> {
       })),
     ];
   });
+  const readonly = inventory.readonlyOwner();
   return {
     accounts: await Promise.all(rows),
     ...(Object.keys(labels).length ? { labels } : {}),
+    ...(readonly ? { readonly } : {}),
     removed: accounts.removed().map(a => ({ provider: a.provider, account: a.dir, name: a.name })),
   };
 }
@@ -55,6 +57,7 @@ export function restore(r: Runtime, provider: Provider, account: string): accoun
 export async function remove(r: Runtime, provider: Provider, account: string): Promise<boolean> {
   const release = accountLock.take(provider, account);
   try {
+    if (inventory.readonlyOwner()) throw Error("InventoryReadOnly");
     const known = accounts.find(provider, account);
     if (!known) throw Error("AccountNotFound");
     profiles.assertAccountUnused(provider, account);

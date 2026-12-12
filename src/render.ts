@@ -1493,11 +1493,12 @@ export function frame(
         : u.scope_menu.bounds(side, width, height),
     );
   }
-  const managed = u.corgi_setup?.managing()
-    ? u.corgi_setup.agents
-    : u.agent_launcher?.managing
-      ? u.agent_launcher
-      : null;
+  const managed =
+    u.corgi_setup?.item === "agents" && u.corgi_setup.agents
+      ? u.corgi_setup.agents
+      : u.agent_launcher?.managing
+        ? u.agent_launcher
+        : null;
   if (managed) {
     managed.manager.cell = u.supports_kitty_graphics ? u.cell_pixels : null;
     managed.manager.pointer_at = u.pointer;

@@ -1368,8 +1368,11 @@ export class Menu implements LinkSource {
           framed: false,
           focused: this.focus === "options",
         });
-      else w.write(at(area.x + 2, area.y + 1) + text + i18n.t`Make the terminal taller to manage agents.`);
-    }
+      else {
+        launch.manager.last_box = null;
+        w.write(at(area.x + 2, area.y + 1) + text + i18n.t`Make the terminal taller to manage agents.`);
+      }
+    } else if (this.agents) this.agents.manager.last_box = null;
     return b;
   }
   /** The setting the options belong to, on the top border while the list is hidden. */

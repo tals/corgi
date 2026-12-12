@@ -16,7 +16,12 @@ export type Account = {
   yolo?: boolean;
 };
 export type Removed = { provider: Provider; account: string; name: string };
-export type Data = { accounts: Account[]; removed: Removed[]; labels?: Record<string, accountLabel.Label> };
+export type Data = {
+  accounts: Account[];
+  removed: Removed[];
+  labels?: Record<string, accountLabel.Label>;
+  readonly?: string;
+};
 export type Wire = Omit<Data, "labels"> & { labels?: Record<string, string> };
 export const empty = (): Data => ({ accounts: [], removed: [] });
 export function withYolo(data: Data, row: Row, yolo: boolean): Data {
@@ -32,8 +37,13 @@ export function read(value: unknown): Data {
       if (Row.parse(row) && agentName.validLabel(source)) labels[row] = accountLabel.parse(source);
     }
   }
+  const readonly =
+    typeof raw.readonly === "string" && raw.readonly.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(raw.readonly)
+      ? raw.readonly.trim().slice(0, 120)
+      : "";
   return {
     ...(Object.keys(labels).length ? { labels } : {}),
+    ...(readonly ? { readonly } : {}),
     accounts: (Array.isArray(raw.accounts) ? raw.accounts : []).flatMap((a: Record<string, unknown>) => {
       const row = typeof a?.row === "string" ? Row.parse(a.row) : null,
         settings = options.read(a?.options),

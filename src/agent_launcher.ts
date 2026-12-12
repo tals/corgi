@@ -913,6 +913,7 @@ export class Menu {
         );
       },
       order: this.rows(),
+      ...(this.data.readonly ? { readonly: this.data.readonly } : {}),
     };
   }
   account(info: Semantics): string {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -17,13 +18,15 @@ import * as os from "./os";
 import type { Options } from "./agent_options";
 import * as formats from "./persist/state_formats";
 import * as accounts from "./accounts";
+import * as accountLock from "./account_lock";
 import * as profiles from "./agent_profiles";
 import * as accountService from "./account_service";
+import * as accountCommand from "./account_command";
 import * as launcherData from "./launcher_data";
 import * as launchLabel from "./launch/label";
 import { Writer } from "./text";
 import { Row } from "./launch/row";
-import { arrange, catalog } from "./launcher_config";
+import { arrange, catalog, configure as configureLauncher } from "./launcher_config";
 import { Menu, preview } from "./agent_launcher";
 import { Worker as PreviewWorker } from "./launch/preview";
 import { Quit } from "./subprocess";
@@ -617,4 +620,449 @@ for await(const line of createInterface({input:process.stdin})) {
   } finally {
     await worker.stop();
   }
+});
+
+test("observing a newer model version upgrades matching inventory models for that account only", () => {
+  const other = join(root, "claude-other");
+  mkdirSync(other);
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": {
+          provider: "claude",
+          dir,
+          model: "claude-opus-4-5",
+          launches: {
+            default: { model: "claude-opus-4-6" },
+            fast: { label: "fast", model: "claude-sonnet-4-5-20250929", effort: "low" },
+            floating: { label: "floating", model: "opus" },
+          },
+        },
+        "claude/other": {
+          provider: "claude",
+          dir: other,
+          model: "claude-opus-4-5",
+        },
+      },
+    }),
+  );
+
+  // Observing newer models for `work` upgrades its account model and matching launches,
+  // leaves floating aliases alone, and does not touch `other`.
+  expect(
+    inventory.observeModels("claude", dir, [
+      { id: "claude-opus-4-7", name: "Claude Opus 4.7" },
+      { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+    ]),
+  ).toBe(true);
+  // Repeating the same observation is a no-op.
+  expect(
+    inventory.observeModels("claude", dir, [
+      { id: "claude-opus-4-7", name: "Claude Opus 4.7" },
+      { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+    ]),
+  ).toBe(false);
+
+  const saved = JSON.parse(readFileSync(inventory.path(), "utf8"));
+  expect(saved.accounts["claude/work"].model).toBe("claude-opus-4-7");
+  expect(saved.accounts["claude/work"].launches.default.model).toBe("claude-opus-4-7");
+  expect(saved.accounts["claude/work"].launches.fast.model).toBe("claude-sonnet-4-6");
+  expect(saved.accounts["claude/work"].launches.floating.model).toBe("opus");
+  expect(saved.accounts["claude/other"].model).toBe("claude-opus-4-5");
+});
+
+test("readonly import blocks all Corgi writes and model auto-upgrades until unlocked or re-imported", async () => {
+  const doc = {
+    accounts: {
+      "claude/work": {
+        provider: "claude",
+        dir,
+        model: "claude-opus-4-6",
+        yolo: false,
+        launches: {
+          fast: { label: "fast", model: "claude-sonnet-4-5-20250929" },
+        },
+      },
+    },
+  };
+  inventory.refresh(JSON.stringify(doc), "aprofile");
+  const beforeBytes = readFileSync(inventory.path(), "utf8");
+  expect(inventory.readonlyOwner()).toBe("aprofile");
+
+  // Reload without -i preserves readonly.
+  inventory.refresh(null);
+  expect(inventory.readonlyOwner()).toBe("aprofile");
+  expect(() => inventory.refresh(null, "aprofile")).toThrow("Usage");
+
+  // All Corgi mutations are rejected or skipped while readonly, and accounts.json bytes stay untouched.
+  const known = accounts.find("claude", dir)!;
+  expect(() => accounts.rename(known, "renamed")).toThrow("InventoryReadOnly");
+  expect(() => accounts.renameDefault("claude", "mine")).toThrow("InventoryReadOnly");
+  expect(() => accounts.configure("claude", dir, "work", { flags: "", env: [], model: "opus" })).toThrow(
+    "InventoryReadOnly",
+  );
+  expect(() => accounts.add("codex", "other", root)).toThrow("InventoryReadOnly");
+  expect(() => accounts.stage("claude", "staged")).toThrow("InventoryReadOnly");
+  await expect(accounts.remove(known)).rejects.toThrow("InventoryReadOnly");
+  expect(() =>
+    profiles.save({ provider: "claude", account: dir, name: "extra", options: { flags: "", env: [] }, yolo: false }),
+  ).toThrow("InventoryReadOnly");
+  const existingProfile = profiles.list()[0];
+  expect(() => profiles.remove(existingProfile.id)).toThrow("InventoryReadOnly");
+  accounts.setInventoryYolo("claude", dir, true);
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }, { id: "claude-sonnet-4-6" }])).toBe(false);
+  expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+
+  // Unlocking clears readonly persistently without touching accounts.json, re-enabling edits and model upgrades.
+  expect(inventory.unlock()).toBe(true);
+  expect(inventory.readonlyOwner()).toBeNull();
+  expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }])).toBe(true);
+  expect(JSON.parse(readFileSync(inventory.path(), "utf8")).accounts["claude/work"].model).toBe("claude-opus-4-7");
+
+  // Re-importing with --readonly locks again; re-importing without --readonly unlocks.
+  inventory.refresh(JSON.stringify(doc), "aprofile");
+  expect(inventory.readonlyOwner()).toBe("aprofile");
+  inventory.refresh(JSON.stringify(doc));
+  expect(inventory.readonlyOwner()).toBeNull();
+});
+
+test("accountService.data exposes readonly owner across the launcher data boundary", async () => {
+  inventory.refresh(JSON.stringify({ accounts: { work: { provider: "claude", dir } } }), "aprofile");
+  const r = new Runtime();
+  const wire = await accountService.data(r);
+  expect(wire.readonly).toBe("aprofile");
+  expect(launcherData.read(JSON.parse(JSON.stringify(wire))).readonly).toBe("aprofile");
+  inventory.unlock();
+  const unlocked = await accountService.data(r);
+  expect(unlocked.readonly).toBeUndefined();
+  expect(launcherData.read(JSON.parse(JSON.stringify(unlocked))).readonly).toBeUndefined();
+});
+
+test("account refresh CLI parses --readonly and rollback strips readonly without touching accounts.json", async () => {
+  const file = join(root, "import.json");
+  writeFileSync(file, JSON.stringify({ accounts: { "claude/work": { provider: "claude", dir, label: "work" } } }));
+  const stderr: string[] = [];
+  const originalWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderr.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    expect(await accountCommand.command(["refresh", "--readonly", "aprofile"])).toBe(2);
+    expect(await accountCommand.command(["refresh", "-i", file, "--readonly", "   "])).toBe(2);
+    expect(await accountCommand.command(["refresh", "-i", file, "--readonly", "aprofile"])).toBe(0);
+    expect(inventory.readonlyOwner()).toBe("aprofile");
+    expect(await accountCommand.command(["refresh", "--readonly=other", "-i", file])).toBe(0);
+    expect(inventory.readonlyOwner()).toBe("other");
+
+    stderr.length = 0;
+    expect(await accountCommand.command(["rename", "work", "renamed"])).toBe(1);
+    expect(stderr.join("")).toContain("managed by other");
+
+    // Downgrading account state revision to 738680b45c00 drops readonly without rewriting accounts.json.
+    const beforeBytes = readFileSync(inventory.path(), "utf8");
+    expect(files.prepareRollback(join(root, "old.sock"), ["738680b45c00"])).toBe(true);
+    expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+    const downgradedState = JSON.parse(readFileSync(files.statePath(), "utf8"));
+    expect(downgradedState.format).toBe("738680b45c00");
+    expect(downgradedState.readonly).toBeUndefined();
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+});
+
+test("observeModels upgrades default-account private launch options when writable", () => {
+  accounts.configure("claude", "", "", { flags: "", env: [], model: "claude-opus-4-6" });
+  expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(true);
+  expect(accounts.launchOptions("claude", "").model).toBe("claude-opus-4-7");
+});
+
+test("observeModels retries after a transient update failure and excludes ready:false models", () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": { provider: "claude", dir, model: "claude-opus-4-6" },
+      },
+    }),
+  );
+  // Models with failed access checks never trigger an upgrade.
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7", ready: false }])).toBe(false);
+  expect(JSON.parse(readFileSync(inventory.path(), "utf8")).accounts["claude/work"].model).toBe("claude-opus-4-6");
+
+  // A transient AccountsBusy failure does not poison the observation cache.
+  const busy = spyOn(files, "update").mockImplementationOnce(() => {
+    throw Error("AccountsBusy");
+  });
+  try {
+    expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7", ready: true }])).toBe(false);
+    expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7", ready: true }])).toBe(true);
+    expect(JSON.parse(readFileSync(inventory.path(), "utf8")).accounts["claude/work"].model).toBe("claude-opus-4-7");
+  } finally {
+    busy.mockRestore();
+  }
+});
+
+test("accountLock.checkAll blocks concurrent inventory replacement while an account job runs", () => {
+  const release = accountLock.take("claude", dir);
+  try {
+    expect(() => accountLock.checkAll()).toThrow("AccountInUse");
+  } finally {
+    release();
+  }
+  expect(() => accountLock.checkAll()).not.toThrow();
+});
+
+test("explicit downgrade pins non-frontier models while frontier models keep auto-upgrading", () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "codex/work": { provider: "codex", dir, model: "gpt-6.2-sol" },
+      },
+    }),
+  );
+
+  // 6.2 is frontier; when 6.3 appears, Corgi auto-upgrades to 6.3.
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.3-sol" }])).toBe(true);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.3-sol");
+
+  // User explicitly downgrades to 6.2 -> pinned.
+  accounts.configure("codex", dir, "work", { flags: "", env: [], model: "gpt-6.2-sol" });
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.2-sol");
+
+  // Observing 6.3 again does not re-upgrade, and neither does a later 6.4 release.
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.3-sol" }])).toBe(false);
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.4-sol" }])).toBe(false);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.2-sol");
+
+  // Renaming or changing flags without touching model keeps the pin intact.
+  accounts.configure("codex", dir, "work-renamed", { flags: "--quiet", env: [], model: "gpt-6.2-sol" });
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.4-sol" }])).toBe(false);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.2-sol");
+
+  // Stepping up to 6.3 while 6.4 is already known is still non-frontier -> stays pinned.
+  accounts.configure("codex", dir, "work-renamed", { flags: "--quiet", env: [], model: "gpt-6.3-sol" });
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.4-sol" }])).toBe(false);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.3-sol");
+
+  // Choosing the frontier (6.4) unpins so 6.5 auto-upgrades again.
+  accounts.configure("codex", dir, "work-renamed", { flags: "--quiet", env: [], model: "gpt-6.4-sol" });
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.5-sol" }])).toBe(true);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.5-sol");
+  // Frontier keeps upgrading across subsequent releases without intervention.
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.6-sol" }])).toBe(true);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.6-sol");
+
+  // Switching to Auto unpins; choosing a known non-frontier model from Auto pins immediately.
+  accounts.configure("codex", dir, "work-renamed", { flags: "", env: [], model: "gpt-6.2-sol" });
+  accounts.configure("codex", dir, "work-renamed", { flags: "", env: [] });
+  expect(files.read().state.pinned_models).toBeUndefined();
+  accounts.configure("codex", dir, "work-renamed", { flags: "", env: [], model: "gpt-6.5-sol" });
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.6-sol" }])).toBe(false);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.5-sol");
+});
+
+test("named launch pins are isolated per launch, survive collision renames, and clear on remove or import", () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": {
+          provider: "claude",
+          dir,
+          model: "claude-opus-4-6",
+          launches: {
+            fast: { label: "fast", model: "claude-opus-4-6" },
+            other: { label: "other", model: "claude-opus-4-6" },
+          },
+        },
+      },
+    }),
+  );
+
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }])).toBe(true);
+  const fast = profiles.list().find(p => p.name === "fast")!;
+  // Downgrade only `fast` to 4.6 -> pins `fast`, leaving account and `other` unpinned.
+  profiles.save({ ...fast, options: { ...fast.options, model: "claude-opus-4-6" } });
+
+  // Renaming the account to collide with `fast` moves the launch (and its pin) to `fast-2`.
+  accounts.configure("claude", dir, "fast", { flags: "", env: [], model: "claude-opus-4-7" });
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-8" }])).toBe(true);
+  const saved = JSON.parse(readFileSync(inventory.path(), "utf8"));
+  expect(saved.accounts["claude/work"].model).toBe("claude-opus-4-8");
+  expect(saved.accounts["claude/work"].launches.other.model).toBe("claude-opus-4-8");
+  expect(saved.accounts["claude/work"].launches["fast-2"].model).toBe("claude-opus-4-6");
+
+  // Removing the pinned launch clears its pin; rollback strips seen_models and pinned_models.
+  const moved = profiles.list().find(p => p.name === "fast-2")!;
+  profiles.remove(moved.id);
+  expect(files.read().state.pinned_models).toBeUndefined();
+
+  // Re-pin an entry and verify replaceInventory clears pinned_models while rollback strips both fields.
+  accounts.configure("claude", dir, "fast", { flags: "", env: [], model: "claude-opus-4-6" });
+  expect(files.read().state.pinned_models?.length).toBe(1);
+  expect(files.read().state.seen_models?.length).toBe(1);
+  const beforeBytes = readFileSync(inventory.path(), "utf8");
+  expect(files.prepareRollback(join(root, "old-pin.sock"), ["738680b45c00"])).toBe(true);
+  expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+  const downgraded = JSON.parse(readFileSync(files.statePath(), "utf8"));
+  expect(downgraded.seen_models).toBeUndefined();
+  expect(downgraded.pinned_models).toBeUndefined();
+
+  // Re-importing clears pinned_models.
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": { provider: "claude", dir, model: "claude-opus-4-6" },
+      },
+    }),
+  );
+  expect(files.read().state.pinned_models).toBeUndefined();
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-8" }])).toBe(true);
+  expect(JSON.parse(readFileSync(inventory.path(), "utf8")).accounts["claude/work"].model).toBe("claude-opus-4-8");
+});
+
+test("pinned named launch keeps its own model when matching the account, and accounts.remove clears model state", async () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": { provider: "claude", dir, model: "claude-opus-4-6" },
+      },
+    }),
+  );
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }])).toBe(true);
+  // Downgrade account to 4.6, then create a launch also on 4.6 (matches account model, still non-frontier).
+  accounts.configure("claude", dir, "work", { flags: "", env: [], model: "claude-opus-4-6" });
+  const pinnedLaunch = profiles.save({
+    provider: "claude",
+    account: dir,
+    name: "stable",
+    options: { flags: "", env: [], model: "claude-opus-4-6" },
+    yolo: false,
+  });
+  // Editing non-model fields on `stable` keeps its explicit model while both match 4.6.
+  profiles.save({ ...pinnedLaunch, options: { ...pinnedLaunch.options, flags: "--verbose" } });
+
+  // Moving the account back to frontier (4.7) leaves `stable` pinned at 4.6 even as 4.8 arrives.
+  accounts.configure("claude", dir, "work", { flags: "", env: [], model: "claude-opus-4-7" });
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-8" }])).toBe(true);
+  expect(accounts.launchOptions("claude", dir).model).toBe("claude-opus-4-8");
+  expect(profiles.find(pinnedLaunch.id)?.options.model).toBe("claude-opus-4-6");
+
+  // Removing the account clears both its pinned_models and seen_models entries.
+  await accounts.remove(accounts.find("claude", dir)!);
+  expect(files.read().state.pinned_models).toBeUndefined();
+  expect(files.read().state.seen_models).toBeUndefined();
+});
+
+test("cloning an account or preset with an older model pins it even before seen_models is populated", () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": {
+          provider: "claude",
+          dir,
+          model: "claude-opus-4-7",
+          launches: {
+            deep: { label: "deep", model: "claude-sonnet-4-6" },
+          },
+        },
+      },
+    }),
+  );
+  // Neither 4-7 nor sonnet 4-6 is in seen_models yet.
+  expect(files.read().state.seen_models).toBeUndefined();
+
+  // Cloning the account with an older Opus 4.6 pins the clone against 4.7.
+  const accountClone = profiles.save({
+    provider: "claude",
+    account: dir,
+    name: "older-opus",
+    options: { flags: "", env: [], model: "claude-opus-4-6" },
+    yolo: false,
+  });
+
+  // Cloning the named preset `deep` (Sonnet 4.6) via launcher_config with older Sonnet 4.5 pins it too.
+  const r = new Runtime();
+  const deep = profiles.list().find(p => p.name === "deep")!;
+  const clonedRow = configureLauncher(r, {
+    row: Row.ofProfile(deep.id),
+    clone: true,
+    name: "older-sonnet",
+    model: "claude-sonnet-4-5",
+    effort: null,
+    flags: null,
+    env: null,
+    yolo: null,
+  });
+  const presetCloneId = Row.profile(clonedRow)!;
+
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }, { id: "claude-sonnet-4-6" }])).toBe(false);
+  expect(profiles.find(accountClone.id)?.options.model).toBe("claude-opus-4-6");
+  expect(profiles.find(presetCloneId)?.options.model).toBe("claude-sonnet-4-5");
+});
+
+test("passive observeModels does not create accounts.json, ignores unknown dirs, and isolates shadowed/default models", () => {
+  // On a fresh environment with no accounts.json, passive model observation records seen_models without creating accounts.json.
+  expect(existsSync(inventory.path())).toBe(false);
+  expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(false);
+  expect(existsSync(inventory.path())).toBe(false);
+  expect(files.read().state.seen_models).toEqual([{ provider: "claude", account: "", models: ["claude-opus-4-7"] }]);
+
+  // Unknown arbitrary directories are ignored for seen_models.
+  const unknownDir = join(root, "unregistered");
+  mkdirSync(unknownDir);
+  expect(inventory.observeModels("claude", unknownDir, [{ id: "claude-opus-4-7" }])).toBe(false);
+  expect(files.read().state.seen_models).toEqual([{ provider: "claude", account: "", models: ["claude-opus-4-7"] }]);
+
+  // Account-level pin when launches.default overrides model still allows top-level inherited model to upgrade.
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": {
+          provider: "claude",
+          dir,
+          model: "claude-opus-4-6",
+          launches: {
+            default: { model: "claude-opus-4-7" },
+            inherited: { label: "inherited" },
+          },
+        },
+      },
+    }),
+  );
+  accounts.configure("claude", dir, "work", { flags: "", env: [], model: "claude-opus-4-6" });
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-8" }])).toBe(true);
+  const saved = JSON.parse(readFileSync(inventory.path(), "utf8"));
+  expect(saved.accounts["claude/work"].launches.default.model).toBe("claude-opus-4-6");
+  expect(saved.accounts["claude/work"].model).toBe("claude-opus-4-8");
+
+  // Shadowed state.launch.model does not trigger observeModels when inventory explicitly resets model to Auto (null).
+  accounts.configure("codex", "", "", { flags: "", env: [], model: "gpt-6.2-sol" });
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "codex/default": { provider: "codex", dir: accounts.directory("codex", ""), model: null },
+      },
+    }),
+  );
+  expect(inventory.observeModels("codex", "", [{ id: "gpt-6.3-sol" }])).toBe(false);
+
+  // When only launches.default overrides model, a named launch without its own model still inherits state.launch.model and upgrades.
+  accounts.configure("claude", "", "", { flags: "", env: [], model: "claude-opus-4-6" });
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/default": {
+          provider: "claude",
+          dir: accounts.directory("claude", ""),
+          launches: {
+            default: { model: "claude-opus-4-7" },
+            inherited: { label: "inherited" },
+          },
+        },
+      },
+    }),
+  );
+  expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(true);
+  expect(profiles.list().find(p => p.name === "inherited")?.options.model).toBe("claude-opus-4-7");
 });

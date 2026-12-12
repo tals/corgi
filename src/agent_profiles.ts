@@ -119,7 +119,13 @@ function accountFor(pair: files.Files, provider: Provider, account: string) {
 }
 
 /** Keep old profile row IDs and workspace references private when the public key changes. */
-function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrating = false): Profile {
+function writePreset(
+  pair: files.Files,
+  profile: Profile,
+  old?: Profile,
+  migrating = false,
+  sourceModel?: string,
+): Profile {
   const [key, definition] = accountFor(pair, profile.provider, profile.account);
   const launches = (definition.launches ??= {});
   const taken = new Set([...Object.keys(launches), "default", accountLabel.name(key, definition.label)]);
@@ -134,6 +140,25 @@ function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrati
     if (definition.model === undefined && base.model) definition.model = base.model;
     if (definition.effort === undefined && base.effort) definition.effort = base.effort;
   }
+  if (!migrating && (!old || profile.options.model !== old.options.model)) {
+    const accountSettings = definition.launches?.default
+      ? { ...definition, ...definition.launches.default }
+      : definition;
+    const accountModel = inventory.effective(base, accountSettings).model;
+    inventory.setPinned(
+      pair.state,
+      profile.provider,
+      profile.account,
+      inventory.isNonFrontier(
+        pair.state,
+        profile.provider,
+        profile.account,
+        profile.options.model,
+        old ? old.options.model : [sourceModel, accountModel],
+      ),
+      name,
+    );
+  }
   const settings: inventory.LaunchSettings = {
     ...inventory.overrides(inventory.effective(base, definition), profile.options),
     label:
@@ -141,6 +166,10 @@ function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrati
         ? source
         : accountLabel.literal(profile.name),
   };
+  // Keep a pinned launch's model explicit so it stays pinned even if the account later moves to the frontier.
+  if (profile.options.model && inventory.isPinned(pair.state, profile.provider, profile.account, name)) {
+    settings.model = profile.options.model;
+  }
   if (profile.yolo !== (definition.yolo ?? false)) settings.yolo = profile.yolo;
   Object.defineProperty(launches, name, { value: settings, writable: true, enumerable: true, configurable: true });
   const derived = inventory.launchId(profile.provider, key, name);
@@ -151,6 +180,7 @@ function removePreset(pair: files.Files, p: Profile) {
   const [key, a] = accountFor(pair, p.provider, p.account);
   if (a.launches) delete a.launches[p.name];
   if (pair.state.preset_ids) delete pair.state.preset_ids[inventory.launchId(p.provider, key, p.name)];
+  inventory.setPinned(pair.state, p.provider, p.account, false, p.name);
 }
 
 /** Replay edits made by a release that stored presets in agents.json. */
@@ -169,13 +199,14 @@ export function migrate(pair: files.Files, oldRows: Profile[], newRows: Profile[
     writePreset(pair, p, prior, true);
   }
 }
-export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
+export function save(profile: Omit<Profile, "id"> & { id?: string }, sourceModel?: string): Profile {
   agentName.check(profile.name);
   const clean = options.read(profile.options);
   if (!clean || (profile.id && !validId(profile.id))) throw Error("InvalidAgentOptions");
   if (clean.env.some(([key]) => key === adapter(profile.provider).accounts.env))
     throw Error("AccountEnvironmentOverride");
   return files.update(pair => {
+    if (pair.state.readonly) throw Error("InventoryReadOnly");
     if (profile.account && !accounts.find(profile.provider, profile.account)) throw Error("AccountNotFound");
     const old = profile.id ? rows(pair).find(p => p.id === profile.id) : undefined;
     if (profile.id && (!old || old.provider !== profile.provider || old.account !== profile.account))
@@ -184,11 +215,14 @@ export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
       pair,
       { ...profile, id: profile.id ?? randomUUID(), name: profile.name.trim(), options: clean },
       old,
+      false,
+      sourceModel,
     );
   });
 }
 export function remove(id: string): void {
   files.update(pair => {
+    if (pair.state.readonly) throw Error("InventoryReadOnly");
     const profile = rows(pair).find(p => p.id === id);
     if (profile) removePreset(pair, profile);
   });

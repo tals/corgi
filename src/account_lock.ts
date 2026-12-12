@@ -5,6 +5,9 @@ const key = (provider: Provider, account: string) => `${provider}:${account}`;
 export function check(provider: Provider, account: string): void {
   if (held.has(key(provider, account))) throw Error("AccountInUse");
 }
+export function checkAll(): void {
+  if (held.size > 0) throw Error("AccountInUse");
+}
 export function take(provider: Provider, account: string): () => void {
   check(provider, account);
   const id = key(provider, account);

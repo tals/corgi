@@ -400,6 +400,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Agents (",")"]': v0 => `智能体（${v0}）`,
     '["Agents and processes will stop and release memory. Layout and history stay; unsaved state is lost."]': () =>
       `智能体和进程将停止并释放内存。布局和历史记录会保留，未保存的状态将丢失。`,
+    '["Agents are managed by "]': () => `智能体由以下工具管理：`,
     '["All"]': () => `全部`,
     '["All "," workspaces in this session move together."]': v0 => `此会话中的 ${v0} 个工作区将一并迁移。`,
     '["All agents"]': () => `所有智能体`,
@@ -727,6 +728,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Make the terminal taller to manage agents."]': () => `请增大终端高度以管理智能体。`,
     '["Manage"]': () => `管理`,
     '["Manage agents"]': () => `管理智能体`,
+    '["Managed by "]': () => `管理方：`,
     '["Manual"]': () => `手动`,
     '["Mark as unread"]': () => `标为未读`,
     '["Mem"]': () => `内存`,
@@ -847,6 +849,8 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Other…"]': () => `其他…`,
     '["Over SSH, images paste only from terminals that send them"]': () =>
       `通过 SSH 连接时，只有支持发送图片的终端才能粘贴图片`,
+    '["Override"]': () => `解锁`,
+    '["Override and unlock"]': () => `覆盖并解锁`,
     '["P  Continue with portable Herdr keys"]': () => `P  使用通用 Herdr 按键继续`,
     '["P = prefix · Cmd = hold"]': () => `P = 前缀键 · Cmd = 按住`,
     '["P prefix"]': () => `P 前缀键`,
@@ -1114,10 +1118,12 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Usage · resets"]': () => `用量 · 重置时间`,
     '["Usage · resets in"]': () => `用量 · 距离重置`,
     '["Usage:"]': () => `用法：`,
-    '["Usage: corgi account COMMAND\\n\\n  refresh [-i FILE|-]           reload the inventory; replace it from FILE or stdin with -i\\n  list                          the accounts Corgi knows and who signed in\\n  add [PROVIDER] [NAME]         make a new account and sign in to it; it\'s\\n                                named from the login unless you name it\\n  add PROVIDER NAME --dir DIR   use an account folder you already have\\n  login NAME                    sign in to an account again\\n  rename NAME NEW               call an account something else; NAME can be\\n                                default, or claude/default, for the default\\n  remove NAME                   remove an account: one Corgi made is signed\\n                                out and deleted, another forgotten\\n\\nPROVIDER is ",". Name an account claude/work when two\\nproviders both have one called work. Signing in runs the agent\'s own sign-in\\nin the account\'s folder; agents then start there from the launcher, or with\\n"," set.\\n"]':
+    '["Usage: corgi account COMMAND\\n\\n  refresh [-i FILE|- [--readonly NAME]]\\n                                reload the inventory; replace it from FILE or stdin with -i;\\n                                --readonly NAME disables Corgi writes while NAME manages it\\n  list                          the accounts Corgi knows and who signed in\\n  add [PROVIDER] [NAME]         make a new account and sign in to it; it\'s\\n                                named from the login unless you name it\\n  add PROVIDER NAME --dir DIR   use an account folder you already have\\n  login NAME                    sign in to an account again\\n  rename NAME NEW               call an account something else; NAME can be\\n                                default, or claude/default, for the default\\n  remove NAME                   remove an account: one Corgi made is signed\\n                                out and deleted, another forgotten\\n\\nPROVIDER is ",". Name an account claude/work when two\\nproviders both have one called work. Signing in runs the agent\'s own sign-in\\nin the account\'s folder; agents then start there from the launcher, or with\\n"," set.\\n"]':
       (v0, v1) => `用法：corgi account COMMAND
 
-  refresh [-i FILE|-]           重新加载账户清单；用 -i 从文件或标准输入替换清单
+  refresh [-i FILE|- [--readonly NAME]]
+                                重新加载账户清单；用 -i 从文件或标准输入替换清单；
+                                --readonly NAME 在 NAME 管理期间禁止 Corgi 写入
   list                          列出 Corgi 已知的账号及登录用户
   add [PROVIDER] [NAME]         创建并登录新账号；若不指定名称，
                                 则根据登录信息自动命名
@@ -1916,6 +1922,7 @@ ${v1} 使用该账号。
     '["Agents (",")"]': v0 => `エージェント（${v0}）`,
     '["Agents and processes will stop and release memory. Layout and history stay; unsaved state is lost."]': () =>
       `エージェントとプロセスを停止してメモリを解放します。レイアウトと履歴は残りますが、未保存の状態は失われます。`,
+    '["Agents are managed by "]': () => `エージェントの管理元: `,
     '["All"]': () => `すべて`,
     '["All "," workspaces in this session move together."]': v0 =>
       `このセッションの全${v0}ワークスペースをまとめて移します。`,
@@ -2256,6 +2263,7 @@ ${v1} 使用该账号。
     '["Make the terminal taller to manage agents."]': () => `エージェントを管理するには端末を縦に広げてください。`,
     '["Manage"]': () => `管理`,
     '["Manage agents"]': () => `エージェント管理`,
+    '["Managed by "]': () => `管理元: `,
     '["Manual"]': () => `手動`,
     '["Mark as unread"]': () => `未読にする`,
     '["Mem"]': () => `メモリ`,
@@ -2379,6 +2387,8 @@ ${v1} 使用该账号。
     '["Other…"]': () => `その他…`,
     '["Over SSH, images paste only from terminals that send them"]': () =>
       `SSH 接続では、画像を送信できるターミナルからのみ貼り付けられます`,
+    '["Override"]': () => `上書き解除`,
+    '["Override and unlock"]': () => `上書きしてロック解除`,
     '["P  Continue with portable Herdr keys"]': () => `P  端末を選ばないHerdrキーで続行`,
     '["P = prefix · Cmd = hold"]': () => `P = プレフィックス · Cmd = 同時押し`,
     '["P prefix"]': () => `P プレフィックス`,
@@ -2654,24 +2664,25 @@ ${v1} 使用该账号。
     '["Usage · resets"]': () => `使用量 · リセット`,
     '["Usage · resets in"]': () => `使用量 · リセットまで`,
     '["Usage:"]': () => `使い方：`,
-    '["Usage: corgi account COMMAND\\n\\n  refresh [-i FILE|-]           reload the inventory; replace it from FILE or stdin with -i\\n  list                          the accounts Corgi knows and who signed in\\n  add [PROVIDER] [NAME]         make a new account and sign in to it; it\'s\\n                                named from the login unless you name it\\n  add PROVIDER NAME --dir DIR   use an account folder you already have\\n  login NAME                    sign in to an account again\\n  rename NAME NEW               call an account something else; NAME can be\\n                                default, or claude/default, for the default\\n  remove NAME                   remove an account: one Corgi made is signed\\n                                out and deleted, another forgotten\\n\\nPROVIDER is ",". Name an account claude/work when two\\nproviders both have one called work. Signing in runs the agent\'s own sign-in\\nin the account\'s folder; agents then start there from the launcher, or with\\n"," set.\\n"]':
-      (v0, v1) => `使い方：corgi account COMMAND
+    '["Usage: corgi account COMMAND\\n\\n  refresh [-i FILE|- [--readonly NAME]]\\n                                reload the inventory; replace it from FILE or stdin with -i;\\n                                --readonly NAME disables Corgi writes while NAME manages it\\n  list                          the accounts Corgi knows and who signed in\\n  add [PROVIDER] [NAME]         make a new account and sign in to it; it\'s\\n                                named from the login unless you name it\\n  add PROVIDER NAME --dir DIR   use an account folder you already have\\n  login NAME                    sign in to an account again\\n  rename NAME NEW               call an account something else; NAME can be\\n                                default, or claude/default, for the default\\n  remove NAME                   remove an account: one Corgi made is signed\\n                                out and deleted, another forgotten\\n\\nPROVIDER is ",". Name an account claude/work when two\\nproviders both have one called work. Signing in runs the agent\'s own sign-in\\nin the account\'s folder; agents then start there from the launcher, or with\\n"," set.\\n"]':
+      (v0, v1) => `使い方: corgi account COMMAND
 
-  refresh [-i FILE|-]           アカウント一覧を再読み込み。-i でファイルか標準入力から置換
-  list                          Corgiに登録されたアカウントとログインユーザーを表示
-  add [PROVIDER] [NAME]         アカウントを作成してログイン。名前を省略すると、
-                                ログイン情報から自動で名前を付けます
-  add PROVIDER NAME --dir DIR   既存のアカウントフォルダーを使用
-  login NAME                    アカウントに再ログイン
-  rename NAME NEW               アカウント名を変更。既定のアカウントにはNAMEに
-                                defaultまたはclaude/defaultを指定できます
-  remove NAME                   アカウントを削除。Corgiが作成したものはログアウトして削除し、
-                                それ以外は登録だけを解除します
+  refresh [-i FILE|- [--readonly NAME]]
+                                インベントリを再読み込み；-i でファイルまたは標準入力から置換；
+                                --readonly NAME で NAME の管理中は Corgi からの書き込みを無効化
+  list                          Corgi が認識しているアカウントとログインユーザーを表示
+  add [PROVIDER] [NAME]         新しいアカウントを作成してサインイン；名前を省略すると
+                                ログイン情報から自動命名
+  add PROVIDER NAME --dir DIR   既存のアカウントフォルダーを追加
+  login NAME                    アカウントに再サインイン
+  rename NAME NEW               アカウント名を変更；既定のアカウントには default または
+                                claude/default を指定可能
+  remove NAME                   アカウントを削除：Corgi が作成したものはサインアウトして削除、
+                                その他は登録のみ解除
 
-PROVIDERには${v0}を指定します。複数の提供元にworkというアカウントがある場合は、
-claude/workのように指定します。ログイン時はアカウントのフォルダーでエージェント自身の
-ログイン処理を実行します。その後はランチャーから起動するか、
-${v1}を設定してそのアカウントを使います。
+PROVIDER は ${v0} のいずれか。複数のプロバイダーに work という名前がある場合は
+claude/work のように指定します。サインインはアカウントのフォルダー内でエージェント自身の
+サインインを実行し、その後はランチャーまたは ${v1} を設定して起動できます。
 `,
     '["Usage: corgi integration COMMAND [","] [--account NAME]\\n\\n  status      show what Corgi has added to each agent\'s settings\\n  install     add what each agent needs to report to Corgi\\n  uninstall   remove everything Corgi added; startup won\'t add it back\\n\\nWithout an agent, a command covers ",", in\\nevery account Corgi knows; --account picks one (\\"default\\" for your own).\\n"]':
       (v0, v1) => `使い方：corgi integration COMMAND [${v0}] [--account NAME]
@@ -3458,6 +3469,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Agents (",")"]': v0 => `에이전트 (${v0})`,
     '["Agents and processes will stop and release memory. Layout and history stay; unsaved state is lost."]': () =>
       `에이전트와 프로세스가 중지되고 메모리가 해제됩니다. 레이아웃과 기록은 유지되지만 저장하지 않은 상태는 사라집니다.`,
+    '["Agents are managed by "]': () => `에이전트 관리 주체: `,
     '["All"]': () => `전체`,
     '["All "," workspaces in this session move together."]': v0 => `이 세션의 작업 공간 ${v0}개가 함께 이동합니다.`,
     '["All agents"]': () => `모든 에이전트`,
@@ -3797,6 +3809,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Make the terminal taller to manage agents."]': () => `에이전트를 관리하려면 터미널 높이를 늘려 주세요.`,
     '["Manage"]': () => `관리`,
     '["Manage agents"]': () => `에이전트 관리`,
+    '["Managed by "]': () => `관리 주체: `,
     '["Manual"]': () => `수동`,
     '["Mark as unread"]': () => `읽지 않음으로 표시`,
     '["Mem"]': () => `메모리`,
@@ -3918,6 +3931,8 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Other…"]': () => `기타…`,
     '["Over SSH, images paste only from terminals that send them"]': () =>
       `SSH에서는 이미지를 전송하는 터미널에서만 이미지를 붙여넣을 수 있습니다`,
+    '["Override"]': () => `잠금 해제`,
+    '["Override and unlock"]': () => `재정의 및 잠금 해제`,
     '["P  Continue with portable Herdr keys"]': () => `P  어디서나 쓰는 Herdr 키로 계속`,
     '["P = prefix · Cmd = hold"]': () => `P = 접두 키 · Cmd = 길게 누르기`,
     '["P prefix"]': () => `P 접두 키`,
@@ -4192,24 +4207,25 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Usage · resets"]': () => `사용량 · 초기화`,
     '["Usage · resets in"]': () => `사용량 · 초기화까지`,
     '["Usage:"]': () => `사용법:`,
-    '["Usage: corgi account COMMAND\\n\\n  refresh [-i FILE|-]           reload the inventory; replace it from FILE or stdin with -i\\n  list                          the accounts Corgi knows and who signed in\\n  add [PROVIDER] [NAME]         make a new account and sign in to it; it\'s\\n                                named from the login unless you name it\\n  add PROVIDER NAME --dir DIR   use an account folder you already have\\n  login NAME                    sign in to an account again\\n  rename NAME NEW               call an account something else; NAME can be\\n                                default, or claude/default, for the default\\n  remove NAME                   remove an account: one Corgi made is signed\\n                                out and deleted, another forgotten\\n\\nPROVIDER is ",". Name an account claude/work when two\\nproviders both have one called work. Signing in runs the agent\'s own sign-in\\nin the account\'s folder; agents then start there from the launcher, or with\\n"," set.\\n"]':
+    '["Usage: corgi account COMMAND\\n\\n  refresh [-i FILE|- [--readonly NAME]]\\n                                reload the inventory; replace it from FILE or stdin with -i;\\n                                --readonly NAME disables Corgi writes while NAME manages it\\n  list                          the accounts Corgi knows and who signed in\\n  add [PROVIDER] [NAME]         make a new account and sign in to it; it\'s\\n                                named from the login unless you name it\\n  add PROVIDER NAME --dir DIR   use an account folder you already have\\n  login NAME                    sign in to an account again\\n  rename NAME NEW               call an account something else; NAME can be\\n                                default, or claude/default, for the default\\n  remove NAME                   remove an account: one Corgi made is signed\\n                                out and deleted, another forgotten\\n\\nPROVIDER is ",". Name an account claude/work when two\\nproviders both have one called work. Signing in runs the agent\'s own sign-in\\nin the account\'s folder; agents then start there from the launcher, or with\\n"," set.\\n"]':
       (v0, v1) => `사용법: corgi account COMMAND
 
-  refresh [-i FILE|-]           계정 목록을 다시 읽습니다. -i로 파일이나 표준 입력의 목록으로 교체합니다
-  list                          Corgi에 등록된 계정과 로그인한 사용자 표시
-  add [PROVIDER] [NAME]         새 계정을 만들고 로그인합니다. 이름을 생략하면
-                                로그인 정보를 바탕으로 이름을 정합니다
-  add PROVIDER NAME --dir DIR   기존 계정 폴더 사용
+  refresh [-i FILE|- [--readonly NAME]]
+                                인벤토리 다시 읽기; -i로 파일이나 표준 입력에서 교체;
+                                --readonly NAME으로 NAME이 관리하는 동안 Corgi 쓰기 비활성화
+  list                          Corgi가 알고 있는 계정과 로그인 사용자 표시
+  add [PROVIDER] [NAME]         새 계정을 만들고 로그인; 이름을 생략하면
+                                로그인 정보에서 자동으로 이름 지정
+  add PROVIDER NAME --dir DIR   이미 있는 계정 폴더 사용
   login NAME                    계정에 다시 로그인
-  rename NAME NEW               계정 이름 변경. 기본 계정은 NAME에 default
-                                또는 claude/default를 지정할 수 있습니다
-  remove NAME                   계정 제거. Corgi가 만든 계정은 로그아웃하고 삭제하며,
-                                그 외의 계정은 등록만 해제합니다
+  rename NAME NEW               계정 이름 변경; 기본 계정에는 default 또는
+                                claude/default 사용 가능
+  remove NAME                   계정 제거: Corgi가 만든 계정은 로그아웃 후 삭제,
+                                그 외 계정은 목록에서만 제거
 
-PROVIDER는 ${v0}입니다. 두 제공업체에 모두 work라는 계정이 있으면
-claude/work처럼 지정하세요. 로그인할 때는 계정 폴더에서 에이전트 자체의 로그인 절차를
-실행합니다. 이후 실행기에서 에이전트를 시작하거나,
-${v1} 환경 변수를 설정하여 해당 계정을 사용할 수 있습니다.
+PROVIDER는 ${v0} 중 하나입니다. 두 제공자에 모두 work 계정이 있으면
+claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트 자체 로그인을 실행하며,
+이후 런처에서 시작하거나 ${v1}를 설정해 사용할 수 있습니다.
 `,
     '["Usage: corgi integration COMMAND [","] [--account NAME]\\n\\n  status      show what Corgi has added to each agent\'s settings\\n  install     add what each agent needs to report to Corgi\\n  uninstall   remove everything Corgi added; startup won\'t add it back\\n\\nWithout an agent, a command covers ",", in\\nevery account Corgi knows; --account picks one (\\"default\\" for your own).\\n"]':
       (v0, v1) => `사용법: corgi integration COMMAND [${v0}] [--account NAME]
@@ -5417,6 +5433,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Agents (",")"]': v0 => `Агенты (${v0})`,
     '["Agents and processes will stop and release memory. Layout and history stay; unsaved state is lost."]': () =>
       `Агенты и процессы будут остановлены, а память освобождена. Раскладка и история сохранятся; несохранённое состояние будет потеряно.`,
+    '["Agents are managed by "]': () => `Агентами управляет `,
     '["All"]': () => `Все`,
     '["All "," workspaces in this session move together."]': v0 =>
       `Все пространства этого сеанса (${v0}) переносятся вместе.`,
@@ -5788,6 +5805,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Make the terminal taller to manage agents."]': () => `Увеличьте высоту терминала для управления агентами.`,
     '["Manage"]': () => `Управление`,
     '["Manage agents"]': () => `Управление агентами`,
+    '["Managed by "]': () => `Управляет `,
     '["Manual"]': () => `Вручную`,
     '["Mark as unread"]': () => `Отметить непрочитанным`,
     '["Mem"]': () => `Пам.`,
@@ -5924,6 +5942,8 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Other…"]': () => `Другое…`,
     '["Over SSH, images paste only from terminals that send them"]': () =>
       `Через SSH вставка изображений доступна только из терминалов, которые их отправляют`,
+    '["Override"]': () => `Разблокировать`,
+    '["Override and unlock"]': () => `Переопределить и разблокировать`,
     '["P  Continue with portable Herdr keys"]': () => `P  Использовать переносимые клавиши Herdr`,
     '["P = prefix · Cmd = hold"]': () => `P = префикс · Cmd = удерживать`,
     '["P prefix"]': () => `P префикс`,
@@ -6224,24 +6244,25 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Usage · resets"]': () => `Использование · сброс`,
     '["Usage · resets in"]': () => `Использование · сброс через`,
     '["Usage:"]': () => `Использование:`,
-    '["Usage: corgi account COMMAND\\n\\n  refresh [-i FILE|-]           reload the inventory; replace it from FILE or stdin with -i\\n  list                          the accounts Corgi knows and who signed in\\n  add [PROVIDER] [NAME]         make a new account and sign in to it; it\'s\\n                                named from the login unless you name it\\n  add PROVIDER NAME --dir DIR   use an account folder you already have\\n  login NAME                    sign in to an account again\\n  rename NAME NEW               call an account something else; NAME can be\\n                                default, or claude/default, for the default\\n  remove NAME                   remove an account: one Corgi made is signed\\n                                out and deleted, another forgotten\\n\\nPROVIDER is ",". Name an account claude/work when two\\nproviders both have one called work. Signing in runs the agent\'s own sign-in\\nin the account\'s folder; agents then start there from the launcher, or with\\n"," set.\\n"]':
+    '["Usage: corgi account COMMAND\\n\\n  refresh [-i FILE|- [--readonly NAME]]\\n                                reload the inventory; replace it from FILE or stdin with -i;\\n                                --readonly NAME disables Corgi writes while NAME manages it\\n  list                          the accounts Corgi knows and who signed in\\n  add [PROVIDER] [NAME]         make a new account and sign in to it; it\'s\\n                                named from the login unless you name it\\n  add PROVIDER NAME --dir DIR   use an account folder you already have\\n  login NAME                    sign in to an account again\\n  rename NAME NEW               call an account something else; NAME can be\\n                                default, or claude/default, for the default\\n  remove NAME                   remove an account: one Corgi made is signed\\n                                out and deleted, another forgotten\\n\\nPROVIDER is ",". Name an account claude/work when two\\nproviders both have one called work. Signing in runs the agent\'s own sign-in\\nin the account\'s folder; agents then start there from the launcher, or with\\n"," set.\\n"]':
       (v0, v1) => `Использование: corgi account COMMAND
 
-  refresh [-i FILE|-]           перечитать список аккаунтов; с -i заменить его данными из файла или stdin
-  list                          показать известные Corgi аккаунты и вошедших пользователей
-  add [PROVIDER] [NAME]         создать аккаунт и войти в него; если имя не задано,
-                                оно определяется по данным входа
+  refresh [-i FILE|- [--readonly NAME]]
+                                перечитать инвентарь; с -i заменить его из FILE или stdin;
+                                --readonly NAME запрещает запись из Corgi под управлением NAME
+  list                          известные Corgi аккаунты и вошедшие пользователи
+  add [PROVIDER] [NAME]         создать новый аккаунт и войти в него; без имени
+                                оно выбирается по данным входа
   add PROVIDER NAME --dir DIR   использовать существующую папку аккаунта
   login NAME                    повторно войти в аккаунт
-  rename NAME NEW               переименовать аккаунт; для основного аккаунта NAME
-                                может быть default или claude/default
-  remove NAME                   удалить аккаунт: созданный Corgi — с выходом и удалением папки,
-                                остальные — только из списка Corgi
+  rename NAME NEW               переименовать аккаунт; для основного используйте
+                                default или claude/default
+  remove NAME                   удалить аккаунт: созданный Corgi выйдет и удалится,
+                                остальные просто исчезнут из списка
 
-PROVIDER — ${v0}. Если у двух провайдеров есть аккаунт work,
-укажите его как claude/work. Вход выполняется средствами самого агента в папке аккаунта;
-затем запускайте агента из меню запуска или задайте
-${v1}, чтобы использовать этот аккаунт.
+PROVIDER — ${v0}. Если у двух провайдеров есть аккаунт work, укажите
+claude/work. Вход запускает собственный вход агента в папке аккаунта; далее
+агенты запускаются там из лаунчера или с переменной ${v1}.
 `,
     '["Usage: corgi integration COMMAND [","] [--account NAME]\\n\\n  status      show what Corgi has added to each agent\'s settings\\n  install     add what each agent needs to report to Corgi\\n  uninstall   remove everything Corgi added; startup won\'t add it back\\n\\nWithout an agent, a command covers ",", in\\nevery account Corgi knows; --account picks one (\\"default\\" for your own).\\n"]':
       (v0, v1) => `Использование: corgi integration COMMAND [${v0}] [--account NAME]

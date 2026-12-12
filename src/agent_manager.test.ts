@@ -3,6 +3,7 @@ import * as hostImages from "./host_images";
 import * as rowGlide from "./row_glide";
 import { expect, test } from "bun:test";
 import * as agentManager from "./agent_manager";
+import * as readonlyOverlay from "./readonly_overlay";
 import * as agentName from "./agent_name";
 import * as palette from "./palette";
 import { Entry as CommandEntry } from "./launch/command";
@@ -981,4 +982,34 @@ test("Manage agents and its edit form display daemon-supplied model names", () =
   const picked = screen(v, m, 10_000).lines.join("\n");
   expect(picked).toContain("Gemini 4 Hydrogen (High)");
   expect(picked).not.toContain("gemini-4-hydrogen-high");
+});
+
+test("readonly inventory draws a frosted braille overlay and routes only navigation or override", () => {
+  const m: agentManager.Model = { ...model(), readonly: "aprofile" },
+    v = new agentManager.View();
+  v.open();
+  const { b, lines } = screen(v, m, 0, 100);
+  const text = lines.join("\n");
+  expect(text).toContain("Agents are managed by aprofile");
+  expect(text).toContain("Override and unlock");
+  expect(/[\u2801-\u28ff]/.test(text)).toBe(true);
+  expect(v.typing()).toBe(false);
+
+  // Edits, search, removal and background clicks are blocked while locked.
+  expect(v.key(101, m, 0)).toBeNull();
+  expect(v.key(99, m, 0)).toBeNull();
+  expect(v.key(47, m, 0)).toBeNull();
+  expect(v.key(127, m, 0)).toBeNull();
+  expect(v.page).toBe("list");
+  expect(v.click(b, b.x + 10, b.y + 7, m)).toBeNull();
+  expect(v.pointerShape(b, m, b.x + 10, b.y + 7)).toBe("default");
+
+  // Header navigation, Esc, Left, Enter and clicking the Override button work.
+  expect(v.key(27, m, 0)).toEqual({ kind: "close" });
+  expect(v.sequence("\x1b[D", m, 0)).toEqual({ kind: "back" });
+  expect(v.key(13, m, 0)).toEqual({ kind: "unlock" });
+  expect(v.key(32, m, 0)).toEqual({ kind: "unlock" });
+  const btn = readonlyOverlay.layout(b, "aprofile", true).button;
+  expect(v.pointerShape(b, m, btn.x + 2, btn.y)).toBe("pointer");
+  expect(v.click(b, btn.x + 2, btn.y, m)).toEqual({ kind: "unlock" });
 });
