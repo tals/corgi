@@ -450,7 +450,7 @@ class AgentCli extends Runtime {
       ),
     );
     const clone = result.find((a: any) => a.agent.startsWith("profile/"));
-    this.assertEqual(clone?.label, "Codex · Review bot");
+    this.assertEqual(clone?.label, "Review bot");
     this.assertEqual(clone.options.model, "gpt-test");
     this.assertEqual(clone.options.effort, "high");
     this.assertEqual(clone.options.env, [["TEST_MODE", "1"]]);
@@ -458,7 +458,7 @@ class AgentCli extends Runtime {
     await run("edit", "codex", "--name", "Codex / Astra 🤖");
     const renamed = rows(await run("list"));
     this.assertEqual(renamed.find((a: any) => a.agent === "codex").label, "Codex / Astra 🤖");
-    this.assertEqual(renamed.find((a: any) => a.agent === clone.agent)?.label, "Codex / Astra 🤖 · Review bot");
+    this.assertEqual(renamed.find((a: any) => a.agent === clone.agent)?.label, "Review bot");
     await this.cli(["launcher", "edit", "codex", "--name", "bad\nname", "--workspace", 1], {
       error: "InvalidAccountName",
     });
