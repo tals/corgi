@@ -17,6 +17,7 @@ import * as accountLabel from "./account_label";
 export type State = {
   preset_ids?: Record<string, string>;
   presets_imported?: true;
+  readonly?: string;
   owners: { provider: Provider; dir: string; created: string }[];
   // A running agent cannot re-register a directory omitted by a later replacement.
   seen: Partial<Record<Provider, string[]>>;
@@ -50,9 +51,17 @@ function track(state: State, rows: inventory.Account[]) {
       }
   return changed;
 }
+export function validOwner(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const name = value.trim();
+  if (!name || name.length > 120 || /[\x00-\x1f\x7f-\x9f]/.test(name)) return null;
+  return name;
+}
 function privateState(raw: Partial<State> | null): State {
   const state = empty().state;
   if (raw?.presets_imported === true) state.presets_imported = true;
+  const owner = validOwner(raw?.readonly);
+  if (owner) state.readonly = owner;
   if (raw?.preset_ids)
     state.preset_ids = Object.fromEntries(
       Object.entries(raw.preset_ids).filter(
@@ -262,7 +271,7 @@ export function prepareRollback(socket: string, readable: readonly string[] = []
       }
     } else {
       const pair = formats.accounts.down({ inventory: files.inventory, state: files.state }, target) as Files;
-      commit(pair, true, true, target);
+      commit(pair, JSON.stringify(pair.inventory) !== JSON.stringify(files.inventory), true, target);
     }
     return true;
   });
@@ -289,6 +298,7 @@ function readDisk(replace: boolean): Snapshot {
   if (!stamp(profiles.path()) || stamp(rollbackPath())) return readAccounts(replace);
   if (!locked) return withLock(() => readDisk(replace));
   const before = readAccounts(replace);
+  if (before.state.readonly) return before;
   if (!before.state.presets_imported) {
     const legacy = legacyProfiles();
     const migrated = { inventory: before.inventory, state: before.state };
@@ -346,7 +356,8 @@ function readAccounts(replace: boolean): Snapshot {
     }
     const result = snapshot(files);
     track(files.state, result.rows);
-    if (!backup) commit(files, true, true);
+    if (!backup)
+      commit(files, legacy || raw === undefined || JSON.stringify(files.inventory) !== JSON.stringify(raw), true);
     return result;
   }
   const state = privateState(meta ?? backup?.state);
@@ -375,6 +386,19 @@ export function read(strict = false): Snapshot {
     return cache?.key.split("\0")[0] === path() ? cache.value : snapshot(empty());
   }
 }
+export function readonlyOwner(): string | null {
+  return read().state.readonly ?? null;
+}
+export function assertWritable(): void {
+  if (readonlyOwner()) throw Error("InventoryReadOnly");
+}
+export function unlock(): boolean {
+  return update(pair => {
+    if (!pair.state.readonly) return false;
+    delete pair.state.readonly;
+    return true;
+  });
+}
 export function update<T>(edit: (files: Files) => T, replace = false): T {
   return withLock(() => {
     const before = readDisk(replace),
@@ -383,6 +407,7 @@ export function update<T>(edit: (files: Files) => T, replace = false): T {
     track(files.state, inventory.decode(files.inventory));
     const publicChange = replace || JSON.stringify(files.inventory) !== JSON.stringify(before.inventory),
       stateChange = JSON.stringify(files.state) !== JSON.stringify(before.state);
+    if (!replace && before.state.readonly && publicChange) throw Error("InventoryReadOnly");
     const rollback = json(rollbackPath());
     if (rollback) {
       if (publicChange || stateChange) exportLegacy(files, rollback.sockets);
@@ -391,17 +416,21 @@ export function update<T>(edit: (files: Files) => T, replace = false): T {
     // Record the format on first creation, even for an inventory-only import.
     commit(
       files,
-      publicChange || (stateChange && !stamp(path())),
+      publicChange || (stateChange && !before.state.readonly && !stamp(path())),
       stateChange || (!stamp(statePath()) && (publicChange || replace)),
     );
     return result;
   });
 }
 /** Read the public bytes before another writer can replace them, including during rollback. */
-export function replaceInventory(document: inventory.Document) {
+export function replaceInventory(document: inventory.Document, readonly: string | null = null) {
+  const owner = readonly === null ? null : validOwner(readonly);
+  if (readonly !== null && !owner) throw Error("InvalidReadonlyOwner");
   return withLock(() => {
     update(pair => {
       pair.inventory = document;
+      if (owner) pair.state.readonly = owner;
+      else delete pair.state.readonly;
     }, true);
     const destination = path();
     return { path: destination, contents: readFileSync(destination, "utf8") };

@@ -8,6 +8,7 @@ import { Info, serializeLimits } from "../usage/account";
 import * as limitHistory from "../usage/limits";
 import * as discovery from "../discovery";
 import * as accounts from "../accounts";
+import * as inventory from "../account_inventory";
 import * as profiles from "../agent_profiles";
 import * as row from "./row";
 export { Text };
@@ -169,6 +170,7 @@ export class Worker {
   quit = Quit.init();
   stopping = false;
   running = false;
+  onInventoryChanged?: () => void;
   private pending: Promise<void> | null = null;
   /** The round of account reads under way, beside the jobs. */
   private rounding: Promise<void> | null = null;
@@ -883,8 +885,11 @@ export class Worker {
     // By the group's own key: who signed in may have been read again meanwhile.
     const out = this.shown(p, account, new Option(), cwd, p + "\0" + group.id + "\0" + group.variant);
     const chosen = await launcher.model(cwd, this.quit);
-    if (chosen.model) out.setModel(chosen.model, chosen.source, chosen.model_name);
-    else out.source = new Text(chosen.source);
+    if (chosen.model) {
+      out.setModel(chosen.model, chosen.source, chosen.model_name);
+      if (inventory.observeModels(p, account, [{ id: chosen.model, name: chosen.model_name }]))
+        this.onInventoryChanged?.();
+    } else out.source = new Text(chosen.source);
     return out;
   }
 }

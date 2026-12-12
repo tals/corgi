@@ -176,6 +176,7 @@ export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
   if (clean.env.some(([key]) => key === adapter(profile.provider).accounts.env))
     throw Error("AccountEnvironmentOverride");
   return files.update(pair => {
+    if (pair.state.readonly) throw Error("InventoryReadOnly");
     if (profile.account && !accounts.find(profile.provider, profile.account)) throw Error("AccountNotFound");
     const old = profile.id ? rows(pair).find(p => p.id === profile.id) : undefined;
     if (profile.id && (!old || old.provider !== profile.provider || old.account !== profile.account))
@@ -189,6 +190,7 @@ export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
 }
 export function remove(id: string): void {
   files.update(pair => {
+    if (pair.state.readonly) throw Error("InventoryReadOnly");
     const profile = rows(pair).find(p => p.id === id);
     if (profile) removePreset(pair, profile);
   });

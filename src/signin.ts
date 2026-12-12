@@ -806,6 +806,7 @@ export class Signin {
 }
 const keycap = (k: string) => `${palette.keycap} ${k} ${reset}`;
 const problems: Record<string, string> = {
+  InventoryReadOnly: "Accounts are read-only while managed externally.",
   AccountInUse: "Close the agent that runs in it first.",
   AccountHasProfiles: "Delete this account’s cloned configurations first.",
   AccountManagementUnsupported: "Manage this agent's login in the agent itself.",

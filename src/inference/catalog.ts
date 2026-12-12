@@ -1,5 +1,6 @@
 import { Provider, adapter } from "../providers";
 import * as accounts from "../accounts";
+import * as inventory from "../account_inventory";
 import * as discovery from "../discovery";
 import { Quit } from "../subprocess";
 import { Option, compare } from "./models";
@@ -14,6 +15,7 @@ export class Catalog {
   available: Option[] = [];
   loading = false;
   next = 0;
+  onInventoryChanged?: () => void;
   private quit = new Quit();
   private failure = new Failure();
   private paused = false;
@@ -54,7 +56,9 @@ export class Catalog {
       for (const account of ["", ...known.filter(a => a.provider === provider).map(a => a.dir)]) {
         if (this.quit.aborted) return;
         try {
-          for (const model of await read(account, this.quit))
+          const models = await read(account, this.quit);
+          if (inventory.observeModels(provider, account, models)) this.onInventoryChanged?.();
+          for (const model of models)
             found.push(
               Object.assign(new Option(), {
                 provider,

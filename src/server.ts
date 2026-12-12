@@ -948,14 +948,18 @@ export class Server {
         reply.ok({});
         return;
       case "account.refresh": {
-        const written = inventory.refresh(request.payload.input);
+        const written = inventory.refresh(request.payload.input, request.payload.readonly);
         const service = launch.service(this);
         service.launch_previews.refreshInventory();
         void service.launch_history?.sync();
-        this.runtime.account_inventory_revision++;
-        this.runtime.refreshed();
-        this.publish();
+        this.inventoryChanged();
         reply.ok(written ? { written } : {});
+        return;
+      }
+      case "account.unlock": {
+        inventory.unlock();
+        this.inventoryChanged();
+        reply.ok({});
         return;
       }
       case "account.restore":
@@ -1403,6 +1407,11 @@ export class Server {
       }
     }
   }
+  inventoryChanged(): void {
+    this.runtime.account_inventory_revision++;
+    this.runtime.refreshed();
+    this.publish();
+  }
   /** `account`'s models in `cwd`. The read starts the provider's CLI; a
    * request for the same list joins it. It ends within 15 s, or when a
    * handoff pauses the daemon. */
@@ -1413,7 +1422,10 @@ export class Server {
     const quit = new ModelQuit();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const done = Promise.race([
-      agentModels.read(provider, account, quit, cwd),
+      agentModels.read(provider, account, quit, cwd).then(models => {
+        if (inventory.observeModels(provider, account, models)) this.inventoryChanged();
+        return models;
+      }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           reject(Error("TimedOut"));

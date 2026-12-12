@@ -124,6 +124,7 @@ export const operations = [
   "account.signin.sync",
   "account.signin.close",
   "account.refresh",
+  "account.unlock",
   "account.restore",
   "account.remove",
   "session.snapshot",
@@ -259,6 +260,7 @@ export function versions(op: string): { protocol?: number; runtime_protocol?: nu
 export function once(op: Op): boolean {
   switch (op) {
     case "account.refresh":
+    case "account.unlock":
     case "account.restore":
     case "account.remove":
     case "session.command":
@@ -773,7 +775,8 @@ const requests = {
     y: ["i32", -1],
   },
   "account.signin.close": { id: "string" },
-  "account.refresh": { input: ["?string", null] },
+  "account.refresh": { input: ["?string", null], readonly: ["?string", null] },
+  "account.unlock": {},
   "account.restore": { provider: "provider", account: "string" },
   "account.remove": { provider: "provider", account: "string" },
   "launcher.catalog": { workspace: ["u32", 0], cwd: ["string", ""], preview: ["bool", true] },
@@ -1067,6 +1070,7 @@ export interface ReplyPayloads {
   "account.signin.sync": Ok & { state: import("./signin_service").Snapshot | null };
   "account.signin.close": Ok;
   "account.refresh": Ok & { written?: { path: string; contents: string } };
+  "account.unlock": Ok;
   "account.restore": Ok & { account: import("./accounts").Known };
   "account.remove": Ok & { deleted: boolean };
   "launcher.models": Ok & { models: import("./agent_models").Choice[] };

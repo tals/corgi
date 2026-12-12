@@ -19,6 +19,7 @@ import * as formats from "./persist/state_formats";
 import * as accounts from "./accounts";
 import * as profiles from "./agent_profiles";
 import * as accountService from "./account_service";
+import * as accountCommand from "./account_command";
 import * as launcherData from "./launcher_data";
 import * as launchLabel from "./launch/label";
 import { Writer } from "./text";
@@ -620,4 +621,160 @@ for await(const line of createInterface({input:process.stdin})) {
   } finally {
     await worker.stop();
   }
+});
+
+test("observing a newer model version upgrades matching inventory models for that account only", () => {
+  const other = join(root, "claude-other");
+  mkdirSync(other);
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": {
+          provider: "claude",
+          dir,
+          model: "claude-opus-4-5",
+          launches: {
+            default: { model: "claude-opus-4-6" },
+            fast: { label: "fast", model: "claude-sonnet-4-5-20250929", effort: "low" },
+            floating: { label: "floating", model: "opus" },
+          },
+        },
+        "claude/other": {
+          provider: "claude",
+          dir: other,
+          model: "claude-opus-4-5",
+        },
+      },
+    }),
+  );
+
+  // Observing newer models for `work` upgrades its account model and matching launches,
+  // leaves floating aliases alone, and does not touch `other`.
+  expect(
+    inventory.observeModels("claude", dir, [
+      { id: "claude-opus-4-7", name: "Claude Opus 4.7" },
+      { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+    ]),
+  ).toBe(true);
+  // Repeating the same observation is a no-op.
+  expect(
+    inventory.observeModels("claude", dir, [
+      { id: "claude-opus-4-7", name: "Claude Opus 4.7" },
+      { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+    ]),
+  ).toBe(false);
+
+  const saved = JSON.parse(readFileSync(inventory.path(), "utf8"));
+  expect(saved.accounts["claude/work"].model).toBe("claude-opus-4-7");
+  expect(saved.accounts["claude/work"].launches.default.model).toBe("claude-opus-4-7");
+  expect(saved.accounts["claude/work"].launches.fast.model).toBe("claude-sonnet-4-6");
+  expect(saved.accounts["claude/work"].launches.floating.model).toBe("opus");
+  expect(saved.accounts["claude/other"].model).toBe("claude-opus-4-5");
+});
+
+test("readonly import blocks all Corgi writes and model auto-upgrades until unlocked or re-imported", async () => {
+  const doc = {
+    accounts: {
+      "claude/work": {
+        provider: "claude",
+        dir,
+        model: "claude-opus-4-6",
+        yolo: false,
+        launches: {
+          fast: { label: "fast", model: "claude-sonnet-4-5-20250929" },
+        },
+      },
+    },
+  };
+  inventory.refresh(JSON.stringify(doc), "aprofile");
+  const beforeBytes = readFileSync(inventory.path(), "utf8");
+  expect(inventory.readonlyOwner()).toBe("aprofile");
+
+  // Reload without -i preserves readonly.
+  inventory.refresh(null);
+  expect(inventory.readonlyOwner()).toBe("aprofile");
+  expect(() => inventory.refresh(null, "aprofile")).toThrow("Usage");
+
+  // All Corgi mutations are rejected or skipped while readonly, and accounts.json bytes stay untouched.
+  const known = accounts.find("claude", dir)!;
+  expect(() => accounts.rename(known, "renamed")).toThrow("InventoryReadOnly");
+  expect(() => accounts.renameDefault("claude", "mine")).toThrow("InventoryReadOnly");
+  expect(() => accounts.configure("claude", dir, "work", { flags: "", env: [], model: "opus" })).toThrow(
+    "InventoryReadOnly",
+  );
+  expect(() => accounts.add("codex", "other", root)).toThrow("InventoryReadOnly");
+  expect(() => accounts.stage("claude", "staged")).toThrow("InventoryReadOnly");
+  await expect(accounts.remove(known)).rejects.toThrow("InventoryReadOnly");
+  expect(() =>
+    profiles.save({ provider: "claude", account: dir, name: "extra", options: { flags: "", env: [] }, yolo: false }),
+  ).toThrow("InventoryReadOnly");
+  const existingProfile = profiles.list()[0];
+  expect(() => profiles.remove(existingProfile.id)).toThrow("InventoryReadOnly");
+  accounts.setInventoryYolo("claude", dir, true);
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }, { id: "claude-sonnet-4-6" }])).toBe(false);
+  expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+
+  // Unlocking clears readonly persistently without touching accounts.json, re-enabling edits and model upgrades.
+  expect(inventory.unlock()).toBe(true);
+  expect(inventory.readonlyOwner()).toBeNull();
+  expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }])).toBe(true);
+  expect(JSON.parse(readFileSync(inventory.path(), "utf8")).accounts["claude/work"].model).toBe("claude-opus-4-7");
+
+  // Re-importing with --readonly locks again; re-importing without --readonly unlocks.
+  inventory.refresh(JSON.stringify(doc), "aprofile");
+  expect(inventory.readonlyOwner()).toBe("aprofile");
+  inventory.refresh(JSON.stringify(doc));
+  expect(inventory.readonlyOwner()).toBeNull();
+});
+
+test("accountService.data exposes readonly owner across the launcher data boundary", async () => {
+  inventory.refresh(JSON.stringify({ accounts: { work: { provider: "claude", dir } } }), "aprofile");
+  const r = new Runtime();
+  const wire = await accountService.data(r);
+  expect(wire.readonly).toBe("aprofile");
+  expect(launcherData.read(JSON.parse(JSON.stringify(wire)), profiles.list()).readonly).toBe("aprofile");
+  inventory.unlock();
+  const unlocked = await accountService.data(r);
+  expect(unlocked.readonly).toBeUndefined();
+  expect(launcherData.read(JSON.parse(JSON.stringify(unlocked)), profiles.list()).readonly).toBeUndefined();
+});
+
+test("account refresh CLI parses --readonly and rollback strips readonly without touching accounts.json", async () => {
+  const file = join(root, "import.json");
+  writeFileSync(file, JSON.stringify({ accounts: { "claude/work": { provider: "claude", dir, label: "work" } } }));
+  const stderr: string[] = [];
+  const originalWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderr.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    expect(await accountCommand.command(["refresh", "--readonly", "aprofile"])).toBe(2);
+    expect(await accountCommand.command(["refresh", "-i", file, "--readonly", "   "])).toBe(2);
+    expect(await accountCommand.command(["refresh", "-i", file, "--readonly", "aprofile"])).toBe(0);
+    expect(inventory.readonlyOwner()).toBe("aprofile");
+    expect(await accountCommand.command(["refresh", "--readonly=other", "-i", file])).toBe(0);
+    expect(inventory.readonlyOwner()).toBe("other");
+
+    stderr.length = 0;
+    expect(await accountCommand.command(["rename", "work", "renamed"])).toBe(1);
+    expect(stderr.join("")).toContain("managed by other");
+
+    // Downgrading account state revision to 738680b45c00 drops readonly without rewriting accounts.json.
+    const beforeBytes = readFileSync(inventory.path(), "utf8");
+    expect(files.prepareRollback(join(root, "old.sock"), ["738680b45c00"])).toBe(true);
+    expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+    const downgradedState = JSON.parse(readFileSync(files.statePath(), "utf8"));
+    expect(downgradedState.format).toBe("738680b45c00");
+    expect(downgradedState.readonly).toBeUndefined();
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+});
+
+test("observeModels upgrades default-account private launch options when writable", () => {
+  accounts.configure("claude", "", "", { flags: "", env: [], model: "claude-opus-4-6" });
+  expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(true);
+  expect(accounts.launchOptions("claude", "").model).toBe("claude-opus-4-7");
 });

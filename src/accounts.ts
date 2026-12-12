@@ -222,6 +222,7 @@ export function inventoryAccount(provider: Provider, dir: string) {
 export async function remember(provider: Provider, account: string): Promise<boolean> {
   if (
     !account ||
+    files.readonlyOwner() ||
     files.seen(load(), provider, account) ||
     forgotten(account) ||
     find(provider, account) ||
@@ -230,7 +231,13 @@ export async function remember(provider: Provider, account: string): Promise<boo
     return false;
   try {
     return files.update(pair => {
-      if (files.seen(pair.state, provider, account) || forgotten(account) || find(provider, account)) return false;
+      if (
+        pair.state.readonly ||
+        files.seen(pair.state, provider, account) ||
+        forgotten(account) ||
+        find(provider, account)
+      )
+        return false;
       register(pair, { provider, dir: account, name: nameOf(provider, account), managed: false });
       return true;
     });
@@ -274,6 +281,7 @@ export async function configured(provider: Provider, cwd: string, signed_in: boo
  * stays with the default, whoever signs in to it. */
 export function renameDefault(provider: Provider, name: string) {
   files.update(({ state, inventory: doc }) => {
+    if (state.readonly) throw Error("InventoryReadOnly");
     if (name) unused(provider, name, "");
     const entry = registration(doc, provider, "");
     if (entry) inventory.setLabel(entry[0], entry[1], name || adapter(provider).label, state);
@@ -290,8 +298,9 @@ export function launchOptions(provider: Provider, account: string): agentOptions
   return inventory.effective(privateLaunchOptions(provider, account), inventoryAccount(provider, account)?.options);
 }
 export function setInventoryYolo(provider: Provider, account: string, enabled: boolean) {
-  if (!inventoryAccount(provider, account)) return;
+  if (files.readonlyOwner() || !inventoryAccount(provider, account)) return;
   files.update(pair => {
+    if (pair.state.readonly) return;
     const entry = registration(pair.inventory, provider, account)?.[1];
     if (entry) (entry.launches?.default?.yolo !== undefined ? entry.launches.default : entry).yolo = enabled;
   });
@@ -309,6 +318,7 @@ export function configure(
   if (clean.env.some(([key]) => key === adapter(provider).accounts.env)) throw Error("AccountEnvironmentOverride");
   files.update(pair => {
     const { state } = pair;
+    if (state.readonly) throw Error("InventoryReadOnly");
     if (account || name) unused(provider, name, account);
     if (account) {
       const known = find(provider, account);
@@ -411,6 +421,7 @@ export function suggest(provider: Provider, login: Login | null, except: string 
 /** Calls `account` `name` from now on; its folder stays where it is. */
 export function rename(account: Known, name: string): Known {
   files.update(pair => {
+    if (pair.state.readonly) throw Error("InventoryReadOnly");
     unused(account.provider, name, account.dir);
     register(pair, { ...account, name });
   });
@@ -428,6 +439,7 @@ function unforget(value: Saved, provider: Provider, dir: string) {
 }
 function list(account: Known, created?: string) {
   files.update(pair => {
+    if (pair.state.readonly) throw Error("InventoryReadOnly");
     unused(account.provider, account.name, account.dir);
     register(pair, account);
     if (created) pair.state.owners.push({ provider: account.provider, dir: account.dir, created });
@@ -437,6 +449,7 @@ function list(account: Known, created?: string) {
 }
 /** Lists `dir`, a folder the user has, as an account called `name`. */
 export function add(provider: Provider, name: string, dir: string): Known {
+  files.assertWritable();
   if (!adapter(provider).accounts.signin) throw Error("AccountManagementUnsupported");
   unused(provider, name);
   const folder = canonical(dir);
@@ -493,6 +506,7 @@ function folderIdentity(dir: string): string | null {
  * which the caller then signs in to. Its number is the first free one; a
  * cancelled sign-in's leftover link, whose folder is gone, frees its own. */
 export function stage(provider: Provider, name: string | null = null): Staged {
+  files.assertWritable();
   if (!adapter(provider).accounts.signin) throw Error("AccountManagementUnsupported");
   if (name !== null) unused(provider, name);
   const parent = made(provider);
@@ -511,6 +525,7 @@ export function stage(provider: Provider, name: string | null = null): Staged {
 /** Moves a staged account's folder in, once its sign-in worked out, and
  * lists it as `name`: the one asked for, or one its login suggests. */
 export async function adopt(s: Staged, name?: string): Promise<Known> {
+  files.assertWritable();
   name ??= s.name ?? suggest(s.provider, await identity(s.provider, s.dir));
   if (!placeholder(s.dir, s.temp) || !staging(s.temp)) throw Error("NotStaged");
   unused(s.provider, name);
@@ -577,11 +592,13 @@ function copy(from: string, to: string) {
  * once its agent has signed out; another is forgotten, its folder left
  * alone, and Corgi doesn't list it again until it's added back. */
 export async function remove(account: Known): Promise<boolean> {
+  files.assertWritable();
   const dir = canonical(account.dir),
     owned = owns(account),
     provider = account.provider;
   if (owned) await rm(account.dir, { recursive: true });
   files.update(pair => {
+    if (pair.state.readonly) throw Error("InventoryReadOnly");
     const match = registration(pair.inventory, provider, dir);
     if (match) delete pair.inventory.accounts[match[0]];
     const state = pair.state;
@@ -634,6 +651,7 @@ export function removed(): Known[] {
  * account by that name. */
 export function restore(provider: Provider, dir: string): Known {
   const restored = files.update(pair => {
+    if (pair.state.readonly) throw Error("InventoryReadOnly");
     const gone = removed().find(a => a.provider === provider && a.dir === dir);
     if (!gone) throw Error("AccountNotFound");
     const entry = registration(pair.inventory, provider, dir),

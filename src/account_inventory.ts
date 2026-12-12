@@ -7,6 +7,7 @@ import * as agentName from "./agent_name";
 import * as accountLabel from "./account_label";
 import * as agentOptions from "./agent_options";
 import * as files from "./account_files";
+import * as modelUpgrade from "./model_upgrade";
 
 export type Settings = Partial<Omit<agentOptions.Options, "model" | "effort">> & {
   model?: string | null;
@@ -182,15 +183,97 @@ export function decode(value: unknown): Account[] {
   });
 }
 export const list = () => files.read().rows;
-export function refresh(input: string | null) {
+export const readonlyOwner = () => files.readonlyOwner();
+export const unlock = () => files.unlock();
+export function refresh(input: string | null, readonly: string | null = null) {
   if (input === null) {
+    if (readonly !== null) throw Error("Usage");
     files.read(true);
     return;
   }
   const document = JSON.parse(input);
   decode(document);
-  return files.replaceInventory(document);
+  return files.replaceInventory(document, readonly);
 }
 export function find(provider: Provider, dir: string) {
   return list().find(a => a.provider === provider && a.dir === dir);
+}
+function upgradesDefinition(definition: Definition, observed: readonly modelUpgrade.Observed[]): boolean {
+  let changed = false;
+  if (typeof definition.model === "string") {
+    const next = modelUpgrade.upgraded(definition.model, observed);
+    if (next) {
+      definition.model = next;
+      changed = true;
+    }
+  }
+  if (definition.launches) {
+    for (const launch of Object.values(definition.launches)) {
+      if (!launch || typeof launch.model !== "string") continue;
+      const next = modelUpgrade.upgraded(launch.model, observed);
+      if (next) {
+        launch.model = next;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+function hasUpgrade(
+  definition: Definition | undefined,
+  launch: agentOptions.Options | undefined,
+  observed: readonly modelUpgrade.Observed[],
+): boolean {
+  if (definition) {
+    if (typeof definition.model === "string" && modelUpgrade.upgraded(definition.model, observed)) return true;
+    if (definition.launches) {
+      for (const item of Object.values(definition.launches))
+        if (item && typeof item.model === "string" && modelUpgrade.upgraded(item.model, observed)) return true;
+    }
+  }
+  return Boolean(launch?.model && modelUpgrade.upgraded(launch.model, observed));
+}
+const checkedObserved = new WeakMap<object, Set<string>>();
+
+/** Upgrades any pinned older model for `(provider, account)` in the inventory when a newer version is observed. */
+export function observeModels(
+  provider: Provider,
+  account: string,
+  observed: readonly modelUpgrade.Observed[],
+): boolean {
+  if (!observed.length) return false;
+  const current = files.read();
+  if (current.state.readonly) return false;
+  const dir = accounts.normalize(provider, account);
+  const memoKey = `${provider}\0${dir}\0${observed.map(o => o.id).join("\0")}`;
+  let seen = checkedObserved.get(current);
+  if (seen?.has(memoKey)) return false;
+  if (!seen) checkedObserved.set(current, (seen = new Set()));
+  if (seen.size > 512) seen.clear();
+  seen.add(memoKey);
+
+  const row = current.rows.find(a => a.provider === provider && a.dir === dir);
+  const target = row ? current.inventory.accounts[row.key] : undefined;
+  const launchEntry = current.state.launch.find(l => l.provider === provider && l.account === dir);
+  if (!hasUpgrade(target, launchEntry?.options, observed)) return false;
+  try {
+    return files.update(pair => {
+      if (pair.state.readonly) return false;
+      let changed = false;
+      for (const def of Object.values(pair.inventory.accounts)) {
+        if (def.provider === provider && directory(def) === dir && upgradesDefinition(def, observed)) changed = true;
+      }
+      for (const entry of pair.state.launch) {
+        if (entry.provider !== provider || entry.account !== dir || !entry.options.model) continue;
+        const next = modelUpgrade.upgraded(entry.options.model, observed);
+        if (next) {
+          entry.options.model = next;
+          changed = true;
+        }
+      }
+      return changed;
+    });
+  } catch {
+    return false;
+  }
 }

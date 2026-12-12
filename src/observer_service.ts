@@ -22,6 +22,7 @@ import type { Snapshot, Lost, Request as ObserverRequest } from "./providers/sna
 import type { Request } from "./protocol";
 import { Model } from "./providers/model";
 import * as accounts from "./accounts";
+import * as inventory from "./account_inventory";
 import * as integration from "./integration";
 import * as os from "./os";
 import * as agentRetry from "./agent_retry";
@@ -73,6 +74,7 @@ export function start(server: Server) {
     settling: 0,
   };
   if (!server.summaries) workers.summaries.selected = setup.loadSelection(setup.path(server.socket));
+  workers.summaries.catalog.onInventoryChanged = () => server.inventoryChanged();
   server.summaries = workers.summaries;
   server.usage = workers.usage;
   services.set(server, workers);
@@ -478,6 +480,11 @@ function apply(server: Server, actor: Actor, held: Held, now: number) {
     runtime.conversations.observeHook(actor, held.event, held.seq, actorWatched(server, actor.id), now, held.presence),
     actor.state.state,
   );
+  if (held.event.model) {
+    const pane = runtime.panes.find(p => p.attachment.actor === actor);
+    if (pane && inventory.observeModels(actor.provider(), pane.account(), [{ id: held.event.model }]))
+      server.inventoryChanged();
+  }
   if (prompted && actor.state.last_seq === held.seq) runtime.raiseActorRecent(actor);
   workers.summaries.reconcile(runtime.conversations.items, runtime.panes);
   if (held.event.initial_request) workers.summaries.names.offer(actor, held.event.initial_request);
@@ -622,6 +629,8 @@ export async function tick(server: Server) {
           actor.observeSnapshot(snapshot, actorWatched(server, actor.id), clock.microTimestamp(), retry_at > 0),
           actor.state.state,
         );
+        if (snapshot.model && inventory.observeModels(provider, account, [{ id: snapshot.model }]))
+          server.inventoryChanged();
         if (
           snapshot.lifecycle &&
           !binding &&

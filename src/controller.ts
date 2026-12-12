@@ -5279,6 +5279,21 @@ export class Controller {
     launch.pinned = true;
     try {
       switch (action.kind) {
+        case "unlock":
+          launch.manager.error = "";
+          try {
+            await call(this.connection, "account.unlock", {});
+            delete machine.profiles.data.readonly;
+            launch.data = machine.profiles.data;
+            launch.manager.error = "";
+            machine.profiles.invalidate();
+            this.readProfiles(true);
+          } catch (error) {
+            launch.manager.fail(signin.problem(error));
+          } finally {
+            this.dirty = true;
+          }
+          return;
         case "find":
           this.findAgents(true);
           return;
@@ -5491,6 +5506,8 @@ export class Controller {
       }
     } finally {
       switch (action.kind) {
+        case "unlock":
+          break;
         case "configure":
         case "model":
         case "clone":

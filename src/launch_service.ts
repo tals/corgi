@@ -67,6 +67,7 @@ export function service(server: Server) {
   let value = services.get(server);
   if (!value) {
     value = new Service();
+    value.launch_previews.onInventoryChanged = () => server.inventoryChanged();
     services.set(server, value);
   }
   return value;
