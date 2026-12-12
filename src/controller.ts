@@ -2031,8 +2031,8 @@ export class Controller {
     if (!prefs.onboarding_complete && !this.onboarding)
       this.onboarding = Object.assign(new onboarding.State(), { preset: prefs.preset, prefix: prefs.prefix });
   }
-  /** Folds or unfolds a group header, on whichever machine it lists. */
-  private toggleGroup(key: viewerRef.Workspace): void {
+  /** Folds or unfolds a workspace, optionally applying its new state to the machine. */
+  private toggleGroup(key: viewerRef.Workspace, scope: "workspace" | "machine" = "workspace"): void {
     const owner = this.rowOf(key);
     if (!owner) return;
     const { machine, id } = owner;
@@ -2043,6 +2043,10 @@ export class Controller {
       const before = this.sidebarView(this.sidebarEntries());
       this.agentOffset().set(before.offset);
       if (before.columns) this.setColumnOffset(1, before.columns.right_offset);
+    }
+    if (scope === "machine")
+      machine.folded_groups = index >= 0 ? [] : machine.runtime.workspaces.items.map(ws => ws.id);
+    else if (index >= 0) {
       folded[index] = folded[folded.length - 1];
       folded.pop();
     } else if (folded.length < max_workspaces) folded.push(id);
@@ -2088,7 +2092,7 @@ export class Controller {
     const agents = this.agentEntries(
       false,
       mode,
-      sidebar.hasSections(mode) ? (this.scope_preview_since ??= this.agent_since.clone()) : this.agent_since,
+      mode.sort === "activity" ? (this.scope_preview_since ??= this.agent_since.clone()) : this.agent_since,
     );
     return {
       sidebar_compact: compact,
@@ -2511,7 +2515,7 @@ export class Controller {
   }
   agentEntries(unfolded = false, mode = this.agentListMode(), since = this.agent_since): Entry[] {
     // Unified By Workspace includes empty workspaces as well.
-    if (mode.render === "unified_workspace") return this.compactEntries(unfolded, mode.sort);
+    if (mode.render === "unified_workspace") return this.compactEntries(unfolded, mode.sort, since);
     const all = sidebar.isAllScope(mode.render);
     const sectioned = sidebar.hasSections(mode);
     const compact = sidebar.isCompact(mode.render);
@@ -2528,7 +2532,6 @@ export class Controller {
       for (const ws of machine.runtime.workspaces.items) {
         if (ws.archived && (!shown || ws.id !== this.current().id)) continue;
         if (!all && ws.id !== this.current().id) continue;
-        const workspace = this.workspaceRef(ws.id, machine);
         if (all && !sectioned) {
           const total = totals.find(w => w.id === ws.id);
           if (!total || total.agents === 0) continue;
@@ -2550,25 +2553,7 @@ export class Controller {
           entries.push(...this.placedAgents(ws, machine, rows));
           continue;
         }
-        for (const { entry, start } of rows) {
-          const qualified = agentRows.qualify(entry, machine.id),
-            key = qualified.target as viewerRef.Agent,
-            pin = ws.pinned_agents.findIndex(t => agentOrder.equal(t, entry.target)),
-            rank = ws.activity_order.findIndex(t => agentOrder.equal(t, entry.target)),
-            kind = agentSections.section(entry),
-            shown = since.shown(key, kind, entry.focused);
-          items.push({
-            key,
-            entry: qualified,
-            workspace,
-            checkout: worktreeAgents.listedWorktree(ws.worktrees, entry.target, entry.cwd),
-            section: shown,
-            since: since.observe(key, shown, start, now_ms),
-            pin: pin < 0 ? null : pin,
-            rank: rank < 0 ? ws.activity_order.length : rank,
-          });
-          if (shown !== kind) held.add(key);
-        }
+        items.push(...this.activityItems(ws, machine, rows, since, now_ms, held));
       }
     }
     if (!sectioned) {
@@ -2591,6 +2576,35 @@ export class Controller {
     if (compact) for (const entry of arranged) entry.compact = sidebar.isAgent(entry.target);
     return arranged;
   }
+  private activityItems(
+    ws: Workspace,
+    machine: Machine,
+    rows: ReturnType<Controller["machineAgents"]>,
+    since: agentSections.Since,
+    now_ms: number,
+    held: Set<string>,
+  ): agentSections.Item[] {
+    const workspace = this.workspaceRef(ws.id, machine);
+    return rows.map(({ entry, start }) => {
+      const qualified = agentRows.qualify(entry, machine.id),
+        key = qualified.target as viewerRef.Agent,
+        pin = ws.pinned_agents.findIndex(t => agentOrder.equal(t, entry.target)),
+        rank = ws.activity_order.findIndex(t => agentOrder.equal(t, entry.target)),
+        kind = agentSections.section(entry),
+        shown = pin < 0 ? since.shown(key, kind, entry.focused) : kind;
+      if (shown !== kind) held.add(key);
+      return {
+        key,
+        entry: qualified,
+        workspace,
+        checkout: worktreeAgents.listedWorktree(ws.worktrees, entry.target, entry.cwd),
+        section: shown,
+        since: since.observe(key, pin < 0 ? shown : "starred", start, now_ms),
+        pin: pin < 0 ? null : pin,
+        rank: rank < 0 ? ws.activity_order.length : rank,
+      };
+    });
+  }
   /** A workspace's header in the grouped list, then its agents unless it's folded
    * and the caller did not ask for every agent. */
   private workspaceTree(
@@ -2601,6 +2615,7 @@ export class Controller {
     conversations: subagentTooltip.ConversationIndex,
     compact?: WorkspaceEntry,
     sort: sidebar.Sort = "manual",
+    activity?: agentSections.Since,
   ): Entry[] {
     const folded = machine.folded_groups.includes(ws.id),
       here = machine === this.machine && ws.id === this.current().id,
@@ -2647,11 +2662,10 @@ export class Controller {
             }),
           )
         : [];
-    return [
-      header,
-      ...links,
-      ...this.placedAgents(ws, machine, sort === "activity" ? this.compactAgents(ws, rows) : rows),
-    ];
+    const agents = activity
+      ? this.compactActivity(ws, machine, rows, activity)
+      : this.placedAgents(ws, machine, sort === "activity" ? this.recentAgents(ws, rows) : rows);
+    return [header, ...links, ...agents];
   }
   private linkPane(ws: Workspace, machine: Machine, pane: number | null): Entry["link_pane"] {
     if (pane === null) return;
@@ -2666,9 +2680,21 @@ export class Controller {
     const number = render.tabNumber(index, this.prefs.preset);
     return { pane: viewerRef.pane(machine.id, pane), label: title ? `${number} ${title}` : String(number) };
   }
-  /** A workspace's agents for the compact tree: starred first, then unstarred,
-   * each in recent order. */
-  private compactAgents(ws: Workspace, rows: ReturnType<Controller["machineAgents"]>) {
+  private compactActivity(
+    ws: Workspace,
+    machine: Machine,
+    rows: ReturnType<Controller["machineAgents"]>,
+    since: agentSections.Since,
+  ): Entry[] {
+    const held = new Set<string>();
+    const items = this.activityItems(ws, machine, rows, since, milliTimestamp(), held);
+    since.place(items, held);
+    return agentSections.arrangeFlat(items, (_workspace, checkout) =>
+      this.checkoutLabel(ws.id, checkout, false, machine),
+    );
+  }
+  /** The flat Dual View orders starred and unstarred rows by recency. */
+  private recentAgents(ws: Workspace, rows: ReturnType<Controller["machineAgents"]>) {
     const starred = rows.filter(r => r.entry.starred),
       unstarred = rows.filter(r => !r.entry.starred);
     const byRecent = (a: (typeof rows)[number], b: (typeof rows)[number], fallback: OrderTarget[]) =>
@@ -2695,7 +2721,7 @@ export class Controller {
   /** The compact sidebar's one tree, in the workspace list's order: each
    * workspace, empty ones too, with its agents under it. While rows name
    * machines, a machine's line goes above its workspaces, as in that list. */
-  private compactEntries(unfolded = false, sort: sidebar.Sort = "activity"): Entry[] {
+  private compactEntries(unfolded = false, sort: sidebar.Sort = "activity", since = this.agent_since): Entry[] {
     const labels = this.machineLabels(),
       entries: Entry[] = [],
       indexes = new Map<Machine, subagentTooltip.ConversationIndex>(),
@@ -2735,7 +2761,18 @@ export class Controller {
         conversations = subagentTooltip.indexConversations(machine.runtime.conversations);
         indexes.set(machine, conversations);
       }
-      entries.push(...this.workspaceTree(ws, machine, "", unfolded, conversations, row, sort));
+      entries.push(
+        ...this.workspaceTree(
+          ws,
+          machine,
+          "",
+          unfolded,
+          conversations,
+          row,
+          sort,
+          sort === "activity" ? since : undefined,
+        ),
+      );
     }
     return entries.map(e => ({ ...e, compact: true }));
   }
@@ -10065,6 +10102,16 @@ export class Controller {
       const rows = this.workspaceRows();
       const entries = this.sidebarEntries();
       const side = this.sidebarView(entries, rows);
+      if (!release && button === 16) {
+        const hit = side.hit(x, y);
+        const entry = hit.tag === "entry" ? entries[hit.entry] : undefined;
+        if (entry?.compact && entry.exit === null && sidebar.isGroup(entry.target)) {
+          this.clicks.reset();
+          this.ui_mouse_down = true;
+          this.toggleGroup(entry.target.group, "machine");
+          return;
+        }
+      }
       const worktree_hit = sidebar.worktreeAt(side, rows, x, y);
       if (!release && button === 0 && worktree_hit && !resource_workspace_press && !this.copy_mode) {
         this.ui_mouse_down = true;
@@ -10534,14 +10581,11 @@ export class Controller {
     }
     this.trackRunning();
     const live = new Set<string>();
-    for (const p of this.runtime.panes) {
-      if (p.agent.provider === null) continue;
-      const key = viewerRef.pane(this.machine.id, p.id);
-      live.add(key);
-    }
-    for (const session of this.runtime.sessions) {
-      const key = viewerRef.headless(this.machine.id, session.id);
-      live.add(key);
+    for (const machine of this.machines) {
+      for (const pane of machine.runtime.panes) {
+        if (pane.agent.provider !== null) live.add(viewerRef.pane(machine.id, pane.id));
+      }
+      for (const session of machine.runtime.sessions) live.add(viewerRef.headless(machine.id, session.id));
     }
     this.agent_since.keep(live);
     this.prompt_stale = true;

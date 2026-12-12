@@ -1906,22 +1906,34 @@ test("workspace headers count working, needs input, and unread without double-co
   }
 });
 
-test("compact sidebar sorts by recency with starred agents first, without a section header", async () => {
+test("compact sidebar sorts by activity piles with starred agents first, without section headers", async () => {
   const snapshot: any = pair();
-  // Add panes 4 and 5 to workspace 1 so we have 2 starred (1, 2) and 2 unstarred (4, 5).
-  for (const id of [4, 5]) {
+  // Add panes 4, 5, 6, 7 to workspace 1: 2 starred (1, 2), 1 working (4), 1 ready (5), 2 idle (6, 7).
+  for (const id of [4, 5, 6, 7]) {
     snapshot.workspaces[0].model.nodes.push({ pane: id });
     snapshot.workspaces[0].model.tabs.push({ id, root: snapshot.workspaces[0].model.nodes.length - 1, title: "" });
     snapshot.panes.push({
       ...snapshot.panes[0],
       id,
       tab: id,
-      agent: { ...snapshot.panes[0].agent, name: `agent-${id}`, session: `s-${id}` },
+      agent: {
+        ...snapshot.panes[0].agent,
+        name: `agent-${id}`,
+        session: `s-${id}`,
+        state: id === 4 ? "working" : "idle",
+        attention: id === 5 ? "finished" : "none",
+      },
     });
   }
-  snapshot.workspaces[0].pinned_agents = [{ pane: 1 }, { pane: 2 }];
-  snapshot.workspaces[0].agent_order = [{ pane: 4 }, { pane: 5 }, { pane: 1 }, { pane: 2 }];
-  snapshot.workspaces[0].recent_order = [{ pane: 5 }, { pane: 2 }, { pane: 4 }, { pane: 1 }];
+  snapshot.workspaces[0].pinned_agents = [{ pane: 2 }, { pane: 1 }];
+  snapshot.workspaces[0].activity_order = [
+    { pane: 7 },
+    { pane: 5 },
+    { pane: 6 },
+    { pane: 4 },
+    { pane: 1 },
+    { pane: 2 },
+  ];
   const { s, sent } = recording(snapshot);
   s.width = 100;
   s.height = 30;
@@ -1929,12 +1941,22 @@ test("compact sidebar sorts by recency with starred agents first, without a sect
     await s.perform({ name: "compact-sidebar" });
     const w = (id: number) => viewerRef.workspace(s.machine.id, id),
       p = (id: number) => viewerRef.pane(s.machine.id, id);
-    // Default is sorted: starred on top by recent_order (2, 1), then unstarred by recent_order (5, 4), no section headers.
+    // Default is sorted: starred by pinned_agents (2, 1), then working (4), ready (5), idle by activity_order (7, 6).
     expect(s.prefs.compactSidebar()).toBe(true);
     let entries = s.agentEntries() as sidebar.Entry[];
     expect(entries.some(e => sidebar.isSection(e.target))).toBe(false);
-    expect(entries.map(e => e.target)).toEqual([{ group: w(1) }, p(2), p(1), p(5), p(4), { group: w(2) }, p(3)]);
-    // Dragging within starred in sorted mode sends agent.recent, and cannot cross into unstarred.
+    expect(entries.map(e => e.target)).toEqual([
+      { group: w(1) },
+      p(2),
+      p(1),
+      p(4),
+      p(5),
+      p(7),
+      p(6),
+      { group: w(2) },
+      p(3),
+    ]);
+    // Dragging within starred sends agent.pin; dragging within an activity pile sends agent.place.
     const side = s.sidebarView(entries);
     expect(side.scopeQualifier()).toBe("Unified");
     const rowY = (index: number) => {
@@ -1944,10 +1966,16 @@ test("compact sidebar sorts by recency with starred agents first, without a sect
       }
       throw Error(`row ${index} not visible`);
     };
-    // Drag p(1) (index 2) above p(2) (index 1).
+    // Drag p(1) (index 2) above p(2) (index 1) within starred.
     await s.input(bytes(`\x1b[<0;6;${rowY(2)}M\x1b[<32;6;${rowY(1)}M\x1b[<0;6;${rowY(1)}m`));
     await s.settle();
-    expect(sent.at(-1)).toEqual({ "agent.recent": { workspace: 1, target: { pane: 1 }, before: { pane: 2 } } });
+    expect(sent.at(-1)).toEqual({
+      "agent.pin": { workspace: 1, target: { pane: 1 }, before: { pane: 2 }, pinned: true },
+    });
+    // Drag p(6) (index 6) above p(7) (index 5) within idle.
+    await s.input(bytes(`\x1b[<0;6;${rowY(6)}M\x1b[<32;6;${rowY(5)}M\x1b[<0;6;${rowY(5)}m`));
+    await s.settle();
+    expect(sent.at(-1)).toEqual({ "agent.place": { workspace: 1, target: { pane: 6 }, before: { pane: 7 } } });
   } finally {
     viewer.close(s);
   }
