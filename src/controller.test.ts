@@ -4640,7 +4640,7 @@ test("the prompt's conversation is a Corgi agent while a Corgi pane holds it, an
     // It goes on in it.
     expect([s.prompt.conversation.provider, s.prompt.conversation.session]).toEqual(["claude", "c1"]);
     // In a pane: a Corgi agent, counted, jumped to, and chosen it goes to the pane.
-    s.receiveSnapshot({ ...folders("/a"), headless_sessions: [{ ...corgi, pane: 1 }, agent] });
+    s.receiveSnapshot({ ...folders("/a", "/b"), headless_sessions: [{ ...corgi, pane: 1 }, agent] });
     const entries = s.agentEntries();
     expect(entries.map((e: sidebar.Entry) => [e.target, e.name])).toContainEqual([
       viewerRef.headless(s.machine.id, 7),
@@ -4649,9 +4649,10 @@ test("the prompt's conversation is a Corgi agent while a Corgi pane holds it, an
     expect(entries.find((e: sidebar.Entry) => e.name === "Corgi")).toMatchObject({ state: "blocked", unread: true });
     expect(s.workspaceEntries()[0]).toMatchObject({ agents: 2, attention: 1, unread: 1 });
     expect(s.firstUnreadAgent(1)).toEqual(viewerRef.headless(s.machine.id, 7));
-    const focus = spyOn(s, "focusPane");
+    s.switchWorkspace(2);
+    expect(s.focused().id).toBe(2);
     s.selectAgent(viewerRef.headless(s.machine.id, 7));
-    expect(focus).toHaveBeenCalledWith(1);
+    expect(s.focused().id).toBe(1);
     expect(s.prompt.open).toBe(false);
     // Its row's menu stays open while the row does.
     const menu = new TabMenu({ tab: 7, headless: true, anchor_x: 0 });
@@ -7646,6 +7647,30 @@ test("tab and agent navigation only scroll for offscreen agents", async () => {
     expect(nameRow(39)).toBe(21);
     await s.perform({ name: "tab", value: 1 });
     expect(view().offset).toBe(0);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("switching to a Corgi tab reveals the live conversation held by its pane", async () => {
+  const snapshot = agentTabs();
+  const chat = { id: 7, workspace: 1, provider: "claude", corgi: true, session: "chat", pane: 25 };
+  const { s } = recording({
+    ...snapshot,
+    panes: snapshot.panes.map(p => (p.id === chat.pane ? { ...p, agent: undefined } : p)),
+    headless_sessions: [{ ...chat, id: 6, session: "old", exited: true }, chat],
+  });
+  s.width = 100;
+  s.height = 17;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.current().agent_order = snapshot.panes.map(p => (p.id === chat.pane ? { headless: chat.id } : { pane: p.id }));
+  s.machine.folded_groups.push(1);
+  try {
+    await s.perform({ name: "tab", value: 16 });
+    expect(s.focused().id).toBe(chat.pane);
+    expect(s.machine.folded_groups).toEqual([]);
+    expect(screen.lines(s.frame(), s.width, s.height)[10]).toContain("Corgi");
   } finally {
     viewer.close(s);
   }

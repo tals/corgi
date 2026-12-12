@@ -2888,7 +2888,7 @@ export class Controller {
     } else {
       const id = resolved.id,
         session = this.listedSessions().find(s => s.id === id);
-      if (session?.corgi && session.pane !== null && this.pane(session.pane)) this.focusPane(session.pane);
+      if (session?.corgi && session.pane !== null && this.pane(session.pane)) this.enterPane(session.pane);
       else if (session?.corgi) {
         if (!this.prompt.open) void this.perform({ name: "prompt" });
       } else if (session) {
@@ -2951,8 +2951,10 @@ export class Controller {
           return viewerRef.headless(this.machine.id, id);
     }
     const p = this.focused();
-    if (p && p.agent.provider !== null) return viewerRef.pane(this.machine.id, p.id);
-    return null;
+    if (!p) return null;
+    if (p.agent.provider !== null) return viewerRef.pane(this.machine.id, p.id);
+    const chat = this.runtime.corgi_sessions.find(s => !s.exited && s.pane === p.id);
+    return chat ? viewerRef.headless(this.machine.id, chat.id) : null;
   }
   private rememberAgent(): void {
     if (!this.current().id) return;
