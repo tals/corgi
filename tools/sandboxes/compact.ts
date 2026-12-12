@@ -50,7 +50,7 @@ const workspaces: { name: string; agents: [string, State][] }[] = [
 
 export const world: World = {
   configure(s) {
-    s.settings({ sidebar_render: "unified_workspace", sidebar_sort: "activity" });
+    s.settings({ sidebar_render: "unified_workspace", sidebar_sorts: { unified_workspace: "activity" } });
   },
   seed(s) {
     for (const ws of workspaces) s.write(join(s.dir, ws.name, "README.md"), `# ${ws.name}\n`);

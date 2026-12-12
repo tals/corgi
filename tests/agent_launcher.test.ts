@@ -239,7 +239,7 @@ console.log('LAUNCH FIXTURE READY'); await Bun.sleep(120000);
     this.assertEqual(preset.effort, "high");
     const entries = (await this.rpc({ op: "launcher.catalog", workspace: this.ws, preview: false })).agents;
     this.assertEqual(preset.label, "Reviewer");
-    const row = entries.find((a: any) => a.label === "Codex · Reviewer").row,
+    const row = entries.find((a: any) => a.label === "Reviewer").row,
       id = row.slice(8);
     this.assertFalse(existsSync(this.launches));
     await view.advance(0.3);
@@ -1440,8 +1440,8 @@ for await (const chunk of Bun.stdin.stream()) writeSync(fd, chunk);
     this.assertFalse("corgi_intensity" in readSaved());
     await clickSetting("UI Style");
     await clickSetting("UI Style");
-    // Options open on Sidebar position (3), then Sidebar style (5); Intensity is eight rows down.
-    await view.input("\x1b[B".repeat(8) + "\x1b[H");
+    // Options open on Sidebar position (3), then Sidebar style (4); Intensity is seven rows down.
+    await view.input("\x1b[B".repeat(7) + "\x1b[H");
     await this.until(async () => readSaved().corgi_intensity === 0);
     await view.input("\x1b");
     this.assertEqual(readSaved().resources, { enabled: true });

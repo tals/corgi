@@ -74,23 +74,15 @@ export function catalog(r: Runtime, preview?: visibility.Preview): Agent[] {
       const entry = accounts.inventoryAccount(p.provider, p.account),
         preset = entry?.launches?.find(l => !l.primary && l.name === p.name),
         name = accountLabel.name(p.name, preset?.label),
-        label = accountLabel.launchName(
-          entry?.markdown !== undefined && preset?.label !== undefined ? entry.name : undefined,
-          name,
-        ),
         names = name === p.name ? [p.name] : [name, p.name],
         model_name = learnedModelName(p.provider, p.options.model);
       return {
         agent: `profile/${p.id}`,
         names: entry
-          ? [
-              ...names.map(name => `${p.provider}/${entry.name}/${name}`),
-              ...names.filter(name => name !== entry.name),
-              ...(label !== name && label !== p.name ? [label] : []),
-            ]
+          ? [...names.map(name => `${p.provider}/${entry.name}/${name}`), ...names.filter(name => name !== entry.name)]
           : names,
         row: Row.ofProfile(p.id),
-        label,
+        label: name,
         launcher: !preview || !!entry?.command || visibility.saved(preview, p),
         name,
         ...(preset?.label !== undefined ? { markdown: preset.label } : {}),

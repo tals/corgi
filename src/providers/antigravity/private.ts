@@ -23,7 +23,7 @@ export function temporaryDirectory(root: string) {
 export function remove(root: string) {
   if (temporaryDirectory(root)) rmSync(root, { recursive: true, force: true });
 }
-/** agy writes every conversation. A private home gives ephemeral clients their own history. */
+/** agy writes every conversation. A private .gemini directory gives ephemeral clients their own history. */
 export function create(account: string, inference: boolean) {
   const root = temporary();
   try {

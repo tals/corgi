@@ -119,7 +119,7 @@ test("controller pane geometry agrees with its complete sidebar without construc
   );
   // This geometry does not depend on workspace or list contents.
   view.prefs.sidebar_render = "dual_all";
-  view.prefs.sidebar_sort = "manual";
+  view.prefs.sidebar_sorts = { dual_all: "manual" };
   const picker = new Picker(1);
   const focus = new sidebarFocus.State({ workspace: view.workspaceRef(1) });
   try {

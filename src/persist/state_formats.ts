@@ -40,6 +40,7 @@ import * as r_4f699ef5ff52 from "./revisions/20261205_031235_4f699ef5ff52_persis
 import * as r_8f9e6461d4c9 from "./revisions/20261207_042507_8f9e6461d4c9_bind_the_dual_sidebar_order_to_its_workspace_sco";
 import * as r_738680b45c00 from "./revisions/20261209_152201_738680b45c00_move_account_registrations_into_the_keyed_accoun";
 import * as r_28c68cc7785f from "./revisions/20261212_014254_28c68cc7785f_add_readonly_inventory_owner_to_account_state";
+import * as r_aa8e37f85995 from "./revisions/20261212_031816_aa8e37f85995_store_sidebar_sort_per_view";
 
 export const revisions = [
   r_1dfaa1773956.revision,
@@ -82,6 +83,7 @@ export const revisions = [
   r_8f9e6461d4c9.revision,
   r_738680b45c00.revision,
   r_28c68cc7785f.revision,
+  r_aa8e37f85995.revision,
 ];
 export const heads = {
   accounts: r_28c68cc7785f.revision.id,
@@ -89,7 +91,7 @@ export const heads = {
   checkpoint: r_1dfaa1773956.revision.id,
   handoff: r_3a005bd21b0d.revision.id,
   workspaces: r_f4c12b1642bd.revision.id,
-  viewer: r_8f9e6461d4c9.revision.id,
+  viewer: r_aa8e37f85995.revision.id,
 };
 export const current = heads.state;
 const histories = formats.histories(heads, revisions);

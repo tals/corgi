@@ -11,6 +11,8 @@ import * as corgiBadge from "./corgi_badge";
 import * as resourceTooltip from "./resource_tooltip";
 import * as gitTooltip from "./git_tooltip";
 import * as dropdown from "./dropdown";
+import { Slide } from "./card_transition";
+import { milliTimestamp } from "./clock";
 import * as worktrees from "./worktrees";
 import type * as hostImages from "./host_images";
 import * as rowGlide from "./row_glide";
@@ -247,7 +249,7 @@ export interface Search {
  * scoped to each workspace or all agents. */
 export const render_methods = ["unified_workspace", "unified_all", "dual_workspace", "dual_all"] as const;
 export type RenderMethod = (typeof render_methods)[number];
-/** How the agent list orders agents: in activity sections, or as dragged. */
+/** How the agent list orders agents: adaptively by activity, or as dragged. */
 export const sidebar_sorts = ["activity", "manual"] as const;
 export type Sort = (typeof sidebar_sorts)[number];
 /** A sidebar layout choice: how workspaces and agents render, and how agents sort. */
@@ -258,6 +260,30 @@ export interface AgentListMode {
 export function sameMode(a: AgentListMode | null, b: AgentListMode | null): boolean {
   return a !== null && b !== null && a.render === b.render && a.sort === b.sort;
 }
+/** Per-view sticky agent sort preferences; omitted views default to adaptive activity sorting. */
+export type SidebarSorts = Partial<Record<RenderMethod, Sort>>;
+/** The effective sort for `render`, defaulting to adaptive activity sorting. */
+export function sortFor(sorts: SidebarSorts | undefined, render: RenderMethod): Sort {
+  return sorts?.[render] ?? "activity";
+}
+/** A single pick from the sidebar style menu: either a view layout (using its sticky sort)
+ * or an update to a specific view's sticky sort order. */
+export type ScopeChoice = RenderMethod | { render: RenderMethod; sort: Sort };
+export function isSortChoice(choice: ScopeChoice): choice is { render: RenderMethod; sort: Sort } {
+  return typeof choice !== "string";
+}
+/** Applies a view or per-view sort pick on top of `mode` and `sorts`. */
+export function applyChoice(mode: AgentListMode, choice: ScopeChoice, sorts?: SidebarSorts): AgentListMode {
+  return isSortChoice(choice)
+    ? { render: choice.render, sort: choice.sort }
+    : { render: choice, sort: sortFor(sorts, choice) };
+}
+/** Display subtitle for a specific view, e.g. "Dual View · By Workspace". */
+export function renderTitle(render: RenderMethod): string {
+  const group = isCompact(render) ? i18n.t`Unified View` : i18n.t`Dual View`;
+  const scope = isAllScope(render) ? i18n.t`All agents` : i18n.t`By Workspace`;
+  return `${group} · ${scope}`;
+}
 export function isCompact(render: RenderMethod): boolean {
   return render === "unified_workspace" || render === "unified_all";
 }
@@ -266,7 +292,11 @@ export function isAllScope(render: RenderMethod): boolean {
 }
 /** Whether this mode groups agents into activity sections (starred/working/ready/idle/done). */
 export function hasSections(mode: AgentListMode): boolean {
-  return mode.render !== "unified_workspace" && mode.sort === "activity";
+  return mode.sort === "activity" && (mode.render === "dual_workspace" || mode.render === "unified_all");
+}
+/** Whether this mode orders agents adaptively inside workspace groups without activity section headers. */
+export function hasFlatActivity(mode: AgentListMode): boolean {
+  return mode.sort === "activity" && !hasSections(mode);
 }
 /** One of the sidebar's two lists. */
 export type Section = "workspaces" | "agents";
@@ -275,7 +305,7 @@ type Band = { rows: number };
 const band_min = 10;
 const band_default = 24;
 const band_pane_rows = 12;
-const scope_menu_width = 34;
+const scope_menu_width = 42;
 /** Header totals for a group entry; `current` marks the selected workspace. */
 export interface Group {
   agents: number;
@@ -3822,94 +3852,234 @@ function portLine(
   return null;
 }
 
-/** A row of the agent list's menu: a render+sort choice, or a section heading. */
-type MenuRow = AgentListMode | "unified_heading" | "dual_heading";
+/** A row of the agent list's menu: a view choice or a section heading divider. */
+type MenuRow = RenderMethod | "unified_heading" | "dual_heading";
 const layout_rows: readonly MenuRow[] = [
   "unified_heading",
-  { render: "unified_workspace", sort: "activity" },
-  { render: "unified_all", sort: "manual" },
+  "unified_workspace",
+  "unified_all",
   "dual_heading",
-  { render: "dual_workspace", sort: "activity" },
-  { render: "dual_workspace", sort: "manual" },
-  { render: "dual_all", sort: "manual" },
+  "dual_workspace",
+  "dual_all",
 ];
-function selectable(row: MenuRow): row is AgentListMode {
-  return typeof row !== "string";
+const sort_page_rows = 3;
+function selectable(row: MenuRow): row is RenderMethod {
+  return row !== "unified_heading" && row !== "dual_heading";
 }
-/** Hover popover under the agents header for choosing which agents are
- * listed and how they're ordered. */
-export class ScopeMenu {
-  pinned = false;
-  hovered: AgentListMode | null = null;
-  constructor(fields: Partial<ScopeMenu> = {}) {
-    Object.assign(this, fields);
-  }
-  /** Under the agents header, or moved up as far as it must to fit. */
-  static bounds(side: View, cols: number, rows: number): Rect {
-    const agents = side.agents(),
-      wide = Math.max(sat(agents.width, 2 + lists_x), scope_menu_width),
-      width = Math.min(cols, side.band ? scope_menu_width : wide),
-      x = Math.min(side.agentsX() + 1 + lists_x, cols - width);
-    const height = Math.min(layout_rows.length + 2, sat(rows, 1));
-    const y = Math.min(agents.middle() + 1, sat(sat(rows, 1), height));
-    return new Rect(x, y, width, height);
-  }
-  static hit(side: View, cols: number, rows: number, x: number, y: number): AgentListMode | null {
-    const items = layout_rows,
-      b = ScopeMenu.bounds(side, cols, rows);
-    if (b.h < items.length + 2) return null;
-    const index = dropdown.hit(b, items.length, x, y),
-      row = index === null ? null : items[index];
-    return row !== null && selectable(row) ? row : null;
-  }
-  move(current: AgentListMode, step: number): void {
-    const choices = layout_rows.filter(selectable);
-    const index = choices.findIndex(choice => sameMode(choice, this.hovered ?? current));
-    this.hovered = choices[mod((index < 0 ? 0 : index) + step, choices.length)];
-    this.pinned = true;
-  }
-  draw(w: Writer, side: View, cols: number, rows: number, mode: AgentListMode): void {
-    const items = layout_rows,
-      b = ScopeMenu.bounds(side, cols, rows);
-    if (b.h < items.length + 2 || b.w < 16) return;
-    dropdown.draw(
-      w,
-      b,
-      scopeOptions(mode).map(row => ({
-        ...row,
-        divider: row.choice === null,
-        hovered: row.choice !== null && sameMode(this.hovered, row.choice),
-      })),
-    );
-  }
+export type ScopeHit =
+  | { kind: "render"; render: RenderMethod }
+  | { kind: "edit"; render: RenderMethod }
+  | { kind: "back" }
+  | { kind: "sort"; render: RenderMethod; sort: Sort };
+export function sortLabel(sort: Sort): string {
+  return sort === "activity" ? i18n.t`Adaptive` : i18n.t`Manual`;
 }
-/** The same layout and scope choices appear in the agents dropdown and UI Style. */
-export function scopeOptions(mode: AgentListMode) {
-  return layout_rows.map(choice => {
-    if (!selectable(choice)) {
-      const text = choice === "unified_heading" ? i18n.t`Unified View` : `⊟ ${i18n.t`Dual View`}`;
-      return { choice: null, text, note: "", current: false };
-    }
-    return {
-      choice,
-      text: isAllScope(choice.render) ? i18n.t`All agents` : i18n.t`By Workspace`,
-      ...scopeNote(choice.sort),
-      current: sameMode(choice, mode),
-    };
-  });
-}
-function scopeNote(sort: Sort): Pick<dropdown.Choice, "note" | "runs"> {
-  if (sort === "manual") return { note: i18n.t`manual` };
-  const activity = "\0";
-  const [before, after] = i18n.t`by ${activity}`.split(activity);
+export const sortOptionsTitle = () => i18n.t`Agent sort options`;
+export const backHeaderLabel = () => ` ← ${i18n.t`back`} `;
+/** Inline per-view sort state with a chevron to edit it. */
+export function sortSummary(sort: Sort, lit = false): Pick<dropdown.Choice, "note" | "runs"> {
+  const tone: palette.Token = lit ? "strong" : "faint";
+  if (sort === "manual") {
+    const runs: dropdown.Run[] = [
+      [i18n.t`Manual`, tone],
+      [" ›", tone],
+    ];
+    return { note: runs.map(([part]) => part).join(""), runs };
+  }
   const runs: dropdown.Run[] = [
-    [before, "faint"],
+    [i18n.t`Adaptive`, tone],
+    [" ", "faint"],
     [sections.working.glyph, sections.working.token],
     [" ", "faint"],
     [sections.ready.glyph, sections.ready.token],
     [" ", "faint"],
     [sections.idle.glyph, sections.idle.token],
-    [after, "faint"],
+    [" ›", tone],
+  ];
+  return { note: runs.map(([part]) => part).join(""), runs };
+}
+/** Hover popover under the agents header for choosing a view and editing each view's sticky sort order. */
+export class ScopeMenu {
+  pinned = false;
+  hovered: RenderMethod | null = null;
+  hovered_sort = false;
+  editing: RenderMethod | null = null;
+  edit_hovered: Sort | null = null;
+  transition = new Slide();
+  constructor(fields: Partial<ScopeMenu> = {}) {
+    Object.assign(this, fields);
+  }
+  /** Under the agents header, or moved up as far as it must to fit. */
+  static bounds(side: View, cols: number, rows: number, editing = false): Rect {
+    const agents = side.agents(),
+      wide = Math.max(sat(agents.width, 2 + lists_x), scope_menu_width),
+      width = Math.min(cols, side.band ? scope_menu_width : wide),
+      x = Math.min(side.agentsX() + 1 + lists_x, cols - width);
+    const height = Math.min((editing ? sort_page_rows : layout_rows.length) + 2, sat(rows, 1));
+    const y = Math.min(agents.middle() + 1, sat(sat(rows, 1), height));
+    return new Rect(x, y, width, height);
+  }
+  bounds(side: View, cols: number, rows: number): Rect {
+    return ScopeMenu.bounds(side, cols, rows, this.editing !== null);
+  }
+  /** The top-border ` ← back ` hit span on the sort-options page, in 0-based cells. */
+  static backSpan(b: Rect): { x: number; w: number } | null {
+    const w = displayWidth(backHeaderLabel());
+    return b.w >= w + 4 ? { x: b.x + 2, w } : null;
+  }
+  /** The 0-based x column where a view row's inline sort/chevron hit target begins. */
+  static sortHitX(b: Rect, render: RenderMethod, sort: Sort): number {
+    const text = isAllScope(render) ? i18n.t`All agents` : i18n.t`By Workspace`,
+      note = sortSummary(sort).note,
+      room = Math.max(0, b.w - 8),
+      note_room = Math.max(0, room - Math.min(displayWidth(text), Math.ceil(room / 2)) - 2);
+    return b.x + b.w - 2 - Math.min(displayWidth(note), note_room) - 1;
+  }
+  hit(side: View, cols: number, rows: number, x: number, y: number, sorts?: SidebarSorts): ScopeHit | null {
+    const b = this.bounds(side, cols, rows);
+    if (this.editing !== null) {
+      if (b.h < sort_page_rows + 2) return null;
+      const back = ScopeMenu.backSpan(b);
+      if (back && y === b.y && x >= back.x && x < back.x + back.w) return { kind: "back" };
+      if (x <= b.x || x + 1 >= b.x + b.w || y <= b.y || y + 1 >= b.y + b.h) return null;
+      if (y === b.y + 2) return { kind: "sort", render: this.editing, sort: "activity" };
+      if (y === b.y + 3) return { kind: "sort", render: this.editing, sort: "manual" };
+      return null;
+    }
+    if (b.h < layout_rows.length + 2) return null;
+    const index = dropdown.hit(b, layout_rows.length, x, y),
+      row = index === null ? null : layout_rows[index];
+    if (row === null || !selectable(row)) return null;
+    if (x >= ScopeMenu.sortHitX(b, row, sortFor(sorts, row))) return { kind: "edit", render: row };
+    return { kind: "render", render: row };
+  }
+  hoverAt(side: View, cols: number, rows: number, x: number, y: number, sorts?: SidebarSorts): void {
+    const found = this.hit(side, cols, rows, x, y, sorts);
+    if (this.editing !== null) {
+      this.edit_hovered = found?.kind === "sort" ? found.sort : null;
+      return;
+    }
+    this.hovered = found?.kind === "edit" || found?.kind === "render" ? found.render : null;
+    this.hovered_sort = found?.kind === "edit";
+  }
+  openEdit(render: RenderMethod, sorts?: SidebarSorts, at = milliTimestamp()): void {
+    if (this.editing === render) return;
+    this.transition.start(1, at);
+    this.editing = render;
+    this.edit_hovered = sortFor(sorts, render);
+    this.hovered_sort = false;
+    this.pinned = true;
+  }
+  closeEdit(at = milliTimestamp()): boolean {
+    if (this.editing === null) return false;
+    const target = this.editing;
+    this.transition.start(-1, at);
+    this.editing = null;
+    this.edit_hovered = null;
+    this.hovered = target;
+    this.hovered_sort = false;
+    return true;
+  }
+  move(current: AgentListMode, step: number, sorts?: SidebarSorts): void {
+    if (this.editing !== null) {
+      const index = sidebar_sorts.indexOf(this.edit_hovered ?? sortFor(sorts, this.editing));
+      this.edit_hovered = sidebar_sorts[mod((index < 0 ? 0 : index) + step, sidebar_sorts.length)];
+      this.pinned = true;
+      return;
+    }
+    const choices = layout_rows.filter(selectable);
+    const index = choices.indexOf(this.hovered ?? current.render);
+    this.hovered = choices[mod((index < 0 ? 0 : index) + step, choices.length)];
+    this.hovered_sort = false;
+    this.pinned = true;
+  }
+  preview(current: AgentListMode, sorts?: SidebarSorts): AgentListMode | null {
+    if (this.editing !== null) return { render: this.editing, sort: this.edit_hovered ?? sortFor(sorts, this.editing) };
+    if (this.hovered !== null) return { render: this.hovered, sort: sortFor(sorts, this.hovered) };
+    return null;
+  }
+  confirm(current: AgentListMode, sorts?: SidebarSorts): ScopeChoice | null {
+    if (this.editing !== null) return { render: this.editing, sort: this.edit_hovered ?? sortFor(sorts, this.editing) };
+    return this.hovered;
+  }
+  draw(w: Writer, side: View, cols: number, rows: number, mode: AgentListMode, sorts?: SidebarSorts): void {
+    const b = this.bounds(side, cols, rows),
+      needed = (this.editing !== null ? sort_page_rows : layout_rows.length) + 2;
+    if (b.h < needed || b.w < 16) return;
+    const body = new Writer();
+    this.drawCard(body, b, mode, sorts);
+    this.transition.draw(w, body.s, b, cols, rows);
+  }
+  private drawCard(w: Writer, b: Rect, mode: AgentListMode, sorts?: SidebarSorts): void {
+    if (this.editing !== null) {
+      const faint = new Style({ fg: "faint", bg: "surface" }).sgr(),
+        strong = new Style({ fg: "strong", bg: "surface", bold: true }).sgr(),
+        back = backHeaderLabel(),
+        back_w = displayWidth(back);
+      dropdown.draw(w, b, []);
+      if (b.w >= back_w + 4) w.write(`\x1b[${b.y + 1};${b.x + 3}H${faint}${back}`);
+      const title_x = b.x + 3 + back_w;
+      const title_room = sat(b.x + b.w - 2, title_x);
+      if (title_room > 2) {
+        w.write(`\x1b[${b.y + 1};${title_x + 1}H${strong}`);
+        writeEllipsis(w, ` ${sortOptionsTitle()} `, title_room);
+      }
+      dropdown.row(w, b, 1, {
+        text: renderTitle(this.editing),
+        note: "",
+        current: false,
+        hovered: false,
+        heading: true,
+      });
+      const active = sortFor(sorts, this.editing);
+      sortOptions(active).forEach((opt, i) =>
+        dropdown.row(w, b, 2 + i, { ...opt, hovered: this.edit_hovered === opt.sort }),
+      );
+      w.write("\x1b[0m");
+      return;
+    }
+    dropdown.draw(
+      w,
+      b,
+      scopeOptions(mode, sorts, this.hovered_sort ? this.hovered : null).map(row => ({
+        ...row,
+        divider: row.choice === null,
+        hovered: row.choice !== null && this.hovered === row.choice,
+      })),
+    );
+  }
+}
+/** The same view rows with inline per-view sort states appear in the agents dropdown and UI Style. */
+export function scopeOptions(mode: AgentListMode, sorts?: SidebarSorts, lit_sort: RenderMethod | null = null) {
+  return layout_rows.map(choice => {
+    if (!selectable(choice)) {
+      const text = choice === "unified_heading" ? i18n.t`Unified View` : `⊟ ${i18n.t`Dual View`}`;
+      return { choice: null, text, note: "", runs: undefined as dropdown.Run[] | undefined, current: false };
+    }
+    return {
+      choice,
+      text: isAllScope(choice) ? i18n.t`All agents` : i18n.t`By Workspace`,
+      ...sortSummary(sortFor(sorts, choice), lit_sort === choice),
+      current: choice === mode.render,
+    };
+  });
+}
+export function sortOptions(active: Sort) {
+  return sidebar_sorts.map(sort => ({
+    sort,
+    text: sortLabel(sort),
+    ...scopeNote(sort),
+    current: sort === active,
+  }));
+}
+function scopeNote(sort: Sort): Pick<dropdown.Choice, "note" | "runs"> {
+  if (sort === "manual") return { note: i18n.t`as dragged` };
+  const runs: dropdown.Run[] = [
+    [sections.working.glyph, sections.working.token],
+    [" ", "faint"],
+    [sections.ready.glyph, sections.ready.token],
+    [" ", "faint"],
+    [sections.idle.glyph, sections.idle.token],
   ];
   return { note: runs.map(([part]) => part).join(""), runs };
 }

@@ -44,10 +44,11 @@ export function size(cell: Cell): { side: number; top: number } {
   return { side, top: Math.floor((cell.height - side) / 2) };
 }
 /** Each mark as last drawn, and the size and colors it was drawn at. */
-const drawn = new Map<Brand, { key: string; image: hostImages.Image }>();
+const drawn = new Map<string, { key: string; image: hostImages.Image }>();
 
 /** Shows `brand`'s mark at column `col` of row `row`; `top` when it sits in
- * a card drawn over the rest. */
+ * a card drawn over the rest, and `fade` (0–1) blends it toward `bg` for
+ * dimmed sidebar previews. */
 export function place(
   frame: hostImages.FrameImages,
   brand: Brand,
@@ -55,18 +56,25 @@ export function place(
   row: number,
   cell: Cell,
   top = false,
+  fade = 0,
 ): boolean {
   const { side } = size(cell);
-  let mark = drawn.get(brand);
-  if (mark?.key !== key(brand, cell)) {
-    const rgba = rasterize(fill(brand).layers, art[brand].view, side, side);
+  const amount = Math.round(Math.max(0, Math.min(1, fade)) * 100);
+  const slot = `${brand}:${amount}`;
+  let mark = drawn.get(slot);
+  if (mark?.key !== key(brand, cell, amount)) {
+    const layers =
+      amount > 0
+        ? fill(brand).layers.map(layer => ({ d: layer.d, rgb: palette.mix(layer.rgb, palette.colors.bg, amount) }))
+        : fill(brand).layers;
+    const rgba = rasterize(layers, art[brand].view, side, side);
     drawn.set(
-      brand,
-      (mark = { key: key(brand, cell), image: new hostImages.Image({ rgba, width: side, height: side }) }),
+      slot,
+      (mark = { key: key(brand, cell, amount), image: new hostImages.Image({ rgba, width: side, height: side }) }),
     );
   }
   return frame.show(mark.image, { col, row, y: size(cell).top, top });
 }
-function key(brand: Brand, cell: Cell) {
-  return `${cell.width}x${cell.height} ${fill(brand).colors}`;
+function key(brand: Brand, cell: Cell, amount: number) {
+  return `${cell.width}x${cell.height} ${fill(brand).colors} ${amount ? palette.colors.bg.join(",") : ""}`;
 }
