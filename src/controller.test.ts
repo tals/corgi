@@ -7615,7 +7615,7 @@ function agentTabs() {
   return snapshot;
 }
 
-test("tab and agent navigation center once, leaving manual scrolling and mouse selection alone", async () => {
+test("tab and agent navigation only scroll for offscreen agents", async () => {
   const { s } = recording(agentTabs());
   s.width = 100;
   s.height = 24;
@@ -7624,13 +7624,19 @@ test("tab and agent navigation center once, leaving manual scrolling and mouse s
   const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
   const nameRow = (id: number) => view().fieldRect(viewerRef.pane(s.machine.id, id), s.workspaceRows())?.y;
   try {
+    expect(nameRow(25)).toBeUndefined();
     await s.perform({ name: "tab", value: 16 });
     expect(nameRow(25)).toBe(17);
+    const centered = view().offset;
     await s.perform({ name: "next-agent" });
-    expect(nameRow(26)).toBe(17);
-    await s.input(bytes("\x1b[<65;5;18M".repeat(6)));
+    expect(s.focused().id).toBe(26);
+    expect(view().offset).toBe(centered);
+    await s.perform({ name: "tab", value: 14 });
+    expect(s.focused().id).toBe(23);
+    expect(view().offset).toBe(centered);
+    await s.input(bytes("\x1b[<65;5;18M".repeat(7)));
     s.frame();
-    expect(nameRow(26)).toBeUndefined();
+    expect(nameRow(23)).toBeUndefined();
     const offset = view().offset;
     await s.input(bytes("\x1b[<0;6;14M\x1b[<0;6;14m"));
     expect(s.focused().id).toBe(30);

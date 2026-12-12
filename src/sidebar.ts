@@ -1650,10 +1650,13 @@ export class View {
       offset += 1;
     return offset;
   }
-  /** Center an agent, or as many agents counted by a badge as fit together
+  /** Center an offscreen agent, or as many agents counted by a badge as fit together
    * with the nearest. Only offsets within one screen of the target can win. */
   private center(index: number, side?: Badge["side"]): number {
     if (this.splitBand) return this.agents().center(index, side);
+    // A visible name is enough, even if the activity line is clipped.
+    if (!side && index >= this.offset && this.entryTop(this.offset, index) < this.drawEnd(this.badge("below")))
+      return this.offset;
     const { prev, next } = this.index;
     const height = this.listRows();
     const last_active = prev[this.count];

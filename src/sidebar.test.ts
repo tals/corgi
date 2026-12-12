@@ -2179,11 +2179,23 @@ test("the arrow badges center nearby agents together without skipping the neares
   }
 });
 
-test("centering a two-line agent clamps to the first and last full screen", () => {
+test("a visible name stays put even when its activity line is clipped, unless a badge hides the name", () => {
+  const entries = agents(30);
+  const view = View.init(80, 20, true, 10, entries.length).withEntries(entries);
+  expect(view.hit(5, 19)).toEqual({ tag: "entry", entry: 14 });
+  expect(view.revealInColumn(14, "center").offset).toBe(10);
+  entries[20].state = "working";
+  const covered = view.withEntries(entries);
+  expect(covered.badge("below")?.y).toBe(19);
+  expect(covered.revealInColumn(14, "center").offset).toBe(13);
+});
+
+test("centering an offscreen agent clamps to the first and last full screen", () => {
   const entries = agents(30);
   const view = View.init(80, 24, true, 10, entries.length).withEntries(entries);
   expect(view.revealInColumn(0, "center")).toEqual({ column: 0, offset: 0 });
-  expect(view.revealInColumn(14, "center")).toEqual({ column: 0, offset: 12 });
+  expect(view.revealInColumn(14, "center")).toEqual({ column: 0, offset: 10 });
+  expect(view.revealInColumn(16, "center")).toEqual({ column: 0, offset: 14 });
   expect(view.revealInColumn(29, "center")).toEqual({ column: 0, offset: 25 });
   expect(view.revealInColumn(14)).toEqual({ column: 0, offset: 10 });
 });
