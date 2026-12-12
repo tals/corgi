@@ -450,3 +450,24 @@ test("sign-in input has its own sequence and account mutations use the connectio
   expect(protocol.once("account.restore")).toBe(true);
   expect(protocol.once("account.remove")).toBe(true);
 });
+
+test("file.read defaults id and cwd to empty strings while file.stat stays metadata-only", () => {
+  expect(protocol.decode("file.stat", { path: "src/app.ts" })).toEqual({ path: "src/app.ts", cwd: "" });
+  expect(protocol.decode("file.read", { path: "src/app.ts", at: 0, length: 65536 })).toEqual({
+    path: "src/app.ts",
+    id: "",
+    cwd: "",
+    at: 0n,
+    length: 65536,
+  });
+  expect(protocol.decode("file.read", { path: "src/app.ts", cwd: "/work", at: 0, length: 65536 })).toEqual({
+    path: "src/app.ts",
+    id: "",
+    cwd: "/work",
+    at: 0n,
+    length: 65536,
+  });
+  expect(() => protocol.decode("file.read", { path: "src/app.ts", cwd: 123, at: 0, length: 64 })).toThrow(
+    "UnexpectedToken",
+  );
+});

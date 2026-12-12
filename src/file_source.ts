@@ -71,9 +71,11 @@ export interface Options {
   signal?: AbortSignal;
   /** Where the file is: this computer's disk unless another's daemon reads it. */
   files?: fileAccess.Files;
+  /** Just-resolved or in-flight lookup (and optional prefetched bytes) for `path`, reused once on open. */
+  found?: fileAccess.Found | Promise<fileAccess.Found | null>;
 }
 /** A file just opened, and what its handle said of it. */
-type Opened = { fh: fileAccess.Handle; info: fileAccess.Info };
+type Opened = { fh: fileAccess.Handle; info: fileAccess.Info; binary?: boolean };
 export class Source {
   /** A code file that grows past `code_limit` turns into a log. */
   mode: Mode;
@@ -155,12 +157,20 @@ export class Source {
     } catch (error) {
       // Another computer's file was replaced as it opened: the new one opens.
       if (!errors.is(error, "FileChanged")) throw error;
-      return await Source.start(path, opts);
+      return await Source.start(path, opts.found ? { ...opts, found: undefined } : opts);
     }
   }
   private static async start(path: string, opts: Options): Promise<Source> {
-    // The first read takes this handle, so another computer's file opens in few round trips.
-    const fh = await (opts.files ?? fileAccess.here).open(path);
+    // The first read takes this handle, so another computer's file opens in one round trip.
+    const files = opts.files ?? fileAccess.here;
+    let known = (await opts.found) ?? undefined;
+    if (opts.signal?.aborted) throw Error("Aborted");
+    if (opts.found !== undefined && known === undefined) throw Error("NotFound");
+    if (known && known.path !== path) known = undefined;
+    if (!known && files.peek) known = await files.peek(path);
+    if (opts.signal?.aborted) throw Error("Aborted");
+    const open_path = known?.path ?? path;
+    const fh = await files.open(open_path, known);
     let info: fileAccess.Info;
     try {
       info = await fh.info();
@@ -168,10 +178,18 @@ export class Source {
       await fh.close().catch(() => {});
       throw error;
     }
-    const whole = (opts.files ?? fileAccess.here).limits.whole;
-    const source = new Source(path, opts.mode ?? modeFor(path, info.size, whole), opts);
+    const binary =
+      known !== undefined &&
+      known.path === info.path &&
+      known.id === info.id &&
+      known.size === info.size &&
+      known.mtime === info.mtime
+        ? known.binary
+        : undefined;
+    const source_opts = opts.found ? { ...opts, found: undefined } : opts;
+    const source = new Source(open_path, opts.mode ?? modeFor(open_path, info.size, files.limits.whole), source_opts);
     try {
-      await source.load({ fh, info }, opts.line ?? null);
+      await source.load({ fh, info, binary }, opts.line ?? null);
       source.stop();
     } catch (error) {
       await source.close();
@@ -275,10 +293,10 @@ export class Source {
       parts: Uint8Array[] = [];
     let info: fileAccess.Info,
       got = 0,
-      binary = false;
+      binary = opened?.binary === true;
     try {
       info = opened?.info ?? (await fh.info());
-      for (;;) {
+      while (!binary) {
         // As much as its size says, or with no size, until it ends.
         const want = Math.min(block, limit - got, info.size > 0 ? info.size - got : block);
         if (want <= 0) break;
@@ -287,7 +305,7 @@ export class Source {
           this.stop();
         }
         const bytes = await fh.read(got, want);
-        binary ||= got === 0 && nul(bytes, 8192);
+        binary ||= got === 0 && fileAccess.isBinaryHead(bytes);
         parts.push(bytes);
         got += bytes.length;
         if (binary || bytes.length < want) break;

@@ -346,6 +346,7 @@ $.requests|file.stat.path: string
 $.requests|file.stat.cwd: string
 $.requests|file.read.path: string
 $.requests|file.read.id: string
+$.requests|file.read.cwd: string
 $.requests|file.read.at: u64
 $.requests|file.read.length: u32
 $.requests|file.count.path: string

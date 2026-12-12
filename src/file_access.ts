@@ -9,6 +9,7 @@
 import { constants, fstatSync, readSync, watch, type BigIntStats } from "node:fs";
 import { open, stat, statfs, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
+import { isAbsolute } from "node:path";
 import * as errors from "./errors";
 import * as fileRef from "./file_ref";
 import * as jobs from "./jobs";
@@ -24,9 +25,11 @@ export interface Info {
   /** The same while the path names the same file: its device and inode. */
   id: string;
 }
-/** A file as `find` resolves it, including whether its head looks binary. */
+/** A file as `find` or an initial `file.read` resolves it, including whether
+ * its head looks binary and, when `peek` read the whole non-binary file, its bytes. */
 export interface Found extends Info {
   binary: boolean;
+  head?: Uint8Array;
 }
 /** An open file. A scan calls `stop` as it goes, which throws to end it. */
 export interface Handle {
@@ -56,9 +59,12 @@ export const local_limits: Limits = { whole: 8 << 20, growth: 16 << 20, frames: 
 export const remote_limits: Limits = { whole: 1 << 20, growth: 256 << 10, frames: 4_000_000 };
 export interface Files {
   limits: Limits;
-  /** The file `path` names from `cwd`, as a pane's text names it; throws when it names none. */
+  /** Metadata lookup for `path` from `cwd`; throws when it names no file. */
   find(path: string, cwd?: string): Promise<Found>;
-  open(path: string): Promise<Handle>;
+  /** Resolves `path` from `cwd` and reads small non-binary files in one `file.read` round trip. */
+  peek?(path: string, cwd?: string): Promise<Found>;
+  /** Opens `path`, reusing `known` when it already resolved this exact path. */
+  open(path: string, known?: Found): Promise<Handle>;
   /** Change notices for `path` where the file system sends them, else null.
    * `lost` says a watch that worked has stopped. */
   watch(path: string, notice: (renamed: boolean) => void, lost: () => void): { close(): void } | null;
@@ -113,6 +119,68 @@ export function isBinaryHead(bytes: Uint8Array): boolean {
     bytes[3] === 0x46 &&
     bytes[4] === 0x2d
   );
+}
+async function readExact(
+  fh: FileHandle,
+  buf: Buffer,
+  offset: number,
+  length: number,
+  file_at: number,
+): Promise<number> {
+  let got = 0;
+  while (got < length) {
+    const { bytesRead } = await fh.read(buf, offset + got, length - got, file_at + got);
+    if (bytesRead === 0) break;
+    got += bytesRead;
+  }
+  return got;
+}
+/** Resolves `path` from `cwd`, opens it once, sniffs binary, and returns metadata
+ * plus bytes when reading at offset 0 for a small non-binary file (or at `at > 0`). */
+async function readInitial(
+  path: string,
+  cwd: string,
+  at: number,
+  length: number,
+  home = homedir(),
+): Promise<Omit<Found, "head"> & { data: string }> {
+  const want = Math.min(read_limit, Math.max(0, Math.floor(length)));
+  let failure: unknown = null;
+  for (const candidate of fileRef.candidates(path, cwd, home)) {
+    let fh: FileHandle | null = null;
+    try {
+      // A FIFO's open would wait for a writer, and only regular files are read.
+      fh = await open(candidate, constants.O_RDONLY | constants.O_NONBLOCK);
+      const st = await fh.stat({ bigint: true });
+      if (!st.isFile()) {
+        failure ??= Error("NotAFile");
+        continue;
+      }
+      const current = info(candidate, st);
+      if (at === 0 && current.size <= 0) return { ...current, binary: false, data: "" };
+      const inline = at === 0 && want > 0 && current.size <= want,
+        first = inline ? current.size : current.size > 0 ? Math.min(sniff_bytes, current.size) : sniff_bytes,
+        buf = Buffer.allocUnsafe(first);
+      const got = await readExact(fh, buf, 0, first, 0);
+      const binary = isBinaryHead(buf.subarray(0, got));
+      if (at > 0) {
+        if (binary || want === 0 || !Number.isSafeInteger(at)) return { ...current, binary, data: "" };
+        if (at + want <= got) return { ...current, binary: false, data: toBase64(buf.subarray(at, at + want)) };
+        const slice = Buffer.allocUnsafe(want);
+        const read = await readExact(fh, slice, 0, want, at);
+        return { ...current, binary: false, data: toBase64(slice.subarray(0, read)) };
+      }
+      if (!inline || binary || got !== current.size) return { ...current, binary, data: "" };
+      return { ...current, binary: false, data: toBase64(buf) };
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : null;
+      if (failure === null || ((failure as NodeJS.ErrnoException)?.code === "ENOENT" && code !== "ENOENT"))
+        failure = error;
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  }
+  throw failure ?? Error("NotAFile");
 }
 async function sniffBinary(path: string, size: number): Promise<boolean> {
   if (size <= 0) return false;
@@ -261,14 +329,25 @@ export type Call = (op: RemoteOp, payload: object) => Promise<unknown>;
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 const toBase64 = (data: Uint8Array) => Buffer.from(data.buffer, data.byteOffset, data.length).toString("base64");
 const fromBase64 = (value: unknown) => Buffer.from(typeof value === "string" ? value : "", "base64");
+/** Whether an initial `file.read` error could be an older daemon ignoring `cwd` or `~` on a non-absolute path.
+ * XXX: Remove for next protocol bump. */
+function missingOnOldDaemon(error: unknown): boolean {
+  if (errors.is(error, "NotAFile")) return true;
+  const code = error instanceof Error && "code" in error ? error.code : null;
+  if (code === "ENOENT" || code === "ENOTDIR") return true;
+  return /^(?:ENOENT|ENOTDIR)(?::|$)/.test(errors.name(error) ?? "");
+}
 /** Another computer's files, read through its daemon. They send no change
  * notices: a reader polls. An open one is read by its path, so each request
  * names the file it opened, and once the path names another, as after a
  * log's rotation, they throw `FileChanged` rather than mix the two. */
 export function remote(call: Call): Files {
+  /** Whether the remote daemon supports `file.read` with `id: ""` initial opens; null until observed.
+   * XXX: Remove for next protocol bump. */
+  let open_read: boolean | null = null;
   const find = async (path: string, cwd = ""): Promise<Found> => {
     const reply = (await call("file.stat", { path, cwd })) as Record<string, unknown>;
-    if (typeof reply.path !== "string" || typeof reply.id !== "string") throw Error("UnexpectedReply");
+    if (typeof reply.path !== "string" || typeof reply.id !== "string" || !reply.id) throw Error("UnexpectedReply");
     return {
       path: reply.path,
       size: num(reply.size),
@@ -277,22 +356,77 @@ export function remote(call: Call): Files {
       binary: reply.binary === true,
     };
   };
+  const peek = async (path: string, cwd = ""): Promise<Found> => {
+    if (open_read === false) return await find(path, cwd);
+    try {
+      const reply = (await call("file.read", { path, id: "", cwd, at: 0, length: read_limit })) as Record<
+        string,
+        unknown
+      >;
+      if (typeof reply.path !== "string" || typeof reply.id !== "string" || !reply.id) {
+        open_read = false;
+        return await find(path, cwd);
+      }
+      open_read = true;
+      const found: Found = {
+        path: reply.path,
+        size: num(reply.size),
+        mtime: num(reply.mtime),
+        id: reply.id,
+        binary: reply.binary === true,
+      };
+      if (
+        typeof reply.data === "string" &&
+        reply.data.length > 0 &&
+        found.size > 0 &&
+        found.size <= read_limit &&
+        !found.binary
+      ) {
+        const bytes = fromBase64(reply.data);
+        if (bytes.length === found.size) found.head = bytes;
+      }
+      return found;
+    } catch (error) {
+      // XXX: Remove for next protocol bump.
+      // Older daemons reject `id: ""` with FileChanged (existing path) or ignore `cwd` / `~` (ENOENT, ENOTDIR, NotAFile).
+      if (errors.is(error, "FileChanged")) {
+        open_read = false;
+        return await find(path, cwd);
+      }
+      if (open_read === null && !isAbsolute(path) && missingOnOldDaemon(error)) {
+        const fallback = await find(path, cwd);
+        open_read = false;
+        return fallback;
+      }
+      throw error;
+    }
+  };
   return {
     limits: remote_limits,
     find,
-    async open(path) {
+    peek,
+    async open(path, known) {
       // Fails as opening a file that isn't there would; its answer is the first `info`.
-      let first: Info | null = stripInfo(await find(path));
+      const seeded = known?.path === path ? known : await find(path);
+      let first: Info | null = stripInfo(seeded);
+      let prefetched: Uint8Array | null =
+        seeded.size > 0 && !seeded.binary && seeded.head && seeded.head.length === seeded.size ? seeded.head : null;
       const id = first.id;
       return {
         now: null,
         async info() {
-          const found = first ?? stripInfo(await find(path));
+          const cached = first;
           first = null;
+          if (!cached) prefetched = null;
+          const found = cached ?? stripInfo(await find(path));
           if (found.id !== id) throw Error("FileChanged");
           return found;
         },
         async read(at, length) {
+          const head = prefetched;
+          prefetched = null;
+          if (head && at >= 0 && (at < head.length || length <= 0))
+            return head.subarray(at, Math.min(head.length, at + Math.max(0, length)));
           // The parts are asked for together, so a block takes one round trip.
           const parts = await Promise.all(
             Array.from({ length: Math.ceil(Math.max(0, length) / read_limit) }, async (_, i) => {
@@ -309,6 +443,7 @@ export function remote(call: Call): Files {
           return kept.length === 1 ? kept[0] : Buffer.concat(kept);
         },
         async find(n, opts) {
+          prefetched = null;
           // The daemon scans as a job, with its index: polls bring the scan's progress.
           let found: lineIndex.Found = { kind: "missing", size: 0 };
           const start = () =>
@@ -327,6 +462,7 @@ export function remote(call: Call): Files {
           return found;
         },
         async newlines(from, to, stop) {
+          prefetched = null;
           stop();
           return num(((await call("file.count", { path, id, from, to })) as { lines?: unknown }).lines);
         },
@@ -434,6 +570,13 @@ export type Op = "file.stat" | "file.read" | "file.count" | "file.thumbnail";
 /** Answers another computer's read of a file here, as its daemon decoded it. */
 export async function answer(request: Extract<protocol.DecodedRequest, { op: Op }>): Promise<object> {
   if (request.op === "file.stat") return await here.find(request.payload.path, request.payload.cwd);
+  if (request.op === "file.read" && request.payload.id === "")
+    return await readInitial(
+      request.payload.path,
+      request.payload.cwd,
+      Number(request.payload.at),
+      request.payload.length,
+    );
   if (request.op === "file.thumbnail") {
     const { path, width, height, pixels } = request.payload;
     const shrunk = await sendable(await readAll(here, path, image_limit), { width, height }, pixels, thumbnail_limit);

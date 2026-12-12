@@ -88,45 +88,106 @@ export type Status =
   { kind: "pending" } | { kind: "missing" } | { kind: "file"; path: string; size: number; binary: boolean };
 interface Entry {
   status: Status;
+  /** Full lookup result (and any prefetched bytes) until a peek consumes it once. */
+  found?: fileAccess.Found;
+  /** In-flight lookup promise while checking; claimed once so opening a peek shares the same RPC. */
+  pending?: Promise<fileAccess.Found | null>;
   at: number;
   checking: boolean;
 }
 /** How long an answer holds before the next ask checks again. */
-const fresh_ms = 3000;
+export const fresh_ms = 3000;
 const max_entries = 512;
+const max_prefetched = 8;
 /** Whether the names in a machine's panes are its files, checked in the
  * background and remembered a while; `wake` redraws once an answer changes. */
 export class Resolver {
   private entries = new Map<string, Entry>();
+  private prefetched: Entry[] = [];
   /** The checks in flight, for tests to wait on. */
   checks = new Set<Promise<void>>();
   constructor(
     private wake: () => void,
     private files: fileAccess.Files,
+    /** Whether `path` should use `files.peek` (1-RTT `file.read`) rather than metadata-only `find` (`file.stat`). */
+    private shouldPeek?: (path: string) => boolean,
   ) {}
-  get(ref: Ref, cwd: string, now = Date.now()): Status {
+  get(ref: Ref, cwd: string, now?: number): Status {
+    const live = now === undefined,
+      at = now ?? Date.now();
     const key = `${cwd}\0${ref.path}`;
     let entry = this.entries.get(key);
     if (!entry) {
-      if (this.entries.size >= max_entries) this.entries.delete(this.entries.keys().next().value!);
-      entry = { status: { kind: "pending" }, at: now, checking: false };
+      if (this.entries.size >= max_entries) {
+        const oldest = this.entries.keys().next().value!;
+        const dropped = this.entries.get(oldest);
+        this.entries.delete(oldest);
+        if (dropped) this.untrack(dropped);
+      }
+      entry = { status: { kind: "pending" }, at, checking: false };
       this.entries.set(key, entry);
     }
-    if (!entry.checking && (entry.status.kind === "pending" || now - entry.at >= fresh_ms)) {
+    if (!entry.checking && (entry.status.kind === "pending" || at - entry.at >= fresh_ms)) {
       entry.checking = true;
-      entry.at = now;
-      const check = this.check(entry, ref.path, cwd);
+      entry.at = at;
+      entry.found = undefined;
+      this.untrack(entry);
+      const lookup =
+        this.files.peek && this.shouldPeek?.(ref.path)
+          ? this.files.peek(ref.path, cwd)
+          : this.files.find(ref.path, cwd);
+      const pending = lookup.catch(() => null);
+      entry.pending = pending;
+      const check = this.check(key, entry, pending, live);
       this.checks.add(check);
       void check.finally(() => this.checks.delete(check));
     }
     return entry.status;
   }
-  private async check(entry: Entry, path: string, cwd: string): Promise<void> {
-    const info = await this.files.find(path, cwd).catch(() => null);
+  /** Takes the last lookup result, or the in-flight lookup promise, once for opening a peek. */
+  take(ref: Ref, cwd: string, now = Date.now()): fileAccess.Found | Promise<fileAccess.Found | null> | undefined {
+    const entry = this.entries.get(`${cwd}\0${ref.path}`);
+    if (!entry) return undefined;
+    if (entry.checking) {
+      const pending = entry.pending;
+      entry.pending = undefined;
+      return pending;
+    }
+    if (!entry.found) return undefined;
+    const found = entry.found;
+    entry.found = undefined;
+    this.untrack(entry);
+    if (now - entry.at >= fresh_ms) return undefined;
+    return found;
+  }
+  private untrack(entry: Entry): void {
+    const i = this.prefetched.indexOf(entry);
+    if (i >= 0) this.prefetched.splice(i, 1);
+  }
+  private async check(
+    key: string,
+    entry: Entry,
+    pending: Promise<fileAccess.Found | null>,
+    live: boolean,
+  ): Promise<void> {
+    const info = await pending;
+    entry.checking = false;
+    const claimed = entry.pending !== pending;
+    if (!claimed) entry.pending = undefined;
+    if (this.entries.get(key) !== entry) return;
+    if (live) entry.at = Date.now();
     const found: Status = info
       ? { kind: "file", path: info.path, size: info.size, binary: info.binary }
       : { kind: "missing" };
-    entry.checking = false;
+    entry.found = !claimed && info ? info : undefined;
+    this.untrack(entry);
+    if (entry.found?.head) {
+      this.prefetched.push(entry);
+      while (this.prefetched.length > max_prefetched) {
+        const old = this.prefetched.shift();
+        if (old?.found) old.found = { ...old.found, head: undefined };
+      }
+    }
     const before = entry.status;
     entry.status = found;
     if (
