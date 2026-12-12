@@ -38,6 +38,7 @@ import type { Session } from "./headless";
 import { Briefs } from "./worktree_briefs";
 import * as worktreeAgents from "./worktree_agents";
 import { getLogger } from "./log";
+import * as workspaceActivity from "./workspace_activity";
 import { WantedEffort } from "./agent_effort";
 import * as effort from "./providers/effort";
 import type { PreparedFork } from "./providers/adapter";
@@ -560,6 +561,12 @@ export class Runtime {
   wanted_efforts: WantedEffort[] = [];
   /** Whether Corgi starts a failed turn again when its condition may pass. */
   auto_retry = true;
+  /** The workspace auto-order settings, from settings.json. */
+  auto_order: workspaceActivity.Settings = workspaceActivity.defaults;
+  /** The pause-adjusted clock workspace idle times are read on. */
+  work_clock = new workspaceActivity.Clock(clock.milliTimestamp());
+  /** The settings last applied to the archive guard, saved with the clock. */
+  guard_settings: workspaceActivity.Applied | null = null;
   /** Conversations whose latest turn failed on a condition that may pass. */
   retries: Retry[] = [];
   /** Failed turns their transcripts ended, waiting on the observer. */
@@ -599,6 +606,12 @@ export class Runtime {
     this.revision = BigInt.asUintN(64, this.revision + 1n);
     this.durable = BigInt.asUintN(64, this.durable + 1n);
     this.shown = BigInt.asUintN(64, this.shown + 1n);
+  }
+  /** Someone worked: anywhere, which ends a pause, and in `workspace` when known. */
+  markActivity(workspace: number | null, now = clock.milliTimestamp()) {
+    this.work_clock.worked(now);
+    const w = workspace === null ? null : this.workspaces.get(workspace);
+    if (w) w.active_at = this.work_clock.reading;
   }
   refreshed() {
     this.revision = BigInt.asUintN(64, this.revision + 1n);
@@ -953,6 +966,8 @@ export class Runtime {
     const ws = this.getWorkspace(id);
     if (!ws.archived) return;
     ws.archived = false;
+    ws.auto_archived = false;
+    this.markActivity(id);
     this.changed();
   }
   reopen(opts: Create) {
@@ -1495,6 +1510,7 @@ export class Runtime {
   async createWorkspace(name: string, opts: Create) {
     const id = await this.workspaces.add(name, opts.cwd);
     this.workspaces.distinguish(id);
+    this.markActivity(id);
     try {
       await this.create({ ...opts, workspace: id });
     } catch (e) {
