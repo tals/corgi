@@ -288,7 +288,7 @@ account edits made on the older build.
       "dir": "/home/me/.claude-work",
       "command": ["claude-work"],
       "launches": {
-        "quick": { "model": "sonnet", "label": "**fast**", "effort": "low" },
+        "quick": { "model": "sonnet", "label": "work **fast**", "effort": "low" },
         "deep": { "model": "opus", "label": "**deep**", "effort": "high" }
       }
     },
@@ -306,12 +306,11 @@ Each account key is a unique ID. Provider-qualified keys such as `claude/private
 Account and launch labels support single-line Markdown in the launcher and Manage
 agents, including bold, italics, strikethrough, inline code and link text.
 
-Every named launch requires a nonblank `label`. The account label is optional.
+Every named launch requires a nonblank `label`, which is the row’s full display
+label rather than a suffix on the account’s label. The account label is optional.
 Here the Codex account appears as *personal*. The Claude account appears as work,
-with work · **fast** (Sonnet, low effort) and work · **deep** (Opus, high effort).
-Without an account label, each named launch shows just its own label. When the two
-labels have the same visible text, the launcher shows it once with the launch’s
-formatting. Corgi writes the label when you create a preset or migrate a saved profile.
+with work **fast** (Sonnet, low effort) and **deep** (Opus, high effort). Corgi writes
+the label when you create a preset or migrate a saved profile.
 
 All three Claude launches share the account directory, usage, history and wrapper.
 The wrapper command is an executable followed by any fixed arguments. It must

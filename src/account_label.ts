@@ -32,16 +32,6 @@ export function parse(source: string): Label {
   return { text: runs.map(r => r.text).join(""), runs };
 }
 export const name = (key: string, label?: string) => (label === undefined ? key : parse(label).text);
-const separator = " · ";
-export function launchName(account: string | undefined, launch: string): string {
-  return account !== undefined && account !== launch ? account + separator + launch : launch;
-}
-export function launchLabel(account: Label, launch: Label): Label {
-  const text = launchName(account.text, launch.text);
-  return text === launch.text
-    ? launch
-    : { text, runs: [...account.runs, { text: separator, marks: [] }, ...launch.runs] };
-}
 /** Store a literal CLI or older-release name in a Markdown field. */
 export function literal(text: string): string {
   const label = parse(text);
