@@ -53,6 +53,14 @@ test("preserves [1m], dated snapshot order, and effort suffixes", () => {
   );
   // Ignore oversized IDs beyond the 512-byte option limit.
   expect(modelUpgrade.upgraded("claude-opus-4-6", [{ id: "claude-opus-4-7-" + "a".repeat(520) }])).toBeNull();
+  // Exclude models whose access check failed (`ready: false`).
+  expect(modelUpgrade.upgraded("claude-opus-4-6", [{ id: "claude-opus-4-7", ready: false }])).toBeNull();
+  expect(
+    modelUpgrade.upgraded("claude-opus-4-5", [
+      { id: "claude-opus-4-7", ready: false },
+      { id: "claude-opus-4-6", ready: true },
+    ]),
+  ).toBe("claude-opus-4-6");
 });
 
 test("never crosses Bedrock regional prefixes, Bedrock version suffixes, or Vertex @ formats", () => {

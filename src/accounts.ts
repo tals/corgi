@@ -592,13 +592,11 @@ function copy(from: string, to: string) {
  * once its agent has signed out; another is forgotten, its folder left
  * alone, and Corgi doesn't list it again until it's added back. */
 export async function remove(account: Known): Promise<boolean> {
-  files.assertWritable();
   const dir = canonical(account.dir),
-    owned = owns(account),
     provider = account.provider;
-  if (owned) await rm(account.dir, { recursive: true });
-  files.update(pair => {
+  const owned = files.update(pair => {
     if (pair.state.readonly) throw Error("InventoryReadOnly");
+    const owned = owns(account, pair.state);
     const match = registration(pair.inventory, provider, dir);
     if (match) delete pair.inventory.accounts[match[0]];
     const state = pair.state;
@@ -614,7 +612,9 @@ export async function remove(account: Known): Promise<boolean> {
       });
     }
     state.launch = state.launch.filter(a => a.provider !== provider || a.account !== dir);
+    return owned;
   });
+  if (owned) await rm(account.dir, { recursive: true });
   return owned;
 }
 /** The accounts the user removed whose folders are still there, which

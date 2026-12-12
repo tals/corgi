@@ -172,7 +172,7 @@ async function run(args: string[]): Promise<number> {
     try {
       const client = new Client(os.socketPath());
       if (readonly !== null) {
-        const hello = await client.call("hello", {});
+        const hello = await client.call("hello");
         if (!Array.isArray(hello.capabilities) || !hello.capabilities.includes("account.unlock"))
           throw Error("ReadOnlyUnsupported");
       }
@@ -264,6 +264,7 @@ const messages: Record<string, string> = {
   },
   InvalidReadonlyOwner: "invalid --readonly manager name",
   ReadOnlyUnsupported: "the running daemon doesn't support --readonly yet; run `corgi reload` and try again",
+  AccountInUse: "an account change is already in progress; try again",
   AccountHasProfiles: "delete this account’s cloned configurations first",
   get InvalidAccountName() {
     return agentName.accountMessage();

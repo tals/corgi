@@ -534,7 +534,6 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Corgi prompt"]': () => `Corgi 对话`,
     '["Corgi setup"]': () => `Corgi 设置`,
     '["Corgi was uninstalled."]': () => `Corgi 已卸载。`,
-    '["Corgi won\'t save changes while "," is active."]': v0 => `${v0} 管理期间，Corgi 不会保存修改。`,
     "[\"Corgi's colors, or your terminal theme's.\"]": () => `使用 Corgi 或终端主题的配色。`,
     '["Corgi\'s own"]': () => `Corgi 配色`,
     '["Could not create that folder."]': () => `无法创建此文件夹。`,
@@ -1107,7 +1106,6 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Unified View"]': () => `统一视图`,
     '["Unknown"]': () => `未知`,
     '["Unknown error"]': () => `未知错误`,
-    '["Unlocks Corgi edits until the next --readonly import"]': () => `解锁 Corgi 编辑，直到下次 --readonly 导入`,
     '["Unstar"]': () => `取消收藏`,
     '["Up to 3 recent groups selected"]': () => `最多选择最近 3 组`,
     '["Up, down"]': () => `上、下`,
@@ -2062,7 +2060,6 @@ ${v1} 使用该账号。
     '["Corgi prompt"]': () => `Corgi プロンプト`,
     '["Corgi setup"]': () => `Corgi設定`,
     '["Corgi was uninstalled."]': () => `Corgiはアンインストールされました。`,
-    '["Corgi won\'t save changes while "," is active."]': v0 => `${v0} が管理している間、Corgi は変更を保存しません。`,
     "[\"Corgi's colors, or your terminal theme's.\"]": () => `Corgi独自の配色か、端末のテーマの配色を選びます。`,
     '["Corgi\'s own"]': () => `Corgi標準`,
     '["Could not create that folder."]': () => `フォルダーを作成できませんでした。`,
@@ -2653,8 +2650,6 @@ ${v1} 使用该账号。
     '["Unified View"]': () => `統合ビュー`,
     '["Unknown"]': () => `不明`,
     '["Unknown error"]': () => `不明なエラー`,
-    '["Unlocks Corgi edits until the next --readonly import"]': () =>
-      `次の --readonly インポートまで Corgi での編集を許可します`,
     '["Unstar"]': () => `スター解除`,
     '["Up to 3 recent groups selected"]': () => `最近のグループを最大3件選択済み`,
     '["Up, down"]': () => `上・下`,
@@ -3610,8 +3605,6 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Corgi prompt"]': () => `Corgi 프롬프트`,
     '["Corgi setup"]': () => `Corgi 설정`,
     '["Corgi was uninstalled."]': () => `Corgi가 제거되었습니다.`,
-    '["Corgi won\'t save changes while "," is active."]': v0 =>
-      `${v0}에서 관리하는 동안 Corgi는 변경 사항을 저장하지 않습니다.`,
     "[\"Corgi's colors, or your terminal theme's.\"]": () => `Corgi 또는 터미널 테마의 색상을 사용합니다.`,
     '["Corgi\'s own"]': () => `Corgi 색상`,
     '["Could not create that folder."]': () => `폴더를 만들 수 없습니다.`,
@@ -4198,8 +4191,6 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Unified View"]': () => `통합 보기`,
     '["Unknown"]': () => `알 수 없음`,
     '["Unknown error"]': () => `알 수 없는 오류`,
-    '["Unlocks Corgi edits until the next --readonly import"]': () =>
-      `다음 --readonly 가져오기 전까지 Corgi 편집을 허용합니다`,
     '["Unstar"]': () => `즐겨찾기 해제`,
     '["Up to 3 recent groups selected"]': () => `최근 그룹 최대 3개 선택됨`,
     '["Up, down"]': () => `위, 아래`,
@@ -5604,8 +5595,6 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Corgi prompt"]': () => `Диалог с Corgi`,
     '["Corgi setup"]': () => `Настройка Corgi`,
     '["Corgi was uninstalled."]': () => `Corgi удалён.`,
-    '["Corgi won\'t save changes while "," is active."]': v0 =>
-      `Corgi не сохраняет изменения, пока активно управление через ${v0}.`,
     "[\"Corgi's colors, or your terminal theme's.\"]": () => `Цвета Corgi или темы вашего терминала.`,
     '["Corgi\'s own"]': () => `Цвета Corgi`,
     '["Could not create that folder."]': () => `Не удалось создать эту папку.`,
@@ -6237,8 +6226,6 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Unified View"]': () => `Единый вид`,
     '["Unknown"]': () => `Неизвестно`,
     '["Unknown error"]': () => `Неизвестная ошибка`,
-    '["Unlocks Corgi edits until the next --readonly import"]': () =>
-      `Разрешает правки в Corgi до следующего импорта с --readonly`,
     '["Unstar"]': () => `Убрать из избранного`,
     '["Up to 3 recent groups selected"]': () => `Выбрано до 3 последних групп`,
     '["Up, down"]': () => `Вверх, вниз`,

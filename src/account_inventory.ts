@@ -245,19 +245,25 @@ export function observeModels(
   const current = files.read();
   if (current.state.readonly) return false;
   const dir = accounts.normalize(provider, account);
-  const memoKey = `${provider}\0${dir}\0${observed.map(o => o.id).join("\0")}`;
-  let seen = checkedObserved.get(current);
+  const memoKey = `${provider}\0${dir}\0${observed.map(o => `${o.id}:${o.ready === false ? "0" : "1"}`).join("\0")}`;
+  const seen = checkedObserved.get(current);
   if (seen?.has(memoKey)) return false;
-  if (!seen) checkedObserved.set(current, (seen = new Set()));
-  if (seen.size > 512) seen.clear();
-  seen.add(memoKey);
+  const markChecked = () => {
+    let bucket = checkedObserved.get(current);
+    if (!bucket) checkedObserved.set(current, (bucket = new Set()));
+    if (bucket.size > 512) bucket.clear();
+    bucket.add(memoKey);
+  };
 
   const row = current.rows.find(a => a.provider === provider && a.dir === dir);
   const target = row ? current.inventory.accounts[row.key] : undefined;
   const launchEntry = current.state.launch.find(l => l.provider === provider && l.account === dir);
-  if (!hasUpgrade(target, launchEntry?.options, observed)) return false;
+  if (!hasUpgrade(target, launchEntry?.options, observed)) {
+    markChecked();
+    return false;
+  }
   try {
-    return files.update(pair => {
+    const changed = files.update(pair => {
       if (pair.state.readonly) return false;
       let changed = false;
       for (const def of Object.values(pair.inventory.accounts)) {
@@ -273,6 +279,8 @@ export function observeModels(
       }
       return changed;
     });
+    if (!changed) markChecked();
+    return changed;
   } catch {
     return false;
   }

@@ -57,7 +57,14 @@ export class Catalog {
         if (this.quit.aborted) return;
         try {
           const models = await read(account, this.quit);
-          if (inventory.observeModels(provider, account, models)) this.onInventoryChanged?.();
+          if (
+            inventory.observeModels(
+              provider,
+              account,
+              models.filter(m => m.ready !== false),
+            )
+          )
+            this.onInventoryChanged?.();
           for (const model of models)
             found.push(
               Object.assign(new Option(), {

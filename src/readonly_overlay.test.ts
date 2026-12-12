@@ -35,7 +35,7 @@ test("layout stays strictly inside card bounds at wide, narrow, short, and unfra
       expect(lay.headingY).toBeGreaterThanOrEqual(lay.inner.y);
       expect(lay.headingY).toBeLessThan(lay.inner.y + lay.inner.h);
       expect(lay.button.y).toBeLessThan(lay.inner.y + lay.inner.h);
-      if (lay.noteY !== null) expect(lay.noteY).toBeLessThan(lay.inner.y + lay.inner.h);
+      if (lay.errorY !== null) expect(lay.errorY).toBeLessThan(lay.inner.y + lay.inner.h);
     }
   }
 });

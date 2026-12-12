@@ -21,11 +21,8 @@ export type Layout = {
   core: Rect;
   button: Rect;
   headingY: number;
-  detailLines: string[];
-  detailY: number;
-  note: string;
-  noteIsError: boolean;
-  noteY: number | null;
+  error: string;
+  errorY: number | null;
   buttonLabel: string;
   buttonKey: string;
   compactButton: boolean;
@@ -144,72 +141,13 @@ function capture(ansi: string, box: Rect): Cell[][] {
   return cells;
 }
 
-function wrapChars(text: string, maxWidth: number, maxLines: number): string[] {
-  const lines: string[] = [];
-  let line = "";
-  let used = 0;
-  const chars = [...text];
-  for (let i = 0; i < chars.length; i++) {
-    const ch = chars[i];
-    const width = Math.max(0, codepointWidth(ch.codePointAt(0)!));
-    if (used + width > maxWidth && line) {
-      if (lines.length + 1 >= maxLines) {
-        lines.push(ellipsis(line + chars.slice(i).join(""), maxWidth));
-        return lines;
-      }
-      lines.push(line);
-      line = ch;
-      used = width;
-    } else {
-      line += ch;
-      used += width;
-    }
-  }
-  if (line) lines.push(ellipsis(line, maxWidth));
-  return lines;
-}
-
-function wrap(text: string, maxWidth: number, maxLines: number): string[] {
-  if (maxWidth <= 0 || maxLines <= 0) return [];
-  const words = text.split(/\s+/).filter(Boolean);
-  if (words.length <= 1) return wrapChars(text.trim(), maxWidth, maxLines);
-  const lines: string[] = [];
-  let line = "";
-  for (const word of words) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (displayWidth(candidate) <= maxWidth) {
-      line = candidate;
-      continue;
-    }
-    if (line) {
-      if (lines.length + 1 >= maxLines) {
-        lines.push(ellipsis(candidate, maxWidth));
-        return lines;
-      }
-      lines.push(line);
-      if (displayWidth(word) > maxWidth) {
-        const rest = wrapChars(word, maxWidth, maxLines - lines.length);
-        lines.push(...rest);
-        return lines;
-      }
-      line = word;
-    } else {
-      const rest = wrapChars(word, maxWidth, maxLines - lines.length);
-      lines.push(...rest);
-      if (lines.length >= maxLines) return lines;
-    }
-  }
-  if (line) lines.push(line);
-  return lines;
-}
-
 function sanitize(value: string): string {
   return value.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
 }
 
 export function layout(b: Rect, rawOwner: string, framed = true, rawError = ""): Layout {
   const owner = sanitize(rawOwner) || "external tool";
-  const error = sanitize(rawError);
+  const errorText = sanitize(rawError);
   const left = framed ? 1 : 0;
   const right = framed ? b.w - 2 : b.w - 1;
   const top = 1;
@@ -234,9 +172,6 @@ export function layout(b: Rect, rawOwner: string, framed = true, rawError = ""):
   }
   const headingW = displayWidth(headingPrefix) + displayWidth(headingOwner);
 
-  const detailText = i18n.t`Corgi won't save changes while ${owner} is active.`;
-  const detailLines = ih >= 9 ? wrap(detailText, maxTextW, ih >= 12 ? 2 : 1) : [];
-
   const fullBtnLabel = i18n.t`Override and unlock`;
   const shortBtnLabel = i18n.t`Override`;
   const buttonKey = "↵";
@@ -253,26 +188,16 @@ export function layout(b: Rect, rawOwner: string, framed = true, rawError = ""):
     buttonW = Math.min(iw, displayWidth(buttonLabel) + keyChrome);
   }
 
-  const noteText = error || i18n.t`Unlocks Corgi edits until the next --readonly import`;
-  const noteIsError = Boolean(error);
-  const showNote = noteIsError ? ih >= 5 : ih >= 11 && iw >= 34;
-  const note = showNote ? ellipsis(noteText, maxTextW) : "";
-
-  const gapBeforeButton = ih >= 1 + detailLines.length + 2 + (note ? 1 : 0) ? 1 : 0;
-  const gapBeforeNote = note && ih >= 1 + detailLines.length + gapBeforeButton + 3 ? 1 : 0;
-  const blockH = 1 + detailLines.length + gapBeforeButton + 1 + (note ? gapBeforeNote + 1 : 0);
+  const error = errorText && ih >= 4 ? ellipsis(errorText, maxTextW) : "";
+  const gapBeforeButton = ih >= 3 + (error ? 1 : 0) ? 1 : 0;
+  const gapBeforeError = error && ih >= 4 + gapBeforeButton ? 1 : 0;
+  const blockH = 1 + gapBeforeButton + 1 + (error ? gapBeforeError + 1 : 0);
   const startY = inner.y + Math.max(0, Math.floor((ih - blockH) / 2));
   const headingY = startY;
-  const detailY = headingY + 1;
-  const buttonY = Math.min(inner.y + ih - 1, detailY + detailLines.length + gapBeforeButton);
-  const noteY = note && buttonY + gapBeforeNote + 1 < inner.y + ih ? buttonY + gapBeforeNote + 1 : null;
+  const buttonY = Math.min(inner.y + ih - 1, headingY + 1 + gapBeforeButton);
+  const errorY = error && buttonY + gapBeforeError + 1 < inner.y + ih ? buttonY + gapBeforeError + 1 : null;
 
-  const contentW = Math.max(
-    headingW,
-    buttonW,
-    ...detailLines.map(displayWidth),
-    noteY !== null ? displayWidth(note) : 0,
-  );
+  const contentW = Math.max(headingW, buttonW, errorY !== null ? displayWidth(error) : 0);
   const padX = Math.min(4, Math.max(1, Math.floor((iw - contentW) / 4)));
   const padY = ih >= blockH + 4 ? 2 : ih >= blockH + 2 ? 1 : 0;
   const coreW = Math.min(iw, contentW + padX * 2);
@@ -286,11 +211,8 @@ export function layout(b: Rect, rawOwner: string, framed = true, rawError = ""):
     core: new Rect(coreX, coreY, coreW, coreH),
     button: new Rect(buttonX, buttonY, buttonW, 1),
     headingY,
-    detailLines,
-    detailY,
-    note: noteY !== null ? note : "",
-    noteIsError,
-    noteY,
+    error: errorY !== null ? error : "",
+    errorY,
     buttonLabel,
     buttonKey,
     compactButton,
@@ -519,11 +441,6 @@ export function draw(
   const ownerX = writeText(cells, b, headingX, lay.headingY, lay.headingPrefix, palette.colors.strong, veil, true);
   writeText(cells, b, ownerX, lay.headingY, lay.headingOwner, palette.colors.warm, veil, true);
 
-  lay.detailLines.forEach((line, i) => {
-    const x = lay.inner.x + Math.floor((lay.inner.w - displayWidth(line)) / 2);
-    writeText(cells, b, x, lay.detailY + i, line, palette.colors.muted, veil, false);
-  });
-
   // Special override button: warm-tinted call-to-action pill with crisp keycap + bold label.
   for (let col = lay.button.x; col < lay.button.x + lay.button.w; col++) {
     writeText(cells, b, col, lay.button.y, " ", btnFg, btnBg, true);
@@ -535,18 +452,9 @@ export function draw(
     writeText(cells, b, keyEnd + 1, lay.button.y, lay.buttonLabel, btnFg, btnBg, true);
   }
 
-  if (lay.note && lay.noteY !== null) {
-    const x = lay.inner.x + Math.floor((lay.inner.w - displayWidth(lay.note)) / 2);
-    writeText(
-      cells,
-      b,
-      x,
-      lay.noteY,
-      lay.note,
-      lay.noteIsError ? palette.colors.hot : palette.colors.faint,
-      veil,
-      lay.noteIsError,
-    );
+  if (lay.error && lay.errorY !== null) {
+    const x = lay.inner.x + Math.floor((lay.inner.w - displayWidth(lay.error)) / 2);
+    writeText(cells, b, x, lay.errorY, lay.error, palette.colors.hot, veil, true);
   }
 
   // Flush the composed grid with minimal SGR transitions and keep the cursor hidden.

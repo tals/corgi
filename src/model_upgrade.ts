@@ -2,7 +2,7 @@
 import { Model } from "./providers/model";
 import { series } from "./model_series";
 
-export type Observed = { id: string; name?: string };
+export type Observed = { id: string; name?: string; ready?: boolean | null };
 
 const max_id_bytes = 512;
 const variant_words = new Set(["fast", "free", "preview", "exp", "experimental", "latest"]);
@@ -108,6 +108,7 @@ export function upgraded(current: string, observed: readonly Observed[]): string
   if (!base.version || !base.family) return null;
   let best: Parsed | null = null;
   for (const entry of observed) {
+    if (entry.ready === false) continue;
     const id = entry.id;
     if (
       !id ||

@@ -1,4 +1,5 @@
 import * as accountFiles from "./account_files";
+import * as accountLock from "./account_lock";
 import * as buildConfig from "./build_config";
 import * as signinService from "./signin_service";
 import * as inventory from "./account_inventory";
@@ -948,6 +949,7 @@ export class Server {
         reply.ok({});
         return;
       case "account.refresh": {
+        if (request.payload.input !== null) accountLock.checkAll();
         const written = inventory.refresh(request.payload.input, request.payload.readonly);
         const service = launch.service(this);
         service.launch_previews.refreshInventory();

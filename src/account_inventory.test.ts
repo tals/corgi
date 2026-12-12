@@ -17,6 +17,7 @@ import * as os from "./os";
 import type { Options } from "./agent_options";
 import * as formats from "./persist/state_formats";
 import * as accounts from "./accounts";
+import * as accountLock from "./account_lock";
 import * as profiles from "./agent_profiles";
 import * as accountService from "./account_service";
 import * as accountCommand from "./account_command";
@@ -777,4 +778,39 @@ test("observeModels upgrades default-account private launch options when writabl
   accounts.configure("claude", "", "", { flags: "", env: [], model: "claude-opus-4-6" });
   expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(true);
   expect(accounts.launchOptions("claude", "").model).toBe("claude-opus-4-7");
+});
+
+test("observeModels retries after a transient update failure and excludes ready:false models", () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": { provider: "claude", dir, model: "claude-opus-4-6" },
+      },
+    }),
+  );
+  // Models with failed access checks never trigger an upgrade.
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7", ready: false }])).toBe(false);
+  expect(JSON.parse(readFileSync(inventory.path(), "utf8")).accounts["claude/work"].model).toBe("claude-opus-4-6");
+
+  // A transient AccountsBusy failure does not poison the observation cache.
+  const busy = spyOn(files, "update").mockImplementationOnce(() => {
+    throw Error("AccountsBusy");
+  });
+  try {
+    expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7", ready: true }])).toBe(false);
+    expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7", ready: true }])).toBe(true);
+    expect(JSON.parse(readFileSync(inventory.path(), "utf8")).accounts["claude/work"].model).toBe("claude-opus-4-7");
+  } finally {
+    busy.mockRestore();
+  }
+});
+
+test("accountLock.checkAll blocks concurrent inventory replacement while an account job runs", () => {
+  const release = accountLock.take("claude", dir);
+  try {
+    expect(() => accountLock.checkAll()).toThrow("AccountInUse");
+  } finally {
+    release();
+  }
+  expect(() => accountLock.checkAll()).not.toThrow();
 });
