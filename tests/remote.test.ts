@@ -1198,13 +1198,16 @@ class Remote extends runtime.Runtime {
       12,
     );
     this.network!.set("blackhole");
+    // The learned SSH stall budget can reach 30 s after reconnecting.
     await this.until(
       () =>
         this.text()
           .split("\n")
           .some(row => row.includes("▾  work") && row.includes("stalled")),
-      6,
-    );
+      35,
+    ).catch(error => {
+      throw new Error(`Expected the remote to stall after reconnecting:\n${this.text()}`, { cause: error });
+    });
     this.assertIn("REMOTE_WORKSPACE", this.text());
     this.assertNotIn("Ctrl+R retry", this.text());
     this.terminal!.write("LOCAL_DURING_OUTAGE\r");
