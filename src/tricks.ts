@@ -5,6 +5,7 @@ import * as process_name from "./process_name";
 import type { Identity } from "./account_identity";
 import * as trickPalette from "./trick_palette";
 import * as agentOrder from "./agent_order";
+import type * as agentMessage from "./agent_message";
 
 export const version = 2;
 export const max_bytes = 65536;
@@ -38,6 +39,9 @@ export interface Snapshot {
   agents: Agent[];
   workspaces: { id: number; name: string; cwd: string }[];
 }
+/** How `corgi.message` reached its agent. Tricks name agents by ID, so the
+ * daemon's resolved target stays out of the reply. */
+export type Sent = Pick<agentMessage.Sent, "delivery" | "queued">;
 export const metadata_events = ["snapshot", "agent.changed", "agent.removed", "hook"] as const;
 export const events = [...metadata_events, "transcript"] as const;
 export type EventName = (typeof events)[number];

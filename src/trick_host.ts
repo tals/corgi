@@ -21,7 +21,6 @@ import { getLogger } from "./log";
 import type { Runtime } from "./runtime";
 import type { CommandInput, Request, Result } from "./protocol";
 import * as agentOrder from "./agent_order";
-import type { Sent } from "./agent_message";
 
 const log = getLogger("tricks");
 export interface Manifest {
@@ -576,7 +575,7 @@ export class Host {
           const target = agentOrder.parse(c.agent)!;
           if (c.op === "agent.message") {
             const sent = await this.execute({ "agent.message": { target, text: c.text } });
-            result = { delivery: sent.delivery!, queued: sent.queued! } satisfies Sent;
+            result = { delivery: sent.delivery!, queued: sent.queued! } satisfies tricks.Sent;
           } else if ("pane" in target)
             await this.execute({ "pane.send": { target: target.pane, text: c.text, enter: c.enter } });
           else throw Error("NoPane");

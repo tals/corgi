@@ -6,7 +6,6 @@ import * as style from "./trick_style";
 import * as markup from "./trick_markup";
 import * as elements from "./trick_elements";
 import * as trickPalette from "./trick_palette";
-import type { Sent } from "./agent_message";
 
 /** Cells as the daemon counts them, one codepoint at a time as Ghostty does
  * rather than by grapheme: the runner has no native layer to ask. */
@@ -57,7 +56,7 @@ export interface Corgi {
   clear(key: string): void;
   refresh(): void;
   focus(agent: tricks.Agent | string): Promise<void>;
-  message(agent: tricks.Agent | string, text: string): Promise<Sent>;
+  message(agent: tricks.Agent | string, text: string): Promise<tricks.Sent>;
   send(agent: tricks.Agent | string, text: string, options?: { enter?: boolean }): Promise<void>;
   get<T>(key: string, fallback: T): Promise<T>;
   set(key: string, value: unknown): Promise<void>;
@@ -226,7 +225,7 @@ export class Runner {
       message: async (agent, text) =>
         (await this.wait(
           tricks.command({ op: "agent.message", agent: typeof agent === "string" ? agent : agent.id, text }).command,
-        )) as Sent,
+        )) as tricks.Sent,
       send: async (agent, text, options = {}) => {
         await this.wait(
           tricks.command({
