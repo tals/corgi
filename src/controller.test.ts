@@ -2769,6 +2769,56 @@ test("dropping an opened ready agent keeps its new position", async () => {
   }
 });
 
+test.each(["unified_workspace", "dual_workspace"] as const)(
+  "starring and unstarring an opened ready agent keeps its place in %s until focus leaves",
+  render => {
+    const snapshot = pair(),
+      workspace = {
+        ...snapshot.workspaces[0],
+        activity_order: [{ pane: 1 }, { pane: 2 }],
+        pinned_agents: [] as { pane: number }[],
+      };
+    snapshot.workspaces[0] = workspace;
+    for (const pane of snapshot.panes.slice(0, 2)) {
+      pane.agent.attention = "finished";
+      pane.agent.observation.completed = 1;
+    }
+    const { s } = recording(snapshot),
+      one = viewerRef.pane(s.machine.id, 1),
+      two = viewerRef.pane(s.machine.id, 2),
+      inSection = (section: sidebar.Entry["section"]) =>
+        (s.agentEntries() as sidebar.Entry[])
+          .filter(e => e.section === section && viewerRef.isPane(e.target))
+          .map(e => e.target);
+    s.prefs.sidebar_render = render;
+    s.prefs.sidebar_sorts = { [render]: "activity" };
+    try {
+      expect(inSection("ready")).toEqual([one, two]);
+      s.focusPane(2);
+      snapshot.panes[1].agent.attention = "none";
+      snapshot.panes[1].agent.observation.read = 1;
+      workspace.activity_order = [{ pane: 2 }, { pane: 1 }];
+      s.receiveSnapshot(snapshot);
+      expect(inSection("ready")).toEqual([one, two]);
+
+      workspace.pinned_agents = [{ pane: 2 }];
+      s.receiveSnapshot(snapshot);
+      expect(inSection("starred")).toEqual([two]);
+      expect(inSection("ready")).toEqual([one]);
+
+      workspace.pinned_agents = [];
+      s.receiveSnapshot(snapshot);
+      expect(s.focused().id).toBe(2);
+      expect(inSection("ready")).toEqual([one, two]);
+
+      s.focusPane(1);
+      expect(inSection("idle")).toContain(two);
+    } finally {
+      viewer.close(s);
+    }
+  },
+);
+
 test("agent entries keep tab order and pane order within splits after a new snapshot", () => {
   const s = controller(),
     snapshot = pair();

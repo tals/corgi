@@ -2591,7 +2591,7 @@ export class Controller {
         pin = ws.pinned_agents.findIndex(t => agentOrder.equal(t, entry.target)),
         rank = ws.activity_order.findIndex(t => agentOrder.equal(t, entry.target)),
         kind = agentSections.section(entry),
-        shown = pin < 0 ? since.shown(key, kind, entry.focused) : kind;
+        shown = since.shown(key, kind, entry.focused);
       if (shown !== kind) held.add(key);
       return {
         key,
@@ -2599,7 +2599,7 @@ export class Controller {
         workspace,
         checkout: worktreeAgents.listedWorktree(ws.worktrees, entry.target, entry.cwd),
         section: shown,
-        since: since.observe(key, pin < 0 ? shown : "starred", start, now_ms),
+        since: since.observe(key, shown, start, now_ms),
         pin: pin < 0 ? null : pin,
         rank: rank < 0 ? ws.activity_order.length : rank,
       };
