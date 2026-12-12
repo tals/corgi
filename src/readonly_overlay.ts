@@ -198,7 +198,7 @@ export function layout(b: Rect, rawOwner: string, framed = true, rawError = ""):
   const errorY = error && buttonY + gapBeforeError + 1 < inner.y + ih ? buttonY + gapBeforeError + 1 : null;
 
   const contentW = Math.max(headingW, buttonW, errorY !== null ? displayWidth(error) : 0);
-  const padX = Math.min(4, Math.max(1, Math.floor((iw - contentW) / 4)));
+  const padX = iw >= contentW + 6 ? 4 : iw >= contentW + 4 ? 2 : Math.max(0, Math.floor((iw - contentW) / 2));
   const padY = ih >= blockH + 4 ? 2 : ih >= blockH + 2 ? 1 : 0;
   const coreW = Math.min(iw, contentW + padX * 2);
   const coreH = Math.min(ih, blockH + padY * 2);
@@ -433,6 +433,27 @@ export function draw(
         };
       }
     }
+  }
+
+  // Rounded Corgi border around the centered dialogue when the core has room for one.
+  const borderFg = palette.colors.line;
+  const hasBorder =
+    lay.core.w >= 4 &&
+    lay.core.h >= 4 &&
+    lay.headingY > lay.core.y &&
+    lay.button.y < lay.core.y + lay.core.h - 1 &&
+    (lay.errorY === null || lay.errorY < lay.core.y + lay.core.h - 1);
+  if (hasBorder) {
+    const x0 = lay.core.x;
+    const x1 = lay.core.x + lay.core.w - 1;
+    const y0 = lay.core.y;
+    const y1 = lay.core.y + lay.core.h - 1;
+    writeText(cells, b, x0, y0, "╭" + "─".repeat(lay.core.w - 2) + "╮", borderFg, veil, false);
+    for (let y = y0 + 1; y < y1; y++) {
+      writeText(cells, b, x0, y, "│", borderFg, veil, false);
+      writeText(cells, b, x1, y, "│", borderFg, veil, false);
+    }
+    writeText(cells, b, x0, y1, "╰" + "─".repeat(lay.core.w - 2) + "╯", borderFg, veil, false);
   }
 
   // Paint the bold, high-contrast overlay content onto the cleared core.

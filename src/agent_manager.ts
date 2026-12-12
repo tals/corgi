@@ -1622,7 +1622,8 @@ export class View {
         hidden =
           (itemRow(item) !== null && this.section(item, model) === "hidden") ||
           (item.kind === "found" && item.agent.shown),
-        hovered = this.pointer_at?.y === y && this.pointer_at.x > b.x && this.pointer_at.x < b.x + b.w - 1,
+        hovered =
+          !model.readonly && this.pointer_at?.y === y && this.pointer_at.x > b.x && this.pointer_at.x < b.x + b.w - 1,
         style =
           new Style({ fg: on ? "strong" : hidden ? "muted" : "text", bg: on ? "selected" : "surface" }).sgr() +
           (!on && hovered ? palette.bgRgb(palette.mix(palette.colors.surface, palette.colors.selected, 50)) : "");
@@ -1813,7 +1814,11 @@ export class View {
       const on = open && span.tile === current,
         lit = on && selected,
         installed = span.tile === "custom" || model.offers.find(o => o.provider === span.tile)?.installed !== false,
-        hovered = this.pointer_at?.y === y && this.pointer_at.x >= span.x && this.pointer_at.x < span.x + span.w,
+        hovered =
+          !model.readonly &&
+          this.pointer_at?.y === y &&
+          this.pointer_at.x >= span.x &&
+          this.pointer_at.x < span.x + span.w,
         style =
           new Style({
             fg: on ? "strong" : installed ? "muted" : "faint",

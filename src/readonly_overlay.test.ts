@@ -62,6 +62,8 @@ test("draw fades the rendered background through braille mist, preserves row wid
   expect(text).toContain("Override and unlock");
   expect(text).toContain("Accounts are read-only while managed externally.");
   expect(text).toContain("Manage agents");
+  expect(text).toContain("╭─");
+  expect(text).toContain("╰─");
   expect(/[\u2801-\u28ff]/.test(text)).toBe(true);
   expect(text).toContain("Claude");
   // Every rendered row matches the exact box width (no shift from wide glyphs straddling coreLeft).
