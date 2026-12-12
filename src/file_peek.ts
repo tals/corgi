@@ -93,9 +93,10 @@ export class Peek {
     readonly files: fileAccess.Files = fileAccess.here,
     /** The most scanned for the line before the card asks first. */
     budget = fileAccess.ask_after,
+    found?: fileAccess.Found | Promise<fileAccess.Found | null>,
   ) {
     this.key = peekKey(path, ref);
-    const opts = { line: ref.line, budget, changed: wake, signal: this.abort.signal, files };
+    const opts = { line: ref.line, budget, changed: wake, signal: this.abort.signal, files, found };
     this.opened = Source.open(path, opts).then(
       source => {
         if (this.closed) return void source.close();
@@ -147,11 +148,16 @@ export class Peeks {
   current: Peek | null = null;
   constructor(private wake: () => void) {}
   /** The peek at `path` and `ref`'s line among `files`, read now when it's new. */
-  get(path: string, ref: fileRef.Ref, files: fileAccess.Files = fileAccess.here): Peek {
+  get(
+    path: string,
+    ref: fileRef.Ref,
+    files: fileAccess.Files = fileAccess.here,
+    found?: () => fileAccess.Found | Promise<fileAccess.Found | null> | undefined,
+  ): Peek {
     const key = peekKey(path, ref);
     if (this.current?.key === key && this.current.files === files) return this.current;
     this.current?.close();
-    return (this.current = new Peek(path, ref, this.wake, files));
+    return (this.current = new Peek(path, ref, this.wake, files, fileAccess.ask_after, found?.()));
   }
   clear(): void {
     this.current?.close();

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as fileAccess from "./file_access";
 import * as fileSource from "./file_source";
 import { Source } from "./file_source";
 
@@ -414,4 +415,50 @@ test("notices growth on its own while following", async () => {
   for (let i = 0; i < 100 && rows(s).at(-1) !== "two"; i++) await Bun.sleep(20);
   expect(rows(s)).toEqual(["one", "two"]);
   expect(changes).toBeGreaterThan(0);
+});
+
+test("ignores stale found.binary on local files, drops retained found bytes, and honors abort while awaiting found", async () => {
+  const path = file("swap.ts", new Uint8Array([0x00, 0x01, 0x02, 0x03]));
+  const stale = await fileAccess.here.find(path);
+  expect(stale.binary).toBe(true);
+  // Overwrite with text after lookup: stale binary metadata must not keep Source stuck as binary.
+  writeFileSync(path, "export const x = 1;\n");
+  const s = await open(path, { found: { ...stale, head: Buffer.from("stale") } });
+  expect(s.binary).toBe(false);
+  expect(s.lines).toEqual(["export const x = 1;"]);
+  expect((Reflect.get(s, "opts") as { found?: unknown }).found).toBeUndefined();
+
+  // Aborting while awaiting an in-flight `found` stops before opening.
+  const gate = Promise.withResolvers<fileAccess.Found | null>();
+  const abort = new AbortController();
+  const pending = Source.open(path, { follow: false, found: gate.promise, signal: abort.signal });
+  abort.abort();
+  gate.resolve(null);
+  await expect(pending).rejects.toThrow("Aborted");
+
+  // Claimed in-flight `found` resolving to null fails without triggering a second lookup.
+  let lookups = 0;
+  const counted: fileAccess.Files = {
+    ...fileAccess.here,
+    async find(p, cwd) {
+      lookups++;
+      return fileAccess.here.find(p, cwd);
+    },
+    async peek(p, cwd) {
+      lookups++;
+      return fileAccess.here.find(p, cwd);
+    },
+  };
+  await expect(Source.open(path, { files: counted, follow: false, found: Promise.resolve(null) })).rejects.toThrow(
+    "NotFound",
+  );
+  expect(lookups).toBe(0);
+
+  // NUL-free PDFs stay binary across initial open and subsequent refreshes.
+  const pdf = file("doc.pdf", "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n");
+  const pdf_source = await open(pdf);
+  expect(pdf_source.binary).toBe(true);
+  writeFileSync(pdf, "%PDF-1.7\n1 0 obj\n<< /V 2 >>\nendobj\n");
+  await pdf_source.refresh();
+  expect(pdf_source.binary).toBe(true);
 });

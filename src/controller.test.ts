@@ -6697,8 +6697,41 @@ test("on another computer, a file's name peeks through that computer's daemon an
     await s.file_peeks.current.opened;
     clock.advance(1000);
     expect(s.frame().replace(/\x1b\[[\d;?]*[A-Za-z]/g, "")).toContain("30 const v30 = 30;");
-    expect(asked).toContain("file.stat");
-    expect(asked).toContain("file.read");
+    expect(asked).toEqual(["file.read"]);
+    // Re-hovering an edited file within fresh_ms does not reuse consumed bytes and fetches fresh content in 1 RTT.
+    asked.length = 0;
+    writeFileSync(
+      join(dir, "app.ts"),
+      Array.from({ length: 80 }, (_, i) => `const mid${i + 1} = ${i + 1};`).join("\n"),
+    );
+    await mouse(35, [rect.x + 1, rect.y + 1]);
+    s.frame();
+    await mouse(35, at);
+    s.frame();
+    await s.file_peeks.current.opened;
+    clock.advance(1000);
+    expect(s.frame().replace(/\x1b\[[\d;?]*[A-Za-z]/g, "")).toContain("30 const mid30 = 30;");
+    expect(asked).toEqual(["file.read"]);
+    // Holding the pointer on the link past fresh_ms does not re-check via file_link while the peek is open.
+    asked.length = 0;
+    setSystemTime(new Date(6000));
+    s.frame();
+    expect(asked).toEqual([]);
+    // Re-hovering after fresh_ms and another edit fetches fresh content in one file.read round trip.
+    writeFileSync(
+      join(dir, "app.ts"),
+      Array.from({ length: 80 }, (_, i) => `const updated${i + 1} = ${i + 1};`).join("\n"),
+    );
+    await mouse(35, [rect.x + 1, rect.y + 1]);
+    s.frame();
+    await mouse(35, at);
+    s.frame();
+    await Promise.all(s.file_refs.checks);
+    s.frame();
+    await s.file_peeks.current.opened;
+    clock.advance(1000);
+    expect(s.frame().replace(/\x1b\[[\d;?]*[A-Za-z]/g, "")).toContain("30 const updated30 = 30;");
+    expect(asked).toEqual(["file.read"]);
     // A click opens it with the Corgi on that computer.
     clock.advance(clock.double_click_ms * 2);
     await mouse(0, at);
@@ -6858,7 +6891,7 @@ test("on another computer, a binary file's card offers Copy path, Open, Download
     s.frame();
     // It uses the link card rather than opening a file peek.
     expect(s.file_peeks.current).toBeNull();
-    expect(asked).toEqual(["file.stat"]);
+    expect(asked).toEqual(["file.read"]);
     setSystemTime(new Date(1200));
     const frame = s.frame();
     expect(frame).toContain("Copy path");

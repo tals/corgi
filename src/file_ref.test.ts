@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -180,4 +180,124 @@ test("checks names in the background and only files count", async () => {
   expect(resolver.get({ path: "a/src/a.ts", line: 3, end_line: null, column: null }, dir, 0).kind).toBe("pending");
   await Promise.all(resolver.checks);
   expect(resolver.get({ path: "a/src/a.ts", line: 3, end_line: null, column: null }, dir, 0).kind).toBe("file");
+});
+
+test("take hands off peeked lookup results once, coalesces in-flight checks, and bounds retained head buffers", async () => {
+  const calls: string[] = [];
+  const files: fileAccess.Files = {
+    ...fileAccess.here,
+    async find(path) {
+      calls.push(`find:${path}`);
+      return { path: `/w/${path}`, size: 4, mtime: 1, id: `1:${calls.length}`, binary: true };
+    },
+    async peek(path) {
+      calls.push(`peek:${path}`);
+      const head = Buffer.from(`export const n = "${path}";\n`);
+      return { path: `/w/${path}`, size: head.length, mtime: 1, id: `2:${calls.length}`, binary: false, head };
+    },
+  };
+  const resolver = new fileRef.Resolver(
+    () => {},
+    files,
+    path => !path.endsWith(".png"),
+  );
+  const ref = (name: string) => ({ path: name, line: null, end_line: null, column: null });
+  // Image paths bypass peek and stay on metadata-only find.
+  resolver.get(ref("shot.png"), "/w", 0);
+  await Promise.all(resolver.checks);
+  expect(calls).toEqual(["find:shot.png"]);
+  calls.length = 0;
+
+  for (let i = 0; i < 10; i++) {
+    resolver.get(ref(`f${i}.ts`), "/w", i);
+    await Promise.all(resolver.checks);
+  }
+  expect(calls.every(c => c.startsWith("peek:"))).toBe(true);
+  // Oldest entries past the 8-buffer cap drop their head bytes while keeping metadata.
+  const oldest = await resolver.take(ref("f0.ts"), "/w", 10);
+  expect(oldest?.path).toBe("/w/f0.ts");
+  expect(oldest?.head).toBeUndefined();
+  expect(resolver.take(ref("f0.ts"), "/w", 10)).toBeUndefined();
+  // Recent entries retain their prefetched head bytes for one-shot consumption.
+  const newest = await resolver.take(ref("f9.ts"), "/w", 10);
+  expect(Buffer.from(newest?.head ?? []).toString()).toBe('export const n = "f9.ts";\n');
+  expect(resolver.take(ref("f9.ts"), "/w", 10)).toBeUndefined();
+  // An expired entry's unconsumed lookup is dropped rather than handed out stale.
+  expect(resolver.take(ref("f8.ts"), "/w", 8 + fileRef.fresh_ms)).toBeUndefined();
+  expect(resolver.take(ref("f8.ts"), "/w", 10)).toBeUndefined();
+  // Starting a re-check clears stale found and lets one caller claim the in-flight promise.
+  resolver.get(ref("f7.ts"), "/w", 7 + fileRef.fresh_ms);
+  const inflight = resolver.take(ref("f7.ts"), "/w", 7 + fileRef.fresh_ms);
+  expect(inflight).toBeInstanceOf(Promise);
+  expect(resolver.take(ref("f7.ts"), "/w", 7 + fileRef.fresh_ms)).toBeUndefined();
+  expect((await inflight)?.path).toBe("/w/f7.ts");
+  await Promise.all(resolver.checks);
+  expect(resolver.take(ref("f7.ts"), "/w", 7 + fileRef.fresh_ms)).toBeUndefined();
+});
+
+test("an evicted in-flight check does not take a prefetch slot or strip live entries", async () => {
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  const files: fileAccess.Files = {
+    ...fileAccess.here,
+    async peek(path) {
+      calls++;
+      if (path === "slow.ts") await gate.promise;
+      return { path: `/${path}`, size: 4, mtime: 1, id: `1:${calls}`, binary: false, head: Buffer.from("code") };
+    },
+  };
+  const resolver = new fileRef.Resolver(
+    () => {},
+    files,
+    () => true,
+  );
+  const ref = (name: string) => ({ path: name, line: null, end_line: null, column: null });
+  resolver.get(ref("slow.ts"), "/w", 0);
+  for (let i = 0; i < 512; i++) {
+    resolver.get(ref(`n${i}.ts`), "/w", 0);
+    await Promise.all([...resolver.checks].slice(1));
+  }
+  gate.resolve();
+  await Promise.all(resolver.checks);
+  for (let i = 504; i < 512; i++) expect((await resolver.take(ref(`n${i}.ts`), "/w", 0))?.head).toBeDefined();
+});
+
+test("evicting a settled prefetched entry frees its slot and slow live lookups stay fresh on settle", async () => {
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  const files: fileAccess.Files = {
+    ...fileAccess.here,
+    async peek(path) {
+      calls++;
+      if (path === "slow.ts") await gate.promise;
+      return { path: `/${path}`, size: 4, mtime: 1, id: `1:${calls}`, binary: false, head: Buffer.from("code") };
+    },
+  };
+  const resolver = new fileRef.Resolver(
+    () => {},
+    files,
+    () => true,
+  );
+  const ref = (name: string) => ({ path: name, line: null, end_line: null, column: null });
+  // Fill 512 entries so the first entry (which held a head) is evicted when the 513th arrives.
+  for (let i = 0; i < 513; i++) {
+    resolver.get(ref(`e${i}.ts`), "/w", 0);
+    await Promise.all(resolver.checks);
+  }
+  expect(resolver.take(ref("e0.ts"), "/w", 0)).toBeUndefined();
+  expect((await resolver.take(ref("e512.ts"), "/w", 0))?.head).toBeDefined();
+
+  // A live lookup whose clock advances past fresh_ms before settling still hands off its result once settled.
+  try {
+    setSystemTime(new Date(10_000));
+    resolver.get(ref("slow.ts"), "/w");
+    setSystemTime(new Date(10_000 + fileRef.fresh_ms + 500));
+    gate.resolve();
+    await Promise.all(resolver.checks);
+    const settled = await resolver.take(ref("slow.ts"), "/w");
+    expect(settled?.path).toBe("/slow.ts");
+    expect(settled?.head).toBeDefined();
+  } finally {
+    setSystemTime();
+  }
 });

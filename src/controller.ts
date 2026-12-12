@@ -249,6 +249,8 @@ interface OpenFile {
 interface LinkedFile {
   path: string;
   ref: fileRef.Ref;
+  /** The pane folder `ref` was resolved from, for claiming its cached lookup once. */
+  cwd: string;
   /** It's an image, which the link's card shows. */
   image: boolean;
   /** It's a binary file, which a remote pane downloads and opens rather than peeks. */
@@ -585,10 +587,14 @@ export class Controller {
       const files = machine.remote
         ? fileAccess.remote((op, payload) => call(machine.connection, op, payload as never))
         : fileAccess.here;
-      const refs = new fileRef.Resolver(() => {
-        this.dirty = true;
-        this.wake();
-      }, files);
+      const refs = new fileRef.Resolver(
+        () => {
+          this.dirty = true;
+          this.wake();
+        },
+        files,
+        machine.remote ? path => !linkThumbnail.isImage(path) : undefined,
+      );
       this.file_places.set(machine, (place = { files, refs }));
     }
     return place;
@@ -11483,9 +11489,10 @@ export class Controller {
     if (pane === null) return null;
     const ref = fileRef.parse(uri, path, this.machine.remote ? null : undefined);
     if (!ref) return null;
-    const status = this.file_refs.get(ref, pane.agent.cwd || pane.cwd);
+    const cwd = pane.agent.cwd || pane.cwd;
+    const status = this.file_refs.get(ref, cwd);
     return status.kind === "file"
-      ? { path: status.path, ref, image: linkThumbnail.isImage(status.path), binary: status.binary }
+      ? { path: status.path, ref, cwd, image: linkThumbnail.isImage(status.path), binary: status.binary }
       : null;
   }
   private hoveredFile(link: linkTooltip.Link): LinkedFile | null {
@@ -11950,8 +11957,10 @@ export class Controller {
       const card_file = file !== null && (file.image || (this.machine.remote && file.binary));
       if (link && file && !card_file && filePeek.geometry(this.width, this.height, link)) {
         target = { link, file: true };
-        // Read while the peek waits to open.
-        this.file_peeks.get(file.path, file.ref, this.filesOn(this.machine).files);
+        // Read while the peek waits to open, reusing the lookup that just found it.
+        this.file_peeks.get(file.path, file.ref, this.filesOn(this.machine).files, () =>
+          this.file_refs.take(file.ref, file.cwd),
+        );
       } else if (link && (!link.path || card_file) && linkTooltip.geometry(this.width, this.height, link)) {
         target = { link };
         // Loads while the card waits to open.
@@ -12109,7 +12118,19 @@ export class Controller {
           hosted?.draw(w, rect.x, rect.y, rect.w, rect.h, hover, dim);
           return hosted !== null;
         },
-        file_link: (pane, link) => this.linkFile(link.uri, link.path === true, this.pane(pane)) !== null,
+        file_link: (pane, link) => {
+          const p = this.pane(pane),
+            open = this.link_tooltip.target?.file ? this.link_tooltip.target.link : null;
+          if (
+            open &&
+            p &&
+            open.source === p.terminal &&
+            open.uri === link.uri &&
+            (open.path === true) === (link.path === true)
+          )
+            return true;
+          return this.linkFile(link.uri, link.path === true, p) !== null;
+        },
         startup_waits: this.runtime.startup_waits,
         startup_card: this.startup_card,
         resources: readings,

@@ -910,10 +910,11 @@ const requests = {
   "review.summary": { cwd: "string" },
   "review.recognize": { cwd: "string", hashes: "[]string" },
   // The file peek's and a link's picture's reads on another computer; see
-  // file_access.ts. `id` is the file's as `file.stat` found it: a path that
-  // names another refuses.
+  // file_access.ts. `id` is the file's as `file.stat` or an initial `file.read`
+  // found it; an empty `id` on `file.read` opens from `cwd` and returns metadata
+  // with the file's bytes when non-binary and the whole file fits in `length` (or a slice at `at > 0`).
   "file.stat": { path: "string", cwd: ["string", ""] },
-  "file.read": { path: "string", id: "string", at: "u64", length: "u32" },
+  "file.read": { path: "string", id: ["string", ""], cwd: ["string", ""], at: "u64", length: "u32" },
   "file.count": { path: "string", id: "string", from: "u64", to: "u64" },
   // Starts the job that finds a line, scanning `budget` bytes at most
   // before it answers that the line is far; see jobs.ts for `wait`.
@@ -1125,8 +1126,8 @@ export interface ReplyPayloads {
   "review.diffs": Ok & import("./review/service").Diffs;
   "review.summary": Ok & import("./review/service").Summary;
   "review.recognize": Ok & { found: [string, string][] };
-  "file.stat": Ok & import("./file_access").Found;
-  "file.read": Ok & { data: string };
+  "file.stat": Ok & Omit<import("./file_access").Found, "head">;
+  "file.read": Ok & { data: string } & Partial<Omit<import("./file_access").Found, "head">>;
   "file.count": Ok & { lines: number };
   "file.scan": Ok & { job: number } & import("./jobs").Poll;
   // Its PNGs in base64.
