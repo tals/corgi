@@ -394,7 +394,10 @@ doesn't reach the video; a script's own `wait` stays. They hold the first and
 last screens for `--idle` too. The pointer is drawn where it went, aligned to
 Ghostty's frame latency, in the shape Ghostty asked for (arrow, hand, closed
 grab hand, I-beam, either resize or move), with a fading ring on each press;
-keyboard-only recordings omit the pointer. Beside each video, a `.timeline.json`
+keyboard-only recordings omit the pointer. Scripted `key` presses appear as
+rounded keycap pills at the bottom-right corner (with rapid repeats collapsed,
+such as `↓ ×3`), pulsing mint on press and fading out shortly after. Beside each
+video, a `.timeline.json`
 of the same name (`demo.mp4` gets `demo.timeline.json`) lists, in the video's
 seconds, the pointer's moves, presses and shapes, the keys and text typed, what
 a click opened, and each script command with the cell a text command found.

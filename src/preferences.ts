@@ -24,7 +24,16 @@ import { supportedPreset, parsePrefix, defaultPrefix, type Preset, type Prefix }
 import * as palette from "./palette";
 import { Provider } from "./providers";
 import * as effort from "./providers/effort";
-import { isCompact, render_methods, sidebar_sorts, type AgentListMode, type RenderMethod, type Sort } from "./sidebar";
+import {
+  isCompact,
+  render_methods,
+  sidebar_sorts,
+  sortFor,
+  type AgentListMode,
+  type RenderMethod,
+  type SidebarSorts,
+  type Sort,
+} from "./sidebar";
 import * as worktreeFolder from "./worktree_folder";
 import * as keybindings from "./keybindings";
 import * as ghosttyIntegration from "./ghostty_integration";
@@ -73,8 +82,8 @@ export class Preferences {
   resources: Resources = { enabled: true };
   /** Explicit sidebar render method; unset follows the default without saving it. */
   sidebar_render: RenderMethod | undefined = undefined;
-  /** Explicit sidebar agent sort; unset follows the default without saving it. */
-  sidebar_sort: Sort | undefined = undefined;
+  /** Explicit per-view sidebar agent sorts; unset views default to adaptive activity sorting. */
+  sidebar_sorts: SidebarSorts | undefined = undefined;
   /** Decorative sidebar corgi brightness, from off (0) to full (100). */
   corgi_intensity = 50;
   /** The theme picked in setup or onboarding; unset, the terminal picks
@@ -93,14 +102,14 @@ export class Preferences {
   sidebarRender(): RenderMethod {
     return this.sidebar_render ?? "dual_workspace";
   }
-  sidebarSort(): Sort {
-    return this.sidebar_sort ?? "manual";
+  sidebarSort(render: RenderMethod = this.sidebarRender()): Sort {
+    return sortFor(this.sidebar_sorts, render);
   }
   compactSidebar(): boolean {
     return isCompact(this.sidebarRender());
   }
-  agentListMode(): AgentListMode {
-    return { render: this.sidebarRender(), sort: this.sidebarSort() };
+  agentListMode(render: RenderMethod = this.sidebarRender()): AgentListMode {
+    return { render, sort: this.sidebarSort(render) };
   }
   bindings(): readonly Binding[] {
     let cached = binding_cache.get(this);
@@ -138,7 +147,7 @@ const settings: readonly string[] = [
   "corgi_intensity",
   "resources",
   "sidebar_render",
-  "sidebar_sort",
+  "sidebar_sorts",
   "worktree_folder",
   "sidebar_position",
 ];
@@ -354,14 +363,15 @@ export function update(changes: Partial<Preferences>, where = paths()): void {
         assign(files.viewer, key, value);
         continue;
       }
+      // A newer build's fields in the same object stay.
+      const saved = files.config?.[key],
+        next = object(saved) && object(value) ? { ...saved, ...value } : value;
       // A choice that changes nothing leaves config.json as it is, so one
       // linked read-only still works; one replacing a value this build skips
       // still clears it.
-      if (same((current as unknown as Raw)[key], value) && !skipped.includes(key)) continue;
+      if (same((current as unknown as Raw)[key], next) && !skipped.includes(key)) continue;
       files.config ??= {};
-      // A newer build's fields in the same object stay.
-      const saved = files.config[key];
-      assign(files.config, key, object(saved) && object(value) ? { ...saved, ...value } : value);
+      assign(files.config, key, next);
     }
   });
 }
@@ -564,7 +574,6 @@ const enums = {
   preset: ["corgi", "tmux", "herdr", "cmux"],
   sidebar_position: sidebar_positions,
   sidebar_render: render_methods,
-  sidebar_sort: sidebar_sorts,
 } as const;
 /** config.json's fields, each read alone: one this build can't use keeps its
  * default and names itself, without costing the others. */
@@ -583,6 +592,25 @@ function readSettings(d: Record<string, any>, v: Preferences): Skipped[] {
     else {
       const list = values.join(", ");
       skip(key, i18n.t`use one of ${list}`);
+    }
+  }
+  if ("sidebar_sorts" in d) {
+    const written = d.sidebar_sorts;
+    if (!written || typeof written !== "object" || Array.isArray(written)) unexpected("sidebar_sorts");
+    else {
+      const sorts: SidebarSorts = {};
+      for (const [key, value] of Object.entries(written)) {
+        if (!(render_methods as readonly string[]).includes(key)) {
+          const list = render_methods.join(", ");
+          skip(`sidebar_sorts.${key}`, i18n.t`use one of ${list}`);
+        } else if (!(sidebar_sorts as readonly string[]).includes(value as string)) {
+          const list = sidebar_sorts.join(", ");
+          skip(`sidebar_sorts.${key}`, i18n.t`use one of ${list}`);
+        } else {
+          sorts[key as RenderMethod] = value as Sort;
+        }
+      }
+      if (Object.keys(sorts).length > 0) v.sidebar_sorts = sorts;
     }
   }
   if ("prefix" in d) {

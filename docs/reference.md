@@ -43,21 +43,23 @@ Click a tab, pane or sidebar agent to focus it. Drag split dividers to resize.
 Right-click tabs, panes and agents for their actions; hold Shift when an
 application captures the mouse. Drag workspace rows to reorder them.
 
-The sidebar defaults to **⊟ Dual View → By Workspace (manual)**, showing the workspaces above
-and the current workspace's agents below in your dragged order.
-Open the dropdown next to **agents** and hover a choice or move with ↑/↓ to preview
-the layout. Click or press Enter to keep it. Esc dismisses the preview.
+The sidebar defaults to **⊟ Dual View → By Workspace** with **Adaptive** order, showing the workspaces above
+and the current workspace's agents below grouped by activity.
+Open the dropdown next to **agents** and hover a view or move with ↑/↓ to preview it.
+Click a view or press Enter to keep it, or click a view's inline sort state (`Adaptive ▶ ● ○ ›` / `Manual ›`)
+or press → to slide to **Agent sort options** for that view. Each view remembers its own sticky sort preference (**Adaptive** by default). Esc or ← slides back to the views; Esc dismisses the menu.
 In **Corgi setup → UI Style**, **Sidebar position** selects Left, Top, or Auto.
-**Sidebar style** offers the same layouts and ordering as the agents dropdown.
+**Sidebar style** offers the same views and per-view **Agent sort options** (**Adaptive** or **Manual**) as the agents dropdown.
 
-Under **Unified View**, **By Workspace (by ▶ ● ○)** shows every workspace and its agents
-in one tree, with starred agents first and recent agents first within each group.
-**Unified View → All agents (manual)** shows one row per agent across workspaces in the same order as **Dual View → All agents (manual)**.
+Under **Unified View**, **By Workspace** shows every workspace and its agents in one tree;
+with **Adaptive** order, starred agents stay first and recent agents rise within each workspace,
+without activity section headers. **Unified View → All agents** shows one row per agent across
+workspaces—grouped by activity sections under **Adaptive** order, or by workspace under **Manual** order.
 As you scroll, the workspace name stays above its agents, with the linked worktree name beneath it
 when applicable. Click a workspace heading to fold or expand it. Drag its agents to set their order in both views.
 
-Under **⊟ Dual View**, **By Workspace (by ▶ ● ○)** shows the current workspace's agents grouped by activity. The groups are working
-(including those waiting on you, in warm, and paused ones), ready to read,
+Under **⊟ Dual View**, **By Workspace** shows the current workspace's agents; with **Adaptive** order,
+they are grouped by activity: working (including those waiting on you, in warm, and paused ones), ready to read,
 idle and done. A new agent stays dimmed in working through startup and idle,
 until its first prompt starts work. Each section keeps the order you drag it
 into; an agent that enters one goes on top. Agents next to each other in a linked worktree share a ⌥
@@ -69,9 +71,11 @@ their section; it never stars or unstars them. Stars and order are shared
 and saved with the workspace; they don't move panes. Stars follow conversations
 when closed and resumed in that workspace, and show beside their titles in
 its new-tab history.
-**Dual View → By Workspace (manual)** shows the current workspace's agents in your dragged order and marks starred agents with ★.
-**Dual View → All agents (manual)** shows agents from all workspaces in their dragged order and marks starred agents with ★.
-New agents go on top, or first in their existing linked worktree group. Starring does not change the selected sort.
+**Dual View → All agents** shows agents from all workspaces under their workspace headings
+without activity section headers—with starred and recent agents first under **Adaptive** order,
+or in your dragged order under **Manual** order.
+Under **Manual** order, **By Workspace** and **All agents** show agents in your dragged order and mark starred agents with ★.
+New agents go on top, or first in their existing linked worktree group. Starring does not change the selected order.
 On upgrade, previous **This workspace** and **All** choices migrate to the matching **Dual View** layout.
 
 Use **prefix w** to choose a workspace, **prefix a** to choose an agent, and
@@ -97,7 +101,7 @@ shows how many links need attention, such as **2!**. The mark clears as fresh
 output pushes the trace out of the last 24 lines. Servers that write to the
 same pane can share a warning. Servers with separate log files are checked independently.
 Archived workspaces appear in **Dual View**.
-With the sidebar on top, wide bands split the agent list into two independently scrolling columns: workspaces keep sticky column assignments in **Unified View** and **Dual View → All agents (manual)**, **Dual View → By Workspace (by ▶ ● ○)** puts starred and working agents on the left and ready, idle and done agents on the right, and a single workspace absorbs promotions with boundary slack while hover pauses automatic reorders.
+With the sidebar on top, wide bands split the agent list into two independently scrolling columns: workspaces keep sticky column assignments in **Unified View → By Workspace**, **Unified View → All agents (Manual)** and **Dual View → All agents**, activity-sectioned views (**Dual View → By Workspace** and **Unified View → All agents** in **Adaptive** order) put starred and working agents on the left and ready, idle and done agents on the right, and a single workspace in **Manual** order absorbs promotions with boundary slack while hover pauses automatic reorders.
 **Dual View** puts workspaces beside the agent columns. The same layout choice applies on the left and on top.
 
 Drag terminal text to copy it; hold Shift over mouse-aware applications.

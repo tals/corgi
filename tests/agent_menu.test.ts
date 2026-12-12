@@ -301,7 +301,7 @@ class AgentMenu extends Viewers {
   }
 
   async test_right_click_stars_and_unstars_without_changing_manual_order() {
-    this.writeConfig({ sidebar_render: "dual_all", sidebar_sort: "manual" });
+    this.writeConfig({ sidebar_render: "dual_all", sidebar_sorts: { dual_all: "manual" } });
     const first = await this.new(),
       second = await this.new();
     await this.mark_agent(first, "Agent-0");

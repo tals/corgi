@@ -877,34 +877,65 @@ test("agents header names its scope and opens the scope menu left of New", () =>
   }
 });
 
-test("the layout menu lists all Unified View and Dual View choices with consistent notes", () => {
+test("the layout menu shows per-view inline sort states and animates into Agent sort options", () => {
   const view = View.init(100, 30, true, 0, 0).withWorkspaces(3, 0);
   const b = ScopeMenu.bounds(view, 100, 30);
-  expect(b.h).toBe(9);
-  expect(Array.from({ length: b.h }, (_, y) => ScopeMenu.hit(view, 100, 30, 5, b.y + y))).toEqual([
+  const sorts = { dual_workspace: "manual" } as const;
+  const mode = { render: "dual_workspace", sort: "manual" } as const;
+  const menu = new ScopeMenu();
+  expect(b.h).toBe(8);
+  expect(Array.from({ length: b.h }, (_, y) => menu.hit(view, 100, 30, b.x + 5, b.y + y, sorts))).toEqual([
     null,
     null,
-    { render: "unified_workspace", sort: "activity" },
-    { render: "unified_all", sort: "manual" },
+    { kind: "render", render: "unified_workspace" },
+    { kind: "render", render: "unified_all" },
     null,
-    { render: "dual_workspace", sort: "activity" },
-    { render: "dual_workspace", sort: "manual" },
-    { render: "dual_all", sort: "manual" },
+    { kind: "render", render: "dual_workspace" },
+    { kind: "render", render: "dual_all" },
     null,
   ]);
-  expect(ScopeMenu.hit(view, 100, 30, b.x, b.y + 1)).toBeNull();
+  expect(menu.hit(view, 100, 30, b.x + b.w - 3, b.y + 2, sorts)).toEqual({ kind: "edit", render: "unified_workspace" });
+  expect(menu.hit(view, 100, 30, b.x + b.w - 3, b.y + 5, sorts)).toEqual({ kind: "edit", render: "dual_workspace" });
+  expect(menu.hit(view, 100, 30, b.x, b.y + 1, sorts)).toBeNull();
   const w = new Writer();
-  new ScopeMenu().draw(w, view, 100, 30, { render: "dual_workspace", sort: "manual" });
-  const text = hostText(w.s);
-  const lines = text.split("\n");
+  menu.draw(w, view, 100, 30, mode, sorts);
+  const lines = hostText(w.s).split("\n");
   expect(lines[b.y + 1]).toContain("├─ Unified View ─");
-  expect(lines[b.y + 2]).toMatch(/By Workspace +by ▶ ● ○/);
-  expect(lines[b.y + 3]).toMatch(/All agents +manual/);
+  expect(lines[b.y + 2]).toMatch(/  By Workspace +Adaptive ▶ ● ○ ›/);
+  expect(lines[b.y + 3]).toMatch(/  All agents +Adaptive ▶ ● ○ ›/);
   expect(lines[b.y + 4]).toContain("├─ ⊟ Dual View ─");
-  expect(lines[b.y + 5]).toMatch(/By Workspace +by ▶ ● ○/);
-  expect(lines[b.y + 6]).toMatch(/✓ By Workspace +manual/);
-  expect(lines[b.y + 7]).toMatch(/All agents +manual/);
-  expect(lines[b.y + 8]).toContain("╰─");
+  expect(lines[b.y + 5]).toMatch(/✓ By Workspace +Manual ›/);
+  expect(lines[b.y + 6]).toMatch(/  All agents +Adaptive ▶ ● ○ ›/);
+  expect(lines[b.y + 7]).toContain("╰─");
+  // Opening Agent sort options starts a slide transition into the compact 5-row sort card.
+  menu.openEdit("dual_workspace", sorts, 1000);
+  expect(menu.transition.active).toBe(true);
+  const eb = menu.bounds(view, 100, 30);
+  expect(eb.h).toBe(5);
+  const backSpan = ScopeMenu.backSpan(eb)!;
+  expect(menu.hit(view, 100, 30, backSpan.x + 2, eb.y, sorts)).toEqual({ kind: "back" });
+  expect(menu.hit(view, 100, 30, eb.x + 5, eb.y + 2, sorts)).toEqual({
+    kind: "sort",
+    render: "dual_workspace",
+    sort: "activity",
+  });
+  expect(menu.hit(view, 100, 30, eb.x + 5, eb.y + 3, sorts)).toEqual({
+    kind: "sort",
+    render: "dual_workspace",
+    sort: "manual",
+  });
+  // Mid-slide interpolates between the two cards; after duration it settles on Agent sort options.
+  menu.transition.tick(1100);
+  expect(menu.transition.active).toBe(true);
+  menu.transition.tick(1300);
+  expect(menu.transition.active).toBe(false);
+  const ew = new Writer();
+  menu.draw(ew, view, 100, 30, mode, sorts);
+  const editLines = hostText(ew.s).split("\n");
+  expect(editLines[eb.y]).toContain("← back ─ Agent sort options");
+  expect(editLines[eb.y + 1]).toContain("Dual View · By Workspace");
+  expect(editLines[eb.y + 2]).toMatch(/  Adaptive +▶ ● ○/);
+  expect(editLines[eb.y + 3]).toMatch(/✓ Manual +as dragged/);
 });
 
 test("translated narrow headers keep scope and new-agent controls separately reachable", () => {
@@ -1060,27 +1091,27 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
   expect(has(out, "\x1b[1m" + fg("warm") + " 1●")).toBe(true);
   expect(has(out, "\x1b[1m" + fg("accent") + " 1●")).toBe(true);
   const b = ScopeMenu.bounds(view, 100, 30);
-  expect(b.h).toBe(9);
-  expect(Array.from({ length: b.h }, (_, y) => ScopeMenu.hit(view, 100, 30, 5, b.y + y))).toEqual([
+  const scopeMenu = new ScopeMenu();
+  const mode = { render: "unified_workspace", sort: "activity" } as const;
+  expect(b.h).toBe(8);
+  expect(Array.from({ length: b.h }, (_, y) => scopeMenu.hit(view, 100, 30, b.x + 5, b.y + y))).toEqual([
     null,
     null,
-    { render: "unified_workspace", sort: "activity" },
-    { render: "unified_all", sort: "manual" },
+    { kind: "render", render: "unified_workspace" },
+    { kind: "render", render: "unified_all" },
     null,
-    { render: "dual_workspace", sort: "activity" },
-    { render: "dual_workspace", sort: "manual" },
-    { render: "dual_all", sort: "manual" },
+    { kind: "render", render: "dual_workspace" },
+    { kind: "render", render: "dual_all" },
     null,
   ]);
   const mw = new Writer();
-  new ScopeMenu().draw(mw, view, 100, 30, { render: "unified_workspace", sort: "activity" });
+  scopeMenu.draw(mw, view, 100, 30, mode);
   const menu = hostText(mw.buffered()).split("\n");
-  expect(menu[b.y + 2]).toMatch(/✓ By Workspace +by ▶ ● ○/);
-  expect(menu[b.y + 3]).toMatch(/All agents +manual/);
+  expect(menu[b.y + 2]).toMatch(/✓ By Workspace +Adaptive ▶ ● ○ ›/);
+  expect(menu[b.y + 3]).toMatch(/  All agents +Adaptive ▶ ● ○ ›/);
   expect(menu[b.y + 4]).toContain("├─ ⊟ Dual View ─");
-  expect(menu[b.y + 5]).toMatch(/By Workspace +by ▶ ● ○/);
-  expect(menu[b.y + 6]).toMatch(/By Workspace +manual/);
-  expect(menu[b.y + 7]).toMatch(/All agents +manual/);
+  expect(menu[b.y + 5]).toMatch(/  By Workspace +Adaptive ▶ ● ○ ›/);
+  expect(menu[b.y + 6]).toMatch(/  All agents +Adaptive ▶ ● ○ ›/);
   // The current workspace's lines take the active accent tint; inactive ones take the quieter card tint.
   const other = entries.map(e => ({ ...e, group: { ...e.group, current: false } }));
   const inactive = draw(view.withEntries(other), other, []);
@@ -2351,12 +2382,13 @@ test.each([null, "/repo/topic"])("opening a large section reveals its first agen
 test("the agent list's menu moves up to fit when the header sits low", () => {
   const view = View.init(100, 16, true, 0, 0).withWorkspaces(3, 0);
   const b = ScopeMenu.bounds(view, 100, 16);
-  expect(b.h).toBe(9);
+  const menu = new ScopeMenu();
+  expect(b.h).toBe(8);
   expect(b.y + b.h).toBeLessThanOrEqual(15);
   expect(b.y).toBeLessThan(view.middle() + 1);
-  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 5)).toEqual({ render: "dual_workspace", sort: "activity" });
-  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 6)).toEqual({ render: "dual_workspace", sort: "manual" });
-  expect(ScopeMenu.hit(view, 100, 16, 5, b.y + 7)).toEqual({ render: "dual_all", sort: "manual" });
+  expect(menu.hit(view, 100, 16, b.x + 5, b.y + 5)).toEqual({ kind: "render", render: "dual_workspace" });
+  expect(menu.hit(view, 100, 16, b.x + 5, b.y + 6)).toEqual({ kind: "render", render: "dual_all" });
+  expect(menu.hit(view, 100, 16, b.x + b.w - 3, b.y + 6)).toEqual({ kind: "edit", render: "dual_all" });
 });
 test("a row stepping aside draws off its place, never over the list's header", () => {
   const view = View.init(100, 30, true, 0, 2),

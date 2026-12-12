@@ -1054,3 +1054,89 @@ describe("highlightTiles", () => {
     expect(dimmed).toBeGreaterThan(100);
   });
 });
+
+describe("keystrokeTiles", () => {
+  const frame = 1000 / video.FPS;
+  const times = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i * frame);
+  const alpha = (tile: Uint8Array) => tile.reduce((n, v, i) => n + (i % 4 === 3 ? v : 0), 0);
+
+  test("formatKeycap maps arrows, enter, esc, and modifiers to readable keycap labels", () => {
+    expect(video.formatKeycap("right")).toBe("→");
+    expect(video.formatKeycap("left")).toBe("←");
+    expect(video.formatKeycap("up")).toBe("↑");
+    expect(video.formatKeycap("down")).toBe("↓");
+    expect(video.formatKeycap("enter")).toBe("Enter");
+    expect(video.formatKeycap("esc")).toBe("Esc");
+    expect(video.formatKeycap("backspace")).toBe("Bksp");
+    expect(video.formatKeycap("ctrl+b")).toBe("Ctrl+B");
+    expect(video.formatKeycap("shift+tab")).toBe("⇧Tab");
+    expect(video.formatKeycap("cmd+k")).toBe("⌘K");
+    expect(video.formatKeycap("i")).toBe("i");
+  });
+
+  test("returns null when there are no key events", () => {
+    expect(video.keystrokeTiles({ keys: [] }, times(1000, 30), 1, [600, 400], video.FPS)).toBeNull();
+    expect(
+      video.keystrokeTiles(
+        { keys: [{ t: 1050, kind: "type", value: "hello" }] },
+        times(1000, 30),
+        1,
+        [600, 400],
+        video.FPS,
+      ),
+    ).toBeNull();
+  });
+
+  test("renders bottom-right keycap pills that fade in, collapse rapid repeats, and fade out", () => {
+    const [w, h] = [600, 400];
+    const at = times(1000, 140);
+    const layer = video.keystrokeTiles(
+      {
+        keys: [
+          { t: 1100, kind: "key", value: "right" },
+          { t: 1300, kind: "key", value: "down" },
+          { t: 1450, kind: "key", value: "down" },
+        ],
+      },
+      at,
+      1,
+      [w, h],
+      video.FPS,
+    )!;
+    expect(layer).not.toBeNull();
+    expect(layer.x + layer.width).toBeLessThanOrEqual(w);
+    expect(layer.y + layer.height).toBeLessThanOrEqual(h);
+    // Before first press (t = 1000ms): blank.
+    expect(alpha(layer.frame(0))).toBe(0);
+    // After → press (t = 1200ms, frame 12): visible.
+    const onePill = alpha(layer.frame(12));
+    expect(onePill).toBeGreaterThan(0);
+    // After two rapid ↓ presses (t = 1550ms, frame 33): wider with both pills (→ and ↓ ×2).
+    const twoPills = alpha(layer.frame(33));
+    expect(twoPills).toBeGreaterThan(onePill);
+    // Long after hold + fadeOut (t = 3100ms, frame 126): completely faded out.
+    expect(alpha(layer.frame(126))).toBe(0);
+  });
+
+  test("renders a pointerLag-delayed final key during the closing hold", () => {
+    // Source runs 1000..1100, then holds 1100 for 30 frames (500ms closing hold).
+    const at = [...times(1000, 7), ...Array(30).fill(1100)];
+    const layer = video.keystrokeTiles(
+      { keys: [{ t: 1080, kind: "key", value: "right" }], pointerLag: 60 },
+      at,
+      1,
+      [600, 400],
+      video.FPS,
+    )!;
+    // t=1080 + 60ms lag lands 40ms into the closing hold (around frame 9), so frame 15 shows it clearly.
+    expect(alpha(layer.frame(15))).toBeGreaterThan(0);
+  });
+
+  test("fallback font renders distinct glyphs for arrows, multipliers, and modifiers", () => {
+    const glyphs = ["←", "→", "↑", "↓", "×", "⇧", "⌘", "⌥", "?"];
+    const bitmaps = glyphs.map(g =>
+      Buffer.from(video.rasterizeFallbackText(g, "#ffffff", 14, false, 100).rgba).toString("hex"),
+    );
+    expect(new Set(bitmaps).size).toBe(glyphs.length);
+  });
+});
