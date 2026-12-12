@@ -12,6 +12,7 @@ import * as sidebarFocus from "./sidebar_focus";
 import * as corgiBadge from "./corgi_badge";
 import { Writer } from "./text";
 import { Terminal } from "./pane/terminal";
+import * as terminalInput from "./terminal_input";
 import { Controller } from "./controller";
 import * as preferences from "./preferences";
 import * as palette from "./palette";
@@ -855,4 +856,64 @@ test("folding an interleaved machine in compact view emits its heading once and 
   expect(visited).toEqual([{ entry: { machine: "work" } }, { entry: { group: localA } }, { entry: { group: localB } }]);
   local.machine.runtime.destroy();
   remote.machine.runtime.destroy();
+});
+
+test("ctrl+click on a compact workspace copies its folded state only to workspaces on the same machine", async () => {
+  const {
+    endpoints: [local, remote],
+    view,
+  } = world("local", "work");
+  local.status = remote.status = "online";
+  view.input_state.attached = true;
+  view.width = 120;
+  view.height = 40;
+  view.prefs.sidebar_position = "left";
+  view.prefs.sidebar_render = "unified_workspace";
+  view.prefs.sidebar_sorts = { unified_workspace: "activity" };
+  const empty = { nodes: [], tabs: [], revision: 0 };
+  view.receiveSnapshot(
+    {
+      workspaces: [
+        { id: 1, name: "local one", cwd: "/local-1", model: empty },
+        { id: 2, name: "local two", cwd: "/local-2", model: empty },
+      ],
+      panes: [],
+    },
+    local.machine,
+  );
+  view.receiveSnapshot(
+    {
+      workspaces: [
+        { id: 1, name: "remote one", cwd: "/remote-1", model: empty },
+        { id: 2, name: "remote two", cwd: "/remote-2", model: empty },
+      ],
+      panes: [],
+    },
+    remote.machine,
+  );
+  const ctrlClick = async (ref: ReturnType<typeof view.workspaceRef>) => {
+    const entries = view.agentEntries();
+    const slot = view.sidebarView(entries, view.workspaceRows()).compactWorkspaceSlot(ref)!;
+    const parser = new terminalInput.Parser();
+    await view.input(parser.feed(Buffer.from(`\x1b[<16;6;${slot.y + 1}M\x1b[<16;6;${slot.y + 1}m`)));
+  };
+  const localA = view.workspaceRef(1, local.machine),
+    localB = view.workspaceRef(2, local.machine),
+    remoteA = view.workspaceRef(1, remote.machine);
+  try {
+    await ctrlClick(localA);
+    expect([...local.machine.folded_groups].sort((a, b) => a - b)).toEqual([1, 2]);
+    expect(remote.machine.folded_groups).toEqual([]);
+
+    await ctrlClick(remoteA);
+    expect([...local.machine.folded_groups].sort((a, b) => a - b)).toEqual([1, 2]);
+    expect([...remote.machine.folded_groups].sort((a, b) => a - b)).toEqual([1, 2]);
+
+    await ctrlClick(localB);
+    expect(local.machine.folded_groups).toEqual([]);
+    expect([...remote.machine.folded_groups].sort((a, b) => a - b)).toEqual([1, 2]);
+  } finally {
+    local.machine.runtime.destroy();
+    remote.machine.runtime.destroy();
+  }
 });

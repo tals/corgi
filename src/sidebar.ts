@@ -2781,7 +2781,7 @@ export class View {
       }
       // Rails run down a workspace in "all" and a browsed worktree's ghost;
       // worktree labels elsewhere need none, and a rule parts two agents in a row.
-      const in_group = e.section === null && (grouped || e.worktree?.ghost === true);
+      const in_group = grouped ? e.section === null || e.compact : e.section === null && e.worktree?.ghost === true;
       const last_in_group = in_group && lastInGroup(absolute);
       const divider =
         !in_group && index + 1 < visible.length && (e.section === null || isAgent(visible[index + 1].target));

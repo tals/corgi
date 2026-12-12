@@ -51,12 +51,13 @@ or press → to slide to **Agent sort options** for that view. Each view remembe
 In **Corgi setup → UI Style**, **Sidebar position** selects Left, Top, or Auto.
 **Sidebar style** offers the same views and per-view **Agent sort options** (**Adaptive** or **Manual**) as the agents dropdown.
 
-Under **Unified View**, **By Workspace** shows every workspace and its agents in one tree;
-with **Adaptive** order, starred agents stay first and recent agents rise within each workspace,
-without activity section headers. **Unified View → All agents** shows one row per agent across
+Under **Unified View**, **By Workspace** shows every workspace and its agents in one tree.
+With **Adaptive** order, each workspace shows starred agents first, followed by working, ready,
+idle, and done agents without section headers. **Unified View → All agents** shows one row per agent across
 workspaces—grouped by activity sections under **Adaptive** order, or by workspace under **Manual** order.
 As you scroll, the workspace name stays above its agents, with the linked worktree name beneath it
-when applicable. Click a workspace heading to fold or expand it. Drag its agents to set their order in both views.
+when applicable. Click a workspace heading to fold or expand it. Ctrl-click to apply the same change
+to all workspaces on that machine. Drag agents within their activity group in Adaptive order.
 
 Under **⊟ Dual View**, **By Workspace** shows the current workspace's agents; with **Adaptive** order,
 they are grouped by activity: working (including those waiting on you, in warm, and paused ones), ready to read,

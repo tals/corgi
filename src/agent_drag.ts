@@ -1,4 +1,5 @@
 import type * as viewerRef from "./viewer_ref";
+import type { Section } from "./agent_order";
 import {
   hasFlatActivity,
   hasSections,
@@ -19,8 +20,7 @@ const scroll_step_ms = 180;
 /** Reorder the manual list, starred agents, an activity section, or the compact recent list. */
 export type Action = "move" | "starred" | "place" | "recent";
 /** An agent row dragged in the list. Hand-sorted, it moves within its workspace.
- * In the compact tree, it stays within its workspace's starred or unstarred rows.
- * By activity, it stays in its section. Dragging never changes its star. */
+ * By activity, it stays in its group. Dragging never changes its star. */
 export class Drag {
   dragging = false;
   cancelled = false;
@@ -35,11 +35,11 @@ export class Drag {
   ids: Target[];
   target: Target;
   /** The rows the agent can move among: its workspace's when sorted by hand,
-   * its implicit starred/unstarred group in the compact tree, or its section's
-   * by activity, past the worktree labels in each. */
+   * or its section by activity, past the worktree labels in each. */
   first: number;
   end: number;
   starred: boolean;
+  private sections: (Section | null)[] | null;
   /** Each row's workspace, by the subhead over it; null where none says. */
   owners: (viewerRef.Workspace | null)[];
   private pointer: { x: number; y: number } | null = null;
@@ -70,8 +70,25 @@ export class Drag {
     while (first > 0 && !bound(view.entries[first - 1].target)) first--;
     let end = source + 1;
     while (end < view.entries.length && !bound(view.entries[end].target)) end++;
-    this.starred = flat_recent ? view.entries[source].starred : view.entries[source].section === "starred";
-    if (flat_recent) {
+    this.sections =
+      mode.render === "unified_workspace" && mode.sort === "activity" ? view.entries.map(e => e.section) : null;
+    this.starred =
+      flat_recent && !this.sections ? view.entries[source].starred : view.entries[source].section === "starred";
+    if (this.sections) {
+      const section = this.sections[source];
+      this.first = first;
+      for (let i = source - 1; i >= first; i--)
+        if (isAgent(this.ids[i]) && this.sections[i] !== section) {
+          this.first = i + 1;
+          break;
+        }
+      this.end = source + 1;
+      for (let i = source + 1; i < end; i++) {
+        if (!isAgent(this.ids[i])) continue;
+        if (this.sections[i] !== section) break;
+        this.end = i + 1;
+      }
+    } else if (flat_recent) {
       let last_starred = -1;
       for (let i = first; i < end; i++)
         if (isAgent(view.entries[i].target) && view.entries[i].starred) last_starred = i;
@@ -111,8 +128,18 @@ export class Drag {
       this.cancelled = true;
     if (!this.cancelled)
       for (let i = 0; i < view.entries.length; i++)
-        if (!sameTarget(this.ids[i], view.entries[i].target) || view.entries[i].exit != null) this.cancelled = true;
-    if (!this.cancelled && hasFlatActivity(this.mode) && view.entries[this.source].starred !== this.starred)
+        if (
+          !sameTarget(this.ids[i], view.entries[i].target) ||
+          view.entries[i].exit != null ||
+          (this.sections && this.sections[i] !== view.entries[i].section)
+        )
+          this.cancelled = true;
+    if (
+      !this.cancelled &&
+      !this.sections &&
+      hasFlatActivity(this.mode) &&
+      view.entries[this.source].starred !== this.starred
+    )
       this.cancelled = true;
     if (this.cancelled) {
       this.drop = null;
@@ -136,7 +163,14 @@ export class Drag {
     if (!drop) return;
     if (!hasSections(this.mode)) {
       if (drop.index < this.first || drop.index > this.end) return;
-      this.reorder(drop, hasFlatActivity(this.mode) ? "recent" : "move");
+      const action = this.sections
+        ? this.starred
+          ? "starred"
+          : "place"
+        : hasFlatActivity(this.mode)
+          ? "recent"
+          : "move";
+      this.reorder(drop, action);
       return;
     }
     if (drop.index === this.first - 1 && isSection(this.ids[drop.index]))

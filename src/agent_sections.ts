@@ -224,6 +224,20 @@ export function arrange<T, W>(items: Item<T, W>[], o: Options<W>): sidebar.Entry
   return out;
 }
 
+/** A workspace's activity groups share a single tree with no section headers. */
+export function arrangeFlat<T, W>(
+  items: Item<T, W>[],
+  label: Options<W>["label"],
+): sidebar.Entry<T | sidebar.Heading<W>, W>[] {
+  const placed: Placed<T, W>[] = [];
+  for (const kind of order) {
+    const members = items.filter(item => (item.pin === null ? item.section : "starred") === kind);
+    members.sort((a, b) => (kind === "starred" ? a.pin! - b.pin! : before(a, b)));
+    for (const item of members) placed.push({ ...item, entry: row(item, kind) });
+  }
+  return labelled(placed, null, false, label);
+}
+
 /** An agent row, in the workspace and checkout it belongs to. */
 export interface Placed<T = sidebar.Target, W = viewerRef.Workspace> {
   entry: sidebar.Entry<T, W>;

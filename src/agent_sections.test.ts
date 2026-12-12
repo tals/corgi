@@ -405,3 +405,30 @@ test("a held ready agent alone in its section lets one that enters go on top", (
   expect(place([ready(1, 0), ready(2, 1)], [2])).toEqual([1, 2]);
   expect(place([ready(1, 0), ready(2, 1)], [2])).toEqual([1, 2]);
 });
+
+test("arrangeFlat orders a workspace into starred, working, ready, idle, done without section headers", () => {
+  const rows = agentSections.arrangeFlat(
+    [
+      item(1, "done", { rank: 0 }),
+      item(2, "idle", { rank: 1, checkout: "/wt" }),
+      item(3, "idle", { attention: "finished", rank: 2, checkout: "/wt" }),
+      item(4, "working", { rank: 3 }),
+      item(5, "idle", { pin: 1, rank: 4 }),
+      item(6, "working", { pin: 0, rank: 5 }),
+    ],
+    (_ws, checkout) => (checkout ? checkout.slice(1) : "main"),
+  );
+  expect(rows.some(e => isSection(e.target))).toBe(false);
+  expect(
+    rows.map(e => (viewerRef.isPane(e.target) ? [viewerRef.parts(e.target).id, e.section] : ["subhead", e.name])),
+  ).toEqual([
+    [6, "starred"],
+    [5, "starred"],
+    [4, "working"],
+    ["subhead", "wt"],
+    [3, "ready"],
+    [2, "idle"],
+    ["subhead", "main"],
+    [1, "done"],
+  ]);
+});
