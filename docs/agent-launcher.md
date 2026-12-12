@@ -264,11 +264,13 @@ Manage agents with a notice naming `NAME` and an override button that unlocks
 Corgi edits until the next `--readonly` import. Importing without `--readonly`
 also unlocks it.
 
-When Corgi observes a newer version of a pinned model on an account (such as
+When Corgi observes a newer version of a versioned model on an account (such as
 `claude-opus-4-6` advancing to `claude-opus-4-7` or `gpt-5.3-codex` advancing to
 `gpt-5.4-codex`) and the inventory is writable, Corgi automatically upgrades
 that account's matching inventory entries while leaving floating aliases like
-`opus` or `sonnet` unchanged.
+`opus` or `sonnet` unchanged. Explicitly choosing a non-frontier model pins that
+entry so Corgi does not upgrade it again until you select a frontier model,
+switch to Auto, or re-import the inventory.
 Corgi validates the complete document, atomically replaces its machine-wide
 `accounts.json`, and refreshes the local daemon's launcher. After a successful
 replacement, the CLI prints the destination path and the installed JSON to stderr.

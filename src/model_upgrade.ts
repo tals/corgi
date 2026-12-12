@@ -1,6 +1,7 @@
 //! Match an observed newer version of a model against one pinned in the inventory.
 import { Model } from "./providers/model";
 import { series } from "./model_series";
+import * as text from "./text";
 
 export type Observed = { id: string; name?: string; ready?: boolean | null };
 
@@ -101,28 +102,56 @@ function better(a: Parsed, b: Parsed): number {
   return Number(!a.million) - Number(!b.million);
 }
 
+function validId(id: string): boolean {
+  return Boolean(
+    id &&
+    id !== "<synthetic>" &&
+    id !== "default" &&
+    id !== "auto" &&
+    text.byteLength(id) <= max_id_bytes &&
+    !/[\s\x00-\x1f\x7f]/.test(id),
+  );
+}
+
 /** The highest-version observed model that upgrades `current`, or null when none applies. */
 export function upgraded(current: string, observed: readonly Observed[]): string | null {
-  if (!current || Buffer.byteLength(current) > max_id_bytes || /[\s\x00-\x1f\x7f]/.test(current)) return null;
+  if (!validId(current)) return null;
   const base = parse(current);
   if (!base.version || !base.family) return null;
   let best: Parsed | null = null;
   for (const entry of observed) {
-    if (entry.ready === false) continue;
-    const id = entry.id;
-    if (
-      !id ||
-      id === current ||
-      id === "<synthetic>" ||
-      id === "default" ||
-      id === "auto" ||
-      Buffer.byteLength(id) > max_id_bytes ||
-      /[\s\x00-\x1f\x7f]/.test(id)
-    )
-      continue;
-    const candidate = parse(id);
+    if (entry.ready === false || !validId(entry.id) || entry.id === current) continue;
+    const candidate = parse(entry.id);
     if (!isNewer(base, candidate)) continue;
     if (!best || better(candidate, best) > 0) best = candidate;
   }
   return best?.id ?? null;
+}
+
+/** Merge newly observed usable versioned models into a frontier-only list; returns null if unchanged. */
+export function mergeObserved(existing: readonly string[], observed: readonly Observed[], max = 128): string[] | null {
+  const frontier: Parsed[] = [];
+  const add = (id: string) => {
+    if (!validId(id)) return;
+    const candidate = parse(id);
+    if (!candidate.version || !candidate.family) return;
+    if (frontier.some(e => e.id === candidate.id || isNewer(candidate, e))) return;
+    let replaced = false;
+    for (let i = frontier.length - 1; i >= 0; i--) {
+      if (isNewer(frontier[i], candidate)) {
+        frontier.splice(i, 1);
+        replaced = true;
+      }
+    }
+    if (!replaced && frontier.length >= max) return;
+    frontier.push(candidate);
+  };
+  for (const id of existing) add(id);
+  for (const entry of observed) {
+    if (entry.ready === false) continue;
+    add(entry.id);
+  }
+  const next = frontier.map(e => e.id);
+  if (next.length === existing.length && next.every((id, i) => id === existing[i])) return null;
+  return next;
 }

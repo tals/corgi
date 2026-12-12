@@ -134,6 +134,15 @@ function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrati
     if (definition.model === undefined && base.model) definition.model = base.model;
     if (definition.effort === undefined && base.effort) definition.effort = base.effort;
   }
+  if (!migrating && (!old || profile.options.model !== old.options.model)) {
+    inventory.setPinned(
+      pair.state,
+      profile.provider,
+      profile.account,
+      inventory.isNonFrontier(pair.state, profile.provider, profile.account, profile.options.model, old?.options.model),
+      name,
+    );
+  }
   const settings: inventory.LaunchSettings = {
     ...inventory.overrides(inventory.effective(base, definition), profile.options),
     label:
@@ -141,6 +150,10 @@ function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrati
         ? source
         : accountLabel.literal(profile.name),
   };
+  // Keep a pinned launch's model explicit so it stays pinned even if the account later moves to the frontier.
+  if (profile.options.model && inventory.isPinned(pair.state, profile.provider, profile.account, name)) {
+    settings.model = profile.options.model;
+  }
   if (profile.yolo !== (definition.yolo ?? false)) settings.yolo = profile.yolo;
   Object.defineProperty(launches, name, { value: settings, writable: true, enumerable: true, configurable: true });
   const derived = inventory.launchId(profile.provider, key, name);
@@ -151,6 +164,7 @@ function removePreset(pair: files.Files, p: Profile) {
   const [key, a] = accountFor(pair, p.provider, p.account);
   if (a.launches) delete a.launches[p.name];
   if (pair.state.preset_ids) delete pair.state.preset_ids[inventory.launchId(p.provider, key, p.name)];
+  inventory.setPinned(pair.state, p.provider, p.account, false, p.name);
 }
 
 /** Replay edits made by a release that stored presets in agents.json. */

@@ -71,6 +71,7 @@ export function setLabel(key: string, definition: Definition, name: string, stat
     const ids = (state.preset_ids ??= {});
     ids[fresh] = ids[old] ?? old;
     delete ids[old];
+    renamePinnedLaunch(state, definition.provider, directory(definition), name, alternative);
     definition.launches = Object.fromEntries(
       Object.entries(launches).map(([label, options]) => [label === name ? alternative : label, options]),
     );
@@ -198,9 +199,79 @@ export function refresh(input: string | null, readonly: string | null = null) {
 export function find(provider: Provider, dir: string) {
   return list().find(a => a.provider === provider && a.dir === dir);
 }
-function upgradesDefinition(definition: Definition, observed: readonly modelUpgrade.Observed[]): boolean {
+function seenEntry(state: files.State, provider: Provider, dir: string): files.SeenModels | undefined {
+  return state.seen_models?.find(e => e.provider === provider && e.account === dir);
+}
+export function seenModels(state: files.State, provider: Provider, account: string): modelUpgrade.Observed[] {
+  const dir = accounts.normalize(provider, account);
+  return (seenEntry(state, provider, dir)?.models ?? []).map(id => ({ id }));
+}
+function matchPin(pin: files.PinnedModel, provider: Provider, dir: string, launch?: string): boolean {
+  return pin.provider === provider && pin.account === dir && pin.launch === launch;
+}
+export function isPinned(state: files.State, provider: Provider, account: string, launch?: string): boolean {
+  const dir = accounts.normalize(provider, account);
+  const key = launch === "default" ? undefined : launch;
+  return state.pinned_models?.some(pin => matchPin(pin, provider, dir, key)) === true;
+}
+export function setPinned(
+  state: files.State,
+  provider: Provider,
+  account: string,
+  pinned: boolean,
+  launch?: string,
+): void {
+  const dir = accounts.normalize(provider, account);
+  const key = launch === "default" ? undefined : launch;
+  const next = (state.pinned_models ?? []).filter(pin => !matchPin(pin, provider, dir, key));
+  if (pinned) next.push({ provider, account: dir, ...(key !== undefined ? { launch: key } : {}) });
+  if (next.length) state.pinned_models = next;
+  else delete state.pinned_models;
+}
+export function clearAccountModelState(state: files.State, provider: Provider, account: string): void {
+  const dir = accounts.normalize(provider, account);
+  if (state.pinned_models?.length) {
+    const nextPins = state.pinned_models.filter(pin => pin.provider !== provider || pin.account !== dir);
+    if (nextPins.length) state.pinned_models = nextPins;
+    else delete state.pinned_models;
+  }
+  if (state.seen_models?.length) {
+    const nextSeen = state.seen_models.filter(entry => entry.provider !== provider || entry.account !== dir);
+    if (nextSeen.length) state.seen_models = nextSeen;
+    else delete state.seen_models;
+  }
+}
+export function renamePinnedLaunch(
+  state: files.State,
+  provider: Provider,
+  account: string,
+  from: string,
+  to: string,
+): void {
+  if (from === to || !isPinned(state, provider, account, from)) return;
+  setPinned(state, provider, account, false, from);
+  setPinned(state, provider, account, true, to);
+}
+export function isNonFrontier(
+  state: files.State,
+  provider: Provider,
+  account: string,
+  chosen: string | undefined,
+  previous?: string,
+): boolean {
+  if (!chosen) return false;
+  if (modelUpgrade.upgraded(chosen, seenModels(state, provider, account)) !== null) return true;
+  return Boolean(previous && modelUpgrade.upgraded(chosen, [{ id: previous }]) !== null);
+}
+function upgradesDefinition(
+  definition: Definition,
+  state: files.State,
+  observed: readonly modelUpgrade.Observed[],
+): boolean {
   let changed = false;
-  if (typeof definition.model === "string") {
+  const dir = directory(definition);
+  const accountPinned = isPinned(state, definition.provider, dir);
+  if (!accountPinned && typeof definition.model === "string") {
     const next = modelUpgrade.upgraded(definition.model, observed);
     if (next) {
       definition.model = next;
@@ -208,8 +279,9 @@ function upgradesDefinition(definition: Definition, observed: readonly modelUpgr
     }
   }
   if (definition.launches) {
-    for (const launch of Object.values(definition.launches)) {
+    for (const [name, launch] of Object.entries(definition.launches)) {
       if (!launch || typeof launch.model !== "string") continue;
+      if (name === "default" ? accountPinned : isPinned(state, definition.provider, dir, name)) continue;
       const next = modelUpgrade.upgraded(launch.model, observed);
       if (next) {
         launch.model = next;
@@ -220,22 +292,30 @@ function upgradesDefinition(definition: Definition, observed: readonly modelUpgr
   return changed;
 }
 function hasUpgrade(
+  provider: Provider,
+  dir: string,
+  state: files.State,
   definition: Definition | undefined,
   launch: agentOptions.Options | undefined,
   observed: readonly modelUpgrade.Observed[],
 ): boolean {
+  const accountPinned = isPinned(state, provider, dir);
   if (definition) {
-    if (typeof definition.model === "string" && modelUpgrade.upgraded(definition.model, observed)) return true;
+    if (!accountPinned && typeof definition.model === "string" && modelUpgrade.upgraded(definition.model, observed))
+      return true;
     if (definition.launches) {
-      for (const item of Object.values(definition.launches))
-        if (item && typeof item.model === "string" && modelUpgrade.upgraded(item.model, observed)) return true;
+      for (const [name, item] of Object.entries(definition.launches)) {
+        if (!item || typeof item.model !== "string") continue;
+        if (name === "default" ? accountPinned : isPinned(state, provider, dir, name)) continue;
+        if (modelUpgrade.upgraded(item.model, observed)) return true;
+      }
     }
   }
-  return Boolean(launch?.model && modelUpgrade.upgraded(launch.model, observed));
+  return Boolean(!accountPinned && launch?.model && modelUpgrade.upgraded(launch.model, observed));
 }
 const checkedObserved = new WeakMap<object, Set<string>>();
 
-/** Upgrades any pinned older model for `(provider, account)` in the inventory when a newer version is observed. */
+/** Upgrades any unpinned older model for `(provider, account)` in the inventory when a newer version is observed. */
 export function observeModels(
   provider: Provider,
   account: string,
@@ -258,26 +338,43 @@ export function observeModels(
   const row = current.rows.find(a => a.provider === provider && a.dir === dir);
   const target = row ? current.inventory.accounts[row.key] : undefined;
   const launchEntry = current.state.launch.find(l => l.provider === provider && l.account === dir);
-  if (!hasUpgrade(target, launchEntry?.options, observed)) {
+  const seenChanged = modelUpgrade.mergeObserved(seenEntry(current.state, provider, dir)?.models ?? [], observed);
+  const upgradeNeeded = hasUpgrade(provider, dir, current.state, target, launchEntry?.options, observed);
+  if (!seenChanged && !upgradeNeeded) {
     markChecked();
     return false;
   }
   try {
     const changed = files.update(pair => {
       if (pair.state.readonly) return false;
-      let changed = false;
-      for (const def of Object.values(pair.inventory.accounts)) {
-        if (def.provider === provider && directory(def) === dir && upgradesDefinition(def, observed)) changed = true;
-      }
-      for (const entry of pair.state.launch) {
-        if (entry.provider !== provider || entry.account !== dir || !entry.options.model) continue;
-        const next = modelUpgrade.upgraded(entry.options.model, observed);
-        if (next) {
-          entry.options.model = next;
-          changed = true;
+      const existingSeen = seenEntry(pair.state, provider, dir);
+      const nextSeen = modelUpgrade.mergeObserved(existingSeen?.models ?? [], observed);
+      if (nextSeen) {
+        if (nextSeen.length) {
+          if (existingSeen) existingSeen.models = nextSeen;
+          else (pair.state.seen_models ??= []).push({ provider, account: dir, models: nextSeen });
+        } else if (pair.state.seen_models) {
+          const remaining = pair.state.seen_models.filter(e => e !== existingSeen);
+          if (remaining.length) pair.state.seen_models = remaining;
+          else delete pair.state.seen_models;
         }
       }
-      return changed;
+      let upgraded = false;
+      for (const def of Object.values(pair.inventory.accounts)) {
+        if (def.provider === provider && directory(def) === dir && upgradesDefinition(def, pair.state, observed))
+          upgraded = true;
+      }
+      if (!isPinned(pair.state, provider, dir)) {
+        for (const entry of pair.state.launch) {
+          if (entry.provider !== provider || entry.account !== dir || !entry.options.model) continue;
+          const next = modelUpgrade.upgraded(entry.options.model, observed);
+          if (next) {
+            entry.options.model = next;
+            upgraded = true;
+          }
+        }
+      }
+      return upgraded;
     });
     if (!changed) markChecked();
     return changed;

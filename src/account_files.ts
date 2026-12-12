@@ -13,11 +13,16 @@ import { Provider, adapter } from "./providers";
 import * as options from "./agent_options";
 import * as agentName from "./agent_name";
 import * as accountLabel from "./account_label";
+import * as text from "./text";
 
+export type SeenModels = { provider: Provider; account: string; models: string[] };
+export type PinnedModel = { provider: Provider; account: string; launch?: string };
 export type State = {
   preset_ids?: Record<string, string>;
   presets_imported?: true;
   readonly?: string;
+  seen_models?: SeenModels[];
+  pinned_models?: PinnedModel[];
   owners: { provider: Provider; dir: string; created: string }[];
   // A running agent cannot re-register a directory omitted by a later replacement.
   seen: Partial<Record<Provider, string[]>>;
@@ -74,6 +79,41 @@ function privateState(raw: Partial<State> | null): State {
     state.owners = raw.owners.filter(a => Provider.parse(a?.provider) && dir(a.dir) && typeof a.created === "string");
   if (Array.isArray(raw?.removed))
     state.removed = raw.removed.filter(a => Provider.parse(a?.provider) && dir(a.dir) && agentName.valid(a.name));
+  if (Array.isArray(raw?.seen_models)) {
+    const byAccount = new Map<string, SeenModels>();
+    for (const entry of raw.seen_models) {
+      const provider = Provider.parse(entry?.provider);
+      if (!provider || (entry.account !== "" && !dir(entry.account)) || !Array.isArray(entry.models)) continue;
+      const models = entry.models.filter(
+        (m: unknown): m is string =>
+          typeof m === "string" && m.length > 0 && text.byteLength(m) <= 512 && !/[\s\x00-\x1f\x7f]/.test(m),
+      );
+      if (!models.length) continue;
+      const key = `${provider}\0${entry.account}`;
+      const existing = byAccount.get(key);
+      const merged = [...new Set([...(existing?.models ?? []), ...models])].slice(0, 128);
+      byAccount.set(key, { provider, account: entry.account, models: merged });
+    }
+    if (byAccount.size) state.seen_models = [...byAccount.values()];
+  }
+  if (Array.isArray(raw?.pinned_models)) {
+    const seenPins = new Set<string>();
+    const pins: PinnedModel[] = [];
+    for (const entry of raw.pinned_models) {
+      const provider = Provider.parse(entry?.provider);
+      if (!provider || (entry.account !== "" && !dir(entry.account))) continue;
+      if (entry.launch !== undefined && (!agentName.valid(entry.launch) || entry.launch === "default")) continue;
+      const key = `${provider}\0${entry.account}\0${entry.launch ?? ""}`;
+      if (seenPins.has(key)) continue;
+      seenPins.add(key);
+      pins.push({
+        provider,
+        account: entry.account,
+        ...(entry.launch !== undefined ? { launch: entry.launch } : {}),
+      });
+    }
+    if (pins.length) state.pinned_models = pins;
+  }
   if (Array.isArray(raw?.launch))
     for (const entry of raw.launch) {
       const provider = Provider.parse(entry?.provider),
@@ -429,6 +469,7 @@ export function replaceInventory(document: inventory.Document, readonly: string 
   return withLock(() => {
     update(pair => {
       pair.inventory = document;
+      delete pair.state.pinned_models;
       if (owner) pair.state.readonly = owner;
       else delete pair.state.readonly;
     }, true);

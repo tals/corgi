@@ -814,3 +814,144 @@ test("accountLock.checkAll blocks concurrent inventory replacement while an acco
   }
   expect(() => accountLock.checkAll()).not.toThrow();
 });
+
+test("explicit downgrade pins non-frontier models while frontier models keep auto-upgrading", () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "codex/work": { provider: "codex", dir, model: "gpt-6.2-sol" },
+      },
+    }),
+  );
+
+  // 6.2 is frontier; when 6.3 appears, Corgi auto-upgrades to 6.3.
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.3-sol" }])).toBe(true);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.3-sol");
+
+  // User explicitly downgrades to 6.2 -> pinned.
+  accounts.configure("codex", dir, "work", { flags: "", env: [], model: "gpt-6.2-sol" });
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.2-sol");
+
+  // Observing 6.3 again does not re-upgrade, and neither does a later 6.4 release.
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.3-sol" }])).toBe(false);
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.4-sol" }])).toBe(false);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.2-sol");
+
+  // Renaming or changing flags without touching model keeps the pin intact.
+  accounts.configure("codex", dir, "work-renamed", { flags: "--quiet", env: [], model: "gpt-6.2-sol" });
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.4-sol" }])).toBe(false);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.2-sol");
+
+  // Stepping up to 6.3 while 6.4 is already known is still non-frontier -> stays pinned.
+  accounts.configure("codex", dir, "work-renamed", { flags: "--quiet", env: [], model: "gpt-6.3-sol" });
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.4-sol" }])).toBe(false);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.3-sol");
+
+  // Choosing the frontier (6.4) unpins so 6.5 auto-upgrades again.
+  accounts.configure("codex", dir, "work-renamed", { flags: "--quiet", env: [], model: "gpt-6.4-sol" });
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.5-sol" }])).toBe(true);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.5-sol");
+  // Frontier keeps upgrading across subsequent releases without intervention.
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.6-sol" }])).toBe(true);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.6-sol");
+
+  // Switching to Auto unpins; choosing a known non-frontier model from Auto pins immediately.
+  accounts.configure("codex", dir, "work-renamed", { flags: "", env: [], model: "gpt-6.2-sol" });
+  accounts.configure("codex", dir, "work-renamed", { flags: "", env: [] });
+  expect(files.read().state.pinned_models).toBeUndefined();
+  accounts.configure("codex", dir, "work-renamed", { flags: "", env: [], model: "gpt-6.5-sol" });
+  expect(inventory.observeModels("codex", dir, [{ id: "gpt-6.6-sol" }])).toBe(false);
+  expect(accounts.launchOptions("codex", dir).model).toBe("gpt-6.5-sol");
+});
+
+test("named launch pins are isolated per launch, survive collision renames, and clear on remove or import", () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": {
+          provider: "claude",
+          dir,
+          model: "claude-opus-4-6",
+          launches: {
+            fast: { label: "fast", model: "claude-opus-4-6" },
+            other: { label: "other", model: "claude-opus-4-6" },
+          },
+        },
+      },
+    }),
+  );
+
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }])).toBe(true);
+  const fast = profiles.list().find(p => p.name === "fast")!;
+  // Downgrade only `fast` to 4.6 -> pins `fast`, leaving account and `other` unpinned.
+  profiles.save({ ...fast, options: { ...fast.options, model: "claude-opus-4-6" } });
+
+  // Renaming the account to collide with `fast` moves the launch (and its pin) to `fast-2`.
+  accounts.configure("claude", dir, "fast", { flags: "", env: [], model: "claude-opus-4-7" });
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-8" }])).toBe(true);
+  const saved = JSON.parse(readFileSync(inventory.path(), "utf8"));
+  expect(saved.accounts["claude/work"].model).toBe("claude-opus-4-8");
+  expect(saved.accounts["claude/work"].launches.other.model).toBe("claude-opus-4-8");
+  expect(saved.accounts["claude/work"].launches["fast-2"].model).toBe("claude-opus-4-6");
+
+  // Removing the pinned launch clears its pin; rollback strips seen_models and pinned_models.
+  const moved = profiles.list().find(p => p.name === "fast-2")!;
+  profiles.remove(moved.id);
+  expect(files.read().state.pinned_models).toBeUndefined();
+
+  // Re-pin an entry and verify replaceInventory clears pinned_models while rollback strips both fields.
+  accounts.configure("claude", dir, "fast", { flags: "", env: [], model: "claude-opus-4-6" });
+  expect(files.read().state.pinned_models?.length).toBe(1);
+  expect(files.read().state.seen_models?.length).toBe(1);
+  const beforeBytes = readFileSync(inventory.path(), "utf8");
+  expect(files.prepareRollback(join(root, "old-pin.sock"), ["738680b45c00"])).toBe(true);
+  expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+  const downgraded = JSON.parse(readFileSync(files.statePath(), "utf8"));
+  expect(downgraded.seen_models).toBeUndefined();
+  expect(downgraded.pinned_models).toBeUndefined();
+
+  // Re-importing clears pinned_models.
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": { provider: "claude", dir, model: "claude-opus-4-6" },
+      },
+    }),
+  );
+  expect(files.read().state.pinned_models).toBeUndefined();
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-8" }])).toBe(true);
+  expect(JSON.parse(readFileSync(inventory.path(), "utf8")).accounts["claude/work"].model).toBe("claude-opus-4-8");
+});
+
+test("pinned named launch keeps its own model when matching the account, and accounts.remove clears model state", async () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": { provider: "claude", dir, model: "claude-opus-4-6" },
+      },
+    }),
+  );
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }])).toBe(true);
+  // Downgrade account to 4.6, then create a launch also on 4.6 (matches account model, still non-frontier).
+  accounts.configure("claude", dir, "work", { flags: "", env: [], model: "claude-opus-4-6" });
+  const pinnedLaunch = profiles.save({
+    provider: "claude",
+    account: dir,
+    name: "stable",
+    options: { flags: "", env: [], model: "claude-opus-4-6" },
+    yolo: false,
+  });
+  // Editing non-model fields on `stable` keeps its explicit model while both match 4.6.
+  profiles.save({ ...pinnedLaunch, options: { ...pinnedLaunch.options, flags: "--verbose" } });
+
+  // Moving the account back to frontier (4.7) leaves `stable` pinned at 4.6 even as 4.8 arrives.
+  accounts.configure("claude", dir, "work", { flags: "", env: [], model: "claude-opus-4-7" });
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-8" }])).toBe(true);
+  expect(accounts.launchOptions("claude", dir).model).toBe("claude-opus-4-8");
+  expect(profiles.find(pinnedLaunch.id)?.options.model).toBe("claude-opus-4-6");
+
+  // Removing the account clears both its pinned_models and seen_models entries.
+  await accounts.remove(accounts.find("claude", dir)!);
+  expect(files.read().state.pinned_models).toBeUndefined();
+  expect(files.read().state.seen_models).toBeUndefined();
+});

@@ -81,3 +81,18 @@ test("never crosses Bedrock regional prefixes, Bedrock version suffixes, or Vert
   expect(modelUpgrade.upgraded("claude-sonnet-4-5", [{ id: vertex46 }])).toBeNull();
   expect(modelUpgrade.upgraded(vertex45, [{ id: "claude-sonnet-4-6" }])).toBeNull();
 });
+
+test("mergeObserved keeps only the newest usable versioned model per series", () => {
+  expect(
+    modelUpgrade.mergeObserved([], [{ id: "opus" }, { id: "gpt-6.2-sol" }, { id: "gpt-6.3-sol", ready: false }]),
+  ).toEqual(["gpt-6.2-sol"]);
+  // Observing the same or an older version returns null (unchanged).
+  expect(modelUpgrade.mergeObserved(["gpt-6.2-sol"], [{ id: "gpt-6.2-sol" }, { id: "gpt-6.1-sol" }])).toBeNull();
+  // Observing a newer version replaces the older frontier in place.
+  expect(modelUpgrade.mergeObserved(["gpt-6.2-sol"], [{ id: "gpt-6.3-sol" }])).toEqual(["gpt-6.3-sol"]);
+  // Distinct series coexist.
+  expect(modelUpgrade.mergeObserved(["gpt-6.3-sol"], [{ id: "claude-opus-4-7" }])).toEqual([
+    "gpt-6.3-sol",
+    "claude-opus-4-7",
+  ]);
+});

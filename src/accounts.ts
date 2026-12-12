@@ -320,12 +320,28 @@ export function configure(
     const { state } = pair;
     if (state.readonly) throw Error("InventoryReadOnly");
     if (account || name) unused(provider, name, account);
+    const priorEntry = registration(pair.inventory, provider, account)?.[1];
+    const priorBase =
+      state.launch.find(a => a.provider === provider && a.account === account)?.options ?? agentOptions.empty();
+    const priorSettings = priorEntry
+      ? priorEntry.launches?.default
+        ? { ...priorEntry, ...priorEntry.launches.default }
+        : priorEntry
+      : undefined;
+    const previousModel = inventory.effective(priorBase, priorSettings).model;
     if (account) {
       const known = find(provider, account);
       if (!known) throw Error("AccountNotFound");
       register(pair, { ...known, name });
     } else if (name) state.defaults[provider] = name;
     else delete state.defaults[provider];
+    if (clean.model !== previousModel)
+      inventory.setPinned(
+        state,
+        provider,
+        account,
+        inventory.isNonFrontier(state, provider, account, clean.model, previousModel),
+      );
     const entry = registration(pair.inventory, provider, account);
     if (entry && (entry[1].launches !== undefined || inventory.fields.some(k => k in entry[1]))) {
       const [key, def] = entry;
@@ -614,6 +630,7 @@ export async function remove(account: Known): Promise<boolean> {
       });
     }
     state.launch = state.launch.filter(a => a.provider !== provider || a.account !== dir);
+    inventory.clearAccountModelState(state, provider, dir);
   });
   return owned;
 }
