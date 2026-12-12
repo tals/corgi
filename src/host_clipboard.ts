@@ -6,7 +6,7 @@ import * as errors from "./errors";
 import * as i18n from "./i18n";
 import type * as keyboard from "./keyboard";
 
-export type Support = "probing" | "on" | "unsupported" | "denied";
+export type Support = "probing" | "on" | "unsupported" | "denied" | "unconfirmed";
 export type Failure =
   | "denied"
   | "host_error"
@@ -154,6 +154,7 @@ export class State {
   modeReport(value: number, now: number) {
     if (this.asking !== "mode") return;
     if (value !== 1 && value !== 2) return this.settle("unsupported");
+    this.support = "probing";
     this.asking = "list";
     this.answer_by = now + answer_ms;
     this.out += `${packet_prefix}type=read:id=corgi-probe;Lg==\x1b\\`;
@@ -193,7 +194,8 @@ export class State {
     return result;
   }
   tick(now: number) {
-    if (this.asking !== "none" && now >= this.answer_by) this.settle("unsupported");
+    // Keep the outstanding question so a late answer can still enable paste.
+    if (this.asking !== "none" && now >= this.answer_by) this.support = "unconfirmed";
     if (this.reading && now >= this.stall_by) this.fail("timed_out");
   }
   notice(pressed: Key, agent: string, host: string): Notice | null {
@@ -233,10 +235,15 @@ export class State {
           paste,
         );
         break;
+      case "unconfirmed":
       case "unsupported":
         if (this.multiplexer()) {
           body(i18n.t`${program} sits between Corgi and your terminal.`);
           n.instruction(i18n.t`Run Corgi outside ${program} to enable paste with ${key}.`, paste);
+        } else if (this.support === "unconfirmed" || this.hasRecommendedVersion()) {
+          body(i18n.t`Corgi couldn't enable image paste.`);
+          n.instruction(i18n.t`Checking again. Try ${key} in a moment.`, paste);
+          this.start(Date.now());
         } else {
           body(i18n.t`${terminal} can't send images over SSH.`);
           n.instruction(i18n.t`Use ${version} to enable paste with ${key}.`, paste);
@@ -252,6 +259,11 @@ export class State {
   private programName() {
     return this.terminal.text().split(" ", 1)[0];
   }
+  /** The version guides upgrade advice. Only the terminal's replies enable paste. */
+  private hasRecommendedVersion() {
+    const version = /^ghostty (\d+)\.(\d+)/i.exec(this.terminal.text());
+    return version !== null && (Number(version[1]) > 1 || (Number(version[1]) === 1 && Number(version[2]) >= 4));
+  }
   private displayName() {
     return capitalized(this.terminal.text()) || i18n.t`This terminal`;
   }
@@ -264,6 +276,8 @@ export class State {
         return i18n.t`Copy an image, then paste it to an agent.`;
       case "denied":
         return i18n.t`Blocked by clipboard-read = deny.`;
+      case "unconfirmed":
+        return i18n.t`Corgi couldn't enable image paste.`;
       case "unsupported": {
         const program = this.programName();
         return this.multiplexer() ? i18n.t`${program} sits in between.` : i18n.t`This terminal sends no paste events.`;
@@ -291,7 +305,7 @@ export class State {
         this.settle("denied");
         break;
       default:
-        this.settle("unsupported");
+        this.settle(p.status === "ENOSYS" ? "unsupported" : "unconfirmed");
     }
   }
   private eventPacket(p: Packet) {

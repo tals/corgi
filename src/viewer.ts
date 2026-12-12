@@ -516,7 +516,7 @@ async function deliverClipboard(view: ClipboardView, clipboard: ClipboardState, 
     }
   flushClipboard(clipboard);
 }
-function flushClipboard(clipboard: ClipboardState): void {
+export function flushClipboard(clipboard: ClipboardState): void {
   const out = clipboard.takeOutput();
   if (out.length > 0) writeAll(out);
 }

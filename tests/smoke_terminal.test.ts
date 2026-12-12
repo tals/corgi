@@ -330,6 +330,26 @@ process.stdin.on("data", (chunk) => {
   async test_image_paste_over_ssh_saves_the_image_and_pastes_its_path() {
     await this.imagePaste(() => this.sshViewer());
   }
+  async test_image_paste_rechecks_ghostty_1_4_without_reattaching() {
+    await this.imagePaste(async () => {
+      const pty = await Pty.spawn([EXE, "attach"], {
+        env: { ...this.env, SSH_CONNECTION: "192.0.2.1 50000 192.0.2.2 22" },
+        cwd: this.temp.name,
+        cols: 100,
+        rows: 30,
+      });
+      this.pty = pty;
+      await pty.waitFor("\x1b[>0q");
+      await pty.waitFor("PASTE_READY");
+      const offset = pty.output.length;
+      pty.write("\x1bP>|ghostty 1.4.0\x1b\\\x1b[?5522;0$y\x1b[118;9u");
+      await pty.waitFor(output => output.slice(offset).includes("\x1b[?5522$p"));
+      await pty.waitFor("Checking again.");
+      this.assertNotIn("ghostty.org/download", pty.output);
+      await this.pasteEventsOn(pty);
+      return pty;
+    });
+  }
   async imagePaste(viewer: () => Promise<Pty>) {
     const received = join(this.temp.name, "paste-input");
     await this.open_pane({

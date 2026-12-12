@@ -855,6 +855,7 @@ export class Controller {
   closeMachineUi(): void {
     this.signin?.abandon();
     this.signin = null;
+    this.closePasteCard();
     this.closeMenu();
     this.dismissName();
     this.closeInlineRename();

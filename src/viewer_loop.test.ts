@@ -34,7 +34,7 @@ test("an idle clipboard stays synchronous while expiring probes and flushing req
   try {
     clipboard.start(0);
     expect(answerClipboard(view, clipboard)).toBeUndefined();
-    expect(clipboard.support).toBe("unsupported");
+    expect(clipboard.support).toBe("unconfirmed");
     expect(out.bytes.join("")).toContain("\x1b[?5522$p");
     expect(clipboard.out).toBe("");
     expect(answerClipboard(view, clipboard)).toBeUndefined();

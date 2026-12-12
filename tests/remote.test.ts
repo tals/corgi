@@ -1329,13 +1329,16 @@ class Remote extends runtime.Runtime {
     this.assertEqual(this.network!.accepted, connections + 1);
   }
   async imageClipboard() {
+    // Ghostty can finish enabling paste before the selected machine answers.
+    this.network!.set("replies");
     let output = "";
     await this.startViewer("work", 100, 30, data => (output += Buffer.from(data).toString()));
     await this.until(() => output.includes("\x1b[?5522$p"));
-    this.terminal!.write("\x1b[?5522;2$y");
+    this.terminal!.write("\x1bP>|ghostty 1.4.0\x1b\\\x1b[?5522;2$y");
     await this.until(() => output.includes("type=read:id=corgi-probe;"));
     this.terminal!.write(clipboardPacket("OK", ":id=corgi-probe") + clipboardPacket("DONE", ":id=corgi-probe"));
     await this.until(() => output.includes("\x1b[?5522h"));
+    this.network!.set("healthy");
     await this.online();
     return async (label: string, bytes: Buffer) => {
       const offset = output.length;

@@ -396,6 +396,7 @@ export async function run(
         if (listing !== null) {
           clipboard.owner = { endpoint, generation: endpoint.generation, epoch: endpoint.input_epoch };
           await view.pasteEvent(listing);
+          viewer.flushClipboard(probe.clipboard);
           if (!probe.clipboard.reading) clipboard.owner = null;
         }
       }
@@ -416,8 +417,6 @@ export async function run(
           });
         }
       }
-      const output = probe.clipboard.takeOutput();
-      if (output) viewer.writeAll(output);
     };
   };
   for (const endpoint of endpoints) wire(endpoint);
@@ -712,13 +711,13 @@ export async function run(
     notify();
   };
   probe.clipboard.folder = join(dirname(local), "paste");
-  probe.clipboard.start(Date.now());
   // The badge's picture is made in the background; it wakes the loop to upload it.
   probe.badge = new corgiBadge.State(notify);
   viewer.writeAll(corgiBadge.query);
   for (const input of initial) accept(input);
   stdin.listen(feed);
   const probed_at = Date.now();
+  probe.clipboard.start(probed_at);
   viewer.writeAll(probe.size.update(size.pty) + probe.measure(size.rows, probed_at));
   let resized = false;
   const onResize = () => {
@@ -744,6 +743,8 @@ export async function run(
       }
       if (now - ticked > slept_ms) for (const endpoint of endpoints) endpoint.woke();
       ticked = now;
+      // The terminal can answer while a machine is still connecting or updating.
+      viewer.flushClipboard(probe.clipboard);
       probe.clipboard.tick(now);
       if (
         clipboard.owner &&
