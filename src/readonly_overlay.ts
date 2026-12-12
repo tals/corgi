@@ -435,14 +435,23 @@ export function draw(
     }
   }
 
-  // Rounded Corgi border around the centered dialogue when the core has room for one.
+  // Paint positions checked against the rounded border so narrow boxes never overwrite border cells.
+  const headingW = displayWidth(lay.headingPrefix) + displayWidth(lay.headingOwner);
+  const headingX = lay.inner.x + Math.floor((lay.inner.w - headingW) / 2);
+  const errorW = lay.error ? displayWidth(lay.error) : 0;
+  const errorX = lay.error ? lay.inner.x + Math.floor((lay.inner.w - errorW) / 2) : lay.inner.x;
   const borderFg = palette.colors.line;
   const hasBorder =
     lay.core.w >= 4 &&
     lay.core.h >= 4 &&
     lay.headingY > lay.core.y &&
     lay.button.y < lay.core.y + lay.core.h - 1 &&
-    (lay.errorY === null || lay.errorY < lay.core.y + lay.core.h - 1);
+    (lay.errorY === null || lay.errorY < lay.core.y + lay.core.h - 1) &&
+    headingX > lay.core.x &&
+    headingX + headingW < lay.core.x + lay.core.w &&
+    lay.button.x > lay.core.x &&
+    lay.button.x + lay.button.w < lay.core.x + lay.core.w &&
+    (!lay.error || (errorX > lay.core.x && errorX + errorW < lay.core.x + lay.core.w));
   if (hasBorder) {
     const x0 = lay.core.x;
     const x1 = lay.core.x + lay.core.w - 1;
@@ -457,8 +466,6 @@ export function draw(
   }
 
   // Paint the bold, high-contrast overlay content onto the cleared core.
-  const headingW = displayWidth(lay.headingPrefix) + displayWidth(lay.headingOwner);
-  const headingX = lay.inner.x + Math.floor((lay.inner.w - headingW) / 2);
   const ownerX = writeText(cells, b, headingX, lay.headingY, lay.headingPrefix, palette.colors.strong, veil, true);
   writeText(cells, b, ownerX, lay.headingY, lay.headingOwner, palette.colors.warm, veil, true);
 
@@ -474,8 +481,7 @@ export function draw(
   }
 
   if (lay.error && lay.errorY !== null) {
-    const x = lay.inner.x + Math.floor((lay.inner.w - displayWidth(lay.error)) / 2);
-    writeText(cells, b, x, lay.errorY, lay.error, palette.colors.hot, veil, true);
+    writeText(cells, b, errorX, lay.errorY, lay.error, palette.colors.hot, veil, true);
   }
 
   // Flush the composed grid with minimal SGR transitions and keep the cursor hidden.

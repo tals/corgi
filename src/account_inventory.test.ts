@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -25,7 +26,7 @@ import * as launcherData from "./launcher_data";
 import * as launchLabel from "./launch/label";
 import { Writer } from "./text";
 import { Row } from "./launch/row";
-import { arrange, catalog } from "./launcher_config";
+import { arrange, catalog, configure as configureLauncher } from "./launcher_config";
 import { Menu, preview } from "./agent_launcher";
 import { Worker as PreviewWorker } from "./launch/preview";
 import { Quit } from "./subprocess";
@@ -954,4 +955,98 @@ test("pinned named launch keeps its own model when matching the account, and acc
   await accounts.remove(accounts.find("claude", dir)!);
   expect(files.read().state.pinned_models).toBeUndefined();
   expect(files.read().state.seen_models).toBeUndefined();
+});
+
+test("cloning an account or preset with an older model pins it even before seen_models is populated", () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": {
+          provider: "claude",
+          dir,
+          model: "claude-opus-4-7",
+          launches: {
+            deep: { label: "deep", model: "claude-sonnet-4-6" },
+          },
+        },
+      },
+    }),
+  );
+  // Neither 4-7 nor sonnet 4-6 is in seen_models yet.
+  expect(files.read().state.seen_models).toBeUndefined();
+
+  // Cloning the account with an older Opus 4.6 pins the clone against 4.7.
+  const accountClone = profiles.save({
+    provider: "claude",
+    account: dir,
+    name: "older-opus",
+    options: { flags: "", env: [], model: "claude-opus-4-6" },
+    yolo: false,
+  });
+
+  // Cloning the named preset `deep` (Sonnet 4.6) via launcher_config with older Sonnet 4.5 pins it too.
+  const r = new Runtime();
+  const deep = profiles.list().find(p => p.name === "deep")!;
+  const clonedRow = configureLauncher(r, {
+    row: Row.ofProfile(deep.id),
+    clone: true,
+    name: "older-sonnet",
+    model: "claude-sonnet-4-5",
+    effort: null,
+    flags: null,
+    env: null,
+    yolo: null,
+  });
+  const presetCloneId = Row.profile(clonedRow)!;
+
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }, { id: "claude-sonnet-4-6" }])).toBe(false);
+  expect(profiles.find(accountClone.id)?.options.model).toBe("claude-opus-4-6");
+  expect(profiles.find(presetCloneId)?.options.model).toBe("claude-sonnet-4-5");
+});
+
+test("passive observeModels does not create accounts.json, ignores unknown dirs, and isolates shadowed/default models", () => {
+  // On a fresh environment with no accounts.json, passive model observation records seen_models without creating accounts.json.
+  expect(existsSync(inventory.path())).toBe(false);
+  expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(false);
+  expect(existsSync(inventory.path())).toBe(false);
+  expect(files.read().state.seen_models).toEqual([{ provider: "claude", account: "", models: ["claude-opus-4-7"] }]);
+
+  // Unknown arbitrary directories are ignored for seen_models.
+  const unknownDir = join(root, "unregistered");
+  mkdirSync(unknownDir);
+  expect(inventory.observeModels("claude", unknownDir, [{ id: "claude-opus-4-7" }])).toBe(false);
+  expect(files.read().state.seen_models).toEqual([{ provider: "claude", account: "", models: ["claude-opus-4-7"] }]);
+
+  // Account-level pin when launches.default overrides model still allows top-level inherited model to upgrade.
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "claude/work": {
+          provider: "claude",
+          dir,
+          model: "claude-opus-4-6",
+          launches: {
+            default: { model: "claude-opus-4-7" },
+            inherited: { label: "inherited" },
+          },
+        },
+      },
+    }),
+  );
+  accounts.configure("claude", dir, "work", { flags: "", env: [], model: "claude-opus-4-6" });
+  expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-8" }])).toBe(true);
+  const saved = JSON.parse(readFileSync(inventory.path(), "utf8"));
+  expect(saved.accounts["claude/work"].launches.default.model).toBe("claude-opus-4-6");
+  expect(saved.accounts["claude/work"].model).toBe("claude-opus-4-8");
+
+  // Shadowed state.launch.model does not trigger observeModels when inventory explicitly resets model to Auto (null).
+  accounts.configure("codex", "", "", { flags: "", env: [], model: "gpt-6.2-sol" });
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        "codex/default": { provider: "codex", dir: accounts.directory("codex", ""), model: null },
+      },
+    }),
+  );
+  expect(inventory.observeModels("codex", "", [{ id: "gpt-6.3-sol" }])).toBe(false);
 });

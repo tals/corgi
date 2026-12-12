@@ -9760,6 +9760,7 @@ export class Controller {
       return;
     }
     if (this.corgi_setup) {
+      this.pointer = { x, y };
       const setup = this.corgi_setup,
         s = this.runtime.inference,
         hit = setup.hit(this.width, this.height, x, y, s, this.host.prefs);

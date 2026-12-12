@@ -90,6 +90,7 @@ function privateState(raw: Partial<State> | null): State {
       );
       if (!models.length) continue;
       const key = `${provider}\0${entry.account}`;
+      if (byAccount.size >= 64 && !byAccount.has(key)) continue;
       const existing = byAccount.get(key);
       const merged = [...new Set([...(existing?.models ?? []), ...models])].slice(0, 128);
       byAccount.set(key, { provider, account: entry.account, models: merged });
@@ -439,7 +440,7 @@ export function unlock(): boolean {
     return true;
   });
 }
-export function update<T>(edit: (files: Files) => T, replace = false): T {
+export function update<T>(edit: (files: Files) => T, replace = false, passive = false): T {
   return withLock(() => {
     const before = readDisk(replace),
       files: Files = { inventory: structuredClone(before.inventory), state: structuredClone(before.state) };
@@ -450,13 +451,13 @@ export function update<T>(edit: (files: Files) => T, replace = false): T {
     if (!replace && before.state.readonly && publicChange) throw Error("InventoryReadOnly");
     const rollback = json(rollbackPath());
     if (rollback) {
-      if (publicChange || stateChange) exportLegacy(files, rollback.sockets);
+      if (publicChange || (stateChange && !passive)) exportLegacy(files, rollback.sockets);
       return result;
     }
     // Record the format on first creation, even for an inventory-only import.
     commit(
       files,
-      publicChange || (stateChange && !before.state.readonly && !stamp(path())),
+      publicChange || (!passive && stateChange && !before.state.readonly && !stamp(path())),
       stateChange || (!stamp(statePath()) && (publicChange || replace)),
     );
     return result;
@@ -470,6 +471,13 @@ export function replaceInventory(document: inventory.Document, readonly: string 
     update(pair => {
       pair.inventory = document;
       delete pair.state.pinned_models;
+      if (pair.state.seen_models?.length) {
+        const keep = new Set(Object.values(document.accounts).map(a => `${a.provider}\0${inventory.directory(a)}`));
+        for (const l of pair.state.launch) keep.add(`${l.provider}\0${l.account}`);
+        const pruned = pair.state.seen_models.filter(e => !e.account || keep.has(`${e.provider}\0${e.account}`));
+        if (pruned.length) pair.state.seen_models = pruned;
+        else delete pair.state.seen_models;
+      }
       if (owner) pair.state.readonly = owner;
       else delete pair.state.readonly;
     }, true);

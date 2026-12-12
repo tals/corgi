@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -503,7 +504,6 @@ test("deleting a folder yields and keeps account edits made during cleanup", asy
 
 test("a failed folder deletion preserves registration, launch options, and ownership for retry", async () => {
   if (process.getuid?.() === 0) return;
-  const { chmodSync } = await import("node:fs");
   const owned = await accounts.adopt(accounts.stage("claude"), "locked-dir");
   accounts.configure("claude", owned.dir, "locked-dir", { flags: "--verbose", env: [], model: "claude-opus-4-6" });
   const nested = join(owned.dir, "locked");

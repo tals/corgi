@@ -257,11 +257,19 @@ export function isNonFrontier(
   provider: Provider,
   account: string,
   chosen: string | undefined,
-  previous?: string,
+  previous?: string | readonly (string | undefined)[],
 ): boolean {
   if (!chosen) return false;
   if (modelUpgrade.upgraded(chosen, seenModels(state, provider, account)) !== null) return true;
-  return Boolean(previous && modelUpgrade.upgraded(chosen, [{ id: previous }]) !== null);
+  const prior = typeof previous === "string" ? [previous] : (previous ?? []);
+  const observed = prior.filter((id): id is string => Boolean(id)).map(id => ({ id }));
+  return observed.length > 0 && modelUpgrade.upgraded(chosen, observed) !== null;
+}
+function defaultOverridesModel(definition: Definition | undefined): boolean {
+  return Boolean(definition?.launches?.default && Object.hasOwn(definition.launches.default, "model"));
+}
+function inventorySetsModel(definition: Definition | undefined): boolean {
+  return Boolean(definition && (Object.hasOwn(definition, "model") || defaultOverridesModel(definition)));
 }
 function upgradesDefinition(
   definition: Definition,
@@ -271,7 +279,8 @@ function upgradesDefinition(
   let changed = false;
   const dir = directory(definition);
   const accountPinned = isPinned(state, definition.provider, dir);
-  if (!accountPinned && typeof definition.model === "string") {
+  const skipBaseModel = accountPinned && !defaultOverridesModel(definition);
+  if (!skipBaseModel && typeof definition.model === "string") {
     const next = modelUpgrade.upgraded(definition.model, observed);
     if (next) {
       definition.model = next;
@@ -301,7 +310,8 @@ function hasUpgrade(
 ): boolean {
   const accountPinned = isPinned(state, provider, dir);
   if (definition) {
-    if (!accountPinned && typeof definition.model === "string" && modelUpgrade.upgraded(definition.model, observed))
+    const skipBaseModel = accountPinned && !defaultOverridesModel(definition);
+    if (!skipBaseModel && typeof definition.model === "string" && modelUpgrade.upgraded(definition.model, observed))
       return true;
     if (definition.launches) {
       for (const [name, item] of Object.entries(definition.launches)) {
@@ -311,7 +321,9 @@ function hasUpgrade(
       }
     }
   }
-  return Boolean(!accountPinned && launch?.model && modelUpgrade.upgraded(launch.model, observed));
+  return Boolean(
+    !accountPinned && !inventorySetsModel(definition) && launch?.model && modelUpgrade.upgraded(launch.model, observed),
+  );
 }
 const checkedObserved = new WeakMap<object, Set<string>>();
 
@@ -338,44 +350,64 @@ export function observeModels(
   const row = current.rows.find(a => a.provider === provider && a.dir === dir);
   const target = row ? current.inventory.accounts[row.key] : undefined;
   const launchEntry = current.state.launch.find(l => l.provider === provider && l.account === dir);
-  const seenChanged = modelUpgrade.mergeObserved(seenEntry(current.state, provider, dir)?.models ?? [], observed);
+  const existingSeen = seenEntry(current.state, provider, dir);
+  const trackSeen =
+    !dir || (!current.state.forgotten.includes(dir) && Boolean(row || launchEntry || accounts.find(provider, dir)));
+  const canAddSeen = Boolean(existingSeen || (current.state.seen_models?.length ?? 0) < 64);
+  const seenChanged = trackSeen && canAddSeen ? modelUpgrade.mergeObserved(existingSeen?.models ?? [], observed) : null;
   const upgradeNeeded = hasUpgrade(provider, dir, current.state, target, launchEntry?.options, observed);
   if (!seenChanged && !upgradeNeeded) {
     markChecked();
     return false;
   }
   try {
-    const changed = files.update(pair => {
-      if (pair.state.readonly) return false;
-      const existingSeen = seenEntry(pair.state, provider, dir);
-      const nextSeen = modelUpgrade.mergeObserved(existingSeen?.models ?? [], observed);
-      if (nextSeen) {
-        if (nextSeen.length) {
-          if (existingSeen) existingSeen.models = nextSeen;
-          else (pair.state.seen_models ??= []).push({ provider, account: dir, models: nextSeen });
-        } else if (pair.state.seen_models) {
-          const remaining = pair.state.seen_models.filter(e => e !== existingSeen);
-          if (remaining.length) pair.state.seen_models = remaining;
-          else delete pair.state.seen_models;
-        }
-      }
-      let upgraded = false;
-      for (const def of Object.values(pair.inventory.accounts)) {
-        if (def.provider === provider && directory(def) === dir && upgradesDefinition(def, pair.state, observed))
-          upgraded = true;
-      }
-      if (!isPinned(pair.state, provider, dir)) {
-        for (const entry of pair.state.launch) {
-          if (entry.provider !== provider || entry.account !== dir || !entry.options.model) continue;
-          const next = modelUpgrade.upgraded(entry.options.model, observed);
-          if (next) {
-            entry.options.model = next;
-            upgraded = true;
+    const changed = files.update(
+      pair => {
+        if (pair.state.readonly) return false;
+        const defs = Object.values(pair.inventory.accounts).filter(
+          def => def.provider === provider && directory(def) === dir,
+        );
+        const entrySeen = seenEntry(pair.state, provider, dir);
+        const shouldTrackSeen =
+          !dir ||
+          (!pair.state.forgotten.includes(dir) &&
+            Boolean(
+              defs.length ||
+              pair.state.launch.some(l => l.provider === provider && l.account === dir) ||
+              accounts.find(provider, dir),
+            ));
+        if (shouldTrackSeen && (entrySeen || (pair.state.seen_models?.length ?? 0) < 64)) {
+          const nextSeen = modelUpgrade.mergeObserved(entrySeen?.models ?? [], observed);
+          if (nextSeen) {
+            if (nextSeen.length) {
+              if (entrySeen) entrySeen.models = nextSeen;
+              else (pair.state.seen_models ??= []).push({ provider, account: dir, models: nextSeen });
+            } else if (pair.state.seen_models) {
+              const remaining = pair.state.seen_models.filter(e => e !== entrySeen);
+              if (remaining.length) pair.state.seen_models = remaining;
+              else delete pair.state.seen_models;
+            }
           }
         }
-      }
-      return upgraded;
-    });
+        let upgraded = false;
+        for (const def of defs) {
+          if (upgradesDefinition(def, pair.state, observed)) upgraded = true;
+        }
+        if (!isPinned(pair.state, provider, dir) && !defs.some(inventorySetsModel)) {
+          for (const entry of pair.state.launch) {
+            if (entry.provider !== provider || entry.account !== dir || !entry.options.model) continue;
+            const next = modelUpgrade.upgraded(entry.options.model, observed);
+            if (next) {
+              entry.options.model = next;
+              upgraded = true;
+            }
+          }
+        }
+        return upgraded;
+      },
+      false,
+      true,
+    );
     if (!changed) markChecked();
     return changed;
   } catch {

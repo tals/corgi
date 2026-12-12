@@ -119,7 +119,13 @@ function accountFor(pair: files.Files, provider: Provider, account: string) {
 }
 
 /** Keep old profile row IDs and workspace references private when the public key changes. */
-function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrating = false): Profile {
+function writePreset(
+  pair: files.Files,
+  profile: Profile,
+  old?: Profile,
+  migrating = false,
+  sourceModel?: string,
+): Profile {
   const [key, definition] = accountFor(pair, profile.provider, profile.account);
   const launches = (definition.launches ??= {});
   const taken = new Set([...Object.keys(launches), "default", accountLabel.name(key, definition.label)]);
@@ -135,11 +141,21 @@ function writePreset(pair: files.Files, profile: Profile, old?: Profile, migrati
     if (definition.effort === undefined && base.effort) definition.effort = base.effort;
   }
   if (!migrating && (!old || profile.options.model !== old.options.model)) {
+    const accountSettings = definition.launches?.default
+      ? { ...definition, ...definition.launches.default }
+      : definition;
+    const accountModel = inventory.effective(base, accountSettings).model;
     inventory.setPinned(
       pair.state,
       profile.provider,
       profile.account,
-      inventory.isNonFrontier(pair.state, profile.provider, profile.account, profile.options.model, old?.options.model),
+      inventory.isNonFrontier(
+        pair.state,
+        profile.provider,
+        profile.account,
+        profile.options.model,
+        old ? old.options.model : [sourceModel, accountModel],
+      ),
       name,
     );
   }
@@ -183,7 +199,7 @@ export function migrate(pair: files.Files, oldRows: Profile[], newRows: Profile[
     writePreset(pair, p, prior, true);
   }
 }
-export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
+export function save(profile: Omit<Profile, "id"> & { id?: string }, sourceModel?: string): Profile {
   agentName.check(profile.name);
   const clean = options.read(profile.options);
   if (!clean || (profile.id && !validId(profile.id))) throw Error("InvalidAgentOptions");
@@ -199,6 +215,8 @@ export function save(profile: Omit<Profile, "id"> & { id?: string }): Profile {
       pair,
       { ...profile, id: profile.id ?? randomUUID(), name: profile.name.trim(), options: clean },
       old,
+      false,
+      sourceModel,
     );
   });
 }
