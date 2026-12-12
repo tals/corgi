@@ -891,38 +891,9 @@ export class Runtime {
     const summary = archiveInventory.summary(this, id);
     // The Corgi prompt's sessions belong to no workspace's agents; they stay running.
     const sessions = this.sessions.filter(s => s.workspace_id === id && !s.exited && !s.corgi);
-    const next = clone(ws.model);
-    next.next_id = this.workspaces.next_pane_id;
-    const recovered: Pane[] = [];
-    try {
-      for (const session of sessions) {
-        const pane = next.newTab(session.agent().name.text() || session.provider);
-        const terminal = Terminal.create(100, 30);
-        terminal.exited = true;
-        const p = new Pane(pane, terminal, session.cwd);
-        recovered.push(p);
-        p.resume_hint = session.resume_hint;
-        p.resume_hint.observe(session.agent());
-        p.launch = new Launch({ provider: session.provider });
-        if (session.attachment.actor) p.attachment.select(session.attachment.actor);
-        else p.attachment.provisional = session.agent().historical();
-        for (const { event } of session.events)
-          terminal.feed(json.stringify(event).replace(/[\x00-\x1f\x7f]/g, " ") + "\r\n");
-        terminal.feed(p.resume_hint.banner(Math.trunc(Date.now() / 1000)));
-      }
-    } catch (error) {
-      for (const p of recovered) p.terminal.destroy();
-      throw error;
-    }
     for (const session of sessions) {
       session.destroy();
       this.sessions.splice(this.sessions.indexOf(session), 1);
-    }
-    if (recovered.length) {
-      next.revision = BigInt.asUintN(64, next.revision + 1n);
-      ws.model = next;
-      this.workspaces.next_pane_id = next.next_id;
-      this.panes.push(...recovered);
     }
     const panes = this.panes.filter(p => this.workspaces.owner(p.id)?.id === id);
     for (const p of panes) {
