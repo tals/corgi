@@ -48,6 +48,7 @@ export class Summaries {
   constructor(
     private read: Read,
     private now: () => number = Date.now,
+    private slowAfter: () => number = () => slow_ms,
   ) {}
 
   /** The line for `cwd`'s checkout, if one was read. */
@@ -136,7 +137,7 @@ export class Summaries {
     this.roots.set(job.cwd, root);
     this.failed.delete(job.cwd);
     if (root === null) return this.keep(job.cwd, [["Not in a git checkout", "faint"]]);
-    if (this.now() - start > slow_ms) this.slow.add(root);
+    if (this.now() - start > this.slowAfter()) this.slow.add(root);
     else this.slow.delete(root);
     this.keep(root, runs);
   }

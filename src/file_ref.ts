@@ -92,7 +92,7 @@ interface Entry {
   checking: boolean;
 }
 /** How long an answer holds before the next ask checks again. */
-const fresh_ms = 3000;
+export const fresh_ms = 3000;
 const max_entries = 512;
 /** Whether the names in a machine's panes are its files, checked in the
  * background and remembered a while; `wake` redraws once an answer changes. */
@@ -103,30 +103,33 @@ export class Resolver {
   constructor(
     private wake: () => void,
     private files: fileAccess.Files,
+    private now: () => number = Date.now,
   ) {}
-  get(ref: Ref, cwd: string, now = Date.now()): Status {
+  get(ref: Ref, cwd: string, now?: number): Status {
     const key = `${cwd}\0${ref.path}`;
+    const at = now ?? this.now();
     let entry = this.entries.get(key);
     if (!entry) {
       if (this.entries.size >= max_entries) this.entries.delete(this.entries.keys().next().value!);
-      entry = { status: { kind: "pending" }, at: now, checking: false };
+      entry = { status: { kind: "pending" }, at, checking: false };
       this.entries.set(key, entry);
     }
-    if (!entry.checking && (entry.status.kind === "pending" || now - entry.at >= fresh_ms)) {
+    if (!entry.checking && (entry.status.kind === "pending" || at - entry.at >= fresh_ms)) {
       entry.checking = true;
-      entry.at = now;
-      const check = this.check(entry, ref.path, cwd);
+      entry.at = at;
+      const check = this.check(entry, ref.path, cwd, now === undefined);
       this.checks.add(check);
       void check.finally(() => this.checks.delete(check));
     }
     return entry.status;
   }
-  private async check(entry: Entry, path: string, cwd: string): Promise<void> {
+  private async check(entry: Entry, path: string, cwd: string, stamp: boolean): Promise<void> {
     const info = await this.files.find(path, cwd).catch(() => null);
     const found: Status = info
       ? { kind: "file", path: info.path, size: info.size, binary: info.binary }
       : { kind: "missing" };
     entry.checking = false;
+    if (stamp) entry.at = this.now();
     const before = entry.status;
     entry.status = found;
     if (

@@ -295,6 +295,51 @@ test("a focus control waits past any time limit while the daemon says its pane i
   }
 });
 
+test("re-asking a remote daemon about a waiting control counts past the machine's latency from completion", async () => {
+  let checks = 0,
+    now = 1000;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const machine = new Machine(
+    transport(async op => {
+      if (op === "session.snapshot") {
+        checks++;
+        now += 400;
+      }
+      return snapshot();
+    }),
+    "work",
+    true,
+  );
+  machine.latency = () => 600;
+  const view = new Controller(machine);
+  const without = snapshot();
+  without.workspaces = without.workspaces.slice(0, 2);
+  without.panes = without.panes.filter(p => p.id < 30);
+  const focus = [{ seq: 1, kind: "focus", id: 31 }] as protocol.Wire<protocol.Control[]>;
+  const receive = async () => {
+    await viewer.receive(view, reply(null, focus), { seq: 0n }, false, machine);
+    await Bun.sleep(0);
+  };
+  try {
+    await viewer.receive(view, reply(without, []), { seq: 0n }, false, machine);
+    await receive();
+    // First check started at 1000 and completed at 1400.
+    expect(checks).toBe(1);
+    expect(machine.control_check?.at).toBe(1400);
+    // Past the 1000 ms base interval, still inside 1000 + 600 ms latency from completion: does not re-ask yet.
+    now = 2999;
+    await receive();
+    expect(checks).toBe(1);
+    // Once 1000 + 600 ms has elapsed since completion, it asks again.
+    now = 3000;
+    await receive();
+    expect(checks).toBe(2);
+  } finally {
+    clock.mockRestore();
+    viewer.close(view);
+  }
+});
+
 test("a machine in the background opens the links its panes ask for, while its other controls wait", async () => {
   const shown = new Machine(never),
     background = new Machine(never, "atlas", true);

@@ -148,6 +148,33 @@ test("a slow checkout is read only when a menu asks", async () => {
   expect(reads.length).toBe(3);
 });
 
+test("a remote checkout's slow threshold counts past connection latency", async () => {
+  let clock = 0,
+    reads = 0;
+  const s = new Summaries(
+    async () => {
+      reads++;
+      clock += reads === 1 ? slow_ms + 300 : slow_ms + 600;
+      return { root: "/repo", runs: line(reads) };
+    },
+    () => clock,
+    () => slow_ms + 500,
+  );
+  s.want("/repo");
+  await settle();
+  expect(reads).toBe(1);
+  // Took slow_ms + 300, within slow_ms + 500 latency budget: still read ahead once old.
+  clock += fresh_ms;
+  s.want("/repo");
+  await settle();
+  expect(reads).toBe(2);
+  // Took slow_ms + 600, past slow_ms + 500: now treated as slow and skipped until asked.
+  clock += fresh_ms;
+  s.want("/repo");
+  await settle();
+  expect(reads).toBe(2);
+});
+
 test("a line read elsewhere is kept, and only a different one tells", async () => {
   const { s, reads, changes } = fake();
   s.want("/repo");
