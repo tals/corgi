@@ -2582,6 +2582,293 @@ export function badgeTiles(
   return { width, height, x: Math.round((videoWidth - width) / 2), y, count: times.length, frame };
 }
 
+/** Formats a UI-driver key name as a compact keycap label (e.g. "right" → "→", "ctrl+b" → "Ctrl+B"). */
+export function formatKeycap(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const named: Record<string, string> = {
+    right: "→",
+    left: "←",
+    up: "↑",
+    down: "↓",
+    enter: "Enter",
+    return: "Enter",
+    cr: "Enter",
+    esc: "Esc",
+    escape: "Esc",
+    tab: "Tab",
+    btab: "⇧Tab",
+    backtab: "⇧Tab",
+    space: "Space",
+    backspace: "Bksp",
+    bs: "Bksp",
+    delete: "Del",
+    del: "Del",
+    home: "Home",
+    end: "End",
+    pageup: "PgUp",
+    pgup: "PgUp",
+    pagedown: "PgDn",
+    pgdn: "PgDn",
+  };
+  const lower = trimmed.toLowerCase();
+  if (lower in named) return named[lower];
+  const parts = trimmed.split("+");
+  if (parts.length > 1) {
+    const keyPart = parts.pop()!;
+    const keyLower = keyPart.toLowerCase();
+    const keyText = named[keyLower] ?? (keyPart.length === 1 ? keyPart.toUpperCase() : keyPart);
+    const mods = parts.map(mod => {
+      switch (mod.toLowerCase()) {
+        case "ctrl":
+        case "control":
+          return "Ctrl+";
+        case "cmd":
+        case "command":
+        case "super":
+        case "meta":
+          return "⌘";
+        case "alt":
+        case "opt":
+        case "option":
+          return "⌥";
+        case "shift":
+          return "⇧";
+        default:
+          return `${mod}+`;
+      }
+    });
+    return mods.join("") + keyText;
+  }
+  return trimmed;
+}
+
+/**
+ * Renders bottom-right keycap pills for `key` events in a take: each press pops in
+ * with a mint-green highlight border, collapses rapid identical repeats (e.g. `↓ ×3`),
+ * holds briefly, and fades out. Returns null when the take has no key events.
+ */
+export function keystrokeTiles(
+  take: Pick<Take, "keys" | "pointerLag">,
+  times: number[],
+  scale: number,
+  [videoW, videoH]: [number, number],
+  fps: number,
+  speeds?: number[],
+): (Layer & { x: number; y: number }) | null {
+  const keyEvents = (take.keys ?? []).filter(k => k.kind === "key" && formatKeycap(k.value).length > 0);
+  if (!keyEvents.length || !times.length) return null;
+
+  const dt = 1000 / fps;
+  const clock: number[] = [0];
+  for (let i = 1; i < times.length; i++) {
+    const wallDt = times[i] - times[i - 1];
+    const pace = speeds?.[i] ?? 1;
+    clock.push(clock[i - 1] + (wallDt > 0 ? wallDt / pace : dt));
+  }
+  const clockAt = (ms: number): number => {
+    if (ms <= times[0]) return clock[0];
+    if (ms >= times.at(-1)!) return clock.at(-1)!;
+    let [lo, hi] = [0, times.length - 1];
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (times[mid] <= ms) lo = mid;
+      else hi = mid - 1;
+    }
+    const span = times[lo + 1] - times[lo];
+    if (span <= 0) return clock[lo];
+    return clock[lo] + ((ms - times[lo]) / span) * (clock[lo + 1] - clock[lo]);
+  };
+
+  const lag = take.pointerLag ?? 0;
+  const repeatWindow = 550;
+  const fadeIn = 110;
+  const hold = 1050;
+  const fadeOut = 240;
+  const pulseMs = 360;
+  const maxPills = 4;
+
+  // Group rapid identical presses into one pill with an increasing count over time.
+  interface Tap {
+    t: number;
+    count: number;
+  }
+  interface Pill {
+    label: string;
+    start: number;
+    taps: Tap[];
+    end: number;
+  }
+  const pills: Pill[] = [];
+  for (const ev of keyEvents) {
+    const label = formatKeycap(ev.value);
+    const t = clockAt(ev.t + lag);
+    const prev = pills.at(-1);
+    if (prev && prev.label === label && t - prev.taps.at(-1)!.t <= repeatWindow) {
+      prev.taps.push({ t, count: prev.taps.at(-1)!.count + 1 });
+      prev.end = t + hold;
+    } else {
+      pills.push({ label, start: t, taps: [{ t, count: 1 }], end: t + hold });
+    }
+  }
+
+  const accent: [number, number, number] = [...palette.colors.accent];
+  const lineRgb: [number, number, number] = [...palette.colors.line];
+  const pillBg: [number, number, number] = [...palette.colors.surface];
+  const shadowRgb: [number, number, number] = [0, 0, 0];
+  const fontSize = Math.round(19 * scale);
+  const countFontSize = Math.round(14 * scale);
+  const padX = Math.round(15 * scale);
+  const padY = Math.round(9 * scale);
+  const countGap = Math.round(6 * scale);
+  const gap = Math.round(9 * scale);
+  const radius = Math.round(9 * scale);
+  const border = Math.max(1.25, 1.75 * scale);
+  const shadowBlur = Math.round(8 * scale);
+  const shadowDrop = Math.round(3 * scale);
+  const margin = Math.round(24 * scale);
+  const pad = Math.ceil(shadowBlur + shadowDrop + border + 2);
+  const maxPillW = Math.round(220 * scale);
+  const minPillW = Math.round(42 * scale);
+
+  const labelBmps = new Map<string, TextBitmap | null>();
+  const countBmps = new Map<number, TextBitmap | null>();
+  let maxTextH = Math.round(20 * scale);
+  for (const p of pills) {
+    if (!labelBmps.has(p.label)) {
+      const bmp = rasterizeText(p.label, rgbHex(palette.colors.strong), fontSize, true, maxPillW);
+      labelBmps.set(p.label, bmp);
+      if (bmp) maxTextH = Math.max(maxTextH, bmp.height);
+    }
+    for (const tap of p.taps) {
+      if (tap.count > 1 && !countBmps.has(tap.count)) {
+        const bmp = rasterizeText(`×${tap.count}`, rgbHex(palette.colors.accent), countFontSize, true, maxPillW);
+        countBmps.set(tap.count, bmp);
+      }
+    }
+  }
+
+  const pillH = Math.max(Math.round(34 * scale), maxTextH + 2 * padY);
+  const pillWidth = (label: string, count: number): number => {
+    const lb = labelBmps.get(label);
+    const cb = count > 1 ? countBmps.get(count) : null;
+    const textW = (lb?.width ?? 0) + (cb ? countGap + cb.width : 0);
+    return Math.max(minPillW, textW + 2 * padX);
+  };
+
+  interface ActivePill {
+    label: string;
+    count: number;
+    alpha: number;
+    pulse: number;
+  }
+  const looks: ActivePill[][] = [];
+  let maxRowW = 0;
+  for (let i = 0; i < times.length; i++) {
+    const c = clock[i];
+    const active: ActivePill[] = [];
+    for (const p of pills) {
+      if (c < p.start || c > p.end + fadeOut) continue;
+      let latest = p.taps[0];
+      for (const tap of p.taps) if (tap.t <= c) latest = tap;
+      const inK = clamp((c - p.start) / fadeIn);
+      const outK = c > p.end ? 1 - clamp((c - p.end) / fadeOut) : 1;
+      const alpha = Math.round((1 - (1 - inK) ** 3) * outK ** 2 * 100) / 100;
+      const pulse = Math.round(clamp(1 - (c - latest.t) / pulseMs) ** 2 * 10) / 10;
+      if (alpha > 0.005) active.push({ label: p.label, count: latest.count, alpha, pulse });
+    }
+    const kept = active.slice(-maxPills);
+    looks.push(kept);
+    if (kept.length) {
+      const rowW = kept.reduce((sum, item) => sum + pillWidth(item.label, item.count), 0) + gap * (kept.length - 1);
+      if (rowW > maxRowW) maxRowW = rowW;
+    }
+  }
+  if (maxRowW === 0) return null;
+
+  const width = Math.min(videoW, Math.ceil(maxRowW + 2 * pad));
+  const height = Math.min(videoH, Math.ceil(pillH + 2 * pad));
+  const layerX = Math.max(0, videoW - margin - width + pad);
+  const layerY = Math.max(0, videoH - margin - height + pad);
+  const blank = new Uint8Array(width * height * 4);
+
+  const pillCache = new Map<string, TextBitmap>();
+  const renderPill = (label: string, count: number, pulse: number): TextBitmap => {
+    const key = `${label}\0${count}\0${pulse}`;
+    const cached = pillCache.get(key);
+    if (cached) return cached;
+    const pw = pillWidth(label, count);
+    const bw = pw + 2 * pad;
+    const bh = pillH + 2 * pad;
+    const rgba = new Uint8Array(bw * bh * 4);
+    const rx0 = pad;
+    const ry0 = pad;
+    const rx1 = pad + pw;
+    const ry1 = pad + pillH;
+    const r = Math.min(radius, pw / 2, pillH / 2);
+    const borderRgb: [number, number, number] = [
+      Math.round(lineRgb[0] + (accent[0] - lineRgb[0]) * pulse),
+      Math.round(lineRgb[1] + (accent[1] - lineRgb[1]) * pulse),
+      Math.round(lineRgb[2] + (accent[2] - lineRgb[2]) * pulse),
+    ];
+    const borderAlpha = 0.72 + 0.26 * pulse;
+    for (let py = 0; py < bh; py++) {
+      const inY = py > ry0 + r + border + 2 && py < ry1 - r - border - 2;
+      for (let px = 0; px < bw; px++) {
+        const o = (py * bw + px) * 4;
+        if (inY && px > rx0 + r + border + 2 && px < rx1 - r - border - 2) {
+          overRgb(rgba, o, pillBg, 0.94);
+          continue;
+        }
+        const ds = roundedBox(px + 0.5, py + 0.5 - shadowDrop, rx0, ry0, rx1, ry1, r);
+        if (ds > 0 && ds < shadowBlur) {
+          const sa = 0.36 * clamp(1 - ds / shadowBlur) ** 2;
+          overRgb(rgba, o, shadowRgb, sa);
+        }
+        const d = roundedBox(px + 0.5, py + 0.5, rx0, ry0, rx1, ry1, r);
+        if (d < 0.5) overRgb(rgba, o, pillBg, 0.94 * clamp(0.5 - d));
+        if (d > -border - 1 && d < 1) {
+          const edge = clamp(0.5 - (Math.abs(d + border / 2) - border / 2));
+          if (edge > 0) overRgb(rgba, o, borderRgb, borderAlpha * edge);
+        }
+      }
+    }
+    const lb = labelBmps.get(label);
+    const cb = count > 1 ? countBmps.get(count) : null;
+    const contentW = (lb?.width ?? 0) + (cb ? countGap + cb.width : 0);
+    let tx = rx0 + Math.round((pw - contentW) / 2);
+    if (lb) {
+      blitRgba(rgba, bw, bh, lb, tx, ry0 + Math.round((pillH - lb.height) / 2));
+      tx += lb.width + countGap;
+    }
+    if (cb) blitRgba(rgba, bw, bh, cb, tx, ry0 + Math.round((pillH - cb.height) / 2));
+    const bmp = { width: bw, height: bh, rgba };
+    pillCache.set(key, bmp);
+    return bmp;
+  };
+
+  let previous: { key: string; tile: Uint8Array } | null = null;
+  const frame = (i: number) => {
+    const items = looks[i];
+    if (!items.length) return blank;
+    const key = items.map(item => `${item.label}:${item.count}:${item.alpha}:${item.pulse}`).join("|");
+    if (previous?.key === key) return previous.tile;
+    const out = new Uint8Array(width * height * 4);
+    let right = width - pad;
+    for (let k = items.length - 1; k >= 0; k--) {
+      const item = items[k];
+      const pw = pillWidth(item.label, item.count);
+      const pill = renderPill(item.label, item.count, item.pulse);
+      const src = item.alpha >= 0.995 ? pill : { ...pill, rgba: scaleAlpha(pill.rgba, item.alpha) };
+      blitRgba(out, width, height, src, right - pw - pad, 0);
+      right -= pw + gap;
+    }
+    previous = { key, tile: out };
+    return out;
+  };
+  return { width, height, x: layerX, y: layerY, count: times.length, frame };
+}
+
 /** How many frames a video holds still at each end. */
 function holdFrames(screen: Screen, fps: number): number {
   return Math.max(1, Math.round(screen.idle * fps));
@@ -2698,7 +2985,8 @@ async function encode(
         fps,
       )
     : null;
-  // Stack active overlay layers into one RGBA pipe; composite highlight -> badge -> pointer.
+  const keys = keystrokeTiles(take, times, scale, frameSize, fps, speeds);
+  // Stack active overlay layers into one RGBA pipe; composite highlight -> badge -> keys -> pointer.
   const extras: { name: string; layer: Layer; x: string; y: string }[] = [];
   if (highlight)
     extras.push({
@@ -2713,6 +3001,13 @@ async function encode(
       layer: badge,
       x: String(badge.x),
       y: `'${perFrame(badge.y, fps)}'`,
+    });
+  if (keys)
+    extras.push({
+      name: "keys",
+      layer: keys,
+      x: String(keys.x),
+      y: String(keys.y),
     });
   extras.push({
     name: "pointer",
