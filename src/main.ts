@@ -473,6 +473,7 @@ export async function run(args = process.argv.slice(2)): Promise<void> {
       await updates.hold(executable);
       const { Server } = await import("./server");
       const server = new Server(path, executable, build_id.current());
+      server.onShutdown = () => process.exit(0);
       (await import("./pane_browser")).install(current_release.path(executable), executable, path);
       // XXX: Remove for next protocol bump.
       server.older_updater = args[1] === "--activating";
@@ -548,7 +549,7 @@ export async function run(args = process.argv.slice(2)): Promise<void> {
     case "__viewer-test": {
       if (!testBuild) throw Error("UnknownCommand");
       const client = await import("./client");
-      await client.test(path);
+      await client.test(path, args[1] === "--pool");
       return;
     }
     case "ping":

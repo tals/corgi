@@ -1513,6 +1513,7 @@ process.stdin.resume();
 
 registerCase("Viewers", ViewerScenarios, {
   inherited: false,
+  concurrent: true,
   skipTests:
     process.platform === "darwin"
       ? {}

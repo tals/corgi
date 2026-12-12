@@ -440,6 +440,7 @@ export async function importAndRun(
     )
       throw Error("IncompatibleCheckpoint");
     server = new Server(socket, executable, build_id.current());
+    server.onShutdown = () => process.exit(0);
     server.imported = true;
     restoreMetadata(server, m);
     for (const fd of m.transferred_handles ?? []) fdNative.fd_cloexec(fd);

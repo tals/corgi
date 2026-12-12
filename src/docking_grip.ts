@@ -5,6 +5,10 @@ import type { Cell } from "./fork_hero";
 
 /** The grip as last drawn, and the cell size and color it was drawn for. */
 let drawn: { key: string; image: hostImages.Image } | null = null;
+/** Drops the cached grip image between pooled test viewer sessions. */
+export function clearCache(): void {
+  drawn = null;
+}
 
 /** A transparent outline with joins at the divider's centerline. */
 export function pixels(cell: Cell): Uint8Array {

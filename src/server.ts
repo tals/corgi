@@ -150,10 +150,13 @@ export class Server {
   private updateChecked = false;
   /** Stops a check under way when the daemon stops. */
   private readonly updateStop = new AbortController();
+  private updateCheck: Promise<void> | null = null;
   private uninstalling = false;
   /** The folder holding the Omarchy plugin that installed this Corgi, watched
    * so that removing the plugin removes Corgi too. */
   private pluginWatch: FSWatcher | null = null;
+  /** Set for long-running daemon processes so finished shutdown doesn't wait on detached workers. */
+  onShutdown?: () => void;
   constructor(
     readonly socket: string,
     readonly executable: string,
@@ -1500,23 +1503,30 @@ export class Server {
   }
   /** Downloads a newer release for the next launch to activate: soon after
    * the daemon starts, then about hourly. */
-  private async checkForUpdates(): Promise<void> {
-    this.updateChecked = true;
-    const hourly = this.updateInterval();
-    let wait = hourly;
-    try {
-      // Another runtime's download, or the daemon this one took over from
-      // on its way out, held the lock: look again soon.
-      if (!(await updates.background(this.executable, this.updateStop.signal, this.terminals.list())))
-        wait = Math.min(hourly, 60_000);
-      this.updateFailure = "";
-    } catch (error) {
-      if (this.stopped) return;
-      const failure = errors.name(error) ?? String(error);
-      if (failure !== this.updateFailure) log.warn("update check failed", { err: error });
-      this.updateFailure = failure;
-    }
-    if (!this.stopped) this.updateTimer = setTimeout(() => void this.checkForUpdates(), wait);
+  private checkForUpdates(): Promise<void> {
+    const run = (async () => {
+      this.updateChecked = true;
+      const hourly = this.updateInterval();
+      let wait = hourly;
+      try {
+        // Another runtime's download, or the daemon this one took over from
+        // on its way out, held the lock: look again soon.
+        if (!(await updates.background(this.executable, this.updateStop.signal, this.terminals.list())))
+          wait = Math.min(hourly, 60_000);
+        this.updateFailure = "";
+      } catch (error) {
+        if (this.stopped) return;
+        const failure = errors.name(error) ?? String(error);
+        if (failure !== this.updateFailure) log.warn("update check failed", { err: error });
+        this.updateFailure = failure;
+      }
+      if (!this.stopped) this.updateTimer = setTimeout(() => void this.checkForUpdates(), wait);
+    })();
+    this.updateCheck = run;
+    void run.finally(() => {
+      if (this.updateCheck === run) this.updateCheck = null;
+    });
+    return run;
   }
   /** Its installation at `root` was deleted: viewers see the corgi leave, the
    * launcher it left goes, and the runtime stops, keeping saved sessions. */
@@ -1558,25 +1568,27 @@ export class Server {
     log.info("Omarchy plugin removed, uninstalling Corgi", { plugin });
     const script = join(root, "uninstall.sh"),
       bin = updates.launcherOf(root);
-    await this.uninstalled(root);
-    if (!existsSync(script)) return;
-    // Its binary may go while it runs: Linux keeps a running file until it exits.
-    spawn("bash", [script, "uninstall"], {
-      detached: true,
-      stdio: ["ignore", "inherit", "inherit"],
-      env: { ...process.env, CORGI_UNINSTALLING: "1", CORGI_INSTALL_ROOT: root, CORGI_INSTALL_BIN: bin },
-    }).unref();
+    await this.uninstalled(root, false);
+    if (existsSync(script)) {
+      // Its binary may go while it runs: Linux keeps a running file until it exits.
+      spawn("bash", [script, "uninstall"], {
+        detached: true,
+        stdio: ["ignore", "inherit", "inherit"],
+        env: { ...process.env, CORGI_UNINSTALLING: "1", CORGI_INSTALL_ROOT: root, CORGI_INSTALL_BIN: bin },
+      }).unref();
+    }
+    this.onShutdown?.();
   }
-  private async uninstalled(root: string): Promise<void> {
+  private async uninstalled(root: string, exit = true): Promise<void> {
     if (this.stopped || this.uninstalling) return;
     this.uninstalling = true;
     for (const c of this.clients) if ((c.watching || c.stream) && !c.dead) c.queue({ type: "uninstalled" });
     updates.forget(root);
     // Long enough for viewers to hear it before their connections close.
     await Bun.sleep(300);
-    await this.shutdown();
+    await this.shutdown(exit);
   }
-  async shutdown(): Promise<void> {
+  async shutdown(exit = true): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
     clearInterval(this.timer);
@@ -1618,10 +1630,12 @@ export class Server {
     const until = performance.now() + 1000;
     while (this.answering() && performance.now() < until) await Bun.sleep(5);
     void this.listening?.stop(true);
-    this.runtime.destroy();
+    this.runtime.destroy(this.onShutdown !== undefined);
     this.loop.close();
     closeReadiness();
     this.socketPath?.release();
+    if (this.updateCheck) await Promise.race([this.updateCheck.catch(() => {}), Bun.sleep(5000)]);
+    if (exit) this.onShutdown?.();
   }
 }
 /** XXX: Remove for next protocol bump. Settles once the release the install

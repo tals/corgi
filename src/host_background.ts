@@ -17,3 +17,7 @@ export function follow(rgb: Rgb | null): string {
 export function release(): string {
   return follow(null);
 }
+/** Resets tracked terminal background state between pooled test viewer sessions. */
+export function reset(): void {
+  set = null;
+}

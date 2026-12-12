@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { describe, test } from "bun:test";
+import { afterAll, describe, test } from "bun:test";
+import { Scope } from "../scripts/process_scope";
 import * as protocol from "../src/protocol";
 import * as rpc from "../src/rpc";
 import type * as stream from "node:stream";
@@ -386,6 +387,7 @@ export function registerCase(
         options.skip || options.skipTests?.[method] ? test.skip : options.concurrent ? test.concurrent : test;
       const run = async () => {
         const instance = new Suite();
+        instance.usePooledScope = true;
         try {
           await instance.setUp();
           await instance[method]();
@@ -399,6 +401,14 @@ export function registerCase(
       };
       register(method, options.concurrent ? () => inSlot(run) : run, options.timeout ?? 120_000);
     }
+    afterAll(async () => {
+      const { drainViewerPool } = await import("./viewer_client");
+      try {
+        await drainViewerPool();
+      } finally {
+        await Scope.drainPool();
+      }
+    });
   });
 }
 

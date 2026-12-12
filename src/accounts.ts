@@ -80,6 +80,13 @@ export function directory(provider: Provider, account: string) {
   return account || adapter(provider).accounts.home();
 }
 let homes: [string, string] = ["", ""];
+/** Drops cached account/home reads (used by pooled test viewers). */
+export function clearCache(): void {
+  homes = ["", ""];
+  saved = null;
+  found = null;
+  gone = null;
+}
 /** The folder `account` keeps its settings in, under `~` when it's in the
  * user's home, as they would write it. */
 export function folder(provider: Provider, account: string) {

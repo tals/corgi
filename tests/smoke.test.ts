@@ -1264,4 +1264,4 @@ process.stdin.on('data',data=>appendFileSync('scroll-input',data));process.stdin
     await this.until(async () => (await this.panes()).find((p: any) => p.id === fresh.id).restoring === "");
   }
 }
-registerCase("Smoke", Smoke);
+registerCase("Smoke", Smoke, { concurrent: true });

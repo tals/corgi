@@ -1,19 +1,88 @@
 //! Deterministic stdio harness for the actual viewer controller and
 //! transport. Only the test build exposes this entry point. Mirrors
 //! viewer_test.zig.
+import { tmpdir } from "node:os";
 import { parse, stringify } from "./json";
 import * as viewer from "./viewer";
 import { Controller } from "./controller";
 import { attach } from "./host";
 import * as preferences from "./preferences";
+import * as palette from "./palette";
+import * as localeHost from "./locale_host";
+import * as discovery from "./discovery";
+import * as accounts from "./accounts";
+import * as hostImages from "./host_images";
+import * as dockingGrip from "./docking_grip";
+import * as hostBackground from "./host_background";
+import * as breadcrumbs from "./breadcrumbs";
+import * as importCatalog from "./import/catalog";
 import { parse as parseAction } from "./action";
-import { advance, milliTimestamp } from "./clock";
+import { advance, milliTimestamp, reset as resetClock } from "./clock";
 import { Parser } from "./terminal_input";
+import { Connection } from "./viewer_connection";
 import type { Transport } from "./mirror";
 
 export async function runTest(connection: Transport, cwd = process.cwd()): Promise<void> {
-  const view = new Controller(connection, attach(preferences.load(), null));
   const lines = new Lines();
+  try {
+    await runTestSession(connection, cwd, lines);
+  } finally {
+    lines.close();
+  }
+}
+
+export async function runTestPool(): Promise<void> {
+  const lines = new Lines();
+  const baseCwd = tmpdir();
+  try {
+    for (let line = await lines.next(); line !== null; line = await lines.next()) {
+      const value = parse(line);
+      const op = typeof value.op === "string" ? value.op : "";
+      if (op === "close") {
+        process.stdout.write('{"closed":true}\n');
+        continue;
+      }
+      if (op !== "open") throw Error(`UnexpectedPoolOp:${op}`);
+      const env = (value.env ?? {}) as Record<string, string | undefined>;
+      const ownScope = process.env.CORGI_PROCESS_SCOPE;
+      for (const key of Object.keys(process.env))
+        if (key !== "CORGI_PROCESS_SCOPE" && !(key in env)) delete process.env[key];
+      for (const [key, entry] of Object.entries(env)) {
+        if (key === "CORGI_PROCESS_SCOPE") continue;
+        if (entry === undefined) delete process.env[key];
+        else process.env[key] = entry;
+      }
+      if (ownScope !== undefined) process.env.CORGI_PROCESS_SCOPE = ownScope;
+      const cwd = typeof value.cwd === "string" ? value.cwd : baseCwd;
+      process.chdir(cwd);
+      resetClock();
+      palette.use(undefined, null);
+      discovery.clearCache();
+      accounts.clearCache();
+      hostImages.resetIds();
+      dockingGrip.clearCache();
+      hostBackground.reset();
+      breadcrumbs.clear();
+      importCatalog.refreshAvailableSources();
+      localeHost.initialize(preferences.load().language);
+      const conn = new Connection(String(value.socket));
+      try {
+        const closedByRequest = await runTestSession(conn, cwd, lines);
+        if (closedByRequest) process.stdout.write('{"closed":true}\n');
+      } finally {
+        conn.close();
+        try {
+          process.chdir(baseCwd);
+        } catch {}
+      }
+    }
+  } finally {
+    lines.close();
+  }
+}
+
+async function runTestSession(connection: Transport, cwd: string, lines: Lines): Promise<boolean> {
+  const view = new Controller(connection, attach(preferences.load(), null));
   const parser = new Parser();
   try {
     view.loadPreferences();
@@ -21,6 +90,7 @@ export async function runTest(connection: Transport, cwd = process.cwd()): Promi
     for (let line = await lines.next(); line !== null; line = await lines.next()) {
       const value = parse(line);
       const op = typeof value.op === "string" ? value.op : "";
+      if (op === "close") return true;
       if (op === "input")
         await view.input(parser.feed(Buffer.from(typeof value.data === "string" ? value.data : ""), milliTimestamp()));
       // Viewer-local delays (hover cards, command preview debounce).
@@ -90,11 +160,11 @@ export async function runTest(connection: Transport, cwd = process.cwd()): Promi
         }) + "\n",
       );
       view.clearEffects();
-      if (!active) return;
+      if (!active) return false;
     }
+    return false;
   } finally {
     viewer.close(view);
-    lines.close();
   }
 }
 function typedId(value: any, field: string): number {
