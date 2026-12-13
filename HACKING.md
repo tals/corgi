@@ -761,6 +761,8 @@ Terminal/update ABI checks still protect that legacy path. The fixed core
 uses VT terminal data; parser fragments and some display state remain
 approximate, independently of metadata compatibility.
 
+When switching releases with the daemon stopped, the updater exports recognized checkpoint metadata to the newest revision both releases understand. It checks a private copy with the target before replacing the checkpoint, keeps the original in `.before-update`, and restores it if startup fails before the target takes the socket. The fixed terminal core and numbered checkpoint fields stay unchanged.
+
 Recovery backs up the original bytes after successful migration and writes a
 fresh core envelope. Its payload keeps current metadata as a JSON string so older
 issue reporters redact it as one opaque value. The top-level checkpoint is migrated

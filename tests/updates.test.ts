@@ -230,6 +230,92 @@ test("rolling back with the daemon stopped keeps the inventory readable to the s
   const restored = JSON.parse(await readFile(file, "utf8"));
   expect(restored.accounts).toEqual(keyed ? doc.accounts : [{ provider: "codex", dir, name: "work", managed: false }]);
 }, 30_000);
+for (const start of ["live", "stopped", "restarted"]) {
+  test(
+    "rollback preserves a named split with the daemon " + start,
+    async () => {
+      await cli(["update"]);
+      const workspace = (await rpc({ op: "session.snapshot" })).workspaces[0].id;
+      const pane = (
+        await rpc({
+          op: "session.command",
+          command: { "pane.create": { workspace, cwd: home, command: "exec /bin/sh" } },
+        })
+      ).result.pane;
+      await rpc({
+        op: "session.command",
+        command: { "pane.split": { target: pane, direction: "right", cwd: home, command: "exec /bin/sh" } },
+      });
+      const snapshot = await rpc({ op: "session.snapshot" });
+      expect(snapshot.panes).toHaveLength(2);
+      expect(snapshot.workspaces[0].model.tabs).toHaveLength(1);
+      await rpc({
+        op: "session.command",
+        command: { "tab.rename": { target: snapshot.panes[0].tab, name: "Dev server" } },
+      });
+      const layout = async () => {
+        const { protocol } = await rpc({ op: "hello", protocol: 1 });
+        const model = (await rpc({ op: "session.snapshot", protocol })).workspaces[0].model;
+        return { tabs: model.tabs, nodes: model.nodes };
+      };
+      const before = await layout();
+      expect(before.tabs[0].title).toBe("Dev server");
+      if (start !== "live") {
+        await rpc({ op: "recovery.save" });
+        await cli(["shutdown"]);
+        await waitFor(async () => !running(snapshot.server_pid));
+        if (start === "restarted") await cli(["start"]);
+      }
+      await cli(["update", "rollback"]);
+      expect(await readFile(join(root, "current"), "utf8")).toBe("1.0.0");
+      expect(await layout()).toEqual(before);
+      await cli(["update"]);
+      expect(await layout()).toEqual(before);
+    },
+    60_000,
+  );
+}
+test.skipIf(!!process.env.CORGI_OLD_EXE)(
+  "a failed cold start checks the downgraded file and restores the original checkpoint",
+  async () => {
+    await cli(["update"]);
+    const { path } = await rpc({ op: "recovery.save" });
+    const pid = (await rpc({ op: "hello" })).server_pid;
+    await cli(["shutdown"]);
+    await waitFor(async () => !running(pid));
+    const original = await readFile(path, "utf8");
+    const info = JSON.parse((await exec([EXE, "__handoff-info"])).out);
+    expect(info.formats.shift()).toBe(JSON.parse(original).transfer.format);
+    const dir = join(root, "releases/1.0.0"),
+      checked = join(home, "checked"),
+      started = join(home, "started"),
+      wrapper = `#!/bin/sh
+case "$1" in
+  __handoff-info) echo '${JSON.stringify(info)}' ;;
+  __update-check) cp "$3" ${quote(checked)} && echo '{"ok":true}' ;;
+  __update-start) cp ${quote(path)} ${quote(started)}; exit 1 ;;
+  *) exit 1 ;;
+esac
+`;
+    await writeFile(join(dir, "corgi"), wrapper, { mode: 0o755 });
+    const manifest = JSON.parse(manifests.get("1.0.0")!),
+      payload = JSON.parse(manifest.payload);
+    payload.targets[updates.platform].sha256 = sha(Buffer.from(wrapper));
+    payload.targets[updates.platform].size = Buffer.byteLength(wrapper);
+    manifest.payload = JSON.stringify(payload);
+    manifest.signature = sign(null, Buffer.from(manifest.payload), keys.privateKey).toString("hex");
+    await writeFile(join(dir, "manifest.json"), JSON.stringify(manifest));
+    const result = await cli(["update", "rollback"], false);
+    expect(result.code).not.toBe(0);
+    expect(result.err).toContain("UpdateSubprocessFailed");
+    const staged = await readFile(checked, "utf8");
+    expect(JSON.parse(staged).transfer.format).toBe(info.formats[0]);
+    expect(await readFile(started, "utf8")).toBe(staged);
+    expect(await readFile(path, "utf8")).toBe(original);
+    expect(await readFile(join(root, "current"), "utf8")).toBe("1.0.1");
+  },
+  30_000,
+);
 /** An older updater that reloads into the staged release and stops before
  * making it current: the daemon runs 1.0.1 while `current` still says 1.0.0. */
 async function interruptedUpdate(): Promise<number> {

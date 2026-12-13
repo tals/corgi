@@ -171,6 +171,39 @@ function migrateLegacy(value: Record<string, any>, essential: core.Core, step: f
   }
   return restore({});
 }
+function recoveryPayload(saved: Record<string, unknown>, envelope: Record<string, unknown>) {
+  if ("payload" in envelope)
+    return typeof envelope.payload === "string" ? json.parse(envelope.payload) : envelope.payload;
+  const { transfer, ...runtime } = saved;
+  return { runtime };
+}
+
+/** An older reader silently drops unknown metadata. Export just that part of the checkpoint, as for live handoff. */
+export function exportRecovery(
+  bytes: string,
+  readable: readonly string[],
+  history = state_formats.history,
+): string | null {
+  const saved = json.object(json.parse(bytes));
+  if (saved.transfer === undefined) return null;
+  const envelope = json.object(saved.transfer);
+  if (
+    envelope.protocol !== protocol ||
+    readable.includes(envelope.format) ||
+    !formats.supported(history).includes(envelope.format)
+  )
+    return null;
+  const format = formats.select(history, readable);
+  if (format === formats.baseline) return null;
+  const payload = recoveryPayload(saved, envelope);
+  const current = envelope.format === history.current ? payload : history.up(payload, envelope.format);
+  const exported = history.down(current, format);
+  if (exported === null) throw Error("UnsupportedStateDowngrade");
+  envelope.format = format;
+  envelope.payload = json.stringify(exported);
+  return json.stringify(saved);
+}
+
 export function recover(bytes: string, history = state_formats.history, coreOnly = false) {
   const saved = json.object(json.parse(bytes));
   if (saved.transfer === undefined) {
@@ -182,8 +215,7 @@ export function recover(bytes: string, history = state_formats.history, coreOnly
       migrated: decoded.migrated || history.current !== formats.initial,
     };
   }
-  const { transfer, ...payload } = saved,
-    envelope = json.object(transfer);
+  const envelope = json.object(saved.transfer);
   if (envelope.protocol !== protocol) throw Error("UnsupportedHandoffProtocol");
   const repairs: string[] = [],
     essential = mapCommands(core.decode(envelope.core, repairs), commands.importCommand);
@@ -191,16 +223,7 @@ export function recover(bytes: string, history = state_formats.history, coreOnly
   if (!formats.id(envelope.format)) throw Error("InvalidStateFormats");
   const known =
       !coreOnly && envelope.format !== formats.baseline && formats.supported(history).includes(envelope.format),
-    restored = known
-      ? history.up(
-          "payload" in envelope
-            ? typeof envelope.payload === "string"
-              ? json.parse(envelope.payload)
-              : envelope.payload
-            : { runtime: payload },
-          envelope.format,
-        )
-      : null,
+    restored = known ? history.up(recoveryPayload(saved, envelope), envelope.format) : null,
     metadata = restored === null ? {} : json.object(restored);
   return {
     value: core.restore(essential, metadata.runtime),
