@@ -151,10 +151,12 @@ function settings(item: Record<string, unknown>, field: string, provider: Provid
     ...(typeof yolo === "boolean" ? { yolo } : {}),
   };
 }
-export function decode(value: unknown): Account[] {
+export function decode(value: unknown, mode: "active" | "stored" = "active"): Account[] {
   const root = object(value, "document", ["accounts"]);
-  const dirs = new Set<string>();
-  return Object.entries(object(root.accounts, "accounts")).map(([id, value]) => {
+  const dirs = new Set<string>(),
+    implicit = new Set<string>(),
+    explicit = new Map<Provider, string>();
+  const rows = Object.entries(object(root.accounts, "accounts")).map(([id, value]) => {
     if (!id.trim() || /[\x00-\x1f\x7f-\x9f]/.test(id)) return invalid(id);
     const item = object(value, id, ["provider", "dir", "label", "command", "launches", ...fields]);
     if (item.label !== undefined && !agentName.validLabel(item.label)) return invalid(id + ".label");
@@ -167,7 +169,9 @@ export function decode(value: unknown): Account[] {
     if (typeof item.dir !== "string" || (item.dir !== "" && !isAbsolute(item.dir)) || item.dir.includes("\0"))
       return invalid(name + ".dir");
     const dir = accounts.normalize(provider, item.dir),
-      key = provider + "\0" + dir;
+      key = item.dir ? provider + "\0" + dir : provider;
+    if (!item.dir) implicit.add(id);
+    else if (!dir) explicit.set(provider, item.dir);
     if (dirs.has(key)) return invalid("duplicate directory " + item.dir);
     dirs.add(key);
     if (
@@ -215,6 +219,16 @@ export function decode(value: unknown): Account[] {
     }
     return account;
   });
+  // A provider home can temporarily point at a named account. Keep both definitions
+  // on disk, but use that folder's own settings while it is active.
+  if (mode === "stored") {
+    for (const row of rows) {
+      if (row.dir || implicit.has(row.key) || !dirs.has(row.provider)) continue;
+      row.dir = accounts.canonical(explicit.get(row.provider)!);
+    }
+    return rows;
+  }
+  return rows.filter(a => !implicit.has(a.key) || !explicit.has(a.provider));
 }
 export const list = () => files.read().rows;
 export const readonlyOwner = () => files.readonlyOwner();
@@ -389,12 +403,10 @@ export function observeModels(
     const changed = files.update(
       pair => {
         if (pair.state.readonly) return false;
-        const defs = Object.values(pair.inventory.accounts).filter(
-          def => def.provider === provider && directory(def) === dir,
-        );
+        const def = accounts.registration(pair.inventory, provider, dir)?.[1];
         const entrySeen = seenEntry(pair.state, provider, dir);
         const shouldTrackSeen =
-          !dir || (!pair.state.forgotten.includes(dir) && Boolean(defs.length || accounts.find(provider, dir)));
+          !dir || (!pair.state.forgotten.includes(dir) && Boolean(def || accounts.find(provider, dir)));
         if (shouldTrackSeen && (entrySeen || (pair.state.seen_models?.length ?? 0) < 64)) {
           const nextSeen = modelUpgrade.mergeObserved(entrySeen?.models ?? [], observed);
           if (nextSeen) {
@@ -408,11 +420,7 @@ export function observeModels(
             }
           }
         }
-        let upgraded = false;
-        for (const def of defs) {
-          if (upgradesDefinition(def, pair.state, observed)) upgraded = true;
-        }
-        return upgraded;
+        return def ? upgradesDefinition(def, pair.state, observed) : false;
       },
       false,
       true,

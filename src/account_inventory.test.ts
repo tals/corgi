@@ -202,6 +202,134 @@ test("the split format folds preferences into the account once and finishes a pe
   expect(accounts.defaultName("claude")).toBe("Home");
   expect(existsSync(files.statePath())).toBe(false);
 });
+test("an older split rollback remains readable until activation and preserves dynamic defaults", () => {
+  const preset = profiles.save({
+    provider: "codex",
+    account: "",
+    name: "Codex",
+    options: { flags: "--named", env: [] },
+    yolo: false,
+  });
+  files.prepareRollback("rollback", ["28c68cc7785f"]);
+  const split = JSON.parse(readFileSync(files.path(), "utf8"));
+  const projected = split.accounts["codex/default"];
+  expect(projected.dir).toBe(process.env.CODEX_HOME);
+  expect(projected.label).not.toBe("Codex");
+  expect(inventory.decode(split)).toHaveLength(1);
+  accounts.reset();
+  expect(files.read(true).rows).toHaveLength(1);
+  expect(JSON.parse(readFileSync(files.path(), "utf8"))).toEqual(split);
+  accounts.configure("codex", "", "", { flags: "--changed", env: [] });
+  expect(JSON.parse(readFileSync(files.path(), "utf8")).format).toBeUndefined();
+  expect(existsSync(files.statePath())).toBe(true);
+  files.finishRollback("rollback");
+  expect(existsSync(files.statePath())).toBe(false);
+  using moved = scopedEnv({ CODEX_HOME: join(root, "elsewhere") });
+  accounts.reset();
+  expect(accounts.defaultName("codex")).toBe("");
+  expect(accounts.launchOptions("codex", "").flags).toBe("--changed");
+  expect(profiles.find(preset.id)?.account).toBe("");
+  expect(accounts.known()).toEqual([]);
+});
+test("refresh can replace a damaged split inventory while retaining local records", () => {
+  mkdirSync(join(root, "corgi"));
+  writeFileSync(files.path(), JSON.stringify({ accounts: { bad: { provider: "codex", dir, effort: "bad" } } }));
+  writeFileSync(files.statePath(), JSON.stringify({ format: "28c68cc7785f", forgotten: [dir] }));
+  expect(() => files.read(true)).toThrow();
+  inventory.refresh('{"accounts":{}}');
+  expect(accounts.forgotten(dir)).toBe(true);
+  expect(existsSync(files.statePath())).toBe(false);
+});
+test.each([false, true])("a rollback started by the split build keeps unexported settings (edited %s)", edited => {
+  mkdirSync(join(root, "corgi"));
+  const work: inventory.Definition = {
+    provider: "codex",
+    dir,
+    model: "private",
+    effort: "high",
+    flags: "--prior",
+    env: [["KEY", "saved"]],
+  };
+  writeFileSync(
+    join(root, "corgi/accounts.before-rollback.json"),
+    JSON.stringify({
+      sockets: ["old"],
+      profiles: [],
+      inventory: { accounts: { work } },
+      state: { format: "28c68cc7785f", launch: [] },
+    }),
+  );
+  writeFileSync(
+    files.path(),
+    JSON.stringify({
+      accounts: [{ provider: "codex", dir, name: "work" }],
+      launch: edited ? [{ provider: "codex", account: dir, options: { flags: "--edited", env: [] } }] : [],
+    }),
+  );
+  files.finishRollback("old");
+  expect(files.read(true).inventory.accounts.work).toEqual({ ...work, flags: edited ? "--edited" : "--prior" });
+});
+test("a provider home pointing at a named folder keeps that folder's settings distinct on first upgrade and later reads", () => {
+  mkdirSync(join(root, "corgi"));
+  const defaults: Options = { flags: "--personal", env: [["MODE", "personal"]] },
+    work: Options = { flags: "--work", env: [["MODE", "work"]] };
+  writeFileSync(
+    files.path(),
+    JSON.stringify({
+      accounts: [
+        { provider: "codex", dir, name: "work" },
+        { provider: "claude", dir, name: "other" },
+      ],
+      defaults: { codex: "personal" },
+      launch: [
+        { provider: "codex", account: "", options: defaults },
+        { provider: "codex", account: dir, options: work },
+      ],
+    }),
+  );
+  writeFileSync(
+    profiles.path(),
+    JSON.stringify([
+      { provider: "codex", account: "", id: "personal-1", name: "clone", options: defaults, yolo: false },
+      { provider: "codex", account: dir, id: "work-1", name: "clone", options: work, yolo: false },
+    ]),
+  );
+  {
+    using moved = scopedEnv({ CODEX_HOME: dir });
+    accounts.reset();
+    expect(accounts.launchOptions("codex", "")).toEqual(work);
+    expect(accounts.defaultName("codex")).toBe("work");
+    accounts.reset();
+    expect(accounts.find("claude", dir)?.name).toBe("other");
+    accounts.configure("codex", "", "renamed", { ...work, flags: "--edited" });
+    expect(files.prepareRollback("split", ["28c68cc7785f"])).toBe(true);
+    expect(files.read(true).rows.find(a => a.provider === "codex")?.name).toBe("renamed");
+    files.finishRollback("split");
+  }
+  accounts.reset();
+  expect(profiles.find("personal-1")?.account).toBe("");
+  expect(profiles.find("work-1")?.account).toBe(dir);
+  expect(accounts.defaultName("codex")).toBe("personal");
+  expect(accounts.launchOptions("codex", "")).toEqual(defaults);
+  expect(accounts.find("codex", dir)?.name).toBe("renamed");
+  expect(accounts.launchOptions("codex", dir)).toEqual({ ...work, flags: "--edited" });
+});
+test.each([false, undefined])("an older shared directory toggle cannot grant YOLO to a second provider (%s)", yolo => {
+  const doc: inventory.Document = {
+    accounts: {
+      client: { provider: "claude", dir, ...(yolo === undefined ? {} : { yolo }) },
+      worker: { provider: "codex", dir, yolo: true },
+    },
+  };
+  inventory.refresh(JSON.stringify(doc));
+  using r = new Runtime();
+  const target = { agent_yolo: r.agent_yolo, account_yolo: [dir] };
+  files.projectYolo(target);
+  expect(target.account_yolo).toEqual([]);
+  expect(files.prepareRollback("old")).toBe(true);
+  files.finishRollback("old", target);
+  expect(files.read(true).inventory).toEqual(doc);
+});
 test("edits on both sides of rollback preserve the current account and independent presets", () => {
   install({ fast: { label: "**Fast**" }, default: { effort: "low" } });
   const candidate: Options = { flags: "--new", env: [["MODE", "new"]], model: "new", effort: "high" };

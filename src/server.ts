@@ -324,11 +324,6 @@ export class Server {
     return at;
   }
   async run(): Promise<void> {
-    try {
-      accountFiles.finishRollback(this.socket);
-    } catch (error) {
-      log.error("could not restore account inventory after rollback", { err: error });
-    }
     const file = settings.path(this.socket);
     this.runtime.ports.configure(settings.smartLinks(file));
     this.runtime.auto_retry = settings.autoRetry(file);
@@ -338,10 +333,12 @@ export class Server {
     try {
       let selected: number | null = null;
       const handoff = this.imported;
+      let restored = handoff;
       if (!handoff) {
         // Saved state with every workspace closed stays that way.
         let saved = false;
         if (await recovery.load(this.runtime, this.socket, this.executable)) {
+          restored = true;
           saved = true;
           const preferences = new Store();
           try {
@@ -360,6 +357,11 @@ export class Server {
         this.default_folder_pending = !saved && !this.runtime.workspaces.items.length;
         if (this.default_folder_pending) await this.runtime.workspaces.add("", process.cwd());
         this.preferred_workspace = selected ?? this.runtime.workspaces.items[0]?.id ?? Workspace.Id.none;
+      }
+      try {
+        accountFiles.finishRollback(this.socket, restored ? this.runtime : undefined);
+      } catch (error) {
+        log.error("could not restore account inventory after rollback", { err: error });
       }
       // Setup asks which agents are there, so mise answers for its shims first.
       await discovery.ready();

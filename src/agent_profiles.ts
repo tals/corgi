@@ -50,7 +50,7 @@ function rows(
   return rows;
 }
 export function projection(pair: files.Files) {
-  return rows(pair, "label");
+  return rows(pair, "label", inventory.decode(pair.inventory, "stored"));
 }
 export function list(): Profile[] {
   const pair = files.read();
@@ -101,6 +101,17 @@ export function parse(raw: unknown): Profile[] {
   });
 }
 export const find = (id: string) => list().find(p => p.id === id) ?? null;
+/** Older presets use the stored path even when the provider temporarily uses
+ * that path as its home. In particular "" must stay on the implicit account. */
+function presetAccount(pair: files.Files, p: Profile, stored: boolean) {
+  if (stored) {
+    const entry = Object.entries(pair.inventory.accounts).find(
+      ([, a]) => a.provider === p.provider && (a.dir && accounts.canonical(a.dir)) === p.account,
+    );
+    if (entry) return entry;
+  }
+  return accounts.accountFor(pair, p.provider, p.account);
+}
 /** Keep old profile row IDs and workspace references private when the public key changes. */
 function writePreset(
   pair: files.Files,
@@ -109,7 +120,7 @@ function writePreset(
   migrating = false,
   sourceModel?: string,
 ): Profile {
-  const [key, definition] = accounts.accountFor(pair, profile.provider, profile.account);
+  const [key, definition] = presetAccount(pair, profile, migrating);
   const launches = (definition.launches ??= {});
   const taken = new Set([...Object.keys(launches), "default", inventory.nameOf(key, definition)]);
   if (old) taken.delete(old.name);
@@ -149,8 +160,8 @@ function writePreset(
   if (derived !== profile.id) (pair.state.preset_ids ??= {})[derived] = profile.id;
   return { ...profile, name };
 }
-function removePreset(pair: files.Files, p: Profile) {
-  const [key, a] = accounts.accountFor(pair, p.provider, p.account);
+function removePreset(pair: files.Files, p: Profile, migrating = false) {
+  const [key, a] = presetAccount(pair, p, migrating);
   if (a.launches) delete a.launches[p.name];
   if (pair.state.preset_ids) delete pair.state.preset_ids[inventory.launchId(p.provider, key, p.name)];
   inventory.setPinned(pair.state, p.provider, p.account, false, p.name);
@@ -158,17 +169,17 @@ function removePreset(pair: files.Files, p: Profile) {
 
 /** Replay edits made by a release that stored presets in agents.json. */
 export function migrate(pair: files.Files, oldRows: Profile[], newRows: Profile[]) {
-  const current = new Map(rows(pair).map(p => [p.id, p]));
+  const current = new Map(rows(pair, "key", inventory.decode(pair.inventory, "stored")).map(p => [p.id, p]));
   const old = new Map(oldRows.map(p => [p.id, p]));
   const next = new Set(newRows.map(p => p.id));
-  for (const p of oldRows) if (!next.has(p.id) && current.has(p.id)) removePreset(pair, current.get(p.id)!);
+  for (const p of oldRows) if (!next.has(p.id) && current.has(p.id)) removePreset(pair, current.get(p.id)!, true);
   for (const p of newRows) {
     let prior = current.get(p.id);
     // Older presets store complete options. A change to the account can also
     // change a preset that inherited those fields before the rollback.
     if (isDeepStrictEqual(old.get(p.id), p) && (!prior || isDeepStrictEqual(prior.options, p.options))) continue;
     if (prior && (prior.provider !== p.provider || prior.account !== p.account)) {
-      removePreset(pair, prior);
+      removePreset(pair, prior, true);
       prior = undefined;
     }
     writePreset(pair, p, prior, true);

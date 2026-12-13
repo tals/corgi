@@ -185,8 +185,9 @@ export async function replace(
     // Clients that find no daemon while it's held wait; this process and the
     // candidate hold it until the candidate listens and this one is gone.
     lock = (await start_lock.take(server.socket)) ?? -1;
-    const captured = captureManifest(server, relayFD, request_id, lock, server.older(requester)),
-      exported = candidateInfo ? captured : transferState.downgrade(server.runtime, captured);
+    const captured = captureManifest(server, relayFD, request_id, lock, server.older(requester));
+    if (!candidateInfo?.account_formats) accountFiles.projectYolo(captured.runtime);
+    const exported = candidateInfo ? captured : transferState.downgrade(server.runtime, captured);
     if (listening) {
       rmSync(listening, { force: true });
       listener = os.listen(listening);

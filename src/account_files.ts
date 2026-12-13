@@ -14,6 +14,7 @@ import * as options from "./agent_options";
 import * as agentName from "./agent_name";
 import * as accountLabel from "./account_label";
 import * as text from "./text";
+import type { Runtime } from "./runtime";
 
 export type SeenModels = { provider: Provider; account: string; models: string[] };
 export type PinnedModel = { provider: Provider; account: string; launch?: string };
@@ -33,6 +34,10 @@ type LegacySettings = {
   defaults?: Partial<Record<Provider, string>>;
   launch?: { provider: Provider; account: string; options: options.Options }[];
 };
+type SplitDefault = { key: string; provider: Provider; dir: string; label?: string; hidden?: inventory.Definition };
+type SplitState = State & LegacySettings & { format: string };
+type SplitRollback = { socket: string; format: string; defaults: SplitDefault[] };
+type Retained = Files & { splitLaunch?: LegacySettings["launch"] };
 type Stored = inventory.Document & { local: Partial<State> & LegacySettings };
 export type Files = { inventory: inventory.Document; state: State };
 type Snapshot = Files & { rows: inventory.Account[] };
@@ -131,6 +136,9 @@ export const path = () => join(base(), "accounts.json");
 // XXX: Remove for next protocol bump. Only builds with a split inventory use this path.
 export const statePath = () => join(base(), "account-state.json");
 const rollbackPath = () => join(base(), "accounts.before-rollback.json");
+// A split build interprets accounts.before-rollback.json as an active legacy export.
+// Keep its temporary directory mapping outside the files that build rewrites.
+const splitPath = () => join(base(), "accounts.before-split-rollback.json");
 const encode = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
 const write = (file: string, value: unknown) => os.atomicWrite(file, encode(value), 0o600, false);
 function json(file: string) {
@@ -201,7 +209,14 @@ function withLock<T>(body: () => T): T {
   }
 }
 function version() {
-  return [path(), stamp(path()), stamp(statePath()), stamp(rollbackPath()), stamp(profiles.path())].join("\0");
+  return [
+    path(),
+    stamp(path()),
+    stamp(statePath()),
+    stamp(rollbackPath()),
+    stamp(splitPath()),
+    stamp(profiles.path()),
+  ].join("\0");
 }
 function commit(files: Files) {
   const local = Object.fromEntries(
@@ -212,52 +227,82 @@ function commit(files: Files) {
   if (stamp(statePath())) rmSync(statePath(), { force: true });
 }
 
-/** Resolve old preferences once. A split inventory overrode individual fields.
- * On return from an older release its complete account options win, including resets. */
-function importSettings(files: Files, settings: LegacySettings, returning = false) {
-  const launches = Array.isArray(settings.launch) ? settings.launch : [];
-  const entries = Object.values(files.inventory.accounts);
-  const defaults = new Set(entries.filter(a => !inventory.directory(a)).map(a => a.provider));
+/** A named folder remains distinct from the implicit default even while the provider uses it as home. */
+function storedDir(def: inventory.Definition, defaults: Set<Provider>) {
+  return def.dir && defaults.has(def.provider) ? accounts.canonical(def.dir) : inventory.directory(def);
+}
+function implicitDefaults(files: Files) {
+  return new Set(
+    Object.values(files.inventory.accounts)
+      .filter(a => !a.dir)
+      .map(a => a.provider),
+  );
+}
+function oldOptions(launch: LegacySettings["launch"], provider: Provider, dir: string) {
+  return Array.isArray(launch)
+    ? options.read(launch.find(l => l?.provider === provider && l.account === dir)?.options)
+    : null;
+}
+/** Resolve preferences once. Split inventories overrode individual fields. Older
+ * releases stored complete options, so only replay changes to what they received. */
+function importSettings(files: Files, settings: LegacySettings, saved?: Retained, split = false) {
   for (const provider of Provider.all) {
     const name = settings.defaults?.[provider];
     const valid = agentName.valid(name) && name !== "default";
-    const existing = defaults.has(provider);
-    if ((!existing && valid) || (existing && returning)) {
-      const [key, def] = accounts.accountFor(files, provider, "");
-      inventory.setLabel(key, def, valid ? name : "", files.state);
+    const entries = Object.entries(files.inventory.accounts).filter(([, a]) => a.provider === provider);
+    const existing =
+      entries.find(([, a]) => !a.dir) ??
+      (split || saved ? entries.find(([, a]) => !inventory.directory(a)) : undefined);
+    if (existing) {
+      if (saved) inventory.setLabel(existing[0], existing[1], valid ? name : "", files.state);
+    } else if (valid || oldOptions(settings.launch, provider, "")) {
+      put(files, provider + "/default", { provider, dir: "", ...(valid ? { label: accountLabel.literal(name) } : {}) });
     }
-    if (!existing && launches.some(l => l?.provider === provider && l.account === "" && options.read(l.options)))
-      accounts.accountFor(files, provider, "");
   }
+  const defaults = implicitDefaults(files);
   for (const def of Object.values(files.inventory.accounts)) {
-    const dir = inventory.directory(def);
-    const prior = options.read(launches.find(l => l?.provider === def.provider && l.account === dir)?.options);
-    if (returning) {
-      const previous = inventory.primary(def).model;
-      if (previous !== prior?.model)
+    const dir = split || saved ? storedDir(def, defaults) : def.dir && accounts.canonical(def.dir);
+    const prior = oldOptions(settings.launch, def.provider, dir);
+    if (saved) {
+      const current = inventory.primary(def);
+      // Before the single-file format the rollback writer exported just state.launch.
+      const exported = saved.splitLaunch
+        ? (oldOptions(saved.splitLaunch, def.provider, dir) ?? options.empty())
+        : current;
+      const next = inventory.effective({ ...current, ...inventory.overrides(exported, prior ?? options.empty()) });
+      if (current.model !== next.model)
         inventory.setPinned(
           files.state,
           def.provider,
           dir,
-          inventory.isNonFrontier(files.state, def.provider, dir, prior?.model, previous),
+          inventory.isNonFrontier(files.state, def.provider, dir, next.model, current.model),
         );
-      inventory.setOptions(def, prior ?? options.empty());
+      inventory.setOptions(def, next);
     } else if (prior) {
-      const inherited = inventory.overrides(options.empty(), prior);
-      for (const [key, value] of Object.entries(inherited))
+      for (const [key, value] of Object.entries(inventory.overrides(options.empty(), prior)))
         if (!Object.hasOwn(def, key)) Object.assign(def, { [key]: value });
     }
   }
 }
-function fromSplit(doc: unknown, meta: State & { format: string }): Files {
+function fromSplit(doc: unknown, meta: SplitState, rollback?: SplitRollback): Files {
   const { local, ...inventory } = formats.accounts.up({ inventory: doc, state: meta }, meta.format) as Stored;
   const files = { inventory, state: localState(local) };
-  importSettings(files, local);
+  for (const entry of rollback?.defaults ?? []) {
+    if (entry.hidden) {
+      put(files, entry.key, entry.hidden);
+      continue;
+    }
+    const def = inventory.accounts[entry.key];
+    if (!def || def.provider !== entry.provider || def.dir !== entry.dir) continue;
+    def.dir = "";
+    if (entry.label !== undefined && def.label === entry.label) delete def.label;
+  }
+  importSettings(files, local, undefined, true);
   return files;
 }
 /** Restore keyed-only settings for registrations the older daemon kept. Its
  * additions, removals, names and account preferences come from its file. */
-function fromLegacy(raw: unknown, saved?: Files): Files {
+function fromLegacy(raw: unknown, saved?: Retained): Files {
   const { local, ...doc } = formats.accounts.up(
     { inventory: legacyAccounts(raw), state: saved?.state ?? {} },
     null,
@@ -297,13 +342,14 @@ function fromLegacy(raw: unknown, saved?: Files): Files {
     }
   }
   // Provider default directories are implicit in an older release.
+  const defaults = implicitDefaults(saved);
   for (const [key, definition] of Object.entries(saved.inventory.accounts)) {
-    if (inventory.directory(definition)) continue;
+    if (storedDir(definition, defaults)) continue;
     kept.push([key, definition]);
   }
   files.inventory = { accounts: Object.fromEntries(kept) };
   for (const [key, a] of added) put(files, key, a);
-  importSettings(files, local, true);
+  importSettings(files, local, saved);
   return files;
 }
 
@@ -313,9 +359,10 @@ function exportLegacy(files: Files, sockets: string[]) {
   const defaults: Partial<Record<Provider, string>> = {},
     launch: NonNullable<LegacySettings["launch"]> = [],
     registrations: [string, inventory.Definition][] = [];
+  const implicit = implicitDefaults(files);
   for (const [key, account] of Object.entries(files.inventory.accounts)) {
     const label = inventory.nameOf(key, account);
-    const dir = inventory.directory(account);
+    const dir = storedDir(account, implicit);
     const settings = inventory.primary(account);
     if (settings.flags || settings.env.length || settings.model || settings.effort)
       launch.push({ provider: account.provider, account: dir, options: settings });
@@ -339,17 +386,92 @@ function exportLegacy(files: Files, sockets: string[]) {
   rmSync(statePath(), { force: true });
   cache = null;
 }
-function retained(): Files | undefined {
+function retained(): Retained | undefined {
   const saved = json(rollbackPath());
   if (!saved) return undefined;
   const value = saved.state
-    ? fromSplit(saved.inventory, saved.state)
+    ? { ...fromSplit(saved.inventory, saved.state), splitLaunch: saved.state.launch ?? [] }
     : { inventory: { accounts: saved.accounts }, state: localState(saved.local) };
   if (!saved.state && saved.format !== formats.accounts.current) throw Error("UnsupportedAccountState");
   inventory.decode(value.inventory);
   return value;
 }
 
+type Toggles = Pick<Runtime, "agent_yolo" | "account_yolo">;
+/** The older toggle is keyed by directory alone. A disagreement between
+ * providers must never grant bypass to one that did not request it. */
+function ambiguousYolo(rows: inventory.Account[]) {
+  const values = new Map<string, boolean | undefined>(),
+    conflicts = new Set<string>();
+  for (const { dir, options } of rows) {
+    if (!dir) continue;
+    if (values.has(dir) && values.get(dir) !== options.yolo) conflicts.add(dir);
+    values.set(dir, options.yolo);
+  }
+  return conflicts;
+}
+/** Older daemons read primary YOLO toggles from the session. Project effective
+ * inventory values into the outgoing copy without changing the live runtime. */
+export function projectYolo(target: Toggles) {
+  const defaults = { ...target.agent_yolo };
+  const named = new Set(target.account_yolo);
+  const rows = read().rows;
+  const conflicts = ambiguousYolo(rows);
+  for (const { provider, dir, options } of rows) {
+    if (options.yolo === undefined) continue;
+    if (!dir) defaults[provider] = options.yolo;
+    else if (options.yolo && !conflicts.has(dir)) named.add(dir);
+    else named.delete(dir);
+  }
+  target.agent_yolo = defaults;
+  target.account_yolo = [...named];
+}
+function restoreYolo(files: Snapshot, runtime: Toggles) {
+  const conflicts = ambiguousYolo(files.rows);
+  for (const row of files.rows) {
+    if (conflicts.has(row.dir)) continue;
+    const previous = row.options.yolo;
+    if (previous === undefined) continue;
+    const enabled = row.dir ? runtime.account_yolo.includes(row.dir) : runtime.agent_yolo[row.provider];
+    if (enabled === previous) continue;
+    const def = files.inventory.accounts[row.key];
+    // The older release stores named presets independently from the primary.
+    if (def.launches && def.launches.default !== null) (def.launches.default ??= {}).yolo = enabled;
+    else {
+      for (const launch of Object.values(def.launches ?? {})) if (launch) launch.yolo ??= previous;
+      def.yolo = enabled;
+    }
+  }
+}
+function exportSplit(files: Files, socket: string, target: string) {
+  // XXX: Remove for next protocol bump. These builds required absolute default directories.
+  const pair = formats.accounts.down({ ...files.inventory, local: files.state }, target) as Files;
+  const implicit_defaults: SplitDefault[] = [];
+  for (const [key, def] of Object.entries(pair.inventory.accounts)) {
+    if (def.dir) continue;
+    const dir = accounts.directory(def.provider, "");
+    const entry: SplitDefault = { key, provider: def.provider, dir };
+    // The split reader rejects a second account at the same absolute directory.
+    if (
+      Object.values(pair.inventory.accounts).some(a => a.dir && a.provider === def.provider && !inventory.directory(a))
+    ) {
+      implicit_defaults.push({ ...entry, hidden: def });
+      delete pair.inventory.accounts[key];
+      continue;
+    }
+    if (def.label === undefined) {
+      const taken = new Set(Object.keys(def.launches ?? {}));
+      entry.label = def.label = agentName.available(adapter(def.provider).label, taken);
+    }
+    def.dir = dir;
+    implicit_defaults.push(entry);
+  }
+  inventory.decode(pair.inventory);
+  write(splitPath(), { socket, format: target, defaults: implicit_defaults });
+  write(statePath(), { ...pair.state, format: target });
+  write(path(), pair.inventory);
+  cache = null;
+}
 /** Publish the format the incoming executable reads, after it accepts the
  * handoff. A failed start restores the current format from the same files. */
 export function prepareRollback(socket: string, readable: readonly string[] = []): boolean {
@@ -372,25 +494,22 @@ export function prepareRollback(socket: string, readable: readonly string[] = []
         throw error;
       }
     } else {
-      // XXX: Remove for next protocol bump. These builds required absolute default directories.
-      const pair = formats.accounts.down({ ...files.inventory, local: files.state }, target) as Files;
-      for (const def of Object.values(pair.inventory.accounts)) {
-        if (def.dir) continue;
-        def.dir = accounts.directory(def.provider, "");
-        def.label ??= adapter(def.provider).label;
-      }
-      write(statePath(), { ...pair.state, format: target });
-      write(path(), pair.inventory);
-      cache = null;
+      exportSplit(files, socket, target);
     }
     return true;
   });
 }
 /** On activation, restore the keyed inventory including edits by the older
  * build. Other newer processes can read the legacy projection in place. */
-export function finishRollback(socket: string): void {
-  if (!stamp(rollbackPath())) return;
+export function finishRollback(socket: string, runtime?: Toggles): void {
+  if (!stamp(rollbackPath()) && !stamp(splitPath())) return;
   withLock(() => {
+    const split = json(splitPath());
+    if (split?.socket === socket) {
+      commit(readDisk(false));
+      rmSync(splitPath(), { force: true });
+      return;
+    }
     const saved = json(rollbackPath());
     if (!saved?.sockets.includes(socket)) return;
     const sockets = saved.sockets.filter((s: string) => s !== socket);
@@ -399,19 +518,24 @@ export function finishRollback(socket: string): void {
       return;
     }
     const files = readDisk(false);
+    if (runtime && saved.format === formats.accounts.current) restoreYolo(files, runtime);
     commit(files);
     rmSync(profiles.path(), { force: true });
     rmSync(rollbackPath(), { force: true });
   });
 }
 function readDisk(replace: boolean): Snapshot {
-  if (!stamp(profiles.path()) || stamp(rollbackPath())) return readAccounts(replace);
+  if (!stamp(profiles.path()) || stamp(rollbackPath()) || stamp(splitPath())) return readAccounts(replace);
   if (!locked) return withLock(() => readDisk(replace));
   const before = readAccounts(replace);
   if (before.state.readonly) return before;
   if (!before.state.presets_imported) {
     const legacy = legacyProfiles();
     const migrated = { inventory: before.inventory, state: before.state };
+    for (const p of legacy) {
+      if (!p.account && !implicitDefaults(migrated).has(p.provider))
+        put(migrated, p.provider + "/default", { provider: p.provider, dir: "" });
+    }
     profiles.migrate(migrated, [], legacy);
     migrated.state.presets_imported = true;
     const value = snapshot(migrated);
@@ -433,15 +557,19 @@ function readAccounts(replace: boolean): Snapshot {
   // XXX: Remove for next protocol bump. A committed single file wins over a stale sidecar.
   if (stamp(statePath())) {
     if (!locked) return withLock(() => readDisk(replace));
-    if (raw?.format === formats.accounts.current) rmSync(statePath(), { force: true });
-    else {
+    if (raw?.format === formats.accounts.current) {
+      rmSync(statePath(), { force: true });
+      rmSync(splitPath(), { force: true });
+    } else {
       const meta = json(statePath());
       if (!meta || !formats.accounts.ancestors.slice(1).includes(meta.format)) throw Error("UnsupportedAccountState");
+      if (replace) return snapshot({ inventory: { accounts: {} }, state: localState(meta) });
       if (meta.pending?.before === stamp(path())) raw = meta.pending.inventory;
-      const files = fromSplit(raw ?? { accounts: {} }, meta);
+      const split = json(splitPath());
+      const files = fromSplit(raw ?? { accounts: {} }, meta, split);
       const result = snapshot(files);
       track(files.state, result.rows);
-      commit(files);
+      if (!split) commit(files);
       return result;
     }
   }
@@ -519,7 +647,11 @@ export function update<T>(edit: (files: Files) => T, replace = false, passive = 
       if (publicChange || (stateChange && !passive)) exportLegacy(files, rollback.sockets);
       return result;
     }
-    if (publicChange || stateChange) commit(files);
+    if (publicChange || stateChange) {
+      const split = json(splitPath());
+      if (split) exportSplit(files, split.socket, split.format);
+      else commit(files);
+    }
     return result;
   });
 }

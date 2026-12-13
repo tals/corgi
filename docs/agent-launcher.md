@@ -278,12 +278,9 @@ The CLI and the launcher share `~/.local/state/corgi/accounts.json` (under `CORG
 
 The file also contains a format revision and a `local` section for directory ownership, forgotten accounts, stable preset IDs, model observations, pins and the read-only owner. Imports ignore incoming local records. Corgi records the identity of each folder it creates and checks that identity and the folder’s location again before deleting it. When editing the file directly, keep the `local` section intact and run `corgi account refresh` to update an open launcher.
 
-Reloading into a build that expects the old accounts list, or selecting that
-release with `corgi update rollback`, exports the registrations and settings
-in its format. Corgi keeps inventory keys, wrapper commands and named launches
-in a private copy while the older build runs. When the runtime returns to the
-newer build, it restores those details for accounts that remain and picks up
-account edits made on the older build.
+Reloading into a build that expects the old accounts list, or selecting that release with `corgi update rollback`, exports the registrations and settings in its format. Corgi keeps a private copy of inventory keys, wrapper commands and named launches while the older build runs. When the runtime returns to the newer build, it restores those details for accounts that remain and picks up edits made on the older build.
+
+Older releases store one YOLO toggle per named directory. If two providers share a directory and their settings disagree, Corgi disables YOLO for that directory on rollback and restores each provider’s setting on return. Builds that use the two-file account format also need a temporary mapping for provider defaults. Corgi removes that mapping and `account-state.json` on re-upgrade.
 
 ```json
 {

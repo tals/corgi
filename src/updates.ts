@@ -670,7 +670,14 @@ async function prepareCold(socket: string, target: string) {
     existsSync(recovery.path(socket)) || existsSync(accounts.path()) || existsSync(accounts.statePath())
       ? await transfer.discover(target)
       : null;
-  const checkpoint = candidate && recovery.prepareRollback(socket, candidate.formats);
+  const checkpoint =
+    candidate &&
+    recovery.prepareRollback(
+      socket,
+      candidate.formats,
+      undefined,
+      candidate.account_formats ? undefined : accounts.projectYolo,
+    );
   return {
     checkpoint,
     candidate,

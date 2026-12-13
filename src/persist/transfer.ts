@@ -183,6 +183,7 @@ export function exportRecovery(
   bytes: string,
   readable: readonly string[],
   history = state_formats.history,
+  project?: (runtime: ReturnType<typeof checkpoint.capture>) => void,
 ): string | null {
   const saved = json.object(json.parse(bytes));
   if (saved.transfer === undefined) return null;
@@ -199,6 +200,7 @@ export function exportRecovery(
   try {
     const payload = recoveryPayload(saved, envelope);
     const current = envelope.format === history.current ? payload : history.up(payload, envelope.format);
+    if (project) project(json.object(current).runtime);
     const exported = history.down(current, format);
     if (exported === null) return null;
     envelope.format = format;

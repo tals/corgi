@@ -38,7 +38,7 @@ export const path = () => files.path();
 const base = () => dirname(path());
 
 /** A folder as typed in `cwd`, as an absolute path with links resolved. */
-function canonical(dir: string, cwd = process.cwd()) {
+export function canonical(dir: string, cwd = process.cwd()) {
   const home = process.env.HOME ?? homedir();
   let full = dir.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, home).replace(/^(\$PWD|\$\{PWD\})(?=\/|$)/, cwd);
   if (!isAbsolute(full)) full = resolve(cwd, full);
@@ -99,8 +99,12 @@ export function environment(provider: Provider, account: string, from: NodeJS.Pr
 }
 
 const load = () => files.read().state;
-function registration(doc: inventory.Document, provider: Provider, dir: string) {
-  return Object.entries(doc.accounts).find(([, a]) => a.provider === provider && inventory.directory(a) === dir);
+export function registration(doc: inventory.Document, provider: Provider, dir: string) {
+  const entries = Object.entries(doc.accounts);
+  return (
+    entries.find(([, a]) => a.provider === provider && a.dir && inventory.directory(a) === dir) ??
+    (!dir ? entries.find(([, a]) => a.provider === provider && !a.dir) : undefined)
+  );
 }
 function register(pair: files.Files, a: Known) {
   const existing = registration(pair.inventory, a.provider, a.dir);
