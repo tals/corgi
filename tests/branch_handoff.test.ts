@@ -120,10 +120,8 @@ exec ${support.quote(EXE)} "$@"
       { mode: 0o700 },
     );
     await this.rpc({ op: "server.reload", executable: back });
-    this.assertEqual(JSON.parse(readFileSync(file, "utf8")), {
-      accounts: {
-        work: { ...doc.accounts.work, label: "deep", launches: { "deep-2": { label: "deep", model: "opus" } } },
-      },
+    this.assertEqual(JSON.parse(readFileSync(file, "utf8")).accounts, {
+      work: { ...doc.accounts.work, label: "deep", launches: { "deep-2": { label: "deep", model: "opus" } } },
     });
   }
   async pane() {

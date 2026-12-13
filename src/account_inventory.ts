@@ -14,10 +14,15 @@ export type Settings = Partial<Omit<agentOptions.Options, "model" | "effort">> &
   effort?: agentOptions.Options["effort"] | null;
   yolo?: boolean;
 };
-export const fields = ["flags", "env", "model", "effort", "yolo"] as const;
-export function effective(base: agentOptions.Options, settings?: Settings): agentOptions.Options {
-  const { model, effort, flags, env } = { ...base, ...settings };
-  return { flags, env, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+const fields = ["flags", "env", "model", "effort", "yolo"] as const;
+export function effective(settings: Settings = {}): agentOptions.Options {
+  const { model, effort, flags = "", env = [] } = settings;
+  return {
+    flags,
+    env: env.map(([key, value]) => [key, value]),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+  };
 }
 /** Store only differences from the account, including an explicit reset to Auto. */
 export function overrides(base: agentOptions.Options, options: agentOptions.Options): Settings {
@@ -58,8 +63,29 @@ export const launchId = (provider: Provider, key: string, launch: string) =>
     .digest("hex")
     .slice(0, 32);
 export const hidesDefault = (a?: Account) => a?.launches !== undefined && !a.launches.some(l => l.primary);
+export function nameOf(key: string, definition: Definition) {
+  return !definition.dir && definition.label === undefined ? "" : accountLabel.name(key, definition.label);
+}
+export function primary(definition: Definition): agentOptions.Options {
+  return effective({ ...definition, ...definition.launches?.default });
+}
+/** Preserve where each override was set, including overrides on the default launch. */
+export function setOptions(def: Definition, next: agentOptions.Options, yolo?: boolean) {
+  const changes = overrides(primary(def), next);
+  const own = def.launches?.default;
+  for (const [key, value] of Object.entries(changes))
+    Object.assign(own && Object.hasOwn(own, key) ? own : def, { [key]: value });
+  if (yolo !== undefined) (own && own.yolo !== undefined ? own : def).yolo = yolo;
+}
 export function setLabel(key: string, definition: Definition, name: string, state: files.State) {
-  const before = accountLabel.name(key, definition.label);
+  if (!name) {
+    if (!definition.dir) {
+      delete definition.label;
+      return;
+    }
+    name = adapter(definition.provider).label;
+  }
+  const before = nameOf(key, definition);
   if (before === name) return;
   const launches = definition.launches;
   if (launches && Object.hasOwn(launches, name)) {
@@ -94,8 +120,13 @@ function object(value: unknown, field: string, keys?: string[]): Record<string, 
   if (keys) for (const key of Object.keys(value)) if (!keys.includes(key)) invalid(field + "." + key);
   return value as Record<string, unknown>;
 }
+/** Only account definitions are portable. Local records never come from an import. */
+function imported(input: string) {
+  const { accounts } = object(JSON.parse(input), "document", ["accounts", "format", "local"]);
+  return { accounts };
+}
 export function parse(input: string): Account[] {
-  return decode(JSON.parse(input));
+  return decode(imported(input));
 }
 function settings(item: Record<string, unknown>, field: string, provider: Provider): Settings {
   const { model, effort, yolo, ...rest } = item;
@@ -128,11 +159,13 @@ export function decode(value: unknown): Account[] {
     const item = object(value, id, ["provider", "dir", "label", "command", "launches", ...fields]);
     if (item.label !== undefined && !agentName.validLabel(item.label)) return invalid(id + ".label");
     const label = item.label === undefined ? undefined : accountLabel.parse(item.label);
-    const name = label?.text ?? id;
-    if (!accounts.valid(name)) return invalid(id + ".label");
+    const unnamed = item.dir === "" && item.label === undefined;
+    const name = unnamed ? "" : (label?.text ?? id);
+    if (!unnamed && !accounts.valid(name)) return invalid(id + ".label");
     const provider = Provider.parse(item.provider);
     if (!provider) return invalid(name + ".provider");
-    if (typeof item.dir !== "string" || !isAbsolute(item.dir) || item.dir.includes("\0")) return invalid(name + ".dir");
+    if (typeof item.dir !== "string" || (item.dir !== "" && !isAbsolute(item.dir)) || item.dir.includes("\0"))
+      return invalid(name + ".dir");
     const dir = accounts.normalize(provider, item.dir),
       key = provider + "\0" + dir;
     if (dirs.has(key)) return invalid("duplicate directory " + item.dir);
@@ -192,9 +225,9 @@ export function refresh(input: string | null, readonly: string | null = null) {
     files.read(true);
     return;
   }
-  const document = JSON.parse(input);
+  const document = imported(input);
   decode(document);
-  return files.replaceInventory(document, readonly);
+  return files.replaceInventory(document as Document, readonly);
 }
 export function find(provider: Provider, dir: string) {
   return list().find(a => a.provider === provider && a.dir === dir);
@@ -268,14 +301,6 @@ export function isNonFrontier(
 function defaultOverridesModel(definition: Definition | undefined): boolean {
   return Boolean(definition?.launches?.default && Object.hasOwn(definition.launches.default, "model"));
 }
-function inventoryShadowsPrivateModel(definition: Definition | undefined): boolean {
-  if (!definition) return false;
-  if (Object.hasOwn(definition, "model")) return true;
-  if (!defaultOverridesModel(definition)) return false;
-  return Object.entries(definition.launches ?? {}).every(
-    ([name, item]) => name === "default" || !item || Object.hasOwn(item, "model"),
-  );
-}
 function upgradesDefinition(
   definition: Definition,
   state: files.State,
@@ -310,7 +335,6 @@ function hasUpgrade(
   dir: string,
   state: files.State,
   definition: Definition | undefined,
-  launch: agentOptions.Options | undefined,
   observed: readonly modelUpgrade.Observed[],
 ): boolean {
   const accountPinned = isPinned(state, provider, dir);
@@ -326,8 +350,7 @@ function hasUpgrade(
       }
     }
   }
-  const skipPrivate = (accountPinned && !defaultOverridesModel(definition)) || inventoryShadowsPrivateModel(definition);
-  return Boolean(!skipPrivate && launch?.model && modelUpgrade.upgraded(launch.model, observed));
+  return false;
 }
 const checkedObserved = new WeakMap<object, Set<string>>();
 
@@ -353,13 +376,11 @@ export function observeModels(
 
   const row = current.rows.find(a => a.provider === provider && a.dir === dir);
   const target = row ? current.inventory.accounts[row.key] : undefined;
-  const launchEntry = current.state.launch.find(l => l.provider === provider && l.account === dir);
   const existingSeen = seenEntry(current.state, provider, dir);
-  const trackSeen =
-    !dir || (!current.state.forgotten.includes(dir) && Boolean(row || launchEntry || accounts.find(provider, dir)));
+  const trackSeen = !dir || (!current.state.forgotten.includes(dir) && Boolean(row || accounts.find(provider, dir)));
   const canAddSeen = Boolean(existingSeen || (current.state.seen_models?.length ?? 0) < 64);
   const seenChanged = trackSeen && canAddSeen ? modelUpgrade.mergeObserved(existingSeen?.models ?? [], observed) : null;
-  const upgradeNeeded = hasUpgrade(provider, dir, current.state, target, launchEntry?.options, observed);
+  const upgradeNeeded = hasUpgrade(provider, dir, current.state, target, observed);
   if (!seenChanged && !upgradeNeeded) {
     markChecked();
     return false;
@@ -373,13 +394,7 @@ export function observeModels(
         );
         const entrySeen = seenEntry(pair.state, provider, dir);
         const shouldTrackSeen =
-          !dir ||
-          (!pair.state.forgotten.includes(dir) &&
-            Boolean(
-              defs.length ||
-              pair.state.launch.some(l => l.provider === provider && l.account === dir) ||
-              accounts.find(provider, dir),
-            ));
+          !dir || (!pair.state.forgotten.includes(dir) && Boolean(defs.length || accounts.find(provider, dir)));
         if (shouldTrackSeen && (entrySeen || (pair.state.seen_models?.length ?? 0) < 64)) {
           const nextSeen = modelUpgrade.mergeObserved(entrySeen?.models ?? [], observed);
           if (nextSeen) {
@@ -396,19 +411,6 @@ export function observeModels(
         let upgraded = false;
         for (const def of defs) {
           if (upgradesDefinition(def, pair.state, observed)) upgraded = true;
-        }
-        const skipPrivate =
-          (isPinned(pair.state, provider, dir) && !defs.some(defaultOverridesModel)) ||
-          defs.some(inventoryShadowsPrivateModel);
-        if (!skipPrivate) {
-          for (const entry of pair.state.launch) {
-            if (entry.provider !== provider || entry.account !== dir || !entry.options.model) continue;
-            const next = modelUpgrade.upgraded(entry.options.model, observed);
-            if (next) {
-              entry.options.model = next;
-              upgraded = true;
-            }
-          }
         }
         return upgraded;
       },

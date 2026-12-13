@@ -1,5 +1,4 @@
-//! accounts.json is the replaceable inventory. Ownership and local preferences
-//! stay in account-state.json, outside documents supplied by external tools.
+//! One atomic accounts.json. Only the local writer can carry directory ownership across imports.
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -7,6 +6,7 @@ import { isAbsolute, join } from "node:path";
 import { flock } from "./native_bridge";
 import * as os from "./os";
 import * as formats from "./persist/state_formats";
+import * as accounts from "./accounts";
 import * as inventory from "./account_inventory";
 import * as profiles from "./agent_profiles";
 import { Provider, adapter } from "./providers";
@@ -28,14 +28,17 @@ export type State = {
   seen: Partial<Record<Provider, string[]>>;
   forgotten: string[];
   removed: { provider: Provider; dir: string; name: string; inventory?: string; definition?: inventory.Definition }[];
-  defaults: Partial<Record<Provider, string>>;
-  launch: { provider: Provider; account: string; options: options.Options }[];
 };
+type LegacySettings = {
+  defaults?: Partial<Record<Provider, string>>;
+  launch?: { provider: Provider; account: string; options: options.Options }[];
+};
+type Stored = inventory.Document & { local: Partial<State> & LegacySettings };
 export type Files = { inventory: inventory.Document; state: State };
 type Snapshot = Files & { rows: inventory.Account[] };
 const empty = (): Files => ({
   inventory: { accounts: {} },
-  state: { owners: [], seen: {}, forgotten: [], removed: [], defaults: {}, launch: [] },
+  state: { owners: [], seen: {}, forgotten: [], removed: [] },
 });
 export const seen = (state: State, provider: Provider, dir: string) => state.seen[provider]?.includes(dir) === true;
 function track(state: State, rows: inventory.Account[]) {
@@ -62,7 +65,7 @@ export function validOwner(value: unknown): string | null {
   if (!name || name.length > 120 || /[\x00-\x1f\x7f-\x9f]/.test(name)) return null;
   return name;
 }
-function privateState(raw: Partial<State> | null): State {
+function localState(raw: Partial<State> | null): State {
   const state = empty().state;
   if (raw?.presets_imported === true) state.presets_imported = true;
   const owner = validOwner(raw?.readonly);
@@ -115,18 +118,9 @@ function privateState(raw: Partial<State> | null): State {
     }
     if (pins.length) state.pinned_models = pins;
   }
-  if (Array.isArray(raw?.launch))
-    for (const entry of raw.launch) {
-      const provider = Provider.parse(entry?.provider),
-        clean = options.read(entry?.options);
-      if (provider && (entry.account === "" || dir(entry.account)) && clean)
-        state.launch.push({ provider, account: entry.account, options: clean });
-    }
   for (const provider of Provider.all) {
     const seenDirs = raw?.seen?.[provider];
     if (Array.isArray(seenDirs)) state.seen[provider] = seenDirs.filter(dir);
-    const name = raw?.defaults?.[provider];
-    if (agentName.valid(name) && name !== "default") state.defaults[provider] = name;
   }
   return state;
 }
@@ -134,6 +128,7 @@ const snapshot = (files: Files): Snapshot => ({ ...files, rows: inventory.decode
 const base = () =>
   join(process.env.CORGI_ENV_BASE ?? process.env.XDG_STATE_HOME ?? join(homedir(), ".local/state"), "corgi");
 export const path = () => join(base(), "accounts.json");
+// XXX: Remove for next protocol bump. Only builds with a split inventory use this path.
 export const statePath = () => join(base(), "account-state.json");
 const rollbackPath = () => join(base(), "accounts.before-rollback.json");
 const encode = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
@@ -146,7 +141,25 @@ function json(file: string) {
     throw error;
   }
 }
-/** Older launchers skipped malformed rows. Keep their original bytes when importing the readable ones. */
+/** Older launchers skipped malformed rows. Keep the original bytes before importing the readable ones. */
+function preserve(file: string, source: string) {
+  const backup = file + ".unreadable-" + Bun.hash(source).toString(16);
+  if (!stamp(backup)) os.atomicWrite(backup, source, 0o600, false);
+}
+function legacyAccounts(raw: unknown) {
+  if (!raw || typeof raw !== "object" || !("accounts" in raw) || !Array.isArray(raw.accounts)) return raw;
+  const rows = raw.accounts.filter(
+    a =>
+      Provider.parse(a?.provider) &&
+      accounts.valid(a.name) &&
+      typeof a.dir === "string" &&
+      isAbsolute(a.dir) &&
+      !a.dir.includes("\0"),
+  );
+  if (rows.length === raw.accounts.length) return raw;
+  preserve(path(), readFileSync(path(), "utf8"));
+  return { ...raw, accounts: rows };
+}
 function legacyProfiles(previous: profiles.Profile[] = []): profiles.Profile[] {
   const path = profiles.path();
   if (!stamp(path)) return [];
@@ -158,10 +171,7 @@ function legacyProfiles(previous: profiles.Profile[] = []): profiles.Profile[] {
     if (!(error instanceof SyntaxError)) throw error;
   }
   const rows = Array.isArray(raw) ? profiles.parse(raw) : previous;
-  if (!Array.isArray(raw) || rows.length !== raw.length) {
-    const backup = path + ".unreadable-" + Bun.hash(source).toString(16);
-    if (!stamp(backup)) os.atomicWrite(backup, source, 0o600, false);
-  }
+  if (!Array.isArray(raw) || rows.length !== raw.length) preserve(path, source);
   return rows;
 }
 function stamp(file: string) {
@@ -193,25 +203,72 @@ function withLock<T>(body: () => T): T {
 function version() {
   return [path(), stamp(path()), stamp(statePath()), stamp(rollbackPath()), stamp(profiles.path())].join("\0");
 }
-// When both files change, the private file records the outstanding public
-// write. A newer externally installed inventory takes precedence on recovery.
-function commit(value: Files, publicChange: boolean, stateChange: boolean, format = formats.accounts.current) {
-  const state = { ...value.state, format };
-  if (publicChange && stateChange)
-    write(statePath(), { ...state, pending: { before: stamp(path()), inventory: value.inventory } });
-  if (publicChange) write(path(), value.inventory);
-  if (stateChange) write(statePath(), state);
+function commit(files: Files) {
+  const local = Object.fromEntries(
+    Object.entries(files.state).filter(([, value]) => typeof value !== "object" || Object.keys(value).length > 0),
+  );
+  write(path(), { ...files.inventory, format: formats.accounts.current, local });
   cache = null;
+  if (stamp(statePath())) rmSync(statePath(), { force: true });
+}
+
+/** Resolve old preferences once. A split inventory overrode individual fields.
+ * On return from an older release its complete account options win, including resets. */
+function importSettings(files: Files, settings: LegacySettings, returning = false) {
+  const launches = Array.isArray(settings.launch) ? settings.launch : [];
+  const entries = Object.values(files.inventory.accounts);
+  const defaults = new Set(entries.filter(a => !inventory.directory(a)).map(a => a.provider));
+  for (const provider of Provider.all) {
+    const name = settings.defaults?.[provider];
+    const valid = agentName.valid(name) && name !== "default";
+    const existing = defaults.has(provider);
+    if ((!existing && valid) || (existing && returning)) {
+      const [key, def] = accounts.accountFor(files, provider, "");
+      inventory.setLabel(key, def, valid ? name : "", files.state);
+    }
+    if (!existing && launches.some(l => l?.provider === provider && l.account === "" && options.read(l.options)))
+      accounts.accountFor(files, provider, "");
+  }
+  for (const def of Object.values(files.inventory.accounts)) {
+    const dir = inventory.directory(def);
+    const prior = options.read(launches.find(l => l?.provider === def.provider && l.account === dir)?.options);
+    if (returning) {
+      const previous = inventory.primary(def).model;
+      if (previous !== prior?.model)
+        inventory.setPinned(
+          files.state,
+          def.provider,
+          dir,
+          inventory.isNonFrontier(files.state, def.provider, dir, prior?.model, previous),
+        );
+      inventory.setOptions(def, prior ?? options.empty());
+    } else if (prior) {
+      const inherited = inventory.overrides(options.empty(), prior);
+      for (const [key, value] of Object.entries(inherited))
+        if (!Object.hasOwn(def, key)) Object.assign(def, { [key]: value });
+    }
+  }
+}
+function fromSplit(doc: unknown, meta: State & { format: string }): Files {
+  const { local, ...inventory } = formats.accounts.up({ inventory: doc, state: meta }, meta.format) as Stored;
+  const files = { inventory, state: localState(local) };
+  importSettings(files, local);
+  return files;
 }
 /** Restore keyed-only settings for registrations the older daemon kept. Its
  * additions, removals, names and account preferences come from its file. */
 function fromLegacy(raw: unknown, saved?: Files): Files {
-  const migrated = formats.accounts.up({ inventory: raw, state: saved?.state ?? {} }, null) as Files;
+  const { local, ...doc } = formats.accounts.up(
+    { inventory: legacyAccounts(raw), state: saved?.state ?? {} },
+    null,
+  ) as Stored;
   // Names entered on the older release are literal, including any Markdown punctuation.
-  for (const a of Object.values(migrated.inventory.accounts))
-    if (a.label !== undefined) a.label = accountLabel.literal(a.label);
-  const files = { inventory: migrated.inventory, state: privateState(migrated.state) };
-  if (!saved) return files;
+  for (const a of Object.values(doc.accounts)) if (a.label !== undefined) a.label = accountLabel.literal(a.label);
+  const files = { inventory: doc, state: localState(local) };
+  if (!saved) {
+    importSettings(files, local);
+    return files;
+  }
   const identity = (a: { provider: Provider; dir: string }) => a.provider + "\0" + a.dir;
   const prior = new Map(Object.entries(saved.inventory.accounts).map(entry => [identity(entry[1]), entry]));
   // Owners of omitted directories have no row in the legacy file.
@@ -231,7 +288,7 @@ function fromLegacy(raw: unknown, saved?: Files): Files {
     if (a.inventory && a.definition && !prior.has(identity(a))) prior.set(identity(a), [a.inventory, a.definition]);
   const kept: [string, inventory.Definition][] = [],
     added: [string, inventory.Definition][] = [];
-  for (const [key, a] of Object.entries(migrated.inventory.accounts)) {
+  for (const [key, a] of Object.entries(doc.accounts)) {
     const old = prior.get(identity(a));
     if (!old) added.push([key, a]);
     else {
@@ -242,39 +299,40 @@ function fromLegacy(raw: unknown, saved?: Files): Files {
   // Provider default directories are implicit in an older release.
   for (const [key, definition] of Object.entries(saved.inventory.accounts)) {
     if (inventory.directory(definition)) continue;
-    const provider = definition.provider,
-      current = files.state.defaults[provider],
-      exported = accountLabel.name(key, definition.label);
-    if (current !== exported) inventory.setLabel(key, definition, current ?? adapter(provider).label, files.state);
-    else if (saved.state.defaults[provider] === undefined) delete files.state.defaults[provider];
-    else files.state.defaults[provider] = saved.state.defaults[provider];
     kept.push([key, definition]);
   }
   files.inventory = { accounts: Object.fromEntries(kept) };
   for (const [key, a] of added) put(files, key, a);
+  importSettings(files, local, true);
   return files;
 }
 
 /** A private copy retains fields an unversioned writer cannot carry. Write
  * it first so either public file can be recovered after an interruption. */
 function exportLegacy(files: Files, sockets: string[]) {
-  const defaults = { ...files.state.defaults },
+  const defaults: Partial<Record<Provider, string>> = {},
+    launch: NonNullable<LegacySettings["launch"]> = [],
     registrations: [string, inventory.Definition][] = [];
   for (const [key, account] of Object.entries(files.inventory.accounts)) {
-    const label = accountLabel.name(key, account.label);
-    if (inventory.directory(account)) registrations.push([key, { ...account, label }]);
-    else defaults[account.provider] = label;
+    const label = inventory.nameOf(key, account);
+    const dir = inventory.directory(account);
+    const settings = inventory.primary(account);
+    if (settings.flags || settings.env.length || settings.model || settings.effort)
+      launch.push({ provider: account.provider, account: dir, options: settings });
+    if (dir) registrations.push([key, { ...account, label }]);
+    else if (label) defaults[account.provider] = label;
   }
   const legacy = formats.accounts.down(
-    { state: { ...files.state, defaults }, inventory: { accounts: Object.fromEntries(registrations) } },
+    { local: { ...files.state, defaults, launch }, accounts: Object.fromEntries(registrations) },
     null,
   ) as { inventory: unknown };
   const legacyProfiles = profiles.projection(files);
   write(rollbackPath(), {
     sockets,
     profiles: legacyProfiles,
-    inventory: files.inventory,
-    state: { ...files.state, format: formats.accounts.current },
+    ...files.inventory,
+    local: files.state,
+    format: formats.accounts.current,
   });
   write(profiles.path(), legacyProfiles);
   write(path(), legacy.inventory);
@@ -284,9 +342,12 @@ function exportLegacy(files: Files, sockets: string[]) {
 function retained(): Files | undefined {
   const saved = json(rollbackPath());
   if (!saved) return undefined;
-  const value = formats.accounts.up(saved, saved.state.format) as Files;
+  const value = saved.state
+    ? fromSplit(saved.inventory, saved.state)
+    : { inventory: { accounts: saved.accounts }, state: localState(saved.local) };
+  if (!saved.state && saved.format !== formats.accounts.current) throw Error("UnsupportedAccountState");
   inventory.decode(value.inventory);
-  return { inventory: value.inventory, state: privateState(value.state) };
+  return value;
 }
 
 /** Publish the format the incoming executable reads, after it accepts the
@@ -311,8 +372,16 @@ export function prepareRollback(socket: string, readable: readonly string[] = []
         throw error;
       }
     } else {
-      const pair = formats.accounts.down({ inventory: files.inventory, state: files.state }, target) as Files;
-      commit(pair, JSON.stringify(pair.inventory) !== JSON.stringify(files.inventory), true, target);
+      // XXX: Remove for next protocol bump. These builds required absolute default directories.
+      const pair = formats.accounts.down({ ...files.inventory, local: files.state }, target) as Files;
+      for (const def of Object.values(pair.inventory.accounts)) {
+        if (def.dir) continue;
+        def.dir = accounts.directory(def.provider, "");
+        def.label ??= adapter(def.provider).label;
+      }
+      write(statePath(), { ...pair.state, format: target });
+      write(path(), pair.inventory);
+      cache = null;
     }
     return true;
   });
@@ -330,7 +399,7 @@ export function finishRollback(socket: string): void {
       return;
     }
     const files = readDisk(false);
-    commit(files, true, true);
+    commit(files);
     rmSync(profiles.path(), { force: true });
     rmSync(rollbackPath(), { force: true });
   });
@@ -347,71 +416,66 @@ function readDisk(replace: boolean): Snapshot {
     migrated.state.presets_imported = true;
     const value = snapshot(migrated);
     track(value.state, value.rows);
-    commit(migrated, true, true);
+    commit(migrated);
   }
   rmSync(profiles.path(), { force: true });
   return readAccounts(replace);
 }
 function readAccounts(replace: boolean): Snapshot {
-  const meta = json(statePath());
-  if (
-    meta !== undefined &&
-    (!meta || typeof meta !== "object" || Array.isArray(meta) || !formats.accounts.ancestors.includes(meta.format))
-  )
-    throw Error("UnsupportedAccountState");
-  if (meta?.pending) {
-    if (!locked) return withLock(() => readDisk(replace));
-    if (meta.pending.before === stamp(path())) {
-      inventory.decode(meta.pending.inventory);
-      write(path(), meta.pending.inventory);
-    }
-    delete meta.pending;
-    write(statePath(), meta);
-  }
   let raw;
   try {
     raw = json(path());
   } catch (e) {
     if (!replace || !(e instanceof SyntaxError)) throw e;
   }
+  if (raw?.format !== undefined && raw.format !== formats.accounts.current) throw Error("UnsupportedAccountState");
   const backup = retained();
-  const legacy =
-    (!meta || backup) &&
-    (Array.isArray(raw?.accounts) ||
-      (raw &&
-        typeof raw === "object" &&
-        !Array.isArray(raw) &&
-        Object.keys(raw).length > 0 &&
-        !("accounts" in raw) &&
-        Object.keys(raw).every(k => ["defaults", "forgotten", "removed", "launch"].includes(k))));
-  if (legacy || (meta && meta.format !== formats.accounts.current)) {
+  // XXX: Remove for next protocol bump. A committed single file wins over a stale sidecar.
+  if (stamp(statePath())) {
     if (!locked) return withLock(() => readDisk(replace));
-    const from = meta?.format ?? null;
-    const migrated = legacy
-      ? fromLegacy(raw, backup)
-      : (formats.accounts.up({ inventory: raw ?? { accounts: {} }, state: meta }, from) as Files);
-    const files = { inventory: migrated.inventory, state: privateState(migrated.state) };
-    if (legacy && backup) {
+    if (raw?.format === formats.accounts.current) rmSync(statePath(), { force: true });
+    else {
+      const meta = json(statePath());
+      if (!meta || !formats.accounts.ancestors.slice(1).includes(meta.format)) throw Error("UnsupportedAccountState");
+      if (meta.pending?.before === stamp(path())) raw = meta.pending.inventory;
+      const files = fromSplit(raw ?? { accounts: {} }, meta);
+      const result = snapshot(files);
+      track(files.state, result.rows);
+      commit(files);
+      return result;
+    }
+  }
+  const legacy =
+    Array.isArray(raw?.accounts) ||
+    (raw &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      Object.keys(raw).length > 0 &&
+      Object.keys(raw).every(k => ["defaults", "forgotten", "removed", "launch"].includes(k)));
+  if (legacy) {
+    if (!locked) return withLock(() => readDisk(replace));
+    const files = fromLegacy(raw, backup);
+    if (backup) {
       const previous = profiles.parse(json(rollbackPath()).profiles);
       profiles.migrate(files, previous, legacyProfiles(previous));
     }
     const result = snapshot(files);
     track(files.state, result.rows);
-    if (!backup)
-      commit(files, legacy || raw === undefined || JSON.stringify(files.inventory) !== JSON.stringify(raw), true);
+    if (!backup) commit(files);
     return result;
   }
-  const state = privateState(meta ?? backup?.state);
+  const state = localState(raw?.local ?? backup?.state);
   let value;
   try {
-    value = snapshot({ inventory: raw === undefined ? { accounts: {} } : raw, state });
+    const { format: _format, local: _local, ...doc } = raw === undefined ? { accounts: {} } : raw;
+    value = snapshot({ inventory: doc, state });
   } catch (error) {
     if (!replace) throw error;
     return snapshot({ inventory: { accounts: {} }, state });
   }
-  if (track(state, value.rows) || (!meta && raw !== undefined)) {
+  if (track(state, value.rows) && !state.readonly && !backup) {
     if (!locked) return withLock(() => readDisk(replace));
-    commit(value, false, true);
+    commit(value);
   }
   return value;
 }
@@ -448,45 +512,37 @@ export function update<T>(edit: (files: Files) => T, replace = false, passive = 
     track(files.state, inventory.decode(files.inventory));
     const publicChange = replace || JSON.stringify(files.inventory) !== JSON.stringify(before.inventory),
       stateChange = JSON.stringify(files.state) !== JSON.stringify(before.state);
-    if (!replace && before.state.readonly && publicChange) throw Error("InventoryReadOnly");
+    if (!replace && before.state.readonly && (publicChange || (stateChange && files.state.readonly)))
+      throw Error("InventoryReadOnly");
     const rollback = json(rollbackPath());
     if (rollback) {
       if (publicChange || (stateChange && !passive)) exportLegacy(files, rollback.sockets);
       return result;
     }
-    // Record the format on first creation, even for an inventory-only import.
-    commit(
-      files,
-      publicChange || (!passive && stateChange && !before.state.readonly && !stamp(path())),
-      stateChange || (!stamp(statePath()) && (publicChange || replace)),
-    );
+    if (publicChange || stateChange) commit(files);
     return result;
   });
 }
-/** Read the public bytes before another writer can replace them, including during rollback. */
+/** A replacement owns the account definitions. Keep local records out of the CLI output. */
 export function replaceInventory(document: inventory.Document, readonly: string | null = null) {
   const owner = readonly === null ? null : validOwner(readonly);
   if (readonly !== null && !owner) throw Error("InvalidReadonlyOwner");
-  return withLock(() => {
-    update(pair => {
-      pair.inventory = document;
-      delete pair.state.pinned_models;
-      if (pair.state.seen_models?.length) {
-        const keep = new Set(Object.values(document.accounts).map(a => `${a.provider}\0${inventory.directory(a)}`));
-        for (const l of pair.state.launch) keep.add(`${l.provider}\0${l.account}`);
-        const pruned = pair.state.seen_models.filter(e => !e.account || keep.has(`${e.provider}\0${e.account}`));
-        if (pruned.length) pair.state.seen_models = pruned;
-        else delete pair.state.seen_models;
-      }
-      if (owner) pair.state.readonly = owner;
-      else delete pair.state.readonly;
-    }, true);
-    const destination = path();
-    return { path: destination, contents: readFileSync(destination, "utf8") };
-  });
+  update(pair => {
+    pair.inventory = document;
+    delete pair.state.pinned_models;
+    if (pair.state.seen_models?.length) {
+      const keep = new Set(Object.values(document.accounts).map(a => `${a.provider}\0${inventory.directory(a)}`));
+      const pruned = pair.state.seen_models.filter(e => !e.account || keep.has(`${e.provider}\0${e.account}`));
+      if (pruned.length) pair.state.seen_models = pruned;
+      else delete pair.state.seen_models;
+    }
+    if (owner) pair.state.readonly = owner;
+    else delete pair.state.readonly;
+  }, true);
+  return { path: path(), contents: encode(document) };
 }
 /** Removed accounts keep their keys so their launcher rows can be restored. */
-export function put(files: Files, wanted: string, definition: inventory.Definition): void {
+export function put(files: Files, wanted: string, definition: inventory.Definition): [string, inventory.Definition] {
   const doc = files.inventory,
     dir = inventory.directory(definition),
     taken = new Set(Object.keys(doc.accounts));
@@ -501,12 +557,15 @@ export function put(files: Files, wanted: string, definition: inventory.Definiti
   Object.defineProperty(doc.accounts, key, {
     value: {
       ...definition,
-      ...(key !== wanted && definition.label === undefined ? { label: accountLabel.literal(wanted) } : {}),
+      ...(definition.dir && key !== wanted && definition.label === undefined
+        ? { label: accountLabel.literal(wanted) }
+        : {}),
     },
     enumerable: true,
     writable: true,
     configurable: true,
   });
+  return [key, doc.accounts[key]];
 }
 
 export function reset() {

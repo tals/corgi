@@ -106,30 +106,124 @@ test("first read migrates both private registrations in place and retains local 
   writeFileSync(accounts.path(), JSON.stringify(legacy));
   expect(accounts.named("claude/private")).toMatchObject({ dir: claude, name: "private", managed: true });
   expect(accounts.named("codex/private")).toMatchObject({ dir, name: "private", managed: false });
-  const doc = JSON.parse(readFileSync(accounts.path(), "utf8")),
-    state = JSON.parse(readFileSync(files.statePath(), "utf8"));
-  expect(doc).toEqual({
-    accounts: {
-      "claude/private": { provider: "claude", dir: claude, label: "private" },
-      "codex/private": { provider: "codex", dir, label: "private" },
-    },
+  const doc = JSON.parse(readFileSync(accounts.path(), "utf8"));
+  expect(doc.accounts).toEqual({
+    "claude/private": { provider: "claude", dir: claude, label: "private", ...options },
+    "codex/private": { provider: "codex", dir, label: "private" },
+    "codex/default": { provider: "codex", dir: "", label: "main" },
   });
-  expect(formats.accounts.down({ inventory: doc, state }, null)).toEqual({ inventory: legacy, state: null });
+  expect(doc.format).toBe(formats.accounts.current);
+  expect(doc.local.owners).toEqual([{ provider: "claude", dir: claude, created }]);
+  expect(doc.local.launch).toBeUndefined();
+  expect(doc.local.defaults).toBeUndefined();
+  expect(existsSync(files.statePath())).toBe(false);
+  files.prepareRollback("old");
+  expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toEqual(legacy);
+  files.finishRollback("old");
   expect(accounts.launchOptions("claude", claude)).toEqual(options);
   expect(accounts.defaultName("codex")).toBe("main");
   expect(accounts.removed()).toContainEqual({ provider: "claude", dir: omitted, name: "old", managed: false });
 
   const next = { accounts: { "codex/private": { ...doc.accounts["codex/private"], command: ["codex-private"] } } };
-  const tmp = join(root, "replacement");
-  writeFileSync(tmp, JSON.stringify(next));
-  renameSync(tmp, accounts.path());
-  inventory.refresh(null);
+  inventory.refresh(JSON.stringify(next));
   accounts.reset();
   expect(accounts.find("claude", claude)).toBeNull();
   expect(await accounts.remember("claude", claude)).toBe(false);
   expect(accounts.owns({ provider: "claude", dir: claude })).toBe(true);
-  expect(accounts.defaultName("codex")).toBe("main");
-  expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toEqual(next);
+  expect(accounts.defaultName("codex")).toBe("");
+  expect(JSON.parse(readFileSync(accounts.path(), "utf8")).accounts).toEqual(next.accounts);
+});
+test("an unreadable legacy registration leaves a backup and the other accounts usable", () => {
+  mkdirSync(join(root, "corgi"));
+  const source = JSON.stringify({
+    accounts: [null, { provider: "unknown", name: "old", dir }, { provider: "codex", name: "work", dir }],
+  });
+  writeFileSync(files.path(), source);
+  expect(accounts.named("work")?.dir).toBe(dir);
+  expect(readFileSync(files.path() + ".unreadable-" + Bun.hash(source).toString(16), "utf8")).toBe(source);
+  expect(JSON.parse(readFileSync(files.path(), "utf8")).accounts).toEqual({ work: { provider: "codex", dir } });
+});
+test("a replacement cannot claim a directory or import another machine's local records", async () => {
+  const folder = join(root, "corgi/accounts/claude/1");
+  mkdirSync(folder, { recursive: true });
+  const stat = statSync(folder, { bigint: true });
+  const created = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+  const work = { provider: "claude", dir: folder };
+  expect(() =>
+    inventory.refresh(JSON.stringify({ accounts: { work: { ...work, managed: true, created } } })),
+  ).toThrow();
+  const replacement = { accounts: { work } };
+  const imported = inventory.refresh(
+    JSON.stringify({
+      ...replacement,
+      format: formats.accounts.current,
+      local: { owners: [{ ...work, created }], readonly: "other", forgotten: [folder] },
+    }),
+  );
+  expect(JSON.parse(imported!.contents)).toEqual(replacement);
+  accounts.reset();
+  expect(files.readonlyOwner()).toBeNull();
+  const account = accounts.named("work")!;
+  expect(account.managed).toBe(false);
+  expect(await accounts.remove(account)).toBe(false);
+  expect(existsSync(folder)).toBe(true);
+  const next = inventory.refresh('{"accounts":{}}');
+  expect(next?.contents).not.toContain(folder);
+  expect(accounts.forgotten(folder)).toBe(true);
+});
+test("the split format folds preferences into the account once and finishes a pending write", () => {
+  mkdirSync(join(root, "corgi"));
+  const work = { provider: "codex", dir, model: "current", effort: null, launches: { quick: { label: "quick" } } };
+  const legacy = {
+    format: "28c68cc7785f",
+    defaults: { claude: "Home" },
+    launch: [
+      {
+        provider: "codex",
+        account: dir,
+        options: { flags: "--saved", env: [["KEY", "saved"]], model: "old", effort: "low" },
+      },
+    ],
+    pending: { before: "", inventory: { accounts: { work } } },
+    pinned_models: [{ provider: "codex", account: dir }],
+    readonly: "exporter",
+  };
+  writeFileSync(files.statePath(), JSON.stringify(legacy));
+  expect(files.read(true).state.readonly).toBe("exporter");
+  const saved = JSON.parse(readFileSync(files.path(), "utf8"));
+  expect(saved.accounts.work).toEqual({ ...work, flags: "--saved", env: [["KEY", "saved"]] });
+  expect(saved.local).toEqual({ pinned_models: legacy.pinned_models, readonly: "exporter", seen: { codex: [dir] } });
+  expect(existsSync(files.statePath())).toBe(false);
+  expect(accounts.defaultName("claude")).toBe("Home");
+  expect(profiles.list()[0].options).toEqual({ flags: "--saved", env: [["KEY", "saved"]], model: "current" });
+  // Simulate a crash after installing accounts.json but before unlinking the old file.
+  writeFileSync(files.statePath(), JSON.stringify({ ...legacy, defaults: { claude: "stale" } }));
+  accounts.reset();
+  expect(accounts.defaultName("claude")).toBe("Home");
+  expect(existsSync(files.statePath())).toBe(false);
+});
+test("edits on both sides of rollback preserve the current account and independent presets", () => {
+  install({ fast: { label: "**Fast**" }, default: { effort: "low" } });
+  const candidate: Options = { flags: "--new", env: [["MODE", "new"]], model: "new", effort: "high" };
+  accounts.configure("codex", dir, "private", candidate, true);
+  const [preset] = profiles.list();
+  expect(preset.options).toEqual({ flags: "--new", env: [["MODE", "new"]], model: "new" });
+  expect(files.prepareRollback("old")).toBe(true);
+  const legacy = JSON.parse(readFileSync(files.path(), "utf8"));
+  expect(legacy.launch).toEqual([{ provider: "codex", account: dir, options: candidate }]);
+  legacy.launch[0].options = { flags: "--edited", env: [] };
+  writeFileSync(files.path(), JSON.stringify(legacy));
+  files.finishRollback("old");
+  accounts.reset();
+  expect(accounts.launchOptions("codex", dir)).toEqual({ flags: "--edited", env: [] });
+  expect(profiles.list()).toEqual([preset]);
+  expect(files.read().inventory.accounts.private).toMatchObject({
+    command: ["codex-private", "fixed argument"],
+    yolo: true,
+    launches: { fast: { label: "**Fast**" } },
+  });
+  expect(existsSync(profiles.path())).toBe(false);
+  expect(existsSync(files.statePath())).toBe(false);
 });
 test("a shared account file stays readable to each downgraded runtime until the last returns", () => {
   install({ deep: { label: "deep", model: "first" } });
@@ -182,7 +276,7 @@ test.each(["Personal", null, "Research"])("a default account keeps a rollback-er
   expect(def.label).toBe(newName === "Research" ? "**Research**" : (newName ?? "Codex"));
   expect(profiles.find(id)?.options.model).toBe("pinned");
   inventory.refresh('{"accounts":{}}');
-  expect(accounts.defaultName("codex")).toBe(newName === "Research" ? "local" : (newName ?? ""));
+  expect(accounts.defaultName("codex")).toBe("");
 });
 test.each([{}, { model: "fast" }, null])(
   "an older release can rename an account to a launch name (default %s)",
@@ -221,11 +315,11 @@ test("refresh repairs a damaged rollback file while older runtimes still need it
   inventory.refresh(JSON.stringify(replacement));
   const legacy = JSON.parse(readFileSync(accounts.path(), "utf8"));
   expect(legacy.accounts).toEqual([{ provider: "codex", dir, name: "work", managed: false }]);
-  expect(legacy.defaults.claude).toBe("personal");
+  expect(legacy.defaults.claude).toBeUndefined();
   files.finishRollback("older");
   accounts.reset();
-  expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toEqual(replacement);
-  expect(accounts.defaultName("claude")).toBe("personal");
+  expect(JSON.parse(readFileSync(accounts.path(), "utf8")).accounts).toEqual(replacement.accounts);
+  expect(accounts.defaultName("claude")).toBe("");
 });
 test("an observed provider without guided sign-in keeps its saved history directory through migration", () => {
   mkdirSync(join(root, "corgi"));
@@ -234,18 +328,18 @@ test("an observed provider without guided sign-in keeps its saved history direct
     JSON.stringify({ accounts: [{ provider: "antigravity", dir, name: "work", managed: false }] }),
   );
   inventory.refresh(null);
-  expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toEqual({
+  expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toMatchObject({
     accounts: { work: { provider: "antigravity", dir } },
   });
 });
-test("an explicit replacement can repair a malformed file without losing private settings", () => {
+test("an explicit replacement can repair a malformed file", () => {
   accounts.renameDefault("codex", "work");
   for (const broken of ["{", '{"accounts":{"old":false}}', "null"]) {
     writeFileSync(accounts.path(), broken);
     expect(() => inventory.refresh(null)).toThrow();
     inventory.refresh('{"accounts":{}}');
-    expect(JSON.parse(readFileSync(accounts.path(), "utf8"))).toEqual({ accounts: {} });
-    expect(accounts.defaultName("codex")).toBe("work");
+    expect(JSON.parse(readFileSync(accounts.path(), "utf8")).accounts).toEqual({});
+    expect(accounts.defaultName("codex")).toBe("");
   }
 });
 test.each([false, true])("an interrupted migration recovers and respects a newer public file (%s)", replaced => {
@@ -274,12 +368,14 @@ test.each([false, true])("an interrupted migration recovers and respects a newer
   }
   accounts.reset();
   inventory.refresh(null);
-  expect(inventory.list().map(a => a.name)).toEqual(replaced ? [] : ["private"]);
+  expect(inventory.list().map(a => a.name)).toEqual(replaced ? [] : ["private", "work"]);
   expect(JSON.parse(readFileSync(accounts.path(), "utf8")).accounts).toEqual(
-    replaced ? {} : { private: { provider: "codex", dir } },
+    replaced
+      ? {}
+      : { private: { provider: "codex", dir }, "codex/default": { provider: "codex", dir: "", label: "work" } },
   );
-  expect(accounts.defaultName("codex")).toBe("work");
-  expect(JSON.parse(readFileSync(files.statePath(), "utf8")).pending).toBeUndefined();
+  expect(accounts.defaultName("codex")).toBe(replaced ? "" : "work");
+  expect(existsSync(files.statePath())).toBe(false);
 });
 test("renaming a label keeps a wrapper and its launch IDs, including the default", () => {
   install({ default: { model: "quick" }, deep: { label: "deep" } });
@@ -535,7 +631,7 @@ test("an account can have an implicit launch, a named default, alternatives only
   expect(visible()).toEqual([]);
   expect(accounts.find("codex", dir)?.name).toBe("private");
 });
-test("named launches inherit local flags and account defaults, even with the default row hidden", () => {
+test("named launches inherit only the current account settings, even with the default row hidden", () => {
   install();
   const local: Options = { flags: "--verbose", env: [["LANG", "C"]], model: "local", effort: "low" };
   accounts.configure("codex", dir, "private", local);
@@ -558,22 +654,23 @@ test("named launches inherit local flags and account defaults, even with the def
         },
       }),
     );
+  const empty = { flags: "", env: [] };
   publish({ model: "primary" });
   expect(profiles.list().map(p => [p.name, p.options])).toEqual([
-    ["quick", { ...local, model: "shared" }],
-    ["deep", { ...local, model: "other", effort: "high" }],
+    ["quick", { ...empty, model: "shared", effort: "low" }],
+    ["deep", { ...empty, model: "other", effort: "high" }],
   ]);
   expect(accounts.launchOptions("codex", dir).model).toBe("primary");
   publish(null);
   expect(profiles.list().map(p => p.name)).toEqual(["quick", "deep"]);
   const base = accounts.launchOptions("codex", dir);
-  expect(base).toEqual({ ...local, model: "shared", effort: "high" });
+  expect(base).toEqual({ ...empty, model: "shared", effort: "high" });
   expect(Launch.in("codex", dir).typed([])).toContain("wrapper");
   accounts.configure("codex", dir, "private", { ...base, model: "changed", flags: "--quiet" });
   expect(accounts.launchOptions("codex", dir)).toEqual({ ...base, model: "changed", flags: "--quiet" });
   expect(profiles.list()[0].options.model).toBe("changed");
   install();
-  expect(accounts.launchOptions("codex", dir)).toEqual(local);
+  expect(accounts.launchOptions("codex", dir)).toEqual(empty);
 });
 test("forgetting a directory wins over discovery and a later inventory move until restored", async () => {
   const omarchy = join(root, "omarchy", "agents", "accounts");
@@ -713,10 +810,12 @@ test("readonly import blocks all Corgi writes and model auto-upgrades until unlo
   expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }, { id: "claude-sonnet-4-6" }])).toBe(false);
   expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
 
-  // Unlocking clears readonly persistently without touching accounts.json, re-enabling edits and model upgrades.
+  // Unlocking changes only the read-only owner and re-enables edits and model upgrades.
   expect(inventory.unlock()).toBe(true);
   expect(inventory.readonlyOwner()).toBeNull();
-  expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+  const unlocked = JSON.parse(beforeBytes);
+  delete unlocked.local.readonly;
+  expect(JSON.parse(readFileSync(inventory.path(), "utf8"))).toEqual(unlocked);
   expect(inventory.observeModels("claude", dir, [{ id: "claude-opus-4-7" }])).toBe(true);
   expect(JSON.parse(readFileSync(inventory.path(), "utf8")).accounts["claude/work"].model).toBe("claude-opus-4-7");
 
@@ -739,7 +838,7 @@ test("accountService.data exposes readonly owner across the launcher data bounda
   expect(launcherData.read(JSON.parse(JSON.stringify(unlocked))).readonly).toBeUndefined();
 });
 
-test("account refresh CLI parses --readonly and rollback strips readonly without touching accounts.json", async () => {
+test("account refresh CLI parses --readonly and rollback to a split inventory strips readonly", async () => {
   const file = join(root, "import.json");
   writeFileSync(file, JSON.stringify({ accounts: { "claude/work": { provider: "claude", dir, label: "work" } } }));
   const stderr: string[] = [];
@@ -760,10 +859,10 @@ test("account refresh CLI parses --readonly and rollback strips readonly without
     expect(await accountCommand.command(["rename", "work", "renamed"])).toBe(1);
     expect(stderr.join("")).toContain("managed by other");
 
-    // Downgrading account state revision to 738680b45c00 drops readonly without rewriting accounts.json.
+    // Downgrading account state revision to 738680b45c00 drops readonly.
     const beforeBytes = readFileSync(inventory.path(), "utf8");
     expect(files.prepareRollback(join(root, "old.sock"), ["738680b45c00"])).toBe(true);
-    expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+    expect(JSON.parse(readFileSync(inventory.path(), "utf8"))).toEqual({ accounts: JSON.parse(beforeBytes).accounts });
     const downgradedState = JSON.parse(readFileSync(files.statePath(), "utf8"));
     expect(downgradedState.format).toBe("738680b45c00");
     expect(downgradedState.readonly).toBeUndefined();
@@ -772,7 +871,7 @@ test("account refresh CLI parses --readonly and rollback strips readonly without
   }
 });
 
-test("observeModels upgrades default-account private launch options when writable", () => {
+test("observeModels upgrades default-account launch options when writable", () => {
   accounts.configure("claude", "", "", { flags: "", env: [], model: "claude-opus-4-6" });
   expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(true);
   expect(accounts.launchOptions("claude", "").model).toBe("claude-opus-4-7");
@@ -903,7 +1002,7 @@ test("named launch pins are isolated per launch, survive collision renames, and 
   expect(files.read().state.seen_models?.length).toBe(1);
   const beforeBytes = readFileSync(inventory.path(), "utf8");
   expect(files.prepareRollback(join(root, "old-pin.sock"), ["738680b45c00"])).toBe(true);
-  expect(readFileSync(inventory.path(), "utf8")).toBe(beforeBytes);
+  expect(JSON.parse(readFileSync(inventory.path(), "utf8"))).toEqual({ accounts: JSON.parse(beforeBytes).accounts });
   const downgraded = JSON.parse(readFileSync(files.statePath(), "utf8"));
   expect(downgraded.seen_models).toBeUndefined();
   expect(downgraded.pinned_models).toBeUndefined();
@@ -1001,11 +1100,11 @@ test("cloning an account or preset with an older model pins it even before seen_
   expect(profiles.find(presetCloneId)?.options.model).toBe("claude-sonnet-4-5");
 });
 
-test("passive observeModels does not create accounts.json, ignores unknown dirs, and isolates shadowed/default models", () => {
-  // On a fresh environment with no accounts.json, passive model observation records seen_models without creating accounts.json.
+test("passive observeModels stores observations in accounts.json, ignores unknown dirs, and respects overrides", () => {
   expect(existsSync(inventory.path())).toBe(false);
   expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(false);
-  expect(existsSync(inventory.path())).toBe(false);
+  expect(JSON.parse(readFileSync(inventory.path(), "utf8")).accounts).toEqual({});
+  expect(existsSync(files.statePath())).toBe(false);
   expect(files.read().state.seen_models).toEqual([{ provider: "claude", account: "", models: ["claude-opus-4-7"] }]);
 
   // Unknown arbitrary directories are ignored for seen_models.
@@ -1036,7 +1135,7 @@ test("passive observeModels does not create accounts.json, ignores unknown dirs,
   expect(saved.accounts["claude/work"].launches.default.model).toBe("claude-opus-4-6");
   expect(saved.accounts["claude/work"].model).toBe("claude-opus-4-8");
 
-  // Shadowed state.launch.model does not trigger observeModels when inventory explicitly resets model to Auto (null).
+  // A replacement can explicitly reset the model to Auto.
   accounts.configure("codex", "", "", { flags: "", env: [], model: "gpt-6.2-sol" });
   inventory.refresh(
     JSON.stringify({
@@ -1047,7 +1146,7 @@ test("passive observeModels does not create accounts.json, ignores unknown dirs,
   );
   expect(inventory.observeModels("codex", "", [{ id: "gpt-6.3-sol" }])).toBe(false);
 
-  // When only launches.default overrides model, a named launch without its own model still inherits state.launch.model and upgrades.
+  // A named launch cannot inherit the model from a previous inventory.
   accounts.configure("claude", "", "", { flags: "", env: [], model: "claude-opus-4-6" });
   inventory.refresh(
     JSON.stringify({
@@ -1063,6 +1162,6 @@ test("passive observeModels does not create accounts.json, ignores unknown dirs,
       },
     }),
   );
-  expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(true);
-  expect(profiles.list().find(p => p.name === "inherited")?.options.model).toBe("claude-opus-4-7");
+  expect(inventory.observeModels("claude", "", [{ id: "claude-opus-4-7" }])).toBe(false);
+  expect(profiles.list().find(p => p.name === "inherited")?.options.model).toBeUndefined();
 });

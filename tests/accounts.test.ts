@@ -218,7 +218,11 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     };
     const installed = await replace(JSON.stringify(replacement));
     const path = join(this.env.XDG_STATE_HOME!, "corgi", "accounts.json");
-    this.assertEqual(installed, { code: 0, stdout: "", stderr: `Wrote ${path}\n${readFileSync(path, "utf8")}` });
+    this.assertEqual(installed, {
+      code: 0,
+      stdout: "",
+      stderr: `Wrote ${path}\n${JSON.stringify(replacement, null, 2)}\n`,
+    });
     this.assertEqual(
       (await catalog()).filter((a: any) => a.account === realpathSync(dir) && a.launcher).map((a: any) => a.label),
       ["quick"],
@@ -323,7 +327,7 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     this.assertTrue(hooked(join(home, "settings.json")), "its shared settings have the hooks");
     const folder = lstatSync(dir, { bigint: true });
     this.assertEqual(this.listed(), { example: { provider: "claude", dir } });
-    const state = JSON.parse(readFileSync(join(this.env.XDG_STATE_HOME!, "corgi", "account-state.json"), "utf8"));
+    const state = JSON.parse(readFileSync(join(this.env.XDG_STATE_HOME!, "corgi", "accounts.json"), "utf8")).local;
     this.assertEqual(state.owners, [
       { provider: "claude", dir, created: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}` },
     ]);

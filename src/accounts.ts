@@ -146,7 +146,7 @@ export function known(): Known[] {
   const accounts: Known[] = [];
   for (const provider of Provider.all) {
     if (!adapter(provider).accounts.signin) continue;
-    const name = entries.find(a => a.provider === provider && !a.dir)?.name ?? value.defaults[provider],
+    const name = entries.find(a => a.provider === provider && !a.dir)?.name,
       taken = new Set<string>(name ? [name] : []),
       add = (dir: string, name: string, managed: boolean) => {
         const account = normalize(provider, dir);
@@ -258,7 +258,7 @@ export function unused(provider: Provider, name: string, except: string | null =
 /** What `provider`'s default account is called; "" while it goes by its
  * agent's name. */
 export function defaultName(provider: Provider): string {
-  return inventoryAccount(provider, "")?.name ?? load().defaults[provider] ?? "";
+  return inventoryAccount(provider, "")?.name ?? "";
 }
 export function defaultNames(): Record<Provider, string> {
   return byProvider(defaultName);
@@ -267,9 +267,7 @@ export function defaultNames(): Record<Provider, string> {
  * (`signed_in`), a named default, saved launch options, or the provider's own
  * settings for `cwd`. */
 export async function configured(provider: Provider, cwd: string, signed_in: boolean): Promise<boolean> {
-  const value = load();
-  if (signed_in || value.defaults[provider] || value.launch.some(a => a.provider === provider && !a.account))
-    return true;
+  if (signed_in || inventoryAccount(provider, "")) return true;
   const account = adapter(provider).accounts;
   try {
     return (await account.configured?.(account.home(), cwd)) === true;
@@ -280,22 +278,23 @@ export async function configured(provider: Provider, cwd: string, signed_in: boo
 /** Calls `provider`'s default account `name`, or nothing for "". The name
  * stays with the default, whoever signs in to it. */
 export function renameDefault(provider: Provider, name: string) {
-  files.update(({ state, inventory: doc }) => {
-    if (state.readonly) throw Error("InventoryReadOnly");
+  files.update(pair => {
+    if (pair.state.readonly) throw Error("InventoryReadOnly");
     if (name) unused(provider, name, "");
-    const entry = registration(doc, provider, "");
-    if (entry) inventory.setLabel(entry[0], entry[1], name || adapter(provider).label, state);
-    if (name) state.defaults[provider] = name;
-    else delete state.defaults[provider];
+    if (!name && !registration(pair.inventory, provider, "")) return;
+    const [key, def] = accountFor(pair, provider, "");
+    inventory.setLabel(key, def, name, pair.state);
   });
 }
-export function privateLaunchOptions(provider: Provider, account: string): agentOptions.Options {
-  const options = load().launch.find(a => a.provider === provider && a.account === account)?.options;
-  return options ? { ...options, env: options.env.map(([key, value]) => [key, value]) } : agentOptions.empty();
+/** An empty directory follows the provider's default even when its home changes. */
+export function accountFor(pair: files.Files, provider: Provider, account: string, name?: string) {
+  const existing = registration(pair.inventory, provider, account);
+  if (existing) return existing;
+  const wanted = account ? (name ?? folder(provider, account).split("/").at(-1)!) : provider + "/default";
+  return files.put(pair, wanted, { provider, dir: account });
 }
-/** Inventory model and effort override the account's local launch preferences. */
 export function launchOptions(provider: Provider, account: string): agentOptions.Options {
-  return inventory.effective(privateLaunchOptions(provider, account), inventoryAccount(provider, account)?.options);
+  return inventory.effective(inventoryAccount(provider, account)?.options);
 }
 export function setInventoryYolo(provider: Provider, account: string, enabled: boolean) {
   if (files.readonlyOwner() || !inventoryAccount(provider, account)) return;
@@ -305,7 +304,7 @@ export function setInventoryYolo(provider: Provider, account: string, enabled: b
     if (entry) (entry.launches?.default?.yolo !== undefined ? entry.launches.default : entry).yolo = enabled;
   });
 }
-/** Save the account name and its private launch options together. */
+/** Save the account name and its launch options together. */
 export function configure(
   provider: Provider,
   account: string,
@@ -320,21 +319,10 @@ export function configure(
     const { state } = pair;
     if (state.readonly) throw Error("InventoryReadOnly");
     if (account || name) unused(provider, name, account);
-    const priorEntry = registration(pair.inventory, provider, account)?.[1];
-    const priorBase =
-      state.launch.find(a => a.provider === provider && a.account === account)?.options ?? agentOptions.empty();
-    const priorSettings = priorEntry
-      ? priorEntry.launches?.default
-        ? { ...priorEntry, ...priorEntry.launches.default }
-        : priorEntry
-      : undefined;
-    const previousModel = inventory.effective(priorBase, priorSettings).model;
-    if (account) {
-      const known = find(provider, account);
-      if (!known) throw Error("AccountNotFound");
-      register(pair, { ...known, name });
-    } else if (name) state.defaults[provider] = name;
-    else delete state.defaults[provider];
+    if (account && !find(provider, account)) throw Error("AccountNotFound");
+    const [key, def] = accountFor(pair, provider, account, name);
+    const previousModel = inventory.primary(def).model;
+    inventory.setLabel(key, def, name, state);
     if (clean.model !== previousModel)
       inventory.setPinned(
         state,
@@ -342,20 +330,7 @@ export function configure(
         account,
         inventory.isNonFrontier(state, provider, account, clean.model, previousModel),
       );
-    const entry = registration(pair.inventory, provider, account);
-    if (entry && (entry[1].launches !== undefined || inventory.fields.some(k => k in entry[1]))) {
-      const [key, def] = entry;
-      inventory.setLabel(key, def, name || adapter(provider).label, state);
-      const changes = inventory.overrides(launchOptions(provider, account), clean);
-      const primary = def.launches?.default;
-      for (const [key, value] of Object.entries(changes))
-        Object.assign(primary && Object.hasOwn(primary, key) ? primary : def, { [key]: value });
-      if (yolo !== undefined) (primary && primary.yolo !== undefined ? primary : def).yolo = yolo;
-      return;
-    }
-    state.launch = state.launch.filter(a => a.provider !== provider || a.account !== account);
-    if (clean.flags || clean.env.length || clean.model || clean.effort)
-      state.launch.push({ provider, account, options: clean });
+    inventory.setOptions(def, clean, yolo);
   });
 }
 /** Mail hosts whose addresses are people's own, which name an account by
@@ -629,7 +604,6 @@ export async function remove(account: Known): Promise<boolean> {
         ...(match ? { inventory: match[0], definition: match[1] } : {}),
       });
     }
-    state.launch = state.launch.filter(a => a.provider !== provider || a.account !== dir);
     inventory.clearAccountModelState(state, provider, dir);
   });
   return owned;
