@@ -513,7 +513,7 @@ test("setup previews workspace tint drags and saves once on release, leaving the
     const point = bar(0);
     expect(point).not.toBeNull();
     await mouseInput(s, `\x1b[<0;${point!.x + 1};${point!.y + 1}M`);
-    expect(menu.cursor).toBe(4);
+    expect(menu.cursor).toBe(8);
     expect(menu.previewSlider("workspace_tint", s.prefs)).toBe(0);
     await mouseInput(s, "\x1b[<32;150;35M");
     // The sidebar shows the dragged value before anything is saved.
