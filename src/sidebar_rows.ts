@@ -270,7 +270,8 @@ export class State {
       const slot = this.slots[index];
       const col = slot.column;
       const at = rows[col];
-      // A row pushed more than a row's height steps there; less, it just lands.
+      // Animate a full agent row of travel, even when it takes just one line.
+      const min_move = View.agentHeight(slot.entry.compact);
       if (
         shown.has(index) &&
         !arrivals.has(index) &&
@@ -279,10 +280,9 @@ export class State {
         slot.top !== at
       ) {
         const from = slot.top + this.slide(slot, now);
-        slot.slid = Math.abs(at - from) > 1 && !reveal && !placed ? { at_ms: now, from } : null;
+        slot.slid = Math.abs(at - from) >= min_move && !reveal && !placed ? { at_ms: now, from } : null;
       }
-      // A row that changed groups but lands about where it was has nowhere to glide.
-      if (slot.moved?.at_ms === now && Math.abs(at - slot.moved.from) <= 1) slot.moved = null;
+      if (slot.moved?.at_ms === now && Math.abs(at - slot.moved.from) < min_move) slot.moved = null;
       slot.top = at;
       const gap = at === 0 && columns && slot.entry.group.gap ? 1 : 0;
       rows[col] = at + View.height(slot.entry) - gap;
