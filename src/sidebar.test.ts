@@ -1231,13 +1231,13 @@ test("compact workspace second line shows git and worktree controls with their h
   const lines = hostText(out).split("\n");
   expect(lines.slice(top, top + 5).map(line => line.slice(0, 80).trimEnd())).toEqual([
     " ▾ corgi                1▶ │",
-    " ┃ ↑3          2 worktrees │",
+    " ┃ ↑3                   2⑂ │",
     " ╰▶  quick                 │",
     " ▸ notes                   │",
     "   ↑2                      │",
   ]);
   const badge = worktreeBadge(view, workspaces, ws1.id)!;
-  expect({ x: badge.x, y: badge.y, w: badge.w, h: badge.h }).toEqual({ x: 15, y: top + 1, w: 11, h: 1 });
+  expect({ x: badge.x, y: badge.y, w: badge.w, h: badge.h }).toEqual({ x: 24, y: top + 1, w: 2, h: 1 });
   expect(worktreeAt(view, workspaces, badge.x, badge.y)?.id).toBe(ws1.id);
   expect(worktreeAt(view, workspaces, badge.x + badge.w - 1, badge.y)?.id).toBe(ws1.id);
   expect(worktreeAt(view, workspaces, badge.x - 1, badge.y)).toBeNull();
@@ -1253,7 +1253,7 @@ test("compact workspace second line shows git and worktree controls with their h
   hoverWriter.write(out);
   drawGitAction(hoverWriter, view, workspaces, ws1.id);
   expect(hostText(hoverWriter.buffered()).split("\n")[top + 1].slice(0, 80).trimEnd()).toBe(
-    " ┃ Push ↑3     2 worktrees │",
+    " ┃ Push ↑3              2⑂ │",
   );
   // Resource hover works on line 1 and blank cells of line 2, not over the git or worktree badges.
   expect(compactResourceAt(view, entries, workspaces, 5, top)?.id).toBe(ws1.id);
@@ -1281,9 +1281,9 @@ test("compact workspace second line shows git and worktree controls with their h
   expect(scrolled.hit(5, top + 2)).toEqual(H("entry", 2));
   const stickyBadge = worktreeBadge(scrolled, workspaces, ws1.id)!;
   expect({ x: stickyBadge.x, y: stickyBadge.y, w: stickyBadge.w, h: stickyBadge.h }).toEqual({
-    x: 15,
+    x: 24,
     y: top + 1,
-    w: 11,
+    w: 2,
     h: 1,
   });
   expect(worktreeAt(scrolled, workspaces, stickyBadge.x, stickyBadge.y)?.id).toBe(ws1.id);
@@ -1293,7 +1293,7 @@ test("compact workspace second line shows git and worktree controls with their h
       .split("\n")
       .slice(top, top + 3)
       .map(line => line.slice(0, 80).trimEnd()),
-  ).toEqual([" ▾ corgi                1▶ │", " ┃ ↑3          2 worktrees │", " ├▶  agent 1               ┃"]);
+  ).toEqual([" ▾ corgi                1▶ │", " ┃ ↑3                   2⑂ │", " ├▶  agent 1               ┃"]);
 });
 
 test("compact scrolling keeps the workspace header above its agents through the end of the list", () => {
