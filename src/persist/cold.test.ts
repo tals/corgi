@@ -79,6 +79,16 @@ test("fallback starts with a fresh runtime after a partial metadata restore", as
   expect(new Set(restored.panes.map(pane => pane.id)).size).toBe(2);
 });
 
+test("rollback leaves damaged metadata for the target's core-only recovery", async () => {
+  for (const payload of ["{", "null"]) {
+    const state = saved();
+    const bytes = json.stringify({ ...state, transfer: { ...state.transfer, payload } });
+    expect(transfer.exportRecovery(bytes, transfer.info().formats.slice(1))).toBeNull();
+    const decoded = await cold.read(bytes, "/tmp/unused", process.execPath);
+    expect(decoded.value.panes).toHaveLength(2);
+  }
+});
+
 test("invalid core is rejected even when its auxiliary metadata can be discarded", async () => {
   const state = { ...saved(), closed: [{}] };
   state.transfer.core.panes[0].workspace = 999;

@@ -83,8 +83,8 @@ async function exec(argv: string[], extraEnv = env, ok = true) {
 async function cli(args: string[], ok = true) {
   return exec([bin, ...args], env, ok);
 }
-async function rpc(value: { op: string; [field: string]: unknown }) {
-  return JSON.parse((await cli(["rpc", JSON.stringify(versioned(value))])).out);
+async function rpc(value: { op: string; [field: string]: unknown }, runtime = env) {
+  return JSON.parse((await exec([bin, "rpc", JSON.stringify(versioned(value))], runtime)).out);
 }
 const waitFor = (fn: () => Promise<boolean>) => waitUntil(fn, 15, "Timed out");
 beforeAll(async () => {
@@ -230,40 +230,49 @@ test("rolling back with the daemon stopped keeps the inventory readable to the s
   const restored = JSON.parse(await readFile(file, "utf8"));
   expect(restored.accounts).toEqual(keyed ? doc.accounts : [{ provider: "codex", dir, name: "work", managed: false }]);
 }, 30_000);
+async function namedSplit(runtime = env) {
+  const send = (value: Parameters<typeof rpc>[0]) => rpc(value, runtime);
+  const workspace = (await send({ op: "session.snapshot" })).workspaces[0].id;
+  const pane = (
+    await send({
+      op: "session.command",
+      command: { "pane.create": { workspace, cwd: home, command: "exec /bin/sh" } },
+    })
+  ).result.pane;
+  await send({
+    op: "session.command",
+    command: { "pane.split": { target: pane, direction: "right", cwd: home, command: "exec /bin/sh" } },
+  });
+  const snapshot = await send({ op: "session.snapshot" });
+  expect(snapshot.panes).toHaveLength(2);
+  expect(snapshot.workspaces[0].model.tabs).toHaveLength(1);
+  await send({
+    op: "session.command",
+    command: { "tab.rename": { target: snapshot.panes[0].tab, name: "Dev server" } },
+  });
+  return snapshot.server_pid;
+}
+async function layout(runtime = env) {
+  const { protocol } = await rpc({ op: "hello", protocol: 1 }, runtime);
+  const model = (await rpc({ op: "session.snapshot", protocol }, runtime)).workspaces[0].model;
+  return { tabs: model.tabs, nodes: model.nodes };
+}
+async function saveAndStop(pid: number, runtime = env) {
+  const { path } = await rpc({ op: "recovery.save" }, runtime);
+  await exec([bin, "shutdown"], runtime);
+  await waitFor(async () => !running(pid));
+  return path as string;
+}
 for (const start of ["live", "stopped", "restarted"]) {
   test(
     "rollback preserves a named split with the daemon " + start,
     async () => {
       await cli(["update"]);
-      const workspace = (await rpc({ op: "session.snapshot" })).workspaces[0].id;
-      const pane = (
-        await rpc({
-          op: "session.command",
-          command: { "pane.create": { workspace, cwd: home, command: "exec /bin/sh" } },
-        })
-      ).result.pane;
-      await rpc({
-        op: "session.command",
-        command: { "pane.split": { target: pane, direction: "right", cwd: home, command: "exec /bin/sh" } },
-      });
-      const snapshot = await rpc({ op: "session.snapshot" });
-      expect(snapshot.panes).toHaveLength(2);
-      expect(snapshot.workspaces[0].model.tabs).toHaveLength(1);
-      await rpc({
-        op: "session.command",
-        command: { "tab.rename": { target: snapshot.panes[0].tab, name: "Dev server" } },
-      });
-      const layout = async () => {
-        const { protocol } = await rpc({ op: "hello", protocol: 1 });
-        const model = (await rpc({ op: "session.snapshot", protocol })).workspaces[0].model;
-        return { tabs: model.tabs, nodes: model.nodes };
-      };
+      const pid = await namedSplit();
       const before = await layout();
       expect(before.tabs[0].title).toBe("Dev server");
       if (start !== "live") {
-        await rpc({ op: "recovery.save" });
-        await cli(["shutdown"]);
-        await waitFor(async () => !running(snapshot.server_pid));
+        await saveAndStop(pid);
         if (start === "restarted") await cli(["start"]);
       }
       await cli(["update", "rollback"]);
@@ -275,15 +284,44 @@ for (const start of ["live", "stopped", "restarted"]) {
     60_000,
   );
 }
+for (const start of ["live", "stopped"]) {
+  test(
+    "rollback from a " + start + " daemon preserves a stopped sibling's named split",
+    async () => {
+      await cli(["update"]);
+      const other = {
+        ...env,
+        CORGI_SOCKET: join(home, "second/control.sock"),
+        XDG_STATE_HOME: start === "live" ? env.XDG_STATE_HOME : join(home, "separate-state"),
+      };
+      try {
+        await exec([bin, "start"], other);
+        const pid = await namedSplit(other);
+        const before = await layout(other);
+        expect(before.tabs[0].title).toBe("Dev server");
+        await saveAndStop(pid, other);
+        if (start === "stopped") await saveAndStop((await rpc({ op: "hello" })).server_pid);
+        await cli(["update", "rollback"]);
+        expect(await readFile(join(root, "current"), "utf8")).toBe("1.0.0");
+        await exec([bin, "start"], other);
+        expect(await layout(other)).toEqual(before);
+      } finally {
+        await exec([bin, "shutdown"], other, false);
+      }
+    },
+    60_000,
+  );
+}
 test.skipIf(!!process.env.CORGI_OLD_EXE)(
   "a failed cold start checks the downgraded file and restores the original checkpoint",
   async () => {
     await cli(["update"]);
-    const { path } = await rpc({ op: "recovery.save" });
-    const pid = (await rpc({ op: "hello" })).server_pid;
-    await cli(["shutdown"]);
-    await waitFor(async () => !running(pid));
-    const original = await readFile(path, "utf8");
+    const other = { ...env, CORGI_SOCKET: join(home, "second/control.sock") };
+    await exec([bin, "start"], other);
+    const sibling = await saveAndStop((await rpc({ op: "hello" }, other)).server_pid, other);
+    const path = await saveAndStop((await rpc({ op: "hello" })).server_pid);
+    const original = await readFile(path, "utf8"),
+      second = await readFile(sibling, "utf8");
     const info = JSON.parse((await exec([EXE, "__handoff-info"])).out);
     expect(info.formats.shift()).toBe(JSON.parse(original).transfer.format);
     const dir = join(root, "releases/1.0.0"),
@@ -292,8 +330,13 @@ test.skipIf(!!process.env.CORGI_OLD_EXE)(
       wrapper = `#!/bin/sh
 case "$1" in
   __handoff-info) echo '${JSON.stringify(info)}' ;;
-  __update-check) cp "$3" ${quote(checked)} && echo '{"ok":true}' ;;
-  __update-start) cp ${quote(path)} ${quote(started)}; exit 1 ;;
+  __update-check)
+    if [ "$2" = ${quote(socket)} ]; then cp "$3" ${quote(checked)}; else cp "$3" ${quote(checked + ".second")}; fi
+    echo '{"ok":true}' ;;
+  __update-start)
+    cp ${quote(path)} ${quote(started)}
+    cp ${quote(sibling)} ${quote(started + ".second")}
+    exit 1 ;;
   *) exit 1 ;;
 esac
 `;
@@ -308,9 +351,12 @@ esac
     const result = await cli(["update", "rollback"], false);
     expect(result.code).not.toBe(0);
     expect(result.err).toContain("UpdateSubprocessFailed");
-    const staged = await readFile(checked, "utf8");
-    expect(JSON.parse(staged).transfer.format).toBe(info.formats[0]);
-    expect(await readFile(started, "utf8")).toBe(staged);
+    for (const suffix of ["", ".second"]) {
+      const staged = await readFile(checked + suffix, "utf8");
+      expect(JSON.parse(staged).transfer.format).toBe(info.formats[0]);
+      expect(await readFile(started + suffix, "utf8")).toBe(staged);
+    }
+    expect(await readFile(sibling, "utf8")).toBe(second);
     expect(await readFile(path, "utf8")).toBe(original);
     expect(await readFile(join(root, "current"), "utf8")).toBe("1.0.1");
   },

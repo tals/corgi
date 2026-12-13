@@ -565,6 +565,7 @@ test("failed or lossy cold downgrades retain current metadata and a readable leg
       ]),
       saved = { ...checkpoint.capture(original, false), retained: "current metadata" },
       bytes = json.stringify(transfer.recovery(original, saved, history));
+    expect(transfer.exportRecovery(bytes, transfer.info().formats, history)).toBeNull();
     expect(transfer.recover(bytes, history).value.retained).toBe(saved.retained);
     using restored = new Runtime();
     await checkpoint.restore(

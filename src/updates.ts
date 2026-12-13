@@ -18,7 +18,8 @@ import {
 import { open } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
-import { atomicWrite } from "./os";
+import { atomicWrite, socketPath } from "./os";
+import * as start_lock from "./start_lock";
 import { flock } from "./native_bridge";
 import * as rpc_http from "./rpc_http";
 import { testBuild } from "./build_assets";
@@ -29,6 +30,7 @@ import * as release_channel from "./release_channel";
 import * as user_agent from "./user_agent";
 import type { Channel } from "./release_channel";
 import type { Failure } from "./state_report";
+import type { Info as HandoffInfo } from "./persist/transfer";
 export const abi = "1-a826bd22ebcdbe60";
 const platforms = ["macos-aarch64", "linux-x86_64", "linux-aarch64"] as const;
 export type Platform = (typeof platforms)[number];
@@ -522,9 +524,9 @@ async function feed(
 }
 /** The daemon's `hello`, or null with none running; `finishing_ms` is how
  * long to wait out an update an older build started. */
-async function hello(daemon: rpc_http.Client, finishing_ms?: number): Promise<any | null> {
+async function hello(daemon: rpc_http.Client, finishing_ms?: number, wait_ms?: number): Promise<any | null> {
   try {
-    const reply = await daemon.discover(10_000, undefined, finishing_ms);
+    const reply = await daemon.discover(10_000, wait_ms, finishing_ms);
     if ("err" in reply) throw errors.fromReply(reply);
     return reply;
   } catch (error) {
@@ -568,6 +570,8 @@ export async function hold(exe: string) {
   const unlock = await lock(root, "releases.lock", true);
   try {
     if (!existsSync(exe)) throw Error("MissingInstalledVersion");
+    const recovery = await import("./persist/recovery");
+    recovery.register(root, socketPath());
     const file = join(dirname(exe), `runtime-${process.pid}.lock`),
       fd = openSync(file, "a", 0o600);
     if (!flock(fd)) {
@@ -669,11 +673,45 @@ async function prepareCold(socket: string, target: string) {
   const checkpoint = candidate && recovery.prepareRollback(socket, candidate.formats);
   return {
     checkpoint,
-    account_formats: candidate?.account_formats,
+    candidate,
     [Symbol.dispose]() {
       checkpoint?.[Symbol.dispose]();
     },
   };
+}
+/** Do not wait on our own start lock while probing for a daemon. */
+async function guardStopped(daemon: rpc_http.Client, locks: DisposableStack) {
+  const socket = daemon.socket;
+  mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
+  const guard = await start_lock.take(socket);
+  if (guard === null) throw Error("UpdateRuntimeChanged");
+  locks.defer(() => start_lock.release(guard));
+  if (await hello(daemon, 0, 0)) throw Error("UpdateRuntimeChanged");
+}
+
+/** Even a live handoff changes the next executable for every stopped socket. */
+async function stageSiblings(
+  root: string,
+  primary: string,
+  target: string,
+  candidate: HandoffInfo | null,
+  files: DisposableStack,
+) {
+  const recovery = await import("./persist/recovery");
+  const siblings = recovery.siblings(root, primary);
+  if (!siblings.length) return [];
+  const transfer = await import("./persist/transfer");
+  const info = candidate ?? (await transfer.discover(target));
+  if (!info || info.formats.includes(transfer.info().formats[0])) return [];
+  const pending = [];
+  for (const { socket, source } of siblings) {
+    const daemon = new rpc_http.Client(socket);
+    if (await hello(daemon)) continue;
+    const copy = files.use(recovery.prepareRollback(socket, info.formats, source));
+    if (await checkFile(socket, target, copy?.staged ?? source)) throw Error("UpdateCheckFailed");
+    if (copy) pending.push({ daemon, copy });
+  }
+  return pending;
 }
 async function activate(
   root: string,
@@ -683,6 +721,16 @@ async function activate(
   cold: Awaited<ReturnType<typeof prepareCold>> | null,
 ) {
   const accounts = await import("./account_files");
+  using files = new DisposableStack();
+  const pending = await stageSiblings(root, daemon.socket, target, cold?.candidate ?? null, files);
+  let switched = false;
+  for (const { daemon: other, copy } of pending) {
+    await guardStopped(other, files);
+    copy.install();
+    files.defer(() => {
+      if (!switched) copy.restore();
+    });
+  }
   let exported = false;
   try {
     if (!cold) {
@@ -692,9 +740,13 @@ async function activate(
         if ((await hello(daemon))?.executable !== target) throw error;
       }
     } else {
-      if (cold.checkpoint && (await hello(daemon))) throw Error("UpdateRuntimeChanged");
-      exported = accounts.prepareRollback(daemon.socket, cold.account_formats);
-      cold.checkpoint?.install();
+      // Release the primary socket before __update-start takes its own lock.
+      {
+        using locks = new DisposableStack();
+        if (cold.checkpoint) await guardStopped(daemon, locks);
+        exported = accounts.prepareRollback(daemon.socket, cold.candidate?.account_formats);
+        cold.checkpoint?.install();
+      }
       // An older release ignores --http; newer releases use it for check-in.
       const p = Bun.spawn([target, "__update-start", "--http"], {
         env: { ...process.env, CORGI_APP_EXE: target },
@@ -719,6 +771,7 @@ async function activate(
     throw error;
   }
   switchCurrent(root, v);
+  switched = true;
   remove(root, "check-failed");
 }
 /** Whether a person can answer at this terminal; a viewer in a Corgi pane would block its own runtime. */

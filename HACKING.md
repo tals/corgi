@@ -761,7 +761,9 @@ Terminal/update ABI checks still protect that legacy path. The fixed core
 uses VT terminal data; parser fragments and some display state remain
 approximate, independently of metadata compatibility.
 
-When switching releases with the daemon stopped, the updater exports recognized checkpoint metadata to the newest revision both releases understand. It checks a private copy with the target before replacing the checkpoint, keeps the original in `.before-update`, and restores it if startup fails before the target takes the socket. The fixed terminal core and numbered checkpoint fields stay unchanged.
+Each managed daemon records its socket and state directory under the installation’s `runtimes/`. Switching the shared release also affects stopped sockets. The updater exports their recognized checkpoint metadata to the newest revision both releases understand and asks the target to check a private copy. Damaged metadata can still fall back to the terminal core. The fixed core and numbered checkpoint fields stay unchanged.
+
+Checkpoint replacement takes the socket start lock and the same file lock as a save. The updater rechecks the file after writing `.before-update` so a save from an older build during the backup also wins. If activation fails, it restores only checkpoints that still contain its export.
 
 Recovery backs up the original bytes after successful migration and writes a
 fresh core envelope. Its payload keeps current metadata as a JSON string so older

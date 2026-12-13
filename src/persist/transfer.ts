@@ -195,13 +195,18 @@ export function exportRecovery(
     return null;
   const format = formats.select(history, readable);
   if (format === formats.baseline) return null;
-  const payload = recoveryPayload(saved, envelope);
-  const current = envelope.format === history.current ? payload : history.up(payload, envelope.format);
-  const exported = history.down(current, format);
-  if (exported === null) throw Error("UnsupportedStateDowngrade");
-  envelope.format = format;
-  envelope.payload = json.stringify(exported);
-  return json.stringify(saved);
+  // A damaged payload must still reach the target's normal core-only recovery.
+  try {
+    const payload = recoveryPayload(saved, envelope);
+    const current = envelope.format === history.current ? payload : history.up(payload, envelope.format);
+    const exported = history.down(current, format);
+    if (exported === null) return null;
+    envelope.format = format;
+    envelope.payload = json.stringify(exported);
+    return json.stringify(saved);
+  } catch {
+    return null;
+  }
 }
 
 export function recover(bytes: string, history = state_formats.history, coreOnly = false) {
