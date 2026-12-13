@@ -1450,12 +1450,14 @@ export class View {
       w.write(`${w.cup(b.y + 1, b.x + 1)}${button}${text}\x1b[0m`);
     }
   }
+  /** An agent's name line, then its activity line unless compact. */
+  static agentHeight(compact: boolean): number {
+    return compact ? 1 : 2;
+  }
   static height(e: Entry): number {
     const content = isHeading(e.target)
       ? (e.compact && isGroup(e.target) ? 2 : 1) + Number(e.group.gap === true)
-      : e.compact
-        ? 1
-        : 2;
+      : View.agentHeight(e.compact);
     return (
       content +
       (e.worktree?.ghost ? Number(isHeading(e.target) && "worktree" in e.target) + Number(e.worktree.end === true) : 0)
@@ -1565,9 +1567,8 @@ export class View {
     }
     return start;
   }
-  /** Rows an agent takes: its name line, then its activity line unless compact. */
   agentRows(): number {
-    return this.compact ? 1 : 2;
+    return View.agentHeight(this.compact);
   }
   rowsBefore(index: number): number {
     if (this.entries.length === 0) return index * this.agentRows();

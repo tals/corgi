@@ -195,6 +195,22 @@ test("a row reordered within its group glides there, and rows it passes step asi
   expect(shown[1].moved).toBeNull();
   expect(shown.map(e => e.slide)).toEqual([0, -2, -2]);
 });
+test.each([1, 2, 4])("starting work moves an agent up by %i and slides its neighbours down one place", count => {
+  for (const compact of [true, false]) {
+    const rows = new State(),
+      height = compact ? 1 : 2,
+      idleAgent = (pane: number): Entry => ({ ...entry(pane), compact, section: "idle" }),
+      idle = Array.from({ length: count }, (_, i) => idleAgent(i + 1)),
+      agent = idleAgent(count + 1);
+    rows.update(1, [...idle, agent], [], 0);
+    const working: Entry[] = [{ ...agent, state: "working", section: "working" }, ...idle];
+    const shown = rows.update(1, working, [], 10);
+    expect(shown[0].moved).toEqual({ from: count * height, ms: 0 });
+    expect(shown.slice(1).map(e => e.slide)).toEqual(idle.map(() => -height));
+    const landed = rows.update(1, working, [], 10 + State.slide_ms);
+    expect(landed.every(e => e.slide === 0)).toBe(true);
+  }
+});
 test("rows the user dropped land without gliding; a later move glides again", () => {
   const rows = new State(),
     out: Entry[] = [],
@@ -223,7 +239,7 @@ test("a drop stops rows still gliding from an earlier move", () => {
   expect(shown.map(e => e.slide)).toEqual([0, 0, 0]);
   expect(rows.moving(20)).toBe(false);
 });
-test("a row pushed one row or less just lands", () => {
+test("a one-line gap in Dual doesn't make the agents slide", () => {
   const rows = new State(),
     out: Entry[] = [],
     [a, b] = [entry(1), entry(2)],
@@ -247,10 +263,10 @@ test("an unfolding group's rows fade in; folding, they fade out", () => {
   expect(shown.map(paneOf)).toEqual([1, 2]);
   expect(shown[1].exit).not.toBeNull();
 });
-test("a row that changes groups but lands where it was doesn't glide", () => {
+test.each([true, false])("a row that changes groups in place doesn't glide (compact %p)", compact => {
   const rows = new State(),
     out: Entry[] = [],
-    a = entry(1);
+    a = { ...entry(1), compact };
   // One agent at work becomes the one idle: its header changes, its row stays put.
   rows.update(1, [{ ...a, section: "working" }], out, 0);
   const shown = rows.update(1, [{ ...a, section: "idle" }], out, 10);
