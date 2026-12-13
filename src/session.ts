@@ -12,6 +12,7 @@ import { logicalKey } from "./keys";
 import * as viewerNative from "./viewer_native";
 import * as accounts from "./accounts";
 import * as agentName from "./agent_name";
+import type { Target } from "./agent_order";
 import * as launcherConfig from "./launcher_config";
 import * as profiles from "./agent_profiles";
 import * as launcherOrder from "./launch/order";
@@ -92,6 +93,28 @@ function spawnOptions(r: Runtime, ctx: Context, workspace: number, from: number 
   }
   return { workspace, cwd: dir || ws.cwd, cols: 80, rows: 24, ...ctx };
 }
+function agentIdentity(r: Runtime, target: Target): protocol.AgentIdentity | null {
+  if ("pane" in target) {
+    const pane = r.pane(target.pane);
+    if (!pane) return null;
+    const agent = pane.agent();
+    if (!agent.provider) return null;
+    return {
+      provider: agent.provider,
+      session: agent.sessionId(),
+      conversation: pane.attachment.actor?.id ?? 0,
+      binding: pane.attachment.generation,
+    };
+  }
+  const session = r.sessions.find(s => s.id === target.headless);
+  if (!session) return null;
+  return {
+    provider: session.provider,
+    session: session.session,
+    conversation: session.attachment.actor?.id ?? 0,
+    binding: null,
+  };
+}
 async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Promise<Result> {
   const request = protocol.command(cmd);
   switch (request.op) {
@@ -105,8 +128,9 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
       break;
     }
     case "agent.pin": {
-      const ws = r.getWorkspace(request.payload.workspace);
-      r.starAgent(ws, request.payload.target, request.payload.pinned, request.payload.before ?? null);
+      const { expected, target, workspace, pinned, before } = request.payload;
+      if (expected && !protocol.sameAgent(expected, agentIdentity(r, target))) throw Error("StaleAgent");
+      r.starAgent(r.getWorkspace(workspace), target, pinned, before);
       break;
     }
     case "agent.place": {
@@ -393,10 +417,13 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
     case "pane.hibernate":
       r.hibernate(request.payload.targets);
       break;
-    case "pane.close":
-      location(r, request.payload.target);
-      r.close(request.payload.target);
-      return { closed_panes: [request.payload.target] };
+    case "pane.close": {
+      const { expected, target } = request.payload;
+      if (expected && !protocol.sameAgent(expected, agentIdentity(r, { pane: target }))) throw Error("StaleAgent");
+      location(r, target);
+      r.close(target);
+      return { closed_panes: [target] };
+    }
     case "tab.close": {
       const ws = tabOwner(r, request.payload.target),
         root = ws.model.tabs[tabIndex(ws.model, request.payload.target)].root,

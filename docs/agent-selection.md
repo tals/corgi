@@ -27,7 +27,9 @@ An optional `v` shortcut also selects a block: press v on its first row, move to
 
 The first Ctrl-click outside the focused list starts from the currently focused agent: clicking another adds it, and clicking the same agent deselects it.
 
-The selection menu shows Star if any selected agent is unstarred, otherwise Unstar; `s` runs the displayed action. It can also mark eligible agents unread or close selected agent panes. Closing has a confirmation with Cancel initially highlighted. Headless agents support starring; unread and close apply to panes. Actions recheck agent identity, run on each agent’s owning machine without blocking input, and report skipped or failed targets.
+The selection menu shows Star if any selected agent is unstarred, otherwise Unstar. Press `s` to run the displayed action. The menu can also mark eligible agents unread or close selected agent panes. Closing asks for confirmation with Cancel initially highlighted. Headless agents support starring. Unread and close apply to panes.
+
+Each daemon checks that the selected conversation is still there before applying a bulk action. If a new conversation has taken its place, the action skips that agent and continues. Older daemons that lack this check reject bulk Star, Unstar, and Close. Update the daemon on that machine to use those actions.
 
 All four keymap presets share these list-only defaults. The `agent-select-*` actions can be rebound in the keyboard settings; their bindings can coexist with pane shortcuts. They are not exported as global Ghostty shortcuts. Space and letters continue to reach terminal programs when a pane has focus.
 

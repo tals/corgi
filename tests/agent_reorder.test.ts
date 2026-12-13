@@ -85,6 +85,30 @@ class AgentReorder extends Viewers {
     );
   }
 
+  async test_delayed_selection_commands_cannot_change_a_replacement_conversation() {
+    const [pane] = await this.agents(1);
+    const { agent, binding, workspace } = (await this.session()).panes[0];
+    const expected = { provider: agent.provider, session: agent.session, conversation: agent.conversation, binding };
+    await this.rpc({
+      op: "hook",
+      pane,
+      provider: "claude",
+      seq: 2,
+      event: { hook_event_name: "SessionStart", session_id: "replacement" },
+    });
+    this.assertEqual((await this.session()).panes[0].agent.session, "replacement");
+    for (const command of [
+      { "agent.pin": { workspace, target: { pane }, pinned: true, expected } },
+      { "pane.close": { target: pane, expected } },
+    ]) {
+      const reply = await this.raw_rpc({ op: "session.command", command });
+      this.assertEqual(reply.err, "StaleAgent");
+    }
+    const after = await this.session();
+    this.assertEqual(after.panes[0].agent.session, "replacement");
+    this.assertEqual(after.workspaces[0].pinned_agents, []);
+  }
+
   async test_ctrl_click_selects_without_changing_the_presented_agent() {
     const [a, b] = await this.agents();
     const viewer = await this.newViewer();

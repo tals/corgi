@@ -11581,6 +11581,7 @@ test.each(["dual_all", "unified_workspace", "unified_all"] as const)(
 test("bulk actions use the captured selection, revalidate identities and confirm closing panes", async () => {
   const { s } = steering();
   try {
+    const expected: protocol.AgentIdentity = { provider: "claude", session: "", conversation: 0, binding: 0n };
     s.prefs.sidebar_sorts = { dual_workspace: "manual" };
     s.focusPane(1);
     await s.perform({ name: "choose-agent" });
@@ -11592,13 +11593,13 @@ test("bulk actions use the captured selection, revalidate identities and confirm
     s.pane(2).binding++;
     await s.input(bytes("s"));
     await s.tasks.idle();
-    expect(edits).toEqual([{ "agent.pin": { workspace: 1, target: { pane: 1 }, pinned: true } }]);
+    expect(edits).toEqual([{ "agent.pin": { workspace: 1, target: { pane: 1 }, pinned: true, expected } }]);
     expect(s.message).toContain("1 skipped");
     expect(s.sidebar_focus).not.toBeNull();
     s.receiveSnapshot(pair());
-    const closed: number[] = [];
-    s.edit = async (command: { "pane.close": { target: number } }) => {
-      closed.push(command["pane.close"].target);
+    const closed: protocol.CommandInputs["pane.close"][] = [];
+    s.edit = async (command: { "pane.close": protocol.CommandInputs["pane.close"] }) => {
+      closed.push(command["pane.close"]);
     };
     await s.input(bytes("mx"));
     expect(closed).toEqual([]);
@@ -11607,7 +11608,32 @@ test("bulk actions use the captured selection, revalidate identities and confirm
     expect(closed).toEqual([]);
     await s.input(bytes("mxy"));
     await s.tasks.idle();
-    expect(closed).toEqual([1, 2]);
+    expect(closed).toEqual([
+      { target: 1, expected },
+      { target: 2, expected },
+    ]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("a daemon refusing a stale selection skips that agent and continues without retrying unguarded", async () => {
+  const { s } = steering();
+  try {
+    s.prefs.sidebar_sorts = { dual_workspace: "manual" };
+    s.focusPane(1);
+    await s.perform({ name: "choose-agent" });
+    const sent: number[] = [];
+    s.edit = async (command: { "pane.close": protocol.CommandInputs["pane.close"] }) => {
+      const { target, expected } = command["pane.close"];
+      sent.push(target);
+      if (!expected) throw Error("MissingIdentity");
+      if (target === 1) throw Error("StaleAgent");
+    };
+    await s.input(bytes("amxy"));
+    await s.tasks.idle();
+    expect(sent).toEqual([1, 2]);
+    expect(s.message).toContain("1 agents updated · 1 skipped · 0 failed");
   } finally {
     viewer.close(s);
   }
@@ -11644,6 +11670,7 @@ test("bulk actions route equal pane IDs to their owning machines and keep the di
   const sent: { machine: string; command: unknown }[] = [];
   const make = (name: string, remote: boolean) => {
     const snapshot = pair();
+    Object.assign(snapshot.panes[0].agent, { session: name, conversation: 42 });
     const machine = new Machine(
       transport(async (op, fields) => {
         if (op === "session.command") {
@@ -11674,10 +11701,19 @@ test("bulk actions route equal pane IDs to their owning machines and keep the di
     expect(s.sidebarEntries().filter((e: sidebar.Entry) => e.marked)).toHaveLength(2);
     await s.input(bytes("ms"));
     await Promise.all([local.machine.tasks.idle(), remote.machine.tasks.idle()]);
-    expect(sent).toEqual([
-      { machine: "local", command: { "agent.pin": { workspace: 1, target: { pane: 1 }, pinned: true } } },
-      { machine: "work", command: { "agent.pin": { workspace: 1, target: { pane: 1 }, pinned: true } } },
-    ]);
+    expect(sent).toEqual(
+      ["local", "work"].map(machine => ({
+        machine,
+        command: {
+          "agent.pin": {
+            workspace: 1,
+            target: { pane: 1 },
+            pinned: true,
+            expected: { provider: "claude", session: machine, conversation: 42, binding: 0n },
+          },
+        },
+      })),
+    );
     expect(s.machine).toBe(local.machine);
     expect(s.focused().id).toBe(1);
     expect(s.agent_selection.targets).toHaveLength(2);
@@ -11719,7 +11755,7 @@ test("a slow bulk action leaves input responsive and rechecks each identity befo
     Object.assign(snapshot.panes[1].agent, { session: "replacement" });
     finish();
     await s.tasks.idle();
-    expect(sent).toEqual([{ "agent.pin": { workspace: 1, target: { pane: 1 }, pinned: true } }]);
+    expect(sent).toMatchObject([{ "agent.pin": { workspace: 1, target: { pane: 1 }, pinned: true } }]);
     expect(s.message).toContain("1 skipped");
   } finally {
     finish();

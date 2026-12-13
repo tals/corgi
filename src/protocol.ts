@@ -97,6 +97,17 @@ export type Delivery = "message" | "typed";
 /** What `agent.message` addresses: a pane, a headless session, or a live
  * conversation by provider and session ID. */
 export type MessageTarget = Target | { conversation: { provider: Provider; session: string } };
+/** The agent shown when a viewer selected a target. Only panes have a binding in the snapshot. */
+export type AgentIdentity = Normalized<typeof structures.agentIdentity>;
+export function sameAgent(expected: AgentIdentity, actual: AgentIdentity | null): boolean {
+  return (
+    actual !== null &&
+    expected.binding === actual.binding &&
+    expected.conversation === actual.conversation &&
+    expected.provider === actual.provider &&
+    expected.session === actual.session
+  );
+}
 export type Result = {
   pane: number;
   tab: number;
@@ -387,7 +398,13 @@ const commands = {
   },
   "layout.history": { workspace: "u32", viewer: "u32", expected: "u64", direction: "undo|redo" },
   "agent.move": { workspace: "u32", target: "target", before: ["?target", null] },
-  "agent.pin": { workspace: "u32", target: "target", before: ["?target", null], pinned: ["bool", true] },
+  "agent.pin": {
+    workspace: "u32",
+    target: "target",
+    before: ["?target", null],
+    pinned: ["bool", true],
+    expected: ["?agentIdentity", null],
+  },
   "agent.place": { workspace: "u32", target: "target", before: ["?target", null] },
   "agent.recent": { workspace: "u32", target: "target", before: ["?target", null] },
   "agent.message": { target: "messageTarget", text: "string" },
@@ -451,7 +468,7 @@ const commands = {
     command: ["?string", null],
     title: ["string", ""],
   },
-  "pane.close": { target: "u32" },
+  "pane.close": { target: "u32", expected: ["?agentIdentity", null] },
   "tab.close": { target: "u32" },
   "pane.restore": { workspace: "u32" },
   "pane.wake": { target: "u32", shell: ["bool", false] },
@@ -728,6 +745,7 @@ const structures = {
   },
   beside: { other: "u32", direction: ["left|right|up|down", "right"] },
   conversation: { provider: "provider", session: "string" },
+  agentIdentity: { provider: "provider", session: "string", conversation: "u32", binding: "?u64" },
   rgb: { r: "u8", g: "u8", b: "u8" },
   stamp: { identity: "u64", revision: "u64", offset: "?u64" },
   cell: { width: "u16", height: "u16" },

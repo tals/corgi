@@ -108,6 +108,7 @@ import * as worktrees from "./worktrees";
 import * as worktreeRemoval from "./worktree_removal";
 import * as rpc from "./rpc";
 import type { CommandInput, Op, PickResult, PickUnit } from "./protocol";
+import * as protocol from "./protocol";
 import * as launcherWorktree from "./launcher_worktree";
 import * as preferences from "./preferences";
 import type { Preferences } from "./preferences";
@@ -654,10 +655,10 @@ export class Controller {
   agent_drag: AgentDrag | null = null;
   private dock_history = new Map<number, { revision: bigint; undo: number; redo: number }>();
   agent_selection = new agentSelection.Selection();
-  private agent_selection_bindings = new Map<viewerRef.Agent, string>();
+  private agent_selection_bindings = new Map<viewerRef.Agent, protocol.AgentIdentity>();
   private agent_selection_menu: {
     targets: viewerRef.Agent[];
-    bindings: Map<viewerRef.Agent, string>;
+    bindings: Map<viewerRef.Agent, protocol.AgentIdentity>;
     back: sidebarFocus.State;
   } | null = null;
   workspace_drag: WorkspaceDrag | null = null;
@@ -1839,21 +1840,29 @@ export class Controller {
     view.supports_kitty_graphics = this.host.supports_kitty_graphics;
     return view;
   }
-  private agentSelectionBinding(target: viewerRef.Agent): string | null {
+  private agentSelectionBinding(target: viewerRef.Agent): protocol.AgentIdentity | null {
     const owner = this.rowOf(target);
     if (!owner || !owner.machine.presence().online || this.stale(owner.machine)) return null;
     const { machine, id } = owner;
     if (viewerRef.isPane(target)) {
       const p = machine.runtime.pane(id);
-      return p?.agent.provider ? `${p.binding}:${p.agent.conversation}:${p.agent.session}:${p.agent.provider}` : null;
+      if (!p?.agent.provider) return null;
+      const { provider, session, conversation } = p.agent;
+      return { provider, session, conversation, binding: p.binding };
     }
     const session = agentRows.sessions(machine.runtime).find(s => s.id === id);
-    return session ? `${session.provider}:${session.session}:${session.agent?.conversation ?? 0}` : null;
+    if (!session) return null;
+    return {
+      provider: session.provider,
+      session: session.session,
+      conversation: session.agent?.conversation ?? 0,
+      binding: null,
+    };
   }
   private pruneAgentSelection(): void {
     const removed = this.agent_selection.keep(target => {
-      const binding = this.agentSelectionBinding(target);
-      return binding !== null && this.agent_selection_bindings.get(target) === binding;
+      const expected = this.agent_selection_bindings.get(target);
+      return !!expected && protocol.sameAgent(expected, this.agentSelectionBinding(target));
     });
     for (const key of this.agent_selection_bindings.keys())
       if (this.agentSelectionBinding(key) === null) this.agent_selection_bindings.delete(key);
@@ -2106,9 +2115,9 @@ export class Controller {
       [...machines].map(([machine, targets]) =>
         machine.tasks.run(async lane => {
           for (const ref of targets) {
-            const binding = this.agentSelectionBinding(ref),
+            const expected = selection.bindings.get(ref),
               resolved = this.resolveAgent(ref);
-            if (!resolved || binding === null || selection.bindings.get(ref) !== binding) {
+            if (!resolved || !expected || !protocol.sameAgent(expected, this.agentSelectionBinding(ref))) {
               skipped++;
               continue;
             }
@@ -2126,9 +2135,9 @@ export class Controller {
                   skipped++;
                   continue;
                 }
-                await this.edit({ "agent.pin": { workspace: ws.id, target, pinned } }, lane, machine);
+                await this.edit({ "agent.pin": { workspace: ws.id, target, pinned, expected } }, lane, machine);
               } else if ("pane" in target && item === "close") {
-                await this.edit({ "pane.close": { target: target.pane } }, lane, machine);
+                await this.edit({ "pane.close": { target: target.pane, expected } }, lane, machine);
               } else if ("pane" in target && item === "mark-unread") {
                 const p = machine.runtime.pane(target.pane);
                 if (!p || p.agent.observation.completed === 0n || unread(p.agent.observation)) {
@@ -2137,9 +2146,9 @@ export class Controller {
                 }
                 await lane.call("pane.mark_unread", {
                   pane: p.id,
-                  binding: p.binding,
-                  conversation: p.agent.conversation,
-                  session: p.agent.session,
+                  binding: expected.binding,
+                  conversation: expected.conversation,
+                  session: expected.session,
                 });
                 machine.marked_unread.set(p.id, machine === this.machine && this.focused()?.id === p.id);
               } else {
@@ -2147,8 +2156,9 @@ export class Controller {
                 continue;
               }
               changed++;
-            } catch {
-              failed++;
+            } catch (error) {
+              if (errors.is(error, "StaleAgent") || errors.is(error, "StaleAcknowledgement")) skipped++;
+              else failed++;
             }
           }
         }),
