@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
-import { atomicWrite } from "../os";
+import * as os from "../os";
 import { save as saveInference } from "../inference/setup";
 import * as claude from "../providers/claude";
 import { Runtime, Pane } from "../runtime";
@@ -22,6 +22,7 @@ import { failure } from "../state_report";
 import * as json from "../json";
 import * as checkpoint from "./checkpoint";
 import * as recovery from "./recovery";
+import * as transfer from "./transfer";
 import { scopedEnv } from "../fixtures/env";
 
 test("atomic writes avoid stale temp collisions and preserve private permissions", () => {
@@ -31,7 +32,7 @@ test("atomic writes avoid stale temp collisions and preserve private permissions
   try {
     writeFileSync(other, "untouched");
     symlinkSync(other, `${dest}.tmp-${process.pid}`);
-    atomicWrite(dest, "new state");
+    os.atomicWrite(dest, "new state");
     expect(readFileSync(dest, "utf8")).toBe("new state");
     expect(readFileSync(other, "utf8")).toBe("untouched");
     expect(statSync(dest).mode & 0o777).toBe(0o600);
@@ -45,7 +46,7 @@ test("failed atomic replacement removes only its own temporary file", () => {
     dest = join(root, "directory");
   try {
     mkdirSync(dest, { mode: 0o700 });
-    expect(() => atomicWrite(dest, "state")).toThrow();
+    expect(() => os.atomicWrite(dest, "state")).toThrow();
     expect(readdirSync(root)).toEqual(["directory"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -56,8 +57,54 @@ test("atomic writes reject an unsafe parent directory", () => {
     parent = join(root, "public");
   try {
     mkdirSync(parent, { mode: 0o755 });
-    expect(() => atomicWrite(join(parent, "saved"), "state")).toThrow("UnsafeDirectory");
+    expect(() => os.atomicWrite(join(parent, "saved"), "state")).toThrow("UnsafeDirectory");
     expect(readdirSync(parent)).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+test("rollback discovers only other saved sockets from this installation", async () => {
+  const root = mkdtempSync(join(tmpdir(), "corgi-sockets-")),
+    install = join(root, "install"),
+    primary = join(root, "primary.sock"),
+    other = join(root, "other.sock"),
+    unrelated = join(root, "unrelated.sock");
+  using env = scopedEnv({ XDG_STATE_HOME: root });
+  using runtime = new Runtime();
+  try {
+    recovery.register(install, primary);
+    recovery.register(install, other);
+    recovery.register(install, join(root, "unused.sock"));
+    recovery.register(join(root, "another-install"), unrelated);
+    for (const socket of [primary, other, unrelated]) await recovery.save(runtime, socket);
+    expect(recovery.siblings(install, primary)).toEqual([{ socket: other, source: recovery.path(other) }]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+test("a save during the rollback backup wins over the staged checkpoint", async () => {
+  const root = mkdtempSync(join(tmpdir(), "corgi-rollback-")),
+    socket = join(root, "control.sock");
+  using env = scopedEnv({ XDG_STATE_HOME: root });
+  using runtime = new Runtime();
+  runtime.workspaces.items.push(new Workspace(1, root));
+  runtime.workspaces.next_id = 2;
+  try {
+    await recovery.save(runtime, socket);
+    const source = recovery.path(socket),
+      write = os.atomicWrite;
+    using copy = recovery.prepareRollback(socket, transfer.info().formats.slice(1))!;
+    const newer = readFileSync(source, "utf8") + "\n";
+    const replace = spyOn(os, "atomicWrite").mockImplementation((file, ...args) => {
+      write(file, ...args);
+      if (file === source + ".before-update") write(source, newer);
+    });
+    try {
+      expect(() => copy.install()).toThrow("UpdateRuntimeChanged");
+      expect(readFileSync(source, "utf8")).toBe(newer);
+    } finally {
+      replace.mockRestore();
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

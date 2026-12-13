@@ -529,6 +529,14 @@ test("cold snapshots keep downgraded legacy fields separate from current metadat
   expect(legacy).not.toHaveProperty("new_metadata");
   expect(recovered.value.closed_tabs).toEqual([]);
   expect(recovered.value.new_metadata).toBe(current.new_metadata);
+  const exported = transfer.exportRecovery(bytes, transfer.info().formats, history)!;
+  const older = json.parse(exported);
+  expect(older.transfer.format).toBe(state_formats.current);
+  expect(older.transfer.core).toEqual(wrapped.transfer.core);
+  expect(older.closed).toEqual(wrapped.closed);
+  expect(json.parse(older.transfer.payload).runtime).not.toHaveProperty("closed_tabs");
+  expect(transfer.recover(exported).value.closed).toEqual([]);
+  expect(transfer.exportRecovery(exported, transfer.info().formats, history)).toBeNull();
   expect(recovered.migrated).toBe(false);
   expect(json.parse(wrapped.transfer.payload).runtime.panes.every((p: any) => p.screen === undefined)).toBe(true);
   using restored = new Runtime();
@@ -557,6 +565,7 @@ test("failed or lossy cold downgrades retain current metadata and a readable leg
       ]),
       saved = { ...checkpoint.capture(original, false), retained: "current metadata" },
       bytes = json.stringify(transfer.recovery(original, saved, history));
+    expect(transfer.exportRecovery(bytes, transfer.info().formats, history)).toBeNull();
     expect(transfer.recover(bytes, history).value.retained).toBe(saved.retained);
     using restored = new Runtime();
     await checkpoint.restore(
