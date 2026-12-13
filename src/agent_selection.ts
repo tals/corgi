@@ -11,7 +11,7 @@ export class Selection {
   targets: Agent[] = [];
   anchor: Target | null = null;
   visual = false;
-  private range: { anchor: Target; base: Agent[]; order: Agent[] } | null = null;
+  private range: { anchor: Agent; base: Agent[]; replaced: Set<Agent> } | null = null;
   private held: Entry[] | null = null;
 
   has(target: Target): boolean {
@@ -34,18 +34,27 @@ export class Selection {
     if (!this.active()) this.held = null;
   }
   extend(entries: Entry[], target: Target): void {
+    if (!sidebar.isAgent(target)) return;
     const order = entries.filter(selectable).map(e => e.target as Agent);
-    if (!contains(order, target)) return;
+    const end = order.indexOf(target);
+    if (end < 0) return;
     if (!this.range) {
-      const anchor = this.anchor && contains(order, this.anchor) ? this.anchor : target;
+      const anchor = this.anchor && sidebar.isAgent(this.anchor) && order.includes(this.anchor) ? this.anchor : target;
       this.anchor = anchor;
-      this.range = { anchor, base: [...this.targets], order };
+      this.range = { anchor, base: [...this.targets], replaced: new Set() };
     }
-    const a = this.range.order.findIndex(t => sidebar.sameTarget(t, this.range!.anchor));
-    const b = this.range.order.findIndex(t => sidebar.sameTarget(t, target));
-    if (a < 0 || b < 0) return;
-    this.targets = [...this.range.base];
-    for (const t of this.range.order.slice(Math.min(a, b), Math.max(a, b) + 1)) if (!this.has(t)) this.targets.push(t);
+    // Folded marks stay selected, but only the currently shown rows can join the range.
+    const visible = new Set(order);
+    const selected = new Set(this.range.base);
+    for (const t of this.targets) if (!visible.has(t)) selected.add(t);
+    let start = order.indexOf(this.range.anchor);
+    if (start < 0) {
+      this.anchor = this.range.anchor = target;
+      start = end;
+    }
+    for (const t of order.slice(Math.min(start, end), Math.max(start, end) + 1))
+      if (!this.range.replaced.has(t)) selected.add(t);
+    this.targets = [...selected];
   }
   move(entries: Entry[], cursor: Target, down: boolean): Target | null {
     const order = entries.filter(selectable).map(e => e.target);
@@ -105,8 +114,9 @@ export class Selection {
     this.targets = this.targets.filter(valid);
     if (this.range) {
       this.range.base = this.range.base.filter(valid);
-      this.range.order = this.range.order.filter(valid);
-      if (!contains(this.range.order, this.range.anchor)) this.commit();
+      for (const { target } of this.held ?? [])
+        if (sidebar.isAgent(target) && !valid(target)) this.range.replaced.add(target);
+      if (!valid(this.range.anchor)) this.commit();
     }
     if (this.anchor && sidebar.isAgent(this.anchor) && !valid(this.anchor)) this.anchor = null;
     if (!this.active()) this.held = null;

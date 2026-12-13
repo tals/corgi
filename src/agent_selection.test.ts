@@ -106,3 +106,30 @@ test("a disappearing range anchor cannot select a replacement", () => {
   expect(s.anchor).toBeNull();
   expect(s.targets).toEqual([viewerRef.pane(1, 2), viewerRef.pane(1, 3)]);
 });
+
+test("extending a range follows folds without marking hidden agents or losing earlier marks", () => {
+  const s = new Selection();
+  s.toggle(rows[4].target);
+  s.start(rows, rows[0].target);
+  s.extend(rows, rows[1].target);
+  s.extend([rows[0], rows[3]], rows[3].target);
+  expect(new Set(s.targets)).toEqual(new Set([rows[0].target, rows[1].target, rows[3].target, rows[4].target]));
+  s.escape();
+  expect(s.targets).toEqual([rows[4].target]);
+});
+
+test("a range can reach an agent revealed after it began", () => {
+  const s = new Selection();
+  s.start(rows.slice(0, 2), rows[0].target);
+  s.extend(rows, rows[3].target);
+  expect(s.targets).toEqual(rows.slice(0, 4).map(e => e.target));
+});
+
+test("extending past a replacement conversation leaves it unmarked", () => {
+  const s = new Selection();
+  s.start(rows, rows[0].target);
+  s.ordered(rows, new Set());
+  s.keep(t => t !== rows[1].target);
+  s.extend(rows, rows[2].target);
+  expect(s.targets).toEqual([rows[0].target, rows[2].target]);
+});

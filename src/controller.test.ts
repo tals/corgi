@@ -11387,6 +11387,39 @@ test.each([...sidebar.sidebar_sorts])(
   },
 );
 
+test.each(["dual_all", "unified_workspace"] as const)(
+  "Shift-click reaches a workspace unfolded during a visual range in %s",
+  async render => {
+    const { s } = steering();
+    try {
+      s.height = 42;
+      s.prefs.sidebar_render = render;
+      s.prefs.sidebar_sorts = { [render]: "manual" };
+      s.machine.folded_groups.push(2);
+      s.focusPane(1);
+      await s.perform({ name: "choose-agent" });
+      await s.input(bytes("v"));
+      const panes = [1, 2, 3].map(id => viewerRef.pane(s.machine.id, id));
+      const entries = (): sidebar.Entry[] => s.sidebarEntries();
+      expect(entries().some(e => e.target === panes[2])).toBe(false);
+      s.toggleGroup(viewerRef.workspace(s.machine.id, 2));
+      const rows = entries(),
+        view = s.sidebarView(rows);
+      for (let y = view.middle() + 2; y < s.height - 3; y++) {
+        const hit = view.hit(6, y);
+        if (hit.tag !== "entry" || rows[hit.entry].target !== panes[2]) continue;
+        await s.input(bytes(`\x1b[<4;7;${y + 1}M\x1b[<4;7;${y + 1}m`));
+        break;
+      }
+      expect(s.agent_selection.targets).toEqual(panes);
+      expect(s.agent_selection.visual).toBe(false);
+      expect(s.focused().id).toBe(1);
+    } finally {
+      viewer.close(s);
+    }
+  },
+);
+
 test("changing agent sort refreshes held ordering and grouping without clearing marks", async () => {
   const { s } = steering(),
     update = spyOn(preferences, "update").mockImplementation(() => {}),
