@@ -369,16 +369,18 @@ export class Reader {
       from = Math.round(((h - thumb) * this.top) / max_top);
     return { from, thumb, max_top };
   }
-  /** Widest display width among the `h` rows currently in view, capped for huge lines. */
+  /** Widest display width among the `h` rows currently in view, capped at `cap` columns. */
   maxVisibleWidth(h: number, context: boolean, cap = 4096): number {
+    if (cap <= 0) return 0;
     const rows = this.shownRows(),
-      pinned = this.pinned(h, context);
+      pinned = this.pinned(h, context),
+      max_bytes = 4 * (2 * cap + 64);
     let max = 0;
     for (let r = 0; r < h; r++) {
       const at = this.covers(pinned, rows, r) ? null : this.top + r,
         shown = at === null ? { row: pinned[r] } : rows[at];
       if (!shown) break;
-      const text = this.source.line(shown.row, 4 * cap);
+      const text = this.source.line(shown.row, max_bytes);
       let col = 0;
       for (let i = 0; i < text.length && col < cap;) {
         const raw = String.fromCodePoint(text.codePointAt(i)!);
@@ -387,6 +389,7 @@ export class Reader {
           raw === "\t" ? tab_width - (col % tab_width) : Math.max(0, codepointWidth(sourceGlyph(raw).codePointAt(0)!));
         i += raw.length;
       }
+      if (col >= cap) return cap;
       if (col > max) max = col;
     }
     return max;

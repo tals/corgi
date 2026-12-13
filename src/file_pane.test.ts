@@ -7,9 +7,10 @@ import * as fileAccess from "./file_access";
 import * as filePane from "./file_pane";
 import { Source } from "./file_source";
 import { Reader } from "./file_view";
+import * as i18n from "./i18n";
 import * as palette from "./palette";
 import * as terminalInput from "./terminal_input";
-import { Writer } from "./text";
+import { displayWidth, Writer } from "./text";
 
 const dirs: string[] = [];
 const opened: Source[] = [];
@@ -471,4 +472,91 @@ test("clicking the live/paused header badge toggles tail following, and wheel mi
   const copied = hosted.mouse(0, tx + 16, 4, true, rows, cols, 340)!;
   expect(copied.split("\n").length).toBeGreaterThanOrEqual(11);
   panes.clear();
+});
+
+test("horizontal scrolling reaches the end of lines longer than 4096 columns in code and tail modes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corgi-file-pane-long-"));
+  dirs.push(dir);
+  const long_line = "a".repeat(5990) + "END_MARKER";
+  const plain = (s: string) => s.replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+  for (const name of ["wide.ts", "wide.log"]) {
+    const path = join(dir, name);
+    writeFileSync(path, long_line + "\n");
+    const source = await Source.open(path, { follow: false });
+    opened.push(source);
+    const view = new filePane.View(new Reader(source, 1), 1);
+    const cols = 60,
+      rows = 8;
+    view.draw(cols, rows);
+    const text_w = cols - view.textColumn;
+    expect(view.reader.maxVisibleWidth(filePane.View.body(rows), view.isCode, 100)).toBe(100);
+    for (let i = 0; i < 800; i++) view.key("right", rows, cols);
+    const expected_max_shift = long_line.length - text_w + 4;
+    expect(view.shift).toBeGreaterThan(4096);
+    expect(view.shift).toBe(expected_max_shift);
+    expect(plain(view.draw(cols, rows))).toContain("END_MARKER");
+    // Scrolling further right clamps at the line's end without advancing past it.
+    view.key("right", rows, cols);
+    expect(view.shift).toBe(expected_max_shift);
+  }
+});
+
+test("footer shortcuts bind actions independently of translation spacing and wide characters", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corgi-file-pane-i18n-"));
+  dirs.push(dir);
+  const code_path = join(dir, "a.ts"),
+    log_path = join(dir, "a.log");
+  writeFileSync(code_path, "function f() {\n  one();\n}\n");
+  writeFileSync(log_path, "line 1\nline 2\n");
+  const prev = i18n.language();
+  try {
+    i18n.setLanguage("ja");
+    const code_source = await Source.open(code_path, { follow: false });
+    opened.push(code_source);
+    const code_view = new filePane.View(new Reader(code_source, 1), 1);
+    const cols = 100,
+      rows = 8;
+    const frame = code_view.draw(cols, rows).replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+    expect(frame).toContain("q 閉じる");
+    expect(frame).toContain("Z すべて折りたたむ");
+    expect(frame).toContain("g/G 先頭/末尾");
+    let x = 1;
+    const expected_code: [string, filePane.Key, filePane.Key?][] = [
+      ["q 閉じる", "quit"],
+      ["e 編集", "edit"],
+      ["z 折りたたむ", "fold"],
+      ["Z すべて折りたたむ", "fold_all"],
+      ["space ページ送り", "page_down"],
+      ["g/G 先頭/末尾", "top", "end"],
+    ];
+    for (let i = 0; i < expected_code.length; i++) {
+      if (i > 0) {
+        expect(code_view.footerItemAt(x, rows - 1, rows)).toBeNull();
+        x += 2;
+      }
+      const [text, key, second] = expected_code[i],
+        w = displayWidth(text);
+      expect(code_view.footerItemAt(x, rows - 1, rows)?.key).toBe(key);
+      expect(code_view.footerItemAt(x + w - 1, rows - 1, rows)?.key).toBe(second ?? key);
+      x += w;
+    }
+    // Clicking "Z すべて折りたたむ" folds all blocks in the standalone view.
+    const fold_all_x = 1 + displayWidth("q 閉じる  e 編集  z 折りたたむ  ") + 2;
+    code_view.mouse(0, fold_all_x, rows - 1, false, rows, cols);
+    code_view.mouse(0, fold_all_x, rows - 1, true, rows, cols);
+    expect(code_view.reader.folded).toEqual(new Set([0]));
+
+    const log_source = await Source.open(log_path, { follow: false });
+    opened.push(log_source);
+    const log_view = new filePane.View(new Reader(log_source), null);
+    log_view.draw(cols, rows);
+    const follow_x = 1 + displayWidth("q 閉じる  e 編集  ") + 1;
+    expect(log_view.footerItemAt(follow_x, rows - 1, rows)?.key).toBe("follow");
+    expect(log_view.reader.following).toBe(true);
+    log_view.mouse(0, follow_x, rows - 1, false, rows, cols);
+    log_view.mouse(0, follow_x, rows - 1, true, rows, cols);
+    expect(log_view.reader.following).toBe(false);
+  } finally {
+    i18n.setLanguage(prev);
+  }
 });

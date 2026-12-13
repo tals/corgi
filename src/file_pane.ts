@@ -160,6 +160,12 @@ export function input(events: terminalInput.Input[]): Input[] {
 
 const shift_step = 8;
 const wheel_shift_step = 4;
+interface FooterShortcut {
+  chord: string;
+  label: string;
+  key: Key;
+  second?: Key;
+}
 interface FooterItem {
   from: number;
   to: number;
@@ -205,16 +211,17 @@ export class View {
   }
   /** Scrolls horizontally by `delta` columns, clamped to the widest visible line. */
   scrollHorizontal(delta: number, rows: number, cols = this.last_cols): void {
-    if (delta < 0) {
+    if (delta <= 0) {
       this.shift = Math.max(0, this.shift + delta);
       return;
     }
     const h = View.body(rows),
       bar = this.reader.scrollbar(h) !== null ? 1 : 0,
       text_w = Math.max(1, cols - bar - this.textColumn),
-      max_width = this.reader.maxVisibleWidth(h, this.isCode),
+      target = this.shift + delta,
+      max_width = this.reader.maxVisibleWidth(h, this.isCode, target + text_w),
       max_shift = Math.max(this.shift, Math.max(0, max_width - text_w + 4));
-    this.shift = Math.min(max_shift, this.shift + delta);
+    this.shift = Math.min(max_shift, target);
   }
   /** Applies `key` in a `rows` tall pane; "quit" and "edit" are the caller's. */
   key(key: Key, rows: number, cols = this.last_cols): void {
@@ -508,6 +515,24 @@ export class View {
     });
     this.paintFooter(c, cols, rows, selection, autoscroll);
   }
+  private footerShortcuts(): FooterShortcut[] {
+    return this.reader.source.mode === "code"
+      ? [
+          { chord: "q", label: i18n.t`close`, key: "quit" },
+          { chord: "e", label: i18n.t`edit`, key: "edit" },
+          { chord: "z", label: i18n.t`fold`, key: "fold" },
+          { chord: "Z", label: i18n.t`fold all`, key: "fold_all" },
+          { chord: "space", label: i18n.t`page`, key: "page_down" },
+          { chord: "g/G", label: i18n.t`top/end`, key: "top", second: "end" },
+        ]
+      : [
+          { chord: "q", label: i18n.t`close`, key: "quit" },
+          { chord: "e", label: i18n.t`edit`, key: "edit" },
+          { chord: "F", label: i18n.t`follow`, key: "follow" },
+          { chord: "space", label: i18n.t`page`, key: "page_down" },
+          { chord: "g/G", label: i18n.t`top/end`, key: "top", second: "end" },
+        ];
+  }
   private paintFooter(
     c: Canvas,
     cols: number,
@@ -516,70 +541,40 @@ export class View {
     autoscroll: fileSelection.Autoscroll,
   ): void {
     const colors = palette.colors,
-      s = this.reader.source,
       fy = rows - 1;
     c.fill(fy, null);
     this.footer_items = [];
     const right = this.footerRight(rows, selection, autoscroll),
-      right_w = right ? displayWidth(right.text) : 0;
-    const help =
-      s.mode === "code"
-        ? i18n.t`q close  e edit  z fold  Z fold all  space page  g/G top/end`
-        : i18n.t`q close  e edit  F follow  space page  g/G top/end`;
-    const bindings: [Key, Key | undefined][] =
-      s.mode === "code"
-        ? [
-            ["quit", undefined],
-            ["edit", undefined],
-            ["fold", undefined],
-            ["fold_all", undefined],
-            ["page_down", undefined],
-            ["top", "end"],
-          ]
-        : [
-            ["quit", undefined],
-            ["edit", undefined],
-            ["follow", undefined],
-            ["page_down", undefined],
-            ["top", "end"],
-          ];
-    const parts = help.split("  "),
+      right_w = right ? displayWidth(right.text) : 0,
+      shortcuts = this.footerShortcuts(),
       show_right = right !== null && right_w > 0 && (selection !== null || cols >= right_w + 20),
       reserve = show_right ? right_w + 2 : 0,
       max_left = Math.max(1, cols - 1 - reserve);
     let x = 1;
-    for (let i = 0; i < parts.length && x < max_left; i++) {
+    for (let i = 0; i < shortcuts.length && x < max_left; i++) {
       if (i > 0) x += 2;
-      const part = parts[i],
-        binding = bindings[i],
-        part_w = displayWidth(part),
+      const item = shortcuts[i],
+        item_w = displayWidth(item.chord) + 1 + displayWidth(item.label),
         room = max_left - x;
-      if (room <= 0 || (i > 0 && part_w > room)) break;
+      if (room <= 0 || (i > 0 && item_w > room)) break;
       const from = x,
-        to = x + Math.min(part_w, room),
-        hovered =
-          binding !== undefined &&
-          this.hover_y === fy &&
-          this.hover_x !== null &&
-          this.hover_x >= from &&
-          this.hover_x < to,
-        bg = hovered ? palette.mix(colors.bg, colors.selected, 60) : null,
-        sp = part.indexOf(" ");
-      if (sp > 0 && part_w <= room) {
-        const after_key = c.text(x, fy, part.slice(0, sp), hovered ? colors.strong : colors.muted, bg, hovered, room);
-        x = c.text(
-          after_key,
-          fy,
-          part.slice(sp),
-          hovered ? colors.text : colors.faint,
-          bg,
-          false,
-          max_left - after_key,
-        );
-      } else {
-        x = c.text(x, fy, part, hovered ? colors.strong : colors.faint, bg, hovered, room);
-      }
-      if (binding && x > from) this.footer_items.push({ from, to: x, key: binding[0], second: binding[1] });
+        to = x + Math.min(item_w, room),
+        hovered = this.hover_y === fy && this.hover_x !== null && this.hover_x >= from && this.hover_x < to,
+        bg = hovered ? palette.mix(colors.bg, colors.selected, 60) : null;
+      const after_key = c.text(x, fy, item.chord, hovered ? colors.strong : colors.muted, bg, hovered, room);
+      x =
+        after_key < max_left
+          ? c.text(
+              after_key,
+              fy,
+              ` ${item.label}`,
+              hovered ? colors.text : colors.faint,
+              bg,
+              false,
+              max_left - after_key,
+            )
+          : after_key;
+      if (x > from) this.footer_items.push({ from, to: x, key: item.key, second: item.second });
     }
     if (show_right && right) {
       const rx = cols - 1 - right_w;
