@@ -253,7 +253,7 @@ for (const stopped of [false, true])
           },
         }),
       });
-      const rows = ["codex", "claude:" + dir];
+      const rows = ["codex", "claude:" + (await realpath(dir))];
       const catalog = async () => {
         const workspace = (await rpc({ op: "session.snapshot" })).workspaces[0].id;
         return (await rpc({ op: "launcher.catalog", workspace, preview: false })).agents as {
