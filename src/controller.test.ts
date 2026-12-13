@@ -6755,6 +6755,75 @@ test("a pane that names a file shows it from this viewer, and its keys scroll he
   }
 });
 
+test("dragging to a file pane's top or bottom edge autoscrolls across screens and copies on release anywhere", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-file-autoscroll-")));
+  const file = join(dir, "many.ts");
+  const lines = Array.from({ length: 150 }, (_, i) => `const line_${String(i + 1).padStart(3, "0")} = ${i + 1};`);
+  writeFileSync(file, lines.join("\n"));
+  const s: any = new Controller({ request: transport(async () => ({})).request });
+  const snapshot: any = folders(dir);
+  snapshot.panes[0].view = { path: file, line: 1, column: null };
+  s.receiveSnapshot(snapshot);
+  s.width = 120;
+  s.height = 24;
+  s.input_state.attached = true;
+  s.focusPane(1);
+  const rect = s.layoutView().placements(s.area())[0].rect;
+  const native = NativeTerminal.create(rect.w, rect.h);
+  try {
+    native.feed("\x1b[?1049h\x1b[?1003h\x1b[?1006h");
+    s.pane(1).terminal.receive(native.surface(1));
+    s.frame();
+    const hosted = s.file_panes.get(1);
+    while (!hosted.view) await Bun.sleep(1);
+    const frame0 = s.frame();
+    const tx = hosted.view.textColumn;
+    // Hovering code emits the text I-beam pointer shape; hovering scrollbar thumb emits grab.
+    await mouseInput(s, `\x1b[<35;${rect.x + tx + 2 + 1};${rect.y + 3 + 1}M`);
+    expect(s.frame()).toContain("\x1b]22;text\x1b\\");
+    await mouseInput(s, `\x1b[<35;${rect.x + rect.w};${rect.y + 2}M`);
+    expect(s.frame()).toContain("\x1b]22;grab\x1b\\");
+
+    // Click line 3, drag to footer (bottom edge of pane): schedules 15ms autoscroll ticks.
+    await mouseInput(s, `\x1b[<0;${rect.x + tx + 1};${rect.y + 3 + 1}M`);
+    await mouseInput(s, `\x1b[<32;${rect.x + tx + 15};${rect.y + rect.h}M`);
+    expect(hosted.autoscroll).toBe("down");
+    expect(s.frameDelay()).toBe(filePane.autoscroll_ms);
+    expect(s.frame()).toContain("\x1b]22;text\x1b\\");
+    expect(s.nextFrame()).toBeLessThan(Infinity);
+
+    // Advance 30 ticks (more than the whole pane height!) while pointer stays at the bottom edge.
+    const body = filePane.View.body(rect.h);
+    for (let i = 0; i < body + 12; i++) {
+      clock.advance(filePane.autoscroll_ms);
+      await s.expireInput();
+    }
+    expect(hosted.view.reader.top).toBe(body + 12);
+    expect(frame0).toContain("line_001");
+
+    // Releasing even outside the pane (over the sidebar at x = 1) copies the full multi-screen selection!
+    await mouseInput(s, `\x1b[<0;2;${rect.y + rect.h}m`);
+    expect(hosted.autoscroll).toBe("none");
+    const copied = s.clipboard.split("\n");
+    expect(copied.length).toBeGreaterThan(body + 8);
+    expect(copied[0]).toBe(lines[2]);
+    expect(copied.at(-1)).toContain(`line_${String(body + 12 + body).padStart(3, "0")}`);
+
+    // A dropped release (unexpected hover report while dragging) cancels autoscroll cleanly.
+    await mouseInput(s, `\x1b[<0;${rect.x + tx + 1};${rect.y + 5}M`);
+    await mouseInput(s, `\x1b[<32;${rect.x + tx + 5};${rect.y + 1}M`);
+    expect(hosted.autoscroll).toBe("up");
+    await mouseInput(s, `\x1b[<35;${rect.x + tx + 5};${rect.y + 5}M`);
+    expect(hosted.autoscroll).toBe("none");
+    expect(hosted.dragging).toBe(false);
+  } finally {
+    clock.reset();
+    native.destroy();
+    viewer.close(s);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("on another computer, a file's name peeks through that computer's daemon and opens with its Corgi", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-peek-remote-")));
   writeFileSync(join(dir, "app.ts"), Array.from({ length: 80 }, (_, i) => `const v${i + 1} = ${i + 1};`).join("\n"));

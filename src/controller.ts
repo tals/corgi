@@ -3796,6 +3796,7 @@ export class Controller {
     const now = milliTimestamp();
     const launch = this.launcherModel(),
       moving = launch?.managing && (!this.corgi_setup || this.corgi_setup.managing()) && launch.manager.moving();
+    if (this.file_panes.autoscrolling()) return filePane.autoscroll_ms;
     if (
       this.sidebar_rows.moving(now) ||
       moving ||
@@ -5094,6 +5095,8 @@ export class Controller {
       const asked = file.hosted.key(bytes, file.rows);
       if (asked !== filePane.quit_request) this.rememberFilePane(term.id);
       if (asked) term.send(asked);
+      const copied = file.hosted.takeCopy();
+      if (copied) this.copyText(copied);
       this.dirty = true;
       return;
     }
@@ -5121,7 +5124,12 @@ export class Controller {
     const file = this.filePane(term.id);
     if (file) {
       if (!isHover(button)) this.rememberFilePane(term.id);
-      const copied = file.hosted.mouse(button, x - rect.x, y - rect.y, release, rect.h);
+      const copied = file.hosted.mouse(button, x - rect.x, y - rect.y, release, rect.h, rect.w, milliTimestamp());
+      const asked = file.hosted.takeRequest();
+      if (asked) {
+        if (asked === filePane.quit_request) this.input_state.pane_press = null;
+        term.send(asked);
+      }
       if (copied) this.copyText(copied);
       this.dirty = true;
       return;
@@ -5138,6 +5146,16 @@ export class Controller {
     this.file_panes.sync(this.runtime.panes, this.filesOn(this.machine).files, id =>
       this.pane(id)?.terminal.send(filePane.quiet_request),
     );
+  }
+  private tickFilePanes(): void {
+    for (const [id, hosted] of this.file_panes.entries()) {
+      if (!hosted.dragging) continue;
+      const rect = this.layoutView()
+        .placements(this.area())
+        .find(p => p.id === id)?.rect;
+      if (!rect || this.input_state.pane_press !== id) hosted.cancelDrag();
+      else if (hosted.tick(rect.h, rect.w, milliTimestamp())) this.dirty = true;
+    }
   }
   /** The file shown in place of `pane`, and how tall the pane shows it. */
   private filePane(pane: number): { hosted: filePane.Hosted; rows: number } | null {
@@ -9775,6 +9793,25 @@ export class Controller {
       this.dirty = true;
       return;
     }
+    // Keep a file drag with its pane, even over the review panel or sidebar.
+    const pressed_file = cl.pane_press === null ? null : this.file_panes.get(cl.pane_press);
+    if (pressed_file && cl.pane_press !== null) {
+      const id = cl.pane_press;
+      if (release || isDrag(button) || (button & 64) !== 0) {
+        if (release) cl.pane_press = null;
+        const held = this.pane(id),
+          rect = this.layoutView()
+            .placements(this.area())
+            .find(p => p.id === id)?.rect;
+        if (held && rect) {
+          for (let k = 0; k < steps; k++) this.sendMouse(held.terminal, rect, button, x, y, release);
+          return;
+        }
+      }
+      // A hover or fresh press means the host dropped the release.
+      cl.pane_press = null;
+      pressed_file.cancelDrag();
+    }
     const review_rect = this.reviewRect();
     if (
       review_rect !== null &&
@@ -10741,6 +10778,7 @@ export class Controller {
         this.dirty = true;
       }
     }
+    this.tickFilePanes();
     if (this.onboarding && (await this.onboarding.poll(this.rpc()))) this.dirty = true;
     if (this.onboarding?.done) await this.finishOnboarding();
     if (!valid()) return;
@@ -12217,9 +12255,25 @@ export class Controller {
         file_pane: (pane, rect, w, dim) => {
           const hosted = this.file_panes.get(pane),
             at = this.pointer,
-            hover = at && rect.contains(at.x, at.y) ? at.y - rect.y : null;
-          hosted?.draw(w, rect.x, rect.y, rect.w, rect.h, hover, dim);
+            over = at !== null && rect.contains(at.x, at.y),
+            hover = over ? at.y - rect.y : null,
+            hover_x = over ? at.x - rect.x : null;
+          if (hosted) {
+            hosted.draw(w, rect.x, rect.y, rect.w, rect.h, hover, dim, hover_x);
+            const due = hosted.autoscrollDue(rect.h, rect.w);
+            if (due < Infinity)
+              this.next_frame = Math.min(this.next_frame, Date.now() + Math.max(1, due - milliTimestamp()));
+          }
           return hosted !== null;
+        },
+        file_pane_pointer: (pane, rect) => {
+          const hosted = this.file_panes.get(pane);
+          if (!hosted) return null;
+          const at = this.pointer;
+          if (!at && !hosted.dragging) return null;
+          const x = at ? at.x - rect.x : -1,
+            y = at ? at.y - rect.y : -1;
+          return { shape: hosted.pointerShape(x, y, rect.w, rect.h), dragging: hosted.dragging };
         },
         file_link: (pane, link) => this.linkFile(link.uri, link.path === true, this.pane(pane)) !== null,
         startup_waits: this.runtime.startup_waits,

@@ -12,12 +12,14 @@
 //! when a viewer asks. A viewer too old to draw the file sees the process's
 //! own drawing, and its keys work as they did.
 import { basename, dirname, resolve } from "node:path";
-import { Canvas, type Cell } from "./canvas";
+import { Canvas } from "./canvas";
+import { milliTimestamp } from "./clock";
 import * as errors from "./errors";
 import * as fileAccess from "./file_access";
 import { progressLabel, size } from "./file_peek";
+import * as fileSelection from "./file_selection";
 import { Source } from "./file_source";
-import { Reader } from "./file_view";
+import { type FoldPill, Reader } from "./file_view";
 import * as i18n from "./i18n";
 import type { FileView } from "./mirror";
 import * as os from "./os";
@@ -25,6 +27,9 @@ import * as palette from "./palette";
 import * as rpc from "./rpc";
 import * as terminalInput from "./terminal_input";
 import { directoryLabel, displayWidth, shortPath, Writer } from "./text";
+
+export type PointerShape = "default" | "pointer" | "grab" | "grabbing" | "text";
+export { autoscroll_ms } from "./file_selection";
 
 export interface Args {
   path: string;
@@ -82,9 +87,11 @@ export type Key =
   | "end"
   | "left"
   | "right"
+  | "shift_reset"
   | "follow"
   | "fold"
   | "fold_all"
+  | "copy"
   | "edit";
 const keys: Record<string, Key> = {
   q: "quit",
@@ -124,9 +131,11 @@ const keys: Record<string, Key> = {
   l: "right",
   "\x1b[C": "right",
   "\x1bOC": "right",
+  "0": "shift_reset",
   F: "follow",
   z: "fold",
   Z: "fold_all",
+  y: "copy",
   e: "edit",
   v: "edit",
 };
@@ -150,12 +159,36 @@ export function input(events: terminalInput.Input[]): Input[] {
 }
 
 const shift_step = 8;
+const wheel_shift_step = 4;
+interface FooterItem {
+  from: number;
+  to: number;
+  key: Key;
+  second?: Key;
+}
+interface MetaPart {
+  text: string;
+  color: palette.Rgb;
+  bold: boolean;
+  clickable?: boolean;
+}
 export class View {
   /** The body row under the pointer, from 0. */
   hover: number | null = null;
+  /** The pane column and row under the pointer. */
+  hover_x: number | null = null;
+  hover_y: number | null = null;
   shift = 0;
   /** Transient error from a failed file switch, cleared on the next input. */
   error: string | null = null;
+  private last_cols = 80;
+  private scrollbar_drag: { grab: number } | null = null;
+  private fold_pills = new Map<number, FoldPill>();
+  private follow_badge: { from: number; to: number } | null = null;
+  private footer_items: FooterItem[] = [];
+  private footer_press: FooterItem | null = null;
+  private pin_press: { row: number; y: number } | null = null;
+  private follow_press = false;
   constructor(
     readonly reader: Reader,
     readonly line: number | null,
@@ -164,8 +197,27 @@ export class View {
   static body(rows: number): number {
     return Math.max(1, rows - 2);
   }
+  get isCode(): boolean {
+    return this.reader.source.mode === "code";
+  }
+  get draggingScrollbar(): boolean {
+    return this.scrollbar_drag !== null;
+  }
+  /** Scrolls horizontally by `delta` columns, clamped to the widest visible line. */
+  scrollHorizontal(delta: number, rows: number, cols = this.last_cols): void {
+    if (delta < 0) {
+      this.shift = Math.max(0, this.shift + delta);
+      return;
+    }
+    const h = View.body(rows),
+      bar = this.reader.scrollbar(h) !== null ? 1 : 0,
+      text_w = Math.max(1, cols - bar - this.textColumn),
+      max_width = this.reader.maxVisibleWidth(h, this.isCode),
+      max_shift = Math.max(this.shift, Math.max(0, max_width - text_w + 4));
+    this.shift = Math.min(max_shift, this.shift + delta);
+  }
   /** Applies `key` in a `rows` tall pane; "quit" and "edit" are the caller's. */
-  key(key: Key, rows: number): void {
+  key(key: Key, rows: number, cols = this.last_cols): void {
     this.error = null;
     const r = this.reader,
       h = View.body(rows);
@@ -189,58 +241,192 @@ export class View {
         r.top = r.shownRows().length;
         return r.scroll(0, h);
       case "left":
-        this.shift = Math.max(0, this.shift - shift_step);
-        return;
+        return this.scrollHorizontal(-shift_step, rows, cols);
       case "right":
-        this.shift += shift_step;
+        return this.scrollHorizontal(shift_step, rows, cols);
+      case "shift_reset":
+        this.shift = 0;
         return;
       case "follow":
         return r.follow(!r.following);
       case "fold": {
-        const hit = this.hover === null ? null : r.at(this.hover, h, this.code),
+        const hit = this.hover === null ? null : r.at(this.hover, h, this.isCode),
           row = hit?.row ?? r.target ?? r.shownRows()[r.top]?.row;
         if (row !== undefined) r.toggleFold(row);
         return;
       }
       case "fold_all":
         return r.toggleAll();
+      case "copy":
       case "quit":
       case "edit":
         return;
     }
   }
-  /** A mouse report at `x`, `y`: the wheel scrolls, the fold marker folds. */
-  mouse(button: number, x: number, y: number, release: boolean, rows: number): void {
+  /** Starts grabbing or jumping the scrollbar when pressing on column `cols - 1`. */
+  startScrollbarDrag(x: number, y: number, rows: number, cols: number): boolean {
     const h = View.body(rows),
-      r = this.reader;
+      sb = this.reader.scrollbar(h);
+    if (!sb || x !== cols - 1 || y < 1 || y > h) return false;
+    const r = y - 1;
+    if (r >= sb.from && r < sb.from + sb.thumb) {
+      this.scrollbar_drag = { grab: r - sb.from };
+    } else {
+      const track = Math.max(1, h - sb.thumb),
+        target_from = Math.max(0, Math.min(h - sb.thumb, r - Math.floor(sb.thumb / 2))),
+        target_top = h <= sb.thumb ? 0 : Math.round((target_from * sb.max_top) / track);
+      this.reader.scroll(target_top - this.reader.top, h);
+      const next = this.reader.scrollbar(h);
+      this.scrollbar_drag = { grab: next ? Math.max(0, Math.min(next.thumb - 1, r - next.from)) : 0 };
+    }
+    return true;
+  }
+  /** Continues dragging the scrollbar thumb to pane row `y`. */
+  dragScrollbar(y: number, rows: number): boolean {
+    if (!this.scrollbar_drag) return false;
+    const h = View.body(rows),
+      sb = this.reader.scrollbar(h);
+    if (!sb) return true;
+    const r = y - 1,
+      track = Math.max(1, h - sb.thumb),
+      target_from = Math.max(0, Math.min(h - sb.thumb, r - this.scrollbar_drag.grab)),
+      target_top = h <= sb.thumb ? 0 : Math.round((target_from * sb.max_top) / track);
+    this.reader.scroll(target_top - this.reader.top, h);
+    return true;
+  }
+  /** Ends an active scrollbar drag; returns true if one was active. */
+  endScrollbarDrag(): boolean {
+    if (!this.scrollbar_drag) return false;
+    this.scrollbar_drag = null;
+    return true;
+  }
+  /** Source row of the fold pill under `(x, y)`, or null. */
+  foldPillAt(x: number, y: number, rows: number): number | null {
+    const h = View.body(rows);
+    if (y < 1 || y > h) return null;
+    const pill = this.fold_pills.get(y - 1);
+    return pill && x >= pill.from && x < pill.to ? pill.row : null;
+  }
+  /** Source row of the pinned sticky context line at pane row `y`, or null. */
+  pinnedRowAt(y: number, rows: number): number | null {
+    const h = View.body(rows);
+    if (y < 1 || y > h) return null;
+    const hit = this.reader.at(y - 1, h, this.isCode);
+    return hit && hit.index === null ? hit.row : null;
+  }
+  /** Scrolls the viewport so `row` sits at the top. */
+  jumpToRow(row: number, rows: number): void {
+    const h = View.body(rows);
+    this.reader.following = false;
+    this.reader.top = this.reader.shownIndex(row);
+    this.reader.scroll(0, h);
+  }
+  /** Whether `(x, y)` sits over the clickable live/paused badge in the header. */
+  followBadgeHit(x: number, y: number): boolean {
+    return y === 0 && this.follow_badge !== null && x >= this.follow_badge.from && x < this.follow_badge.to;
+  }
+  /** The clickable footer shortcut item under `(x, y)`, or null. */
+  footerItemAt(x: number, y: number, rows: number): { key: Key; from: number; to: number } | null {
+    if (y !== rows - 1) return null;
+    const item = this.footer_items.find(it => x >= it.from && x < it.to);
+    if (!item) return null;
+    const key = item.second && x >= (item.from + item.to) / 2 ? item.second : item.key;
+    return { key, from: item.from, to: item.to };
+  }
+  /** A mouse report at `x`, `y` for standalone `corgi __view`. Returns `"quit"` or `"edit"` when clicked. */
+  mouse(button: number, x: number, y: number, release: boolean, rows: number, cols = this.last_cols): Key | null {
+    const h = View.body(rows),
+      r = this.reader,
+      plain = button & ~28,
+      shift_mod = (button & 4) !== 0;
+    this.last_cols = cols;
+    this.hover_x = x;
+    this.hover_y = y;
     this.hover = y >= 1 && y <= h ? y - 1 : null;
-    if (release) return;
-    if (button !== 35) this.error = null;
-    if (button === 64 || button === 65) return r.scroll(button === 64 ? -3 : 3, h);
+    if (release) {
+      if (this.endScrollbarDrag()) return null;
+      if (this.follow_press) {
+        this.follow_press = false;
+        if (this.followBadgeHit(x, y)) r.follow(!r.following);
+        return null;
+      }
+      if (this.pin_press) {
+        const pin = this.pin_press;
+        this.pin_press = null;
+        if (y === pin.y) this.jumpToRow(pin.row, rows);
+        return null;
+      }
+      if (this.footer_press) {
+        const item = this.footer_press;
+        this.footer_press = null;
+        if (y === rows - 1 && x >= item.from && x < item.to) {
+          const k = item.second && x >= (item.from + item.to) / 2 ? item.second : item.key;
+          if (k === "quit" || k === "edit") return k;
+          this.key(k, rows, cols);
+        }
+      }
+      return null;
+    }
+    if (plain === 32) {
+      this.dragScrollbar(y, rows);
+      return null;
+    }
+    if (plain === 35) return null;
+    this.error = null;
+    if (plain === 66 || plain === 67 || (shift_mod && (plain === 64 || plain === 65))) {
+      this.scrollHorizontal(
+        plain === 66 || (shift_mod && plain === 64) ? -wheel_shift_step : wheel_shift_step,
+        rows,
+        cols,
+      );
+      return null;
+    }
+    if (plain === 64 || plain === 65) {
+      r.scroll(plain === 64 ? -3 : 3, h);
+      return null;
+    }
+    if (plain !== 0) return null;
+    if (this.followBadgeHit(x, y)) {
+      this.follow_press = true;
+      return null;
+    }
+    const footer = this.footer_items.find(it => y === rows - 1 && x >= it.from && x < it.to);
+    if (footer) {
+      this.footer_press = footer;
+      return null;
+    }
+    if (this.startScrollbarDrag(x, y, rows, cols)) return null;
+    const pin = this.pinnedRowAt(y, rows);
+    if (pin !== null) {
+      this.pin_press = { row: pin, y };
+      return null;
+    }
+    const pill = this.foldPillAt(x, y, rows);
+    if (pill !== null) {
+      r.toggleFold(pill);
+      return null;
+    }
     // Pinned lines have no fold marker.
-    const hit = button === 0 && x <= 1 && this.hover !== null ? r.at(this.hover, h, this.code) : null;
+    const hit = x <= 1 && this.hover !== null ? r.at(this.hover, h, this.isCode) : null;
     if (hit && hit.index !== null && r.foldEnds().has(hit.row)) r.toggleFold(hit.row);
+    return null;
   }
   /** The line the editor opens at: the one the text named while it shows,
    * else the first under the pinned lines. */
   lineShown(rows: number): number | null {
     const r = this.reader,
       h = View.body(rows),
-      pins = r.pinned(h, this.code).length;
+      pins = r.pinned(h, this.isCode).length;
     if (r.target !== null) {
       const at = r.shownIndex(r.target);
       if (at >= r.top + pins && at < r.top + h) return r.source.number(r.target);
     }
-    const first = r.at(pins, h, this.code);
+    const first = r.at(pins, h, this.isCode);
     return first ? r.source.number(first.row) : this.line;
   }
   /** The pane column the file's text starts at, past its fold marks and line numbers. */
   get textColumn(): number {
-    return this.reader.textColumn(this.code);
-  }
-  /** Code pins the lines that open its blocks and folds. */
-  private get code(): boolean {
-    return this.reader.source.mode === "code";
+    return this.reader.textColumn(this.isCode);
   }
   draw(cols: number, rows: number): string {
     const c = new Canvas(0, 0, cols, rows),
@@ -251,54 +437,210 @@ export class View {
     w.write("\x1b[?2026l");
     return w.s;
   }
+  private scrollbarState(rows: number, cols: number): "idle" | "hover" | "drag" {
+    if (this.scrollbar_drag !== null) return "drag";
+    const h = View.body(rows);
+    if (
+      this.hover_x === cols - 1 &&
+      this.hover_y !== null &&
+      this.hover_y >= 1 &&
+      this.hover_y <= h &&
+      this.reader.scrollbar(h) !== null
+    )
+      return "hover";
+    return "idle";
+  }
   /** Fills `c`, `cols` by `rows`, with the header, the file and the keys. */
-  paint(c: Canvas, cols: number, rows: number): void {
+  paint(
+    c: Canvas,
+    cols: number,
+    rows: number,
+    selection: fileSelection.Summary | null = null,
+    autoscroll: fileSelection.Autoscroll = "none",
+  ): void {
     const colors = palette.colors,
       r = this.reader,
       s = r.source,
       h = View.body(rows);
+    this.last_cols = cols;
     r.sync(h);
     c.fill(0, colors.surface);
     const meta = this.meta(),
-      meta_w = displayWidth(meta.map(m => m[0]).join(""));
+      meta_w = displayWidth(meta.map(m => m.text).join(""));
     let x = c.text(1, 0, basename(s.path), colors.strong, colors.surface, true, cols - 2);
     const room = cols - 4 - meta_w - x;
     x = c.text(x + 2, 0, shortPath(directoryLabel(dirname(s.path)), room), colors.muted, colors.surface, false, room);
     let mx = cols - 1 - meta_w;
-    for (const [text, color, bold] of meta) mx = c.text(mx, 0, text, color, colors.surface, bold);
+    let badge_from = -1,
+      badge_to = -1;
+    let probe = mx;
+    for (const part of meta) {
+      const w = displayWidth(part.text);
+      if (part.clickable) {
+        if (badge_from < 0) badge_from = probe;
+        badge_to = probe + w;
+      }
+      probe += w;
+    }
+    this.follow_badge = badge_from >= 0 && badge_to > badge_from ? { from: badge_from, to: badge_to } : null;
+    const badge_hover =
+      this.follow_badge !== null &&
+      this.hover_y === 0 &&
+      this.hover_x !== null &&
+      this.hover_x >= this.follow_badge.from &&
+      this.hover_x < this.follow_badge.to;
+    const badge_bg = badge_hover ? palette.mix(colors.surface, colors.selected, 65) : colors.surface;
+    for (const part of meta) {
+      const bg = part.clickable ? badge_bg : colors.surface,
+        fg = part.clickable && badge_hover && part.color === colors.muted ? colors.text : part.color;
+      mx = c.text(mx, 0, part.text, fg, bg, part.bold || (!!part.clickable && badge_hover));
+    }
     r.draw(c, 0, 1, cols, h, {
       bg: null,
       hover: this.hover,
-      context: this.code,
-      folds: this.code,
+      hover_x: this.hover_x,
+      context: this.isCode,
+      folds: this.isCode,
       scrollbar: true,
+      scrollbar_state: this.scrollbarState(rows, cols),
+      fold_pills: this.fold_pills,
       shift: this.shift,
     });
+    this.paintFooter(c, cols, rows, selection, autoscroll);
+  }
+  private paintFooter(
+    c: Canvas,
+    cols: number,
+    rows: number,
+    selection: fileSelection.Summary | null,
+    autoscroll: fileSelection.Autoscroll,
+  ): void {
+    const colors = palette.colors,
+      s = this.reader.source,
+      fy = rows - 1;
+    c.fill(fy, null);
+    this.footer_items = [];
+    const right = this.footerRight(rows, selection, autoscroll),
+      right_w = right ? displayWidth(right.text) : 0;
     const help =
       s.mode === "code"
         ? i18n.t`q close  e edit  z fold  Z fold all  space page  g/G top/end`
         : i18n.t`q close  e edit  F follow  space page  g/G top/end`;
-    c.fill(rows - 1, null);
-    c.text(1, rows - 1, help, colors.faint, null, false, cols - 2);
+    const bindings: [Key, Key | undefined][] =
+      s.mode === "code"
+        ? [
+            ["quit", undefined],
+            ["edit", undefined],
+            ["fold", undefined],
+            ["fold_all", undefined],
+            ["page_down", undefined],
+            ["top", "end"],
+          ]
+        : [
+            ["quit", undefined],
+            ["edit", undefined],
+            ["follow", undefined],
+            ["page_down", undefined],
+            ["top", "end"],
+          ];
+    const parts = help.split("  "),
+      show_right = right !== null && right_w > 0 && (selection !== null || cols >= right_w + 20),
+      reserve = show_right ? right_w + 2 : 0,
+      max_left = Math.max(1, cols - 1 - reserve);
+    let x = 1;
+    for (let i = 0; i < parts.length && x < max_left; i++) {
+      if (i > 0) x += 2;
+      const part = parts[i],
+        binding = bindings[i],
+        part_w = displayWidth(part),
+        room = max_left - x;
+      if (room <= 0 || (i > 0 && part_w > room)) break;
+      const from = x,
+        to = x + Math.min(part_w, room),
+        hovered =
+          binding !== undefined &&
+          this.hover_y === fy &&
+          this.hover_x !== null &&
+          this.hover_x >= from &&
+          this.hover_x < to,
+        bg = hovered ? palette.mix(colors.bg, colors.selected, 60) : null,
+        sp = part.indexOf(" ");
+      if (sp > 0 && part_w <= room) {
+        const after_key = c.text(x, fy, part.slice(0, sp), hovered ? colors.strong : colors.muted, bg, hovered, room);
+        x = c.text(
+          after_key,
+          fy,
+          part.slice(sp),
+          hovered ? colors.text : colors.faint,
+          bg,
+          false,
+          max_left - after_key,
+        );
+      } else {
+        x = c.text(x, fy, part, hovered ? colors.strong : colors.faint, bg, hovered, room);
+      }
+      if (binding && x > from) this.footer_items.push({ from, to: x, key: binding[0], second: binding[1] });
+    }
+    if (show_right && right) {
+      const rx = cols - 1 - right_w;
+      if (rx >= 1) c.text(rx, fy, right.text, right.color, null, false, cols - 1 - rx);
+    }
   }
-  private meta(): [string, palette.Rgb, boolean][] {
+  private footerRight(
+    rows: number,
+    selection: fileSelection.Summary | null,
+    autoscroll: fileSelection.Autoscroll,
+  ): { text: string; color: palette.Rgb } | null {
+    const colors = palette.colors,
+      r = this.reader,
+      s = r.source;
+    if (selection) {
+      const arrow = autoscroll === "up" ? "▲ " : autoscroll === "down" ? "▼ " : "";
+      if (selection.lines > 1) {
+        const count = selection.lines,
+          lines_label = i18n.t`${count} lines`,
+          text =
+            selection.from_line !== null && selection.to_line !== null
+              ? `${arrow}L${selection.from_line}–${selection.to_line} · ${lines_label}`
+              : `${arrow}${lines_label}`;
+        return { text, color: colors.accent };
+      }
+      const count = selection.chars ?? 0,
+        chars_label = count === 1 ? i18n.t`1 char` : i18n.t`${count} chars`,
+        text =
+          selection.from_line !== null ? `${arrow}L${selection.from_line} · ${chars_label}` : `${arrow}${chars_label}`;
+      return { text, color: colors.accent };
+    }
+    const h = View.body(rows),
+      pins = r.pinned(h, this.isCode).length,
+      first = r.at(pins, h, this.isCode),
+      num = first ? s.number(first.row) : null,
+      shift_part = this.shift > 0 ? ` · +${this.shift}` : "";
+    if (s.mode === "code" && s.count > 0 && num !== null)
+      return { text: `L${num}/${s.count}${shift_part}`, color: colors.faint };
+    if (num !== null) return { text: `L${num}${shift_part}`, color: colors.faint };
+    if (this.shift > 0) return { text: `+${this.shift}`, color: colors.faint };
+    return null;
+  }
+  private meta(): MetaPart[] {
     const colors = palette.colors,
       r = this.reader,
       s = r.source,
       bytes = size(s.size),
       failure = this.error ?? s.error;
-    if (failure !== null) return [[i18n.t`Can't read it: ${failure}`, colors.hot, false]];
+    if (failure !== null) return [{ text: i18n.t`Can't read it: ${failure}`, color: colors.hot, bold: false }];
     if (s.mode === "code") {
       const count = s.lines.length;
-      return [[i18n.t`${count} lines · ${bytes}`, colors.faint, false]];
+      return [{ text: i18n.t`${count} lines · ${bytes}`, color: colors.faint, bold: false }];
     }
-    if (s.scan !== null && s.seeking !== null) return [[progressLabel(s.seeking, s.scan), colors.accent, false]];
+    if (s.scan !== null && s.seeking !== null)
+      return [{ text: progressLabel(s.seeking, s.scan), color: colors.accent, bold: false }];
     const fresh = r.fresh;
-    const out: [string, palette.Rgb, boolean][] = [[`${bytes}  `, colors.faint, false]];
-    if (r.following) out.push([i18n.t`● following`, colors.accent, true]);
+    const out: MetaPart[] = [{ text: `${bytes}  `, color: colors.faint, bold: false }];
+    if (r.following) out.push({ text: i18n.t`● following`, color: colors.accent, bold: true, clickable: true });
     else {
-      out.push([i18n.t`‖ paused`, colors.muted, false]);
-      if (fresh > 0) out.push([i18n.t` · ${fresh} new`, colors.accent, false]);
+      out.push({ text: i18n.t`‖ paused`, color: colors.muted, bold: false, clickable: true });
+      if (fresh > 0) out.push({ text: i18n.t` · ${fresh} new`, color: colors.accent, bold: false, clickable: true });
     }
     return out;
   }
@@ -366,14 +708,23 @@ export function requests(text: string): { found: Request[]; other: string; rest:
 const sameView = (a: FileView, b: FileView): boolean =>
   a.path === b.path && a.line === b.line && a.end_line === b.end_line && a.column === b.column;
 
+type ClickTarget =
+  | { kind: "follow" }
+  | { kind: "pin"; row: number; y: number }
+  | { kind: "pill"; row: number; x: number; y: number }
+  | { kind: "footer"; key: Key; from: number; to: number };
+
 /** A pane's file as this viewer reads and shows it. */
 export class Hosted {
   view: View | null = null;
   error: string | null = null;
   private closed = false;
-  /** A drag over the file's text, in the pane's cells, at the scroll it began at. */
-  private drag: { x: number; y: number; to: { x: number; y: number } | null; top: number } | null = null;
-  private painted: Canvas | null = null;
+  private gesture = new fileSelection.Gesture();
+  private cols = 80;
+  private rows = 24;
+  private pending_request = "";
+  private pending_copy: string | null = null;
+  private click_target: ClickTarget | null = null;
   constructor(
     readonly file: FileView,
     readonly files: fileAccess.Files,
@@ -399,76 +750,265 @@ export class Hosted {
   shows(file: FileView, files: fileAccess.Files): boolean {
     return files === this.files && sameView(file, this.file);
   }
+  /** True while actively dragging a text selection or the scrollbar thumb. */
+  get dragging(): boolean {
+    return this.gesture.dragging || (this.view?.draggingScrollbar ?? false);
+  }
+  /** Current edge autoscroll direction during a drag selection. */
+  get autoscroll(): fileSelection.Autoscroll {
+    return this.gesture.autoscroll;
+  }
+  /** Consumes any pane-process request queued by a footer click (`q close` / `e edit`). */
+  takeRequest(): string {
+    const req = this.pending_request;
+    this.pending_request = "";
+    return req;
+  }
+  /** Consumes any text queued for copying by a keyboard shortcut (`y` / `Ctrl+C`). */
+  takeCopy(): string | null {
+    const text = this.pending_copy;
+    this.pending_copy = null;
+    return text;
+  }
+  /** Stops an active drag or autoscroll (e.g. when focus leaves or a release was dropped). */
+  cancelDrag(): void {
+    this.gesture.cancelDrag();
+    this.view?.endScrollbarDrag();
+    this.click_target = null;
+  }
+  private viewport(rows: number, cols: number): fileSelection.Viewport {
+    const view = this.view!;
+    return { reader: view.reader, rows, cols, code: view.isCode, shift: view.shift, text_col: view.textColumn };
+  }
   /** Applies the key a viewer encoded for the pane; a paste is no key.
    * Returns what to send the pane's process, if anything. */
   key(bytes: string | Uint8Array | number[], rows: number): string {
     const view = this.view,
-      key = keys[typeof bytes === "string" ? bytes : Buffer.from(bytes).toString("latin1")];
+      raw = typeof bytes === "string" ? bytes : Buffer.from(bytes).toString("latin1"),
+      key = keys[raw];
+    if (raw === "\x1b" && view && this.gesture.hasSelection(view.reader.source)) {
+      this.gesture.clear();
+      return "";
+    }
+    if (raw === "\x03" && view && this.gesture.hasSelection(view.reader.source)) {
+      this.pending_copy = this.gesture.selectedText(view.reader.source);
+      return "";
+    }
+    if (key === "copy" && view) {
+      this.pending_copy = this.gesture.selectedText(view.reader.source);
+      return "";
+    }
     if (key === "quit") return quit_request;
     if (key === "edit") return editRequest(view ? view.lineShown(rows) : this.file.line);
     if (key && view) {
-      this.drag = null;
-      view.key(key, rows);
+      this.cancelDrag();
+      view.key(key, rows, this.cols);
     }
     return "";
   }
   /** A mouse report in the pane's cells, with or without Shift. A drag
-   * selects the text it crosses; returns that text when it ends, to copy. */
-  mouse(button: number, x: number, y: number, release: boolean, rows: number): string | null {
+   * selects the text it crosses (scrolling at top/bottom edges); returns that text when it ends, to copy. */
+  mouse(
+    button: number,
+    x: number,
+    y: number,
+    release: boolean,
+    rows: number,
+    cols = this.cols,
+    now = milliTimestamp(),
+  ): string | null {
     const view = this.view,
-      plain = button & ~28;
+      plain = button & ~28,
+      shift_mod = (button & 4) !== 0;
     if (!view) return null;
-    const cell = { x: Math.max(view.textColumn, x), y: Math.min(Math.max(1, y), View.body(rows)) };
-    if (release) return this.drag?.to ? this.selected() : null;
+    this.cols = cols;
+    this.rows = rows;
+    const h = View.body(rows);
+    view.hover_x = x;
+    view.hover_y = y;
+    view.hover = y >= 1 && y <= h ? y - 1 : null;
+    const vp = this.viewport(rows, cols);
+    if (release) {
+      if (view.endScrollbarDrag()) {
+        this.click_target = null;
+        return null;
+      }
+      const target = this.click_target;
+      this.click_target = null;
+      if (target?.kind === "follow") {
+        if (view.followBadgeHit(x, y)) view.reader.follow(!view.reader.following);
+        return null;
+      }
+      if (target?.kind === "footer") {
+        if (y === rows - 1 && x >= target.from && x < target.to) {
+          if (target.key === "quit") this.pending_request = quit_request;
+          else if (target.key === "edit") this.pending_request = editRequest(view.lineShown(rows));
+          else view.key(target.key, rows, cols);
+        }
+        return null;
+      }
+      if (target?.kind === "pin") {
+        if (y === target.y) view.jumpToRow(target.row, rows);
+        return null;
+      }
+      if (target?.kind === "pill" && x === target.x && y === target.y) {
+        this.gesture.clear();
+        view.reader.toggleFold(target.row);
+        return null;
+      }
+      return this.gesture.release(vp);
+    }
     if (plain === 32) {
-      if (this.drag && (this.drag.to || cell.x !== this.drag.x || cell.y !== this.drag.y)) this.drag.to = cell;
+      if (view.dragScrollbar(y, rows)) return null;
+      if (this.click_target && this.click_target.kind !== "pill") {
+        if (
+          (this.click_target.kind === "pin" && y !== this.click_target.y) ||
+          (this.click_target.kind === "follow" && !view.followBadgeHit(x, y)) ||
+          (this.click_target.kind === "footer" &&
+            (y !== rows - 1 || x < this.click_target.from || x >= this.click_target.to))
+        )
+          this.click_target = null;
+        return null;
+      }
+      if (this.click_target?.kind === "pill" && (x !== this.click_target.x || y !== this.click_target.y))
+        this.click_target = null;
+      this.gesture.drag(vp, x, y, now);
       return null;
     }
-    if (plain !== 35)
-      this.drag = plain === 0 && x >= view.textColumn ? { ...cell, to: null, top: view.reader.top } : null;
-    view.mouse(plain, x, y, release, rows);
+    if (plain === 35) {
+      if (this.dragging) this.cancelDrag();
+      return null;
+    }
+    view.error = null;
+    if (plain === 66 || plain === 67 || (shift_mod && (plain === 64 || plain === 65))) {
+      view.scrollHorizontal(
+        plain === 66 || (shift_mod && plain === 64) ? -wheel_shift_step : wheel_shift_step,
+        rows,
+        cols,
+      );
+      if (this.gesture.dragging) this.gesture.afterScroll(this.viewport(rows, cols));
+      return null;
+    }
+    if (plain === 64 || plain === 65) {
+      view.reader.scroll(plain === 64 ? -3 : 3, h);
+      if (this.gesture.dragging) {
+        if (view.reader.following) view.reader.following = false;
+        this.gesture.afterScroll(vp);
+      }
+      return null;
+    }
+    if (plain !== 0) {
+      this.cancelDrag();
+      return null;
+    }
+    this.click_target = null;
+    if (view.followBadgeHit(x, y)) {
+      this.click_target = { kind: "follow" };
+      return null;
+    }
+    if (y === 0) {
+      this.gesture.clear();
+      return null;
+    }
+    const footer = view.footerItemAt(x, y, rows);
+    if (footer) {
+      this.click_target = { kind: "footer", ...footer };
+      return null;
+    }
+    if (y >= rows - 1) {
+      this.gesture.clear();
+      return null;
+    }
+    if (view.startScrollbarDrag(x, y, rows, cols)) {
+      this.gesture.clear();
+      return null;
+    }
+    const pin = view.pinnedRowAt(y, rows);
+    if (pin !== null) {
+      this.gesture.clear();
+      this.click_target = { kind: "pin", row: pin, y };
+      return null;
+    }
+    // Pinned lines have no fold marker.
+    const hit = view.hover !== null ? view.reader.at(view.hover, h, view.isCode) : null;
+    if (view.isCode && x <= 1 && hit && hit.index !== null && view.reader.foldEnds().has(hit.row)) {
+      view.reader.toggleFold(hit.row);
+      return null;
+    }
+    const marks = view.isCode ? 2 : 0;
+    if (x < view.textColumn) {
+      const has_numbers = view.reader.source.number(view.reader.source.count - 1) !== null;
+      if (has_numbers && x >= marks) this.gesture.press(vp, x, y, now, "line");
+      else this.gesture.clear();
+      return null;
+    }
+    const pill = view.foldPillAt(x, y, rows);
+    if (pill !== null) this.click_target = { kind: "pill", row: pill, x, y };
+    this.gesture.press(vp, x, y, now);
     return null;
   }
-  /** The drag's ends in reading order, while what it began over still shows. */
-  private range(): { from: { x: number; y: number }; to: { x: number; y: number } } | null {
-    const drag = this.drag;
-    if (!drag?.to || !this.view || this.view.reader.top !== drag.top) return null;
-    const forward = drag.y < drag.to.y || (drag.y === drag.to.y && drag.x <= drag.to.x);
-    return forward ? { from: drag, to: drag.to } : { from: drag.to, to: drag };
+  /** Advances Ghostty-policy edge autoscroll by 1 row when due. Returns true when viewport/selection changed. */
+  tick(rows = this.rows, cols = this.cols, now = milliTimestamp()): boolean {
+    if (!this.view) return false;
+    this.rows = rows;
+    this.cols = cols;
+    return this.gesture.tick(this.viewport(rows, cols), now);
   }
-  /** The selected cells of each row the drag crosses, as last drawn. */
-  private *crossed(): Generator<Cell[]> {
-    const range = this.range(),
-      c = this.painted;
-    if (!range || !c || !this.view) return;
-    for (let y = range.from.y; y <= range.to.y && y < c.h; y++) {
-      const row = c.cells[y],
-        from = y === range.from.y ? range.from.x : this.view.textColumn,
-        to = y === range.to.y ? range.to.x : c.w - 1;
-      // The scrollbar is no text.
-      yield row.slice(from, to + 1).filter((cell, i) => from + i < c.w - 1 || cell.ch !== "┃");
+  /** Next autoscroll tick timestamp (`milliTimestamp`), or `Infinity` when idle. */
+  autoscrollDue(rows = this.rows, cols = this.cols): number {
+    if (!this.view) return Infinity;
+    return this.gesture.autoscrollDue(this.viewport(rows, cols));
+  }
+  /** The host pointer shape for pane-local `(x, y)`. */
+  pointerShape(x: number, y: number, cols = this.cols, rows = this.rows): PointerShape {
+    const view = this.view;
+    if (!view) return "default";
+    if (view.draggingScrollbar) return "grabbing";
+    if (this.gesture.dragging) return "text";
+    if (x < 0 || y < 0 || x >= cols || y >= rows) return "default";
+    if (y === 0) return view.followBadgeHit(x, y) ? "pointer" : "default";
+    if (y === rows - 1) return view.footerItemAt(x, y, rows) ? "pointer" : "default";
+    const h = View.body(rows),
+      sb = view.reader.scrollbar(h);
+    if (sb && x === cols - 1) {
+      const r = y - 1;
+      return r >= sb.from && r < sb.from + sb.thumb ? "grab" : "pointer";
     }
-  }
-  private selected(): string {
-    const lines = [...this.crossed()].map(cells =>
-      cells
-        .map(cell => cell.ch)
-        .join("")
-        .trimEnd(),
-    );
-    return lines.join("\n");
+    if (view.pinnedRowAt(y, rows) !== null) return "pointer";
+    if (view.foldPillAt(x, y, rows) !== null) return "pointer";
+    const hit = view.reader.at(y - 1, h, view.isCode);
+    if (view.isCode && x <= 1)
+      return hit && hit.index !== null && view.reader.foldEnds().has(hit.row) ? "pointer" : "default";
+    if (x < view.textColumn) return hit && view.reader.source.number(hit.row) !== null ? "pointer" : "default";
+    return "text";
   }
   /** Draws the pane at `x`, `y`, dimmed behind a dialog; `hover` is the pane row under the pointer. */
-  draw(w: Writer, x: number, y: number, cols: number, rows: number, hover: number | null, dim = false): void {
+  draw(
+    w: Writer,
+    x: number,
+    y: number,
+    cols: number,
+    rows: number,
+    hover: number | null,
+    dim = false,
+    hover_x: number | null = null,
+  ): void {
     const c = new Canvas(x, y, cols, rows),
       colors = palette.colors,
       view = this.view;
+    this.cols = cols;
+    this.rows = rows;
     if (view) {
-      view.hover = hover !== null && hover >= 1 && hover <= View.body(rows) ? hover - 1 : null;
-      view.paint(c, cols, rows);
-      this.painted = c;
-      for (const cells of this.crossed())
-        for (const cell of cells) Object.assign(cell, { fg: colors.strong, bg: palette.selection_bg });
+      const suppress_hover = this.dragging;
+      view.hover_y = suppress_hover ? null : hover;
+      view.hover_x = suppress_hover ? null : hover_x;
+      view.hover = !suppress_hover && hover !== null && hover >= 1 && hover <= View.body(rows) ? hover - 1 : null;
+      view.reader.sync(View.body(rows));
+      this.gesture.sync(view.reader.source);
+      const vp = this.viewport(rows, cols),
+        scroll_dir = this.gesture.autoscrollDue(vp) < Infinity ? this.gesture.autoscroll : "none";
+      view.paint(c, cols, rows, this.gesture.summary(view.reader.source), scroll_dir);
+      this.gesture.paint(c, vp);
     } else {
       const failure = this.error;
       for (let r = 0; r < rows; r++) c.fill(r, r === 0 ? colors.surface : null);
@@ -481,6 +1021,7 @@ export class Hosted {
   }
   close(): void {
     this.closed = true;
+    this.gesture.clear();
     void this.view?.reader.source.close();
   }
 }
@@ -551,6 +1092,13 @@ export class Panes {
   }
   get(pane: number): Hosted | null {
     return this.shown.get(pane) ?? null;
+  }
+  entries(): IterableIterator<[number, Hosted]> {
+    return this.shown.entries();
+  }
+  autoscrolling(): boolean {
+    for (const hosted of this.shown.values()) if (hosted.autoscroll !== "none") return true;
+    return false;
   }
   clear(): void {
     for (const hosted of this.shown.values()) hosted.close();
@@ -718,16 +1266,19 @@ export async function run(argv: string[]): Promise<void> {
     if (escape) clearTimeout(escape);
     escape = null;
     if (paused) return;
-    const rows = out.rows || 24;
+    const rows = out.rows || 24,
+      cols = out.columns || 80;
     for (const event of input(events)) {
       if ("mouse" in event) {
-        const m = event.mouse;
-        view!.mouse(m.button, m.x, m.y, m.release, rows);
+        const m = event.mouse,
+          clicked = view!.mouse(m.button, m.x, m.y, m.release, rows, cols);
+        if (clicked === "quit") return finished();
+        if (clicked === "edit") return void edit();
         continue;
       }
       if (event.key === "quit") return finished();
       if (event.key === "edit") return void edit();
-      view!.key(event.key, rows);
+      view!.key(event.key, rows, cols);
     }
     schedule();
     // A read can end partway through a key; a lone Escape is one once nothing follows it.

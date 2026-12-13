@@ -271,6 +271,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '[""," agents"]': v0 => `${v0} 个智能体`,
     '[""," archived"]': v0 => `${v0} 个已归档`,
     '[""," changed"]': v0 => `${v0} 处更改`,
+    '[""," chars"]': v0 => `${v0} 个字符`,
     '[""," commit"]': v0 => `${v0} 次提交`,
     '[""," commits"]': v0 => `${v0} 次提交`,
     '[""," file"]': v0 => `${v0} 个文件`,
@@ -280,6 +281,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '[""," in ",""]': (v0, v1) => `${v1} 中有 ${v0} 个`,
     '[""," leading process "," ago"]': (v0, v1) => `前 ${v0} 个进程 · ${v1}前`,
     '[""," leading processes "," ago"]': (v0, v1) => `前 ${v0} 个进程 · ${v1}前`,
+    '[""," lines"]': v0 => `${v0} 行`,
     '[""," lines · ",""]': (v0, v1) => `${v0} 行 · ${v1}`,
     '[""," more outside "," · tab widens"]': (v0, v1) => `${v1} 之外另有 ${v0} 个 · Tab 扩大范围`,
     '[""," note"]': v0 => `${v0} 条批注`,
@@ -356,6 +358,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["/"]': () => `/`,
     '["/ search  "]': () => `/ 搜索  `,
     '["0 Off"]': () => `0 关闭`,
+    '["1 char"]': () => `1 个字符`,
     '["100 Bright"]': () => `100 明亮`,
     '["? keymap"]': () => `? 键位图`,
     '["A $ needs a variable after it, such as $NAME"]': () => `$ 后须跟变量名，例如 $NAME`,
@@ -1792,6 +1795,7 @@ ${v1} 使用该账号。
     '[""," agents"]': v0 => `${v0}エージェント`,
     '[""," archived"]': v0 => `アーカイブ済み ${v0} 件`,
     '[""," changed"]': v0 => `${v0}件変更`,
+    '[""," chars"]': v0 => `${v0}文字`,
     '[""," commit"]': v0 => `${v0}コミット`,
     '[""," commits"]': v0 => `${v0}コミット`,
     '[""," file"]': v0 => `${v0}ファイル`,
@@ -1801,6 +1805,7 @@ ${v1} 使用该账号。
     '[""," in ",""]': (v0, v1) => `${v1}内に${v0}件`,
     '[""," leading process "," ago"]': (v0, v1) => `上位${v0}プロセス・${v1}前`,
     '[""," leading processes "," ago"]': (v0, v1) => `上位${v0}プロセス・${v1}前`,
+    '[""," lines"]': v0 => `${v0}行`,
     '[""," lines · ",""]': (v0, v1) => `${v0}行 · ${v1}`,
     '[""," more outside "," · tab widens"]': (v0, v1) => `${v1}の外にほか${v0}件 · tabで範囲拡大`,
     '[""," note"]': v0 => `${v0}件のコメント`,
@@ -1877,6 +1882,7 @@ ${v1} 使用该账号。
     '["/"]': () => `/`,
     '["/ search  "]': () => `/ 検索  `,
     '["0 Off"]': () => `0 オフ`,
+    '["1 char"]': () => `1文字`,
     '["100 Bright"]': () => `100 明るい`,
     '["? keymap"]': () => `? キー割り当て`,
     '["A $ needs a variable after it, such as $NAME"]': () => `$の後には変数名が必要です（例：$NAME）`,
@@ -3339,6 +3345,7 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '[""," agents"]': v0 => `에이전트 ${v0}개`,
     '[""," archived"]': v0 => `보관됨 ${v0}개`,
     '[""," changed"]': v0 => `${v0}개 변경됨`,
+    '[""," chars"]': v0 => `${v0}자`,
     '[""," commit"]': v0 => `커밋 ${v0}개`,
     '[""," commits"]': v0 => `커밋 ${v0}개`,
     '[""," file"]': v0 => `파일 ${v0}개`,
@@ -3348,6 +3355,7 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '[""," in ",""]': (v0, v1) => `${v1}에 ${v0}개`,
     '[""," leading process "," ago"]': (v0, v1) => `상위 프로세스 ${v0}개 · ${v1} 전`,
     '[""," leading processes "," ago"]': (v0, v1) => `상위 프로세스 ${v0}개 · ${v1} 전`,
+    '[""," lines"]': v0 => `${v0}행`,
     '[""," lines · ",""]': (v0, v1) => `${v0}행 · ${v1}`,
     '[""," more outside "," · tab widens"]': (v0, v1) => `${v1} 밖에 ${v0}개 더 · Tab 범위 넓히기`,
     '[""," note"]': v0 => `메모 ${v0}개`,
@@ -3426,6 +3434,7 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '["/"]': () => `/`,
     '["/ search  "]': () => `/ 검색  `,
     '["0 Off"]': () => `0 끄기`,
+    '["1 char"]': () => `1자`,
     '["100 Bright"]': () => `100 밝게`,
     '["? keymap"]': () => `? 키맵`,
     '["A $ needs a variable after it, such as $NAME"]': () => `$ 뒤에는 $NAME과 같은 변수가 필요합니다`,
@@ -4982,6 +4991,20 @@ claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트
     },
     '[""," archived"]': v0 => `В архиве: ${v0}`,
     '[""," changed"]': v0 => `изменено: ${v0}`,
+    '[""," chars"]': v0 => {
+      switch (plural("ru", Number(v0))) {
+        case "one":
+          return `${v0} символ`;
+        case "few":
+          return `${v0} символа`;
+        case "many":
+          return `${v0} символов`;
+        case "other":
+          return `${v0} символа`;
+        default:
+          return `${v0} символа`;
+      }
+    },
     '[""," commit"]': v0 => {
       switch (plural("ru", Number(v0))) {
         case "one":
@@ -5093,6 +5116,20 @@ claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트
           return `${v0} ведущих процесса ${v1} назад`;
         default:
           return `${v0} ведущих процесса ${v1} назад`;
+      }
+    },
+    '[""," lines"]': v0 => {
+      switch (plural("ru", Number(v0))) {
+        case "one":
+          return `${v0} строка`;
+        case "few":
+          return `${v0} строки`;
+        case "many":
+          return `${v0} строк`;
+        case "other":
+          return `${v0} строки`;
+        default:
+          return `${v0} строки`;
       }
     },
     '[""," lines · ",""]': (v0, v1) => {
@@ -5392,6 +5429,7 @@ claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트
     '["/"]': () => `/`,
     '["/ search  "]': () => `/ поиск  `,
     '["0 Off"]': () => `0 Выкл.`,
+    '["1 char"]': () => `1 символ`,
     '["100 Bright"]': () => `100 Ярко`,
     '["? keymap"]': () => `? клавиши`,
     '["A $ needs a variable after it, such as $NAME"]': () => `После $ нужно имя переменной, например $NAME`,
