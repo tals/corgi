@@ -1,3 +1,4 @@
+import type { PointerShape } from "./file_pane";
 import type * as viewerRef from "./viewer_ref";
 import type { Template as Action } from "./action";
 import type * as workspaceArchive from "./workspace_archive";
@@ -222,6 +223,8 @@ export interface Ui {
   /** Draws the file a pane's `view` names at `rect`, dimmed as a pane is
    * behind a dialog, or false while it has none to draw. */
   file_pane: (pane: number, rect: Rect, w: Writer, dim: boolean) => boolean;
+  /** Pointer shape for a file pane after it paints, and whether it is mid-drag. */
+  file_pane_pointer: (pane: number, rect: Rect) => { shape: PointerShape; dragging: boolean } | null;
   /** Whether a path a pane's text shows is a file, which hovering underlines. */
   file_link: (pane: number, link: { uri: string; path?: boolean }) => boolean;
   resources: any;
@@ -350,6 +353,7 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     link_card: null,
     file_peek: null,
     file_pane: () => false,
+    file_pane_pointer: () => null,
     file_link: () => false,
     resources: { workspaces: [] },
     resource_hover: null,
@@ -1137,6 +1141,8 @@ export function frame(
       found === "agent_new" ||
       found === "agent_options";
   }
+  let file_pane_drag_shape: PointerShape | null = null;
+  let file_pane_hover_shape: PointerShape | null = null;
   for (const place of view.placements(area)) {
     if (place.rect.w === 0 || place.rect.h === 0) continue;
     const p = panes.find(pane => pane.id === place.id);
@@ -1150,6 +1156,9 @@ export function frame(
     }
     if (p.view && u.file_pane(p.id, r, w, dimsPanes(u))) {
       w.write("\x1b[0m");
+      const ptr = u.file_pane_pointer(p.id, r);
+      if (ptr?.dragging) file_pane_drag_shape = ptr.shape;
+      else if (ptr && u.pointer && r.contains(u.pointer.x, u.pointer.y)) file_pane_hover_shape = ptr.shape;
       continue;
     }
     p.terminal.updateRender();
@@ -1622,34 +1631,51 @@ export function frame(
       (manager_box.contains(u.pointer.x, u.pointer.y) || managed.manager.drag?.active)
         ? managed.manager.pointerShape(manager_box, managed.manageModel(), u.pointer.x, u.pointer.y)
         : null;
+  const pointerName = (s: PointerShape): string =>
+    s === "pointer"
+      ? handShape(u.iterm2_pointer)
+      : (s === "grab" || s === "grabbing") && u.iterm2_pointer
+        ? "fleur"
+        : s === "text" && u.iterm2_pointer
+          ? "xterm"
+          : s;
+  const hover_file_shape =
+    file_pane_hover_shape !== null &&
+    u.pointer !== null &&
+    noOverlay(u) &&
+    !on_card &&
+    !on_machine_card &&
+    !on_link_card &&
+    !on_peek &&
+    !covered.some(b => b.contains(u.pointer!.x, u.pointer!.y))
+      ? file_pane_hover_shape
+      : null;
   const shape =
     manager_shape !== null
-      ? manager_shape === "pointer"
-        ? handShape(u.iterm2_pointer)
-        : (manager_shape === "grab" || manager_shape === "grabbing") && u.iterm2_pointer
-          ? "fleur"
-          : manager_shape === "text" && u.iterm2_pointer
-            ? "xterm"
-            : manager_shape
+      ? pointerName(manager_shape)
       : dragging
         ? u.iterm2_pointer
           ? "fleur"
           : "grabbing"
-        : over_grip
-          ? u.iterm2_pointer
-            ? "fleur"
-            : "grab"
-          : axis !== null
-            ? axis === "horizontal"
-              ? u.iterm2_pointer
-                ? "sb_h_double_arrow"
-                : "ew-resize"
-              : u.iterm2_pointer
-                ? "sb_v_double_arrow"
-                : "ns-resize"
-            : link_pointer || hovered_uri !== null
-              ? handShape(u.iterm2_pointer)
-              : "default";
+        : file_pane_drag_shape !== null
+          ? pointerName(file_pane_drag_shape)
+          : over_grip
+            ? u.iterm2_pointer
+              ? "fleur"
+              : "grab"
+            : axis !== null
+              ? axis === "horizontal"
+                ? u.iterm2_pointer
+                  ? "sb_h_double_arrow"
+                  : "ew-resize"
+                : u.iterm2_pointer
+                  ? "sb_v_double_arrow"
+                  : "ns-resize"
+              : link_pointer || hovered_uri !== null
+                ? handShape(u.iterm2_pointer)
+                : hover_file_shape !== null
+                  ? pointerName(hover_file_shape)
+                  : "default";
   w.write(`\x1b]22;${shape}\x1b\\`);
   w.write("\x1b[?2026l");
   if (retained) for (const rect of covered) retained.cover(rect);

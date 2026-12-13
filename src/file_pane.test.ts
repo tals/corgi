@@ -303,3 +303,172 @@ test("failed optimistic switches report the error and restore the previous file 
   expect(panes.get(3)!.file).toEqual(first);
   panes.clear();
 });
+
+test("interactive scrollbar drags and track-clicks without selecting text, and exposes pointer shapes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corgi-file-pane-sb-"));
+  dirs.push(dir);
+  const path = join(dir, "long.ts");
+  writeFileSync(path, Array.from({ length: 300 }, (_, i) => `const v${i + 1} = ${i + 1};`).join("\n"));
+  let woke = () => {};
+  const panes = new filePane.Panes(() => woke());
+  const ready = new Promise<void>(resolve => (woke = resolve));
+  panes.sync([{ id: 1, view: { path, line: 1, end_line: null, column: null } }], fileAccess.here);
+  await ready;
+  const hosted = panes.get(1)!;
+  opened.push(hosted.view!.reader.source);
+  const cols = 60,
+    rows = 20;
+  const draw = (hy: number | null = null, hx: number | null = null) => {
+    const w = new Writer();
+    hosted.draw(w, 0, 0, cols, rows, hy, false, hx);
+    return w.s.replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+  };
+  draw();
+  expect(hosted.view!.reader.top).toBe(0);
+  // Pointer shapes distinguish text, line numbers, scrollbar thumb and track.
+  expect(hosted.pointerShape(hosted.view!.textColumn + 2, 3, cols, rows)).toBe("text");
+  expect(hosted.pointerShape(3, 3, cols, rows)).toBe("pointer");
+  expect(hosted.pointerShape(cols - 1, 1, cols, rows)).toBe("grab");
+  expect(hosted.pointerShape(cols - 1, 15, cols, rows)).toBe("pointer");
+
+  // Grab the scrollbar thumb at row 1, drag to row 10, release: scrolls smoothly and copies nothing.
+  expect(hosted.mouse(0, cols - 1, 1, false, rows, cols, 100)).toBeNull();
+  expect(hosted.pointerShape(cols - 1, 1, cols, rows)).toBe("grabbing");
+  expect(hosted.mouse(32, cols - 10, 10, false, rows, cols, 110)).toBeNull();
+  const dragged_top = hosted.view!.reader.top;
+  expect(dragged_top).toBeGreaterThan(100);
+  expect(hosted.mouse(0, cols - 10, 10, true, rows, cols, 120)).toBeNull();
+  expect(hosted.dragging).toBe(false);
+
+  // Clicking the track near the bottom jumps directly near the end.
+  expect(hosted.mouse(0, cols - 1, 18, false, rows, cols, 200)).toBeNull();
+  expect(hosted.view!.reader.top).toBeGreaterThan(dragged_top);
+  expect(hosted.mouse(0, cols - 1, 18, true, rows, cols, 210)).toBeNull();
+  panes.clear();
+});
+
+test("line-number gutter drags, pinned header clicks, fold pills, horizontal wheel, footer actions and selection keys work", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corgi-file-pane-ux-"));
+  dirs.push(dir);
+  const path = join(dir, "code.ts");
+  const lines = [
+    "export class Widget {",
+    "  run() {",
+    ...Array.from({ length: 40 }, (_, i) => `    const step_${i + 1} = "${"abcdefghij".repeat(6)}";`),
+    "  }",
+    "}",
+  ];
+  writeFileSync(path, lines.join("\n"));
+  let woke = () => {};
+  const panes = new filePane.Panes(() => woke());
+  const ready = new Promise<void>(resolve => (woke = resolve));
+  panes.sync([{ id: 2, view: { path, line: 25, end_line: null, column: null } }], fileAccess.here);
+  await ready;
+  const hosted = panes.get(2)!;
+  opened.push(hosted.view!.reader.source);
+  const cols = 60,
+    rows = 16;
+  const render = (hy: number | null = null, hx: number | null = null) => {
+    const w = new Writer();
+    hosted.draw(w, 0, 0, cols, rows, hy, false, hx);
+    return w.s.replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+  };
+  render();
+
+  // Pinned context header at y = 1 shows "export class Widget {"; clicking it jumps to line 1.
+  expect(hosted.pointerShape(10, 1, cols, rows)).toBe("pointer");
+  hosted.mouse(0, 10, 1, false, rows, cols, 100);
+  hosted.mouse(0, 10, 1, true, rows, cols, 110);
+  expect(hosted.view!.reader.top).toBe(0);
+
+  // Fold row 0 via chevron, render to populate fold pill, then click the pill to unfold.
+  hosted.mouse(0, 0, 1, false, rows, cols, 200);
+  hosted.mouse(0, 0, 1, true, rows, cols, 210);
+  expect(hosted.view!.reader.folded.has(0)).toBe(true);
+  const folded_frame = render();
+  expect(folded_frame).toContain("⋯ 43 lines");
+  const pill_x = hosted.view!.textColumn + "export class Widget {".length + 2;
+  expect(hosted.pointerShape(pill_x, 1, cols, rows)).toBe("pointer");
+  hosted.mouse(0, pill_x, 1, false, rows, cols, 300);
+  hosted.mouse(0, pill_x, 1, true, rows, cols, 310);
+  expect(hosted.view!.reader.folded.has(0)).toBe(false);
+  render();
+
+  // Click and drag along the line-number gutter past the bottom edge to select whole lines across screens!
+  const gutter_x = 3;
+  hosted.mouse(0, gutter_x, 3, false, rows, cols, 400); // line 3 (step_1)
+  hosted.mouse(32, gutter_x, rows - 1, false, rows, cols, 410); // footer -> autoscroll down
+  expect(hosted.autoscroll).toBe("down");
+  expect(render()).toContain("▼ ");
+  for (let i = 0; i < 10; i++) hosted.tick(rows, cols, 425 + i * filePane.autoscroll_ms);
+  const gutter_copy = hosted.mouse(0, gutter_x, rows - 1, true, rows, cols, 700)!;
+  const copied_lines = gutter_copy.split("\n");
+  expect(copied_lines[0]).toBe(lines[2]);
+  expect(copied_lines.length).toBeGreaterThan(18);
+  expect(render()).toContain(`${copied_lines.length} lines`);
+
+  // `y` copies the active selection again; first `Esc` clears selection instead of closing; second `Esc` closes.
+  expect(hosted.key("y", rows)).toBe("");
+  expect(hosted.takeCopy()).toBe(gutter_copy);
+  expect(hosted.key("\x1b", rows)).toBe("");
+  expect(hosted.key("y", rows)).toBe("");
+  expect(hosted.takeCopy()).toBeNull();
+  expect(hosted.key("\x1b", rows)).toBe(filePane.quit_request);
+
+  // Horizontal wheel (button 67 / Shift+wheel 69) shifts right and clamps; `0` resets shift.
+  hosted.mouse(67, 15, 5, false, rows, cols, 800);
+  expect(hosted.view!.shift).toBe(4);
+  hosted.mouse(65 | 4, 15, 5, false, rows, cols, 810);
+  expect(hosted.view!.shift).toBe(8);
+  hosted.key("0", rows);
+  expect(hosted.view!.shift).toBe(0);
+
+  // Clicking footer `e edit` and `q close` queues edit/quit requests.
+  render();
+  expect(hosted.pointerShape(1, rows - 1, cols, rows)).toBe("pointer");
+  hosted.mouse(0, 10, rows - 1, false, rows, cols, 900); // "e edit"
+  hosted.mouse(0, 10, rows - 1, true, rows, cols, 910);
+  expect(hosted.takeRequest()).toBe(filePane.editRequest(hosted.view!.lineShown(rows)));
+  hosted.mouse(0, 2, rows - 1, false, rows, cols, 920); // "q close"
+  hosted.mouse(0, 2, rows - 1, true, rows, cols, 930);
+  expect(hosted.takeRequest()).toBe(filePane.quit_request);
+  panes.clear();
+});
+
+test("clicking the live/paused header badge toggles tail following, and wheel mid-drag updates selection", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corgi-file-pane-log-"));
+  dirs.push(dir);
+  const path = join(dir, "server.log");
+  writeFileSync(path, Array.from({ length: 100 }, (_, i) => `2026-11-08 INFO row-${i + 1}`).join("\n") + "\n");
+  let woke = () => {};
+  const panes = new filePane.Panes(() => woke());
+  const ready = new Promise<void>(resolve => (woke = resolve));
+  panes.sync([{ id: 4, view: { path, line: null, end_line: null, column: null } }], fileAccess.here);
+  await ready;
+  const hosted = panes.get(4)!;
+  opened.push(hosted.view!.reader.source);
+  const cols = 60,
+    rows = 12;
+  const w = new Writer();
+  hosted.draw(w, 0, 0, cols, rows, null);
+  expect(hosted.view!.reader.following).toBe(true);
+  // Click the header "● following" badge near the right edge to pause, then click again to resume.
+  expect(hosted.pointerShape(cols - 3, 0, cols, rows)).toBe("pointer");
+  hosted.mouse(0, cols - 3, 0, false, rows, cols, 100);
+  hosted.mouse(0, cols - 3, 0, true, rows, cols, 110);
+  expect(hosted.view!.reader.following).toBe(false);
+  hosted.draw(new Writer(), 0, 0, cols, rows, null);
+  hosted.mouse(0, cols - 3, 0, false, rows, cols, 200);
+  hosted.mouse(0, cols - 3, 0, true, rows, cols, 210);
+  expect(hosted.view!.reader.following).toBe(true);
+
+  // Scrolling the wheel up while dragging extends selection across scrolled rows without cancelling drag!
+  const tx = hosted.view!.textColumn;
+  hosted.mouse(0, tx + 20, 8, false, rows, cols, 300);
+  hosted.mouse(32, tx + 16, 4, false, rows, cols, 310);
+  hosted.mouse(64, tx + 16, 4, false, rows, cols, 320); // wheel up 3 rows mid-drag
+  hosted.mouse(64, tx + 16, 4, false, rows, cols, 330); // wheel up 3 more rows mid-drag
+  const copied = hosted.mouse(0, tx + 16, 4, true, rows, cols, 340)!;
+  expect(copied.split("\n").length).toBeGreaterThanOrEqual(11);
+  panes.clear();
+});

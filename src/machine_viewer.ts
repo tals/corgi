@@ -882,7 +882,7 @@ export async function run(
       const due = Math.min(parser.due(), ...endpoints.map(endpoint => endpoint.due())) - performance.now();
       await wake.wait(
         now - active_at < idle_after_ms
-          ? Math.max(1, Math.min(16, due))
+          ? Math.max(1, Math.min(16, due, view.nextFrame() - Date.now()))
           : Math.max(
               1,
               Math.min(

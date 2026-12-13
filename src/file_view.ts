@@ -10,23 +10,39 @@ import * as i18n from "./i18n";
 import * as logSyntax from "./log_syntax";
 import * as palette from "./palette";
 import * as syntax from "./review/syntax";
-import { codepointWidth } from "./text";
+import { codepointWidth, displayWidth } from "./text";
 
 export const tab_width = 4;
 /** How far up the opening of a block is looked for. */
 const context_reach = 4000;
 
 type Span = [number, number, logSyntax.Kind];
+export interface Scrollbar {
+  from: number;
+  thumb: number;
+  max_top: number;
+}
+export interface FoldPill {
+  row: number;
+  from: number;
+  to: number;
+}
 export interface Look {
   /** The background, or null for the terminal's own. */
   bg: palette.Rgb | null;
   /** The drawn row the pointer is over, from 0 at the top. */
   hover?: number | null;
+  /** The canvas column the pointer is over, when hovering the body. */
+  hover_x?: number | null;
   /** Pin the lines that open the blocks the top row is in. */
   context?: boolean;
   /** Show fold markers before the line numbers. */
   folds?: boolean;
   scrollbar?: boolean;
+  /** Scrollbar visual state when `scrollbar` is on. */
+  scrollbar_state?: "idle" | "hover" | "drag";
+  /** Populated with each visible closed fold's pill column span, keyed by body row. */
+  fold_pills?: Map<number, FoldPill>;
   /** Columns scrolled right. */
   shift?: number;
 }
@@ -344,12 +360,44 @@ export class Reader {
     const last = this.source.number(this.source.count - 1);
     return (folds ? 2 : 0) + (last === null ? 0 : Math.max(3, String(last).length)) + 1;
   }
+  /** The scrollbar thumb's start row and length within `h` body rows, or null while everything fits. */
+  scrollbar(h: number): Scrollbar | null {
+    const total = this.shownRows().length;
+    if (total <= h || h < 1) return null;
+    const thumb = Math.max(1, Math.round((h * h) / total)),
+      max_top = total - h,
+      from = Math.round(((h - thumb) * this.top) / max_top);
+    return { from, thumb, max_top };
+  }
+  /** Widest display width among the `h` rows currently in view, capped for huge lines. */
+  maxVisibleWidth(h: number, context: boolean, cap = 4096): number {
+    const rows = this.shownRows(),
+      pinned = this.pinned(h, context);
+    let max = 0;
+    for (let r = 0; r < h; r++) {
+      const at = this.covers(pinned, rows, r) ? null : this.top + r,
+        shown = at === null ? { row: pinned[r] } : rows[at];
+      if (!shown) break;
+      const text = this.source.line(shown.row, 4 * cap);
+      let col = 0;
+      for (let i = 0; i < text.length && col < cap;) {
+        const raw = String.fromCodePoint(text.codePointAt(i)!);
+        if (raw === "\r" && i === text.length - 1) break;
+        col +=
+          raw === "\t" ? tab_width - (col % tab_width) : Math.max(0, codepointWidth(sourceGlyph(raw).codePointAt(0)!));
+        i += raw.length;
+      }
+      if (col > max) max = col;
+    }
+    return max;
+  }
   /** Draws `h` rows from the top into `c` at `x`, `y`, `w` wide. */
   draw(c: Canvas, x: number, y: number, w: number, h: number, look: Look): void {
     const colors = palette.colors,
       s = this.source,
       rows = this.shownRows(),
       bg = look.bg;
+    look.fold_pills?.clear();
     for (let r = 0; r < h; r++) c.fill(y + r, bg, x, x + w);
     if (s.binary || s.count === 0) {
       c.text(x + 2, y, s.binary ? i18n.t`Binary file` : i18n.t`Empty file`, colors.muted, bg, false, w - 2);
@@ -359,8 +407,11 @@ export class Reader {
       digits = last === null ? 0 : Math.max(3, String(last).length),
       marks = look.folds ? 2 : 0,
       text_x = x + this.textColumn(look.folds ?? false),
-      bar = look.scrollbar && rows.length > h ? 1 : 0,
-      text_w = Math.max(0, x + w - bar - text_x);
+      sb = look.scrollbar ? this.scrollbar(h) : null,
+      sb_state = look.scrollbar_state ?? "idle",
+      bar = sb ? 1 : 0,
+      text_w = Math.max(0, x + w - bar - text_x),
+      hover_x = look.hover_x ?? null;
     const pinned = this.pinned(h, look.context ?? false);
     const ends = look.folds ? this.foldEnds() : null;
     const pin_bg = palette.mix(bg ?? colors.bg, colors.selected, 45);
@@ -370,7 +421,7 @@ export class Reader {
       if (!shown) break;
       const row = shown.row,
         target = at !== null && this.inTarget(row),
-        hover = r === look.hover,
+        hover = r === look.hover && sb_state === "idle",
         row_bg =
           at === null
             ? hover
@@ -382,30 +433,51 @@ export class Reader {
                 ? palette.mix(bg ?? colors.bg, colors.selected, 50)
                 : bg;
       c.fill(y + r, row_bg, x, x + w - bar);
-      if (look.folds && at !== null && ends?.has(row))
+      if (look.folds && at !== null && ends?.has(row)) {
+        const on_mark = hover && hover_x !== null && hover_x >= x && hover_x <= x + 1;
         c.put(
           x,
           y + r,
           shown.to !== undefined ? "▸" : "▾",
-          shown.to !== undefined || hover ? colors.muted : colors.line,
+          on_mark ? colors.accent : shown.to !== undefined || hover ? colors.muted : colors.line,
           row_bg,
         );
+      }
       const number = s.number(row);
-      if (number !== null)
+      if (number !== null) {
+        const on_gutter = hover && hover_x !== null && hover_x >= x + marks && hover_x < text_x;
         c.text(
           x + marks,
           y + r,
           String(number).padStart(digits),
-          target ? colors.accent : hover ? colors.muted : colors.faint,
+          target ? colors.accent : on_gutter ? colors.text : hover ? colors.muted : colors.faint,
           row_bg,
           target,
         );
+      }
       const col = target && number === this.target_line ? this.column : null;
       const end = this.drawLine(c, text_x, y + r, text_w, row, row_bg, col, look.shift ?? 0);
       if (shown.to !== undefined) {
         const hidden = shown.to - row,
           pill = i18n.t` ⋯ ${hidden} lines `,
-          after = c.text(end + 1, y + r, pill, colors.muted, colors.selected, false, text_x + text_w - end - 1);
+          pill_from = end + 1,
+          pill_room = text_x + text_w - pill_from,
+          on_pill =
+            hover &&
+            hover_x !== null &&
+            pill_room > 0 &&
+            hover_x >= pill_from &&
+            hover_x < pill_from + Math.min(displayWidth(pill), pill_room);
+        const after = c.text(
+          pill_from,
+          y + r,
+          pill,
+          on_pill ? colors.strong : colors.muted,
+          on_pill ? palette.mix(colors.selected, colors.accent, 25) : colors.selected,
+          false,
+          pill_room,
+        );
+        if (after > pill_from) look.fold_pills?.set(r, { row, from: pill_from, to: after });
         if (closer.test(s.line(shown.to)))
           c.text(
             after + 1,
@@ -418,10 +490,14 @@ export class Reader {
           );
       }
     }
-    if (bar) {
-      const thumb = Math.max(1, Math.round((h * h) / rows.length)),
-        from = Math.round(((h - thumb) * this.top) / Math.max(1, rows.length - h));
-      for (let r = from; r < from + thumb && r < h; r++) c.put(x + w - 1, y + r, "┃", colors.line, bg);
+    if (sb) {
+      const bar_x = x + w - 1;
+      if (sb_state !== "idle") {
+        const track = palette.mix(bg ?? colors.bg, colors.line, sb_state === "drag" ? 60 : 45);
+        for (let r = 0; r < h; r++) c.put(bar_x, y + r, "│", track, bg);
+      }
+      const thumb_fg = sb_state === "drag" ? colors.accent : sb_state === "hover" ? colors.muted : colors.line;
+      for (let r = sb.from; r < sb.from + sb.thumb && r < h; r++) c.put(bar_x, y + r, "┃", thumb_fg, bg);
     }
   }
   /** One row's text from `shift` columns in, cut with "›" past `w`.
