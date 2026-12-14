@@ -6810,8 +6810,7 @@ export class Controller {
     const running: launcherResume.Open[] = [];
     for (const p of this.runtime.panes) {
       const provider = p.agent.provider;
-      if (!provider) continue;
-      if (p.agent.session.length === 0 || running.length === launcherResume.max_open) continue;
+      if (!provider || p.agent.session.length === 0) continue;
       running.push({ provider, session: p.agent.session, pane: p.id, folder: this.agentFolder(p) });
     }
     const now = nowSeconds();

@@ -1,5 +1,5 @@
 import * as protocol from "./protocol";
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { Runtime } from "./runtime";
 import { Workspace } from "./workspace";
 import { execute, location, snapshot, viewerSnapshot } from "./session";
@@ -429,6 +429,46 @@ test("a viewer's snapshot leaves out conversations nothing is attached to", () =
     expect(shown.map(a => a.id)).toEqual([attached.id, child.id]);
     expect(shown[0].attachments).toBe(1);
     expect(snapshot(r).conversations.length).toBe(3);
+  } finally {
+    r.destroy();
+  }
+});
+test("agent.resume reuses an already-open conversation pane instead of spawning a duplicate", async () => {
+  const { r, home, away } = setup();
+  try {
+    const session = "87c5a4a9-d23b-4769-9493-9d8c6a92c4e8",
+      existing = addPane(r, away),
+      actor = r.conversations.get("antigravity", session);
+    existing.attachment.select(actor);
+    const resume = (asleep: boolean) =>
+      execute(r, ctx, {
+        "agent.resume": {
+          workspace: home.id,
+          cwd: "/tmp",
+          provider: "antigravity",
+          session,
+          asleep,
+          name: "",
+          account: "",
+        },
+      });
+    // Live pane is returned as-is without creating a second pane.
+    expect(await resume(false)).toMatchObject({ pane: existing.id, workspace: away.id });
+    expect(r.panes).toHaveLength(1);
+    // Dormant pane stays asleep for asleep resumes and wakes for active resumes.
+    existing.dormant = true;
+    existing.terminal.exited = true;
+    const wake = spyOn(r, "wake").mockResolvedValue(undefined);
+    expect(await resume(true)).toMatchObject({ pane: existing.id, workspace: away.id });
+    expect(wake).not.toHaveBeenCalled();
+    expect(await resume(false)).toMatchObject({ pane: existing.id, workspace: away.id });
+    expect(wake).toHaveBeenCalledWith(existing.id, ctx, false);
+    expect(r.panes).toHaveLength(1);
+    // An exited non-dormant pane no longer blocks resuming a fresh pane.
+    existing.dormant = false;
+    const reopened = await resume(true);
+    expect(reopened.pane).not.toBe(existing.id);
+    expect(r.panes).toHaveLength(2);
   } finally {
     r.destroy();
   }

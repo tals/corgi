@@ -11050,6 +11050,69 @@ test("renaming a workspace while the compact sidebar is folded does not leak the
   }
 });
 
+test("resuming an open conversation past 64 panes focuses the existing pane instead of spawning a duplicate", async () => {
+  const count = 70,
+    panes = Array.from({ length: count }, (_, i) => {
+      const id = i + 1;
+      return {
+        id,
+        workspace: 1,
+        tab: id,
+        cols: 80,
+        rows: 20,
+        label: "",
+        cwd: "/src/app",
+        agent: {
+          provider: "antigravity",
+          state: "idle",
+          session: `session-${id}`,
+          name: `Agent ${id}`,
+          observation: { completed: 0, read: 0 },
+        },
+      };
+    });
+  const { s, sent } = recording({
+    workspaces: [
+      {
+        id: 1,
+        name: "app",
+        cwd: "/src/app",
+        model: {
+          nodes: panes.map(p => ({ pane: p.id })),
+          tabs: panes.map((p, i) => ({ id: p.id, root: i })),
+          revision: 0,
+        },
+      },
+    ],
+    panes,
+    conversations: [],
+    headless_sessions: [],
+  });
+  try {
+    expect(s.running).toHaveLength(count);
+    await s.resumeEntry(
+      {
+        provider: "antigravity",
+        account: "",
+        session: `session-${count}`,
+        title: `Agent ${count}`,
+        first: "",
+        last: "",
+        cwd: "/src/app",
+        branch: "",
+        updated_at: 1,
+        interrupted: false,
+        starred: false,
+      },
+      1,
+    );
+    expect(sent.filter(c => "agent.resume" in c)).toEqual([]);
+    expect(s.focused()?.id).toBe(count);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 function mouseInput(view: any, sequence: string): Promise<void> {
   const event = new terminalInput.Parser().feed(Buffer.from(sequence))[0];
   if (event.kind !== "mouse") throw Error("InvalidMouseFixture");
