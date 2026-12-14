@@ -820,7 +820,6 @@ export type Hit =
   | { tag: "agent_new" }
   | { tag: "agent_options" }
   | { tag: "entry"; entry: number }
-  | { tag: "agent_select" }
   | {
       tag: "agent_selection";
       action: "agent-select-menu" | "agent-select-clear";
@@ -1903,22 +1902,6 @@ export class View {
     if (this.band) return 0;
     return this.width > 0 && this.drawer === null ? this.width : this.cols >= 64 ? 3 : 0;
   }
-  /** The button shares a row with the badge for agents scrolled off the top. */
-  private selectLabel(): string | null {
-    if (
-      !this.count ||
-      this.search ||
-      this.selection ||
-      this.focus === "agents" ||
-      this.drawer ||
-      this.part === "workspaces" ||
-      this.in_column
-    )
-      return null;
-    const label = i18n.t`[Select]`;
-    const above = this.colView(0).badge("above");
-    return above && above.x <= displayWidth(label) ? null : label;
-  }
   private selectionButtons() {
     const menu = this.selection!.menu;
     const clear = i18n.t`[Clear]`;
@@ -1948,7 +1931,6 @@ export class View {
             return { tag: "agent_selection", action: b.action };
       return hit("none");
     }
-    if (y === v.middle() + 1 && x >= 1 && x <= displayWidth(v.selectLabel() ?? "")) return hit("agent_select");
     if (y === 0 && v.single() !== "agents") {
       if (v.workspaceScope()?.contains(x, y)) return hit("workspace_scope");
       if (x >= v.width - (v.workspace_scope ? 2 : 5)) return hit("toggle");
@@ -2371,8 +2353,6 @@ export class View {
       if (grip) w.write(boxed ? grip : fg("faint") + grip + fg("line"));
       w.write(stroke.repeat(run - left - grip.length) + (!boxed ? "┥" : v.focused() === "agents" ? "┐" : "┘"));
     }
-    const select = v.selectLabel();
-    if (select) v.line(w, v.middle() + 1, select, new Style({ fg: "muted", bg: "bg" }).sgr());
     v.drawAgents(w, entries, workspaces, now_ms);
     if (v.selection && !v.search) {
       const { count, hidden } = v.selection;

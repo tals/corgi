@@ -11461,6 +11461,8 @@ test.each([...sidebar.render_methods])(
         await s.input(bytes(`\x1b[<${button};${x + 1};${y + 1}M\x1b[<${button};${x + 1};${y + 1}m`));
       };
       await click(0, 3, s.sidebarView([]).middle() + 1);
+      expect(s.sidebar_focus).toBeNull();
+      await s.perform({ name: "choose-agent" });
       expect(s.sidebar_focus).not.toBeNull();
       const view = s.sidebarView(s.sidebarEntries());
       const row = (pane: number) => {

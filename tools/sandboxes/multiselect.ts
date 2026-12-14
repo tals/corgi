@@ -98,7 +98,7 @@ export const world: World = {
     return [
       "Twelve fake agents in app and one in docs. Switch between Dual View and Unified View in the agents menu.",
       ...table([
-        ["[Select]", `click below the agents header, or press ${s.prefixName} a`],
+        [`${s.prefixName} a`, "focus the agent list"],
         ["Space", "select / deselect the cursor's agent; arrows or j/k move"],
         ["Shift+↑↓", "select consecutive agents; reverse direction to select fewer"],
         ["Ctrl-click", "select / deselect an agent without opening it"],

@@ -1083,7 +1083,6 @@ export function frame(
           case "agent_scope":
           case "agent_new":
           case "agent_options":
-          case "agent_select":
           case "agent_selection":
           case "link_pane":
           case "active":

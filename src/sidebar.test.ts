@@ -1119,7 +1119,7 @@ test("compact sidebar draws one tree of two-line workspaces and one-line agents 
     "  workspaces     [ + ]  <  │",
     "  ━━━━━━━━━━━━━━━━━━━━━━━━━┥",
     "  agents: Unified▾ New  ▾  │",
-    "  [Select]                 │",
+    "                           │",
     " ▾ corgi          1▶ 1● 1● │",
     " ┃                         │",
     " ├●  api refactor       ↳2 │",
@@ -2398,16 +2398,15 @@ test("a selection leaves its agent visible at the lowest split and in a short un
   }
 });
 
-test("top-docked sidebar keeps [Select] and selection controls in the agents column", () => {
+test("the top-docked sidebar keeps selection controls in the active list footer", () => {
   const entries = [entry({ target: viewerRef.pane(1, 1), name: "agent 1" })];
   const workspaces = [workspaceEntry({ id: viewerRef.workspace(1, 1), name: "app", cwd: "/app", active: true })];
   const idle = View.init(100, 40, true, 0, entries.length, null, 14)
     .withWorkspaces(workspaces.length, 0)
     .withEntries(entries);
   const idleText = hostText(draw(idle, entries, workspaces), 100, 40);
-  expect(idleText).toContain("[Select]");
-  expect(idle.hit(idle.agentsX() + 3, idle.agents().middle() + 1)).toEqual(H("agent_select"));
-  expect(idle.hit(3, idle.agents().middle() + 1)).not.toEqual(H("agent_select"));
+  expect(idleText).not.toContain("[Select]");
+  expect(idle.hit(idle.agentsX() + 3, idle.agents().middle() + 1)).toEqual(H("none"));
 
   const active = idle.clone();
   active.focus = "agents";

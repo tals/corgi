@@ -1992,12 +1992,6 @@ export class Controller {
     const entries = this.sidebarEntries(),
       view = this.sidebarView(entries),
       hit = view.hit(x, y);
-    if (hit.tag === "agent_select" && (button & 3) === 0) {
-      this.enterSidebar("agents");
-      if (this.sidebar_focus) this.sidebar_focus.selecting = true;
-      this.ui_mouse_down = true;
-      return true;
-    }
     if (hit.tag === "agent_selection" && (button & 3) === 0) {
       this.ui_mouse_down = true;
       if (this.sidebar_focus?.section() !== "agents") this.enterSidebar("agents");

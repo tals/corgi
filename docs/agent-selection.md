@@ -2,7 +2,7 @@
 
 Try the isolated world with `./go.ts --sandbox multiselect`. It contains twelve fake agents in `app` and another in `docs`. Use `--restart` to reseed it after closing agents.
 
-Click **[Select]** below the agents header, or use **prefix, a** to focus the agent list. The sandbox prints its prefix when it starts.
+Use **prefix, a** to focus the agent list. The sandbox prints its prefix when it starts.
 
 Try selecting two agents in the split sidebar (**Dual View**), then choose **Unified View → By Workspace** from the agents menu. Both agents stay selected. Fold their workspace to see the hidden count. **Actions** still applies to the whole selection, including hidden agents.
 
