@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import * as viewerRef from "./viewer_ref";
 import { Selection } from "./agent_selection";
-import { entry } from "./sidebar";
+import { badgeCounts, entry } from "./sidebar";
 
 const rows = [1, 2, 3, 4, 5].map(pane => entry({ target: viewerRef.pane(1, pane) }));
 
@@ -72,6 +72,25 @@ test("selection holds ordering and grouping while refreshing statuses and removi
   expect(held[0].group).toMatchObject({ agents: 4, working: 1 });
   s.clear();
   expect(s.ordered(reordered, new Set())).toBe(reordered);
+});
+
+test("folded badges track results that finish or are read during selection", () => {
+  const s = new Selection();
+  const header = entry({ target: { section: "working" } });
+  const agent = rows[0];
+  const finished = { ...agent, attention: "finished" as const };
+  s.toggle(agent.target);
+  s.ordered([header, { ...agent, state: "working" }], new Set());
+  const [folded] = s.ordered([finished], new Set(["working"]));
+  expect(badgeCounts(folded)).toEqual({ working: 0, attention: 0, unread: 1 });
+
+  s.clear();
+  s.toggle(agent.target);
+  const unread = entry({ target: { section: "ready" } });
+  unread.group.unread = 1;
+  s.ordered([unread, finished], new Set());
+  const [read] = s.ordered([agent], new Set(["ready"]));
+  expect(badgeCounts(read)).toBeNull();
 });
 
 test("unified selection retains empty workspaces and live machine folds and skips links", () => {

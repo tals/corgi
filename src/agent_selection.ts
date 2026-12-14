@@ -162,8 +162,9 @@ export class Selection {
         continue;
       }
       const hidden = sidebar.isSection(target) && folded.has(target.section);
-      const counts = { ...group, agents: 0, working: 0, attention: 0, folded: hidden };
-      for (const e of members) sidebar.tally(counts, e.state, e.attention, e.paused);
+      const counts = { ...group, agents: 0, working: 0, attention: 0, unread: 0, folded: hidden };
+      for (const e of members)
+        if (sidebar.tally(counts, e.state, e.attention, e.paused) === "unread") counts.unread += 1;
       result[i] = { ...result[i], group: counts, focused: hidden && members.some(e => e.focused) };
       if (hidden) result.splice(i + 1, end - i - 1);
     }
