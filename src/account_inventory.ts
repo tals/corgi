@@ -236,7 +236,7 @@ export const unlock = () => files.unlock();
 export function refresh(input: string | null, readonly: string | null = null) {
   if (input === null) {
     if (readonly !== null) throw Error("Usage");
-    files.read(true);
+    files.activate();
     return;
   }
   const document = imported(input);
@@ -400,31 +400,27 @@ export function observeModels(
     return false;
   }
   try {
-    const changed = files.update(
-      pair => {
-        if (pair.state.readonly) return false;
-        const def = accounts.registration(pair.inventory, provider, dir)?.[1];
-        const entrySeen = seenEntry(pair.state, provider, dir);
-        const shouldTrackSeen =
-          !dir || (!pair.state.forgotten.includes(dir) && Boolean(def || accounts.find(provider, dir)));
-        if (shouldTrackSeen && (entrySeen || (pair.state.seen_models?.length ?? 0) < 64)) {
-          const nextSeen = modelUpgrade.mergeObserved(entrySeen?.models ?? [], observed);
-          if (nextSeen) {
-            if (nextSeen.length) {
-              if (entrySeen) entrySeen.models = nextSeen;
-              else (pair.state.seen_models ??= []).push({ provider, account: dir, models: nextSeen });
-            } else if (pair.state.seen_models) {
-              const remaining = pair.state.seen_models.filter(e => e !== entrySeen);
-              if (remaining.length) pair.state.seen_models = remaining;
-              else delete pair.state.seen_models;
-            }
+    const changed = files.update(pair => {
+      if (pair.state.readonly) return false;
+      const def = accounts.registration(pair.inventory, provider, dir)?.[1];
+      const entrySeen = seenEntry(pair.state, provider, dir);
+      const shouldTrackSeen =
+        !dir || (!pair.state.forgotten.includes(dir) && Boolean(def || accounts.find(provider, dir)));
+      if (shouldTrackSeen && (entrySeen || (pair.state.seen_models?.length ?? 0) < 64)) {
+        const nextSeen = modelUpgrade.mergeObserved(entrySeen?.models ?? [], observed);
+        if (nextSeen) {
+          if (nextSeen.length) {
+            if (entrySeen) entrySeen.models = nextSeen;
+            else (pair.state.seen_models ??= []).push({ provider, account: dir, models: nextSeen });
+          } else if (pair.state.seen_models) {
+            const remaining = pair.state.seen_models.filter(e => e !== entrySeen);
+            if (remaining.length) pair.state.seen_models = remaining;
+            else delete pair.state.seen_models;
           }
         }
-        return def ? upgradesDefinition(def, pair.state, observed) : false;
-      },
-      false,
-      true,
-    );
+      }
+      return def ? upgradesDefinition(def, pair.state, observed) : false;
+    });
     if (!changed) markChecked();
     return changed;
   } catch {

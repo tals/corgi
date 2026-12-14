@@ -333,12 +333,10 @@ export class Server {
     try {
       let selected: number | null = null;
       const handoff = this.imported;
-      let restored = handoff;
       if (!handoff) {
         // Saved state with every workspace closed stays that way.
         let saved = false;
         if (await recovery.load(this.runtime, this.socket, this.executable)) {
-          restored = true;
           saved = true;
           const preferences = new Store();
           try {
@@ -359,9 +357,9 @@ export class Server {
         this.preferred_workspace = selected ?? this.runtime.workspaces.items[0]?.id ?? Workspace.Id.none;
       }
       try {
-        accountFiles.finishRollback(this.socket, restored ? this.runtime : undefined);
+        accountFiles.activate();
       } catch (error) {
-        log.error("could not restore account inventory after rollback", { err: error });
+        log.error("could not migrate account inventory", { err: error });
       }
       // Setup asks which agents are there, so mise answers for its shims first.
       await discovery.ready();

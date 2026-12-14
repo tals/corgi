@@ -213,7 +213,7 @@ export function forgotten(account: string): boolean {
     (value.forgotten.includes(account) || inventory.list().some(a => a.dir === account && suppressed(a, value)))
   );
 }
-function suppressed(a: inventory.Account, saved: Saved) {
+export function suppressed(a: inventory.Account, saved: Saved) {
   return saved.forgotten.includes(a.dir) || saved.removed.some(r => r.provider === a.provider && r.inventory === a.key);
 }
 export function inventoryAccount(provider: Provider, dir: string) {

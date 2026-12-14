@@ -1,6 +1,5 @@
 //! Saved launch configurations share an account, but own their name and options.
 import { dirname, join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { Provider, adapter } from "./providers";
 import * as inventory from "./account_inventory";
@@ -29,12 +28,7 @@ function rows(
 ): Profile[] {
   const rows: Profile[] = [];
   for (const a of entries) {
-    if (
-      !a.launches ||
-      pair.state.forgotten.includes(a.dir) ||
-      pair.state.removed.some(r => r.provider === a.provider && r.inventory === a.key)
-    )
-      continue;
+    if (!a.launches || accounts.suppressed(a, pair.state)) continue;
     for (const launch of a.launches) {
       if (launch.primary) continue;
       rows.push({
@@ -160,30 +154,17 @@ function writePreset(
   if (derived !== profile.id) (pair.state.preset_ids ??= {})[derived] = profile.id;
   return { ...profile, name };
 }
-function removePreset(pair: files.Files, p: Profile, migrating = false) {
-  const [key, a] = presetAccount(pair, p, migrating);
+function removePreset(pair: files.Files, p: Profile) {
+  const [key, a] = accounts.accountFor(pair, p.provider, p.account);
   if (a.launches) delete a.launches[p.name];
   if (pair.state.preset_ids) delete pair.state.preset_ids[inventory.launchId(p.provider, key, p.name)];
   inventory.setPinned(pair.state, p.provider, p.account, false, p.name);
 }
 
-/** Replay edits made by a release that stored presets in agents.json. */
-export function migrate(pair: files.Files, oldRows: Profile[], newRows: Profile[]) {
-  const current = new Map(rows(pair, "key", inventory.decode(pair.inventory, "stored")).map(p => [p.id, p]));
-  const old = new Map(oldRows.map(p => [p.id, p]));
-  const next = new Set(newRows.map(p => p.id));
-  for (const p of oldRows) if (!next.has(p.id) && current.has(p.id)) removePreset(pair, current.get(p.id)!, true);
-  for (const p of newRows) {
-    let prior = current.get(p.id);
-    // Older presets store complete options. A change to the account can also
-    // change a preset that inherited those fields before the rollback.
-    if (isDeepStrictEqual(old.get(p.id), p) && (!prior || isDeepStrictEqual(prior.options, p.options))) continue;
-    if (prior && (prior.provider !== p.provider || prior.account !== p.account)) {
-      removePreset(pair, prior, true);
-      prior = undefined;
-    }
-    writePreset(pair, p, prior, true);
-  }
+/** Import the older release's independent preset rows once. */
+export function migrate(pair: files.Files, legacy: Profile[]) {
+  const known = new Set(projection(pair).map(p => p.id));
+  for (const p of legacy) if (!known.has(p.id)) writePreset(pair, p, undefined, true);
 }
 export function save(profile: Omit<Profile, "id"> & { id?: string }, sourceModel?: string): Profile {
   agentName.check(profile.name);

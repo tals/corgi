@@ -28,7 +28,6 @@ import * as errors from "./errors";
 import * as json from "./json";
 import * as release_channel from "./release_channel";
 import * as user_agent from "./user_agent";
-import type { ProjectedYolo } from "./account_files";
 import type { Channel } from "./release_channel";
 import type { Failure } from "./state_report";
 import type { Info as HandoffInfo } from "./persist/transfer";
@@ -669,23 +668,17 @@ async function prepareCold(socket: string, target: string) {
   const transfer = await import("./persist/transfer");
   const hasAccounts = existsSync(accounts.path()) || existsSync(accounts.statePath());
   const candidate = existsSync(recovery.path(socket)) || hasAccounts ? await transfer.discover(target) : null;
-  let yolo: ProjectedYolo | undefined;
   const checkpoint =
     candidate &&
     recovery.prepareRollback(
       socket,
       candidate.formats,
       undefined,
-      candidate.account_formats || !hasAccounts
-        ? undefined
-        : runtime => {
-            yolo = accounts.projectYolo(runtime);
-          },
+      candidate.account_formats || !hasAccounts ? undefined : accounts.projectYolo,
     );
   return {
     checkpoint,
     candidate,
-    yolo: checkpoint ? yolo : candidate?.account_formats ? undefined : {},
     [Symbol.dispose]() {
       checkpoint?.[Symbol.dispose]();
     },
@@ -743,7 +736,7 @@ async function activate(
       if (!switched) copy.restore();
     });
   }
-  let exported = false;
+  let restoreAccounts: (() => void) | null = null;
   try {
     if (!cold) {
       try {
@@ -756,7 +749,7 @@ async function activate(
       {
         using locks = new DisposableStack();
         if (cold.checkpoint) await guardStopped(daemon, locks);
-        exported = accounts.prepareRollback(daemon.socket, cold.candidate?.account_formats, cold.yolo);
+        restoreAccounts = accounts.prepareRollback(cold.candidate?.account_formats);
         cold.checkpoint?.install();
       }
       // An older release ignores --http; newer releases use it for check-in.
@@ -773,11 +766,11 @@ async function activate(
     if (h.executable !== target) throw Error("UpdateRuntimeChanged");
   } catch (error) {
     // Restore only when the old daemon definitely did not take the socket.
-    if ((exported || cold?.checkpoint) && (await hello(daemon))?.executable !== target) {
+    if ((restoreAccounts || cold?.checkpoint) && (await hello(daemon))?.executable !== target) {
       try {
         cold?.checkpoint?.restore();
       } finally {
-        if (exported) accounts.finishRollback(daemon.socket);
+        restoreAccounts?.();
       }
     }
     throw error;

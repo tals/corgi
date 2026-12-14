@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { Runtime, EXE } from "./runtime";
 import * as support from "./support";
@@ -71,11 +71,9 @@ exec ${support.quote(EXE)} "$@"
     await this.rpc({ op: "server.reload", executable: candidate });
     const legacy = JSON.parse(readFileSync(file, "utf8"));
     this.assertEqual(legacy.accounts, [{ provider: "codex", dir, name: "work", managed: false }]);
-    writeFileSync(file, "{");
-    await support.run([EXE, "account", "refresh", "-i", "-"], {
-      env: { ...this.env, CORGI_SOCKET: join(this.temp.name, "other.sock") },
-      input: JSON.stringify(doc),
-    });
+    this.assertFalse(existsSync(join(this.env.XDG_STATE_HOME!, "corgi/accounts.before-rollback.json")));
+    const listed = await support.run([EXE, "account", "list"], { env: this.env, cwd: this.temp.name });
+    this.assertTrue(listed.stdout.includes("work"));
     this.assertEqual(JSON.parse(readFileSync(file, "utf8")), legacy);
     if (old) {
       const sessions = join(dir, "sessions");
@@ -121,7 +119,7 @@ exec ${support.quote(EXE)} "$@"
     );
     await this.rpc({ op: "server.reload", executable: back });
     this.assertEqual(JSON.parse(readFileSync(file, "utf8")).accounts, {
-      work: { ...doc.accounts.work, label: "deep", launches: { "deep-2": { label: "deep", model: "opus" } } },
+      deep: { provider: "codex", dir, launches: { "deep-2": { label: "deep", model: "opus" } } },
     });
   }
   async pane() {

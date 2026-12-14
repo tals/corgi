@@ -238,10 +238,17 @@ for (const stopped of [false, true])
       await cli(["update"]);
       const dir = join(home, "work");
       await mkdir(dir);
+      const forgotten = join(home, "forgotten");
+      await mkdir(forgotten);
+      await writeFile(join(forgotten, "sentinel"), "unchanged");
+      const account = { provider: "claude", account: await realpath(forgotten) };
+      const restoredRow = "claude:" + account.account;
+      const options = { flags: "--work", model: "example", env: [["MODE", "work"]] };
       await rpc({
         op: "account.refresh",
         input: JSON.stringify({
           accounts: {
+            forgotten: { provider: "claude", dir: forgotten, ...options },
             work: { provider: "claude", dir, yolo: true },
             personal: {
               provider: "codex",
@@ -260,12 +267,18 @@ for (const stopped of [false, true])
           row: string;
           yolo: boolean;
           label: string;
+          options: typeof options;
         }[];
       };
       const check = async (enabled: boolean) => {
         const agents = await catalog();
         for (const row of rows) expect(agents.find(a => a.row === row)?.yolo).toBe(enabled);
       };
+      const checkRestored = async (yolo: boolean) => {
+        expect((await catalog()).find(a => a.row === restoredRow)).toMatchObject({ yolo, options });
+      };
+      const toggle = (enabled: boolean) =>
+        rpc({ op: "session.command", command: { "agent.yolo": { ...account, enabled } } });
       async function stop() {
         if (!stopped) return;
         const active = await rpc({ op: "hello" });
@@ -273,9 +286,18 @@ for (const stopped of [false, true])
         await waitFor(async () => !running(active.server_pid));
       }
       await check(true);
+      // A forgotten account has no active row at export. The older release
+      // can restore it and change its session toggle before the next upgrade.
+      await toggle(true);
+      await checkRestored(true);
+      expect((await rpc({ op: "account.remove", ...account })).deleted).toBe(false);
       await stop();
       await cli(["update", "rollback"]);
       await check(true);
+      expect((await rpc({ op: "account.restore", ...account })).account?.name).toBe("forgotten");
+      await checkRestored(true);
+      await toggle(false);
+      await checkRestored(false);
       for (const row of rows) {
         const result = await rpc({
           op: "session.command",
@@ -287,6 +309,8 @@ for (const stopped of [false, true])
       await stop();
       await cli(["update"]);
       await check(false);
+      await checkRestored(false);
+      expect(await readFile(join(forgotten, "sentinel"), "utf8")).toBe("unchanged");
       expect((await catalog()).find(a => a.label === "Deep")?.yolo).toBe(true);
     },
     60000,

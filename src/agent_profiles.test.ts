@@ -79,6 +79,7 @@ test("migrating profiles keeps their exact models, YOLO and workspace row IDs ac
     }),
   );
   writeFileSync(profiles.path(), JSON.stringify(legacy));
+  files.activate();
   expect(profiles.list()).toEqual(legacy);
   const doc = JSON.parse(readFileSync(accounts.path(), "utf8"));
   expect(doc.accounts["claude/default"]).toMatchObject({
@@ -102,13 +103,13 @@ test("migrating profiles keeps their exact models, YOLO and workspace row IDs ac
 test("one account inventory imports and preserves preset changes made on rollback", () => {
   const prior = profiles.save(source());
   const second = profiles.save({ ...source(), name: "Second", yolo: true });
-  expect(files.prepareRollback("previous")).toBe(true);
+  expect(files.prepareRollback()).not.toBeNull();
   expect(JSON.parse(readFileSync(profiles.path(), "utf8"))).toEqual([prior, second]);
   const third = { ...second, name: "Added", id: "old-release-added" };
   writeFileSync(profiles.path(), JSON.stringify([{ ...prior, name: "Renamed" }, third]));
   accounts.renameDefault("codex", "Personal");
   expect(JSON.parse(readFileSync(profiles.path(), "utf8"))).toEqual([{ ...prior, name: "Renamed" }, third]);
-  files.finishRollback("previous");
+  files.activate();
   expect(profiles.projection(files.read())).toEqual([{ ...prior, name: "Renamed" }, third]);
   expect(existsSync(profiles.path())).toBe(false);
 });
