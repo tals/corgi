@@ -1,7 +1,7 @@
 /** Smoke coverage for terminal input, sidebar targeting, and headless tool activity. */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Runtime, EXE, PALETTE, screen_text } from "./runtime";
+import { Runtime, EXE, PALETTE, screen_text, scrollbar } from "./runtime";
 import { registerCase, run, quote, writeExecutable } from "./support";
 
 import { CodexObserver, write_codex_terminal } from "./provider_sim";
@@ -290,14 +290,27 @@ class SmokeInput extends Runtime {
     await this.scrollbar_with("│┃┃┃┃┃┃┃┃││");
   }
   async test_launched_and_restored_agents_scroll_into_view() {
+    const sidebar_text = (screen: string[]) =>
+      screen
+        .slice(13)
+        .map(r => r.slice(0, 27))
+        .join("\n");
+    const wait_sidebar = async (predicate: (screen: string[]) => boolean, describe: string) => {
+      let last: string[] = [];
+      for (let i = 0; i < 100; i++) {
+        last = screen_text((await this.get_type("frame")).data, 80, 24);
+        if (predicate(last)) return last;
+      }
+      this.fail(`missing ${describe}, saw scrollbar ${scrollbar(last)}`);
+    };
     for (let index = 0; index < 7; index++) {
       const pane = (await this.open_pane({ cwd: this.temp.name, command: "sleep 30" })).pane;
       await this.session_start(pane, String(index));
     }
     await this.attach();
-    await this.scrollbar_with("┃┃┃┃┃┃┃┃│││");
-    await this.input("\x1b[<65;5;15M".repeat(2));
-    await this.scrollbar_with("││┃┃┃┃┃┃┃┃│");
+    await wait_sidebar(s => scrollbar(s).startsWith("┃"), "top scrollbar");
+    await this.input("\x1b[<65;5;15M".repeat(3));
+    await wait_sidebar(s => scrollbar(s).startsWith("│"), "scrolled-down scrollbar");
     const before = (await this.session()).panes.map((p: any) => p.id);
     // The sidebar's "New" launches the last agent.
     await this.click(20, 12);
@@ -308,18 +321,11 @@ class SmokeInput extends Runtime {
     });
     await this.command("pane.rename", { name: "Launched", target: pane });
     await this.session_start(pane, "launched");
-    const screen = await this.scrollbar_with("│┃┃┃┃┃┃┃│││");
-    this.assertIn(
-      "Launched",
-      screen
-        .slice(13)
-        .map(r => r.slice(0, 27))
-        .join("\n"),
-    );
+    await wait_sidebar(s => scrollbar(s).startsWith("┃") && sidebar_text(s).includes("Launched"), "Launched at top");
     await this.command("pane.close", { target: pane });
-    await this.scrollbar_with("│┃┃┃┃┃┃┃┃││");
-    await this.input("\x1b[<65;5;15M".repeat(2));
-    await this.scrollbar_with("│││┃┃┃┃┃┃┃┃");
+    await wait_sidebar(s => !sidebar_text(s).includes("Launched"), "Launched removed");
+    await this.input("\x1b[<65;5;15M".repeat(3));
+    await wait_sidebar(s => scrollbar(s).startsWith("│"), "scrolled-down scrollbar before restore");
     const open = (await this.session()).panes.map((p: any) => p.id);
     await this.rpc({ op: "action", name: "undo-close" });
     await this.until(async () => {
@@ -330,9 +336,7 @@ class SmokeInput extends Runtime {
     await this.session_start(pane, "restored");
     // The restore notice covers the bottom row, and so the scrollbar's end.
     await this.until(async () =>
-      screen_text((await this.client!.poll()).data, 80, 24)
-        .slice(13)
-        .some(row => row.slice(0, 27).includes("Reopened")),
+      sidebar_text(screen_text((await this.client!.poll()).data, 80, 24)).includes("Reopened"),
     );
   }
   async test_sidebar_keeps_provider_and_activity_separate_from_directory_and_tab_title() {

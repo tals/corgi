@@ -2272,6 +2272,23 @@ test("centering an offscreen agent clamps to the first and last full screen", ()
   expect(view.revealInColumn(16, "center")).toEqual({ column: 0, offset: 14 });
   expect(view.revealInColumn(29, "center")).toEqual({ column: 0, offset: 25 });
   expect(view.revealInColumn(14)).toEqual({ column: 0, offset: 10 });
+  // Centering the first agent under a leading header lands at offset 0 rather than pinning the header.
+  const sectioned = [
+    entry({
+      target: { section: "working" },
+      name: "working",
+      group: { agents: 1, working: 1, attention: 0, folded: false, current: false },
+    }),
+    entry({ target: viewerRef.pane(0, 1), name: "first", state: "working" }),
+    entry({
+      target: { section: "idle" },
+      name: "idle",
+      group: { agents: 10, working: 0, attention: 0, folded: false, current: false, gap: true },
+    }),
+    ...agents(10),
+  ];
+  const scrolled = View.init(80, 24, true, 5, sectioned.length).withEntries(sectioned);
+  expect(scrolled.revealInColumn(1, "center")).toEqual({ column: 0, offset: 0 });
 });
 
 test("a focused agent list scrolls its last agent fully into view", () => {
