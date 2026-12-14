@@ -7,7 +7,7 @@ import { Counts } from "../../usage/tokens";
 import { Tokens } from "../../usage/live";
 import { Call, clip, shortPath } from "../../activity/tools";
 import { Text as Summary } from "../../activity/summary";
-import { database, indexStamp, openReader } from "./summaries";
+import { database, indexStamp, openReader, subagentRole, summaryColumns } from "./summaries";
 import { directory } from "./config";
 import * as steps from "./steps";
 
@@ -179,10 +179,19 @@ export const transcript: Transcript = {
             if (titles.get(account)?.stamp === stamp) continue;
             const db = openReader(file);
             try {
-              const title = db.query<{ title: string }, [string]>(
-                "SELECT title FROM conversation_summaries WHERE conversation_id = ?",
+              const extra = summaryColumns(db).has("raw_summary") ? ",raw_summary" : "";
+              const title = db.query<{ title: string; raw_summary?: Uint8Array | null }, [string]>(
+                `SELECT title${extra} FROM conversation_summaries WHERE conversation_id = ?`,
               );
-              titles.set(account, { stamp, names: new Map(ids.map(id => [id, title.get(id)?.title ?? ""])) });
+              titles.set(account, {
+                stamp,
+                names: new Map(
+                  ids.map(id => {
+                    const row = title.get(id);
+                    return [id, row?.title || subagentRole(row?.raw_summary)];
+                  }),
+                ),
+              });
             } finally {
               db.close();
             }
