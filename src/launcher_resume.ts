@@ -65,7 +65,6 @@ export interface Open {
    * under, which it may have moved to after starting elsewhere. */
   folder: string;
 }
-export const max_open = 64;
 const session_capacity = 160;
 /** An account besides a provider's default, by the name Corgi knows it. */
 export type Account = { provider: Provider; account: string; name: string };

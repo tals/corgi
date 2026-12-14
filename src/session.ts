@@ -282,7 +282,19 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
           ...spawnOptions(r, ctx, request.payload.workspace, null, request.payload.cwd ?? ""),
           asleep: request.payload.asleep === true,
         },
-        closed = r.closedConversation(request.payload.provider, request.payload.session);
+        existing = request.payload.session
+          ? r.panes.find(
+              p =>
+                (!p.terminal.exited || p.dormant) &&
+                p.agent().provider === request.payload.provider &&
+                p.agent().sessionId() === request.payload.session,
+            )
+          : undefined;
+      if (existing) {
+        if (existing.dormant && !opts.asleep) await r.wake(existing.id, ctx, false);
+        return location(r, existing.id);
+      }
+      const closed = r.closedConversation(request.payload.provider, request.payload.session);
       if (closed !== null) return location(r, await r.reopenClosed(closed, opts));
       const h = new ResumeHint();
       h.provider = request.payload.provider;
