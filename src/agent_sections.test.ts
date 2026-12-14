@@ -432,3 +432,22 @@ test("arrangeFlat orders a workspace into starred, working, ready, idle, done wi
     [1, "done"],
   ]);
 });
+
+test("folded section headers tally working, attention, and unread agents", () => {
+  const rows = agentSections.arrange(
+    [
+      item(1, "working", { pin: 0 }),
+      item(2, "blocked", { pin: 1 }),
+      item(3, "idle", { pin: 2, attention: "finished" }),
+      item(4, "idle", { attention: "finished" }),
+      item(5, "blocked"),
+      item(6, "done"),
+    ],
+    options({ folded: new Set(["starred", "working", "ready", "done"]) }),
+  );
+  const bySection = (kind: string) => rows.find(e => isSection(e.target) && e.target.section === kind)!.group;
+  expect(bySection("starred")).toMatchObject({ agents: 3, working: 1, attention: 1, unread: 1, folded: true });
+  expect(bySection("working")).toMatchObject({ agents: 1, working: 0, attention: 1, unread: 0, folded: true });
+  expect(bySection("ready")).toMatchObject({ agents: 1, working: 0, attention: 0, unread: 1, folded: true });
+  expect(bySection("done")).toMatchObject({ agents: 1, working: 0, attention: 0, unread: 0, folded: true });
+});

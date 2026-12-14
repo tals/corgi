@@ -85,8 +85,9 @@ Use **prefix w** to choose a workspace, **prefix a** to choose an agent, and
 the sidebar, panes and review panel. **prefix b** hides or shows the sidebar.
 Opening an agent from a tab, search, or a shortcut keeps the sidebar still
 if its name is visible. Otherwise, Corgi unfolds its group if needed and
-centers the agent as far as the list allows. Click an ↑ or ↓ badge to center
-the nearest offscreen agents it counts without changing focus.
+centers the agent as far as the list allows. Offscreen ↑ and ↓ badges include
+agents inside folded groups, sections, and machines; click a badge to unfold
+them if needed and center the nearest agents it counts without changing focus.
 [Workspace activity and worktrees](workspaces.md) explains its indicators.
 
 You can also switch layouts with `corgi action compact-sidebar`.

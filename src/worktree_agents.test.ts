@@ -186,4 +186,17 @@ test("a folded group keeps only its header, which stands in for a focused agent;
   expect(rows[0].group).toMatchObject({ agents: 1, folded: true });
   expect(rows[0].focused).toBe(true);
   expect(agents.group(data, selection, [live], [], state, true)).toHaveLength(2);
+  const unread = sidebar.entry<agentOrder.Target, number>({
+    target: { pane: 2 },
+    cwd: selection.path,
+    provider: "codex",
+    attention: "finished",
+  });
+  expect(agents.grouped(data, 1, [live, unread], state)[0].group).toMatchObject({
+    agents: 2,
+    working: 0,
+    attention: 0,
+    unread: 1,
+    folded: true,
+  });
 });

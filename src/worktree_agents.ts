@@ -129,8 +129,8 @@ export function group(
   if (!live.length && !asleep.length) return [];
   const info = { ...selection, ghost },
     folded = !ghost && state.folded.has(key(selection)),
-    t = { agents: 0, working: 0, attention: 0 };
-  for (const e of live) sidebar.tally(t, e.state, e.attention, e.paused);
+    t = { agents: 0, working: 0, attention: 0, unread: 0 };
+  for (const e of live) if (sidebar.tally(t, e.state, e.attention, e.paused) === "unread") t.unread += 1;
   // With no live agents, its asleep conversations count as idle.
   if (!live.length) t.agents = asleep.length;
   const header = sidebar.entry<sidebar.Heading<number> | sidebar.Asleep, number>({
