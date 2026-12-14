@@ -413,7 +413,7 @@ export async function run(
           const owner = clipboard.owner;
           void view.pasteResult(result).finally(() => {
             if (clipboard.owner === owner) clipboard.owner = null;
-            wake.notify();
+            notify();
           });
         }
       }

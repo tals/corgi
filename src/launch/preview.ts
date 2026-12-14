@@ -215,11 +215,11 @@ export class Worker {
   async stop() {
     this.stopping = true;
     this.quit.signal();
-    for (const launcher of this.launchers.values()) void launcher.then(l => l?.close());
+    const closing = [...this.launchers.values()].map(launcher => launcher.then(l => l?.close()).catch(() => {}));
     for (const watcher of this.watching.values()) watcher.close();
     this.watching.clear();
     if (this.settle) clearTimeout(this.settle);
-    await Promise.all([this.pending, this.rounding]);
+    await Promise.all([this.pending, this.rounding, ...closing]);
   }
   /** Watches the files `launcher` reads. A file can be replaced rather than
    * written in place, so its folder is watched. */

@@ -1605,7 +1605,7 @@ export class Server {
   private async uninstalled(root: string, exit = true): Promise<void> {
     if (this.stopped || this.uninstalling) return;
     this.uninstalling = true;
-    for (const c of this.clients) if ((c.watching || c.stream) && !c.dead) c.queue({ type: "uninstalled" });
+    for (const c of this.clients) if ((c.viewer || c.watching || c.stream) && !c.dead) c.queue({ type: "uninstalled" });
     updates.forget(root);
     // Long enough for viewers to hear it before their connections close.
     await Bun.sleep(300);
@@ -1645,10 +1645,10 @@ export class Server {
       // One bound for an older updater's window never takes the socket now.
       this.unbind();
       this.endOlderWindow?.();
+      await launch.stop(this);
       this.socketPath?.release();
       if (this.start_lock >= 0) start_lock.release(this.start_lock);
       this.start_lock = -1;
-      await launch.stop(this);
       observers.stop(this);
       importer.stop(this);
       // A request still waiting hears why it won't be answered, and a viewer
