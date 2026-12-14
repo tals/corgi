@@ -37,6 +37,10 @@ export interface Place {
 
 /** Corgi's other Kitty ids (the badge, moonlander) sit far below these. */
 let next_id = 0x10000000;
+/** Resets image IDs between pooled test viewer sessions. */
+export function resetIds(): void {
+  next_id = 0x10000000;
+}
 
 /** One of Corgi's pictures: pixels that never change, under an id no other
  * picture shares. New content is a new image. */

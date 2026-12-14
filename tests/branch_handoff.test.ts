@@ -287,4 +287,5 @@ support.registerCase("BranchHandoff", BranchHandoff, {
   skipTests: process.env.CORGI_BRANCH_EXE
     ? {}
     : { test_compiled_branch_round_trip_preserves_the_shell: "requires a different-format CORGI_BRANCH_EXE" },
+  concurrent: true,
 });

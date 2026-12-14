@@ -304,4 +304,4 @@ class Resources extends Runtime {
     );
   }
 }
-registerCase("Resources", Resources);
+registerCase("Resources", Resources, { concurrent: true });

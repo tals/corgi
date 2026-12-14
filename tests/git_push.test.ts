@@ -253,4 +253,4 @@ class GitPush extends Viewers {
   }
 }
 
-registerCase("GitPush", GitPush);
+registerCase("GitPush", GitPush, { concurrent: true });

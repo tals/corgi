@@ -1,6 +1,6 @@
 //! Renames a Codex thread through its app server's control socket, or, when
 //! no app server serves it, by typing `/rename` into its composer.
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui/dist/utils.js";
 import * as socket from "./socket";
 import * as errors from "../../errors";
 import type { Terminal } from "../../pane/terminal";

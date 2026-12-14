@@ -200,4 +200,5 @@ class Ports extends Runtime {
 registerCase("ports", Ports, {
   skip: !Bun.which("lsof") || !Bun.which("curl") ? "discovery requires lsof and curl" : undefined,
   timeout: 120_000,
+  concurrent: true,
 });

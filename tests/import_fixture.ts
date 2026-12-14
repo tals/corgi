@@ -32,13 +32,14 @@ export class ImportFixture {
       const kept = key === "CORGI_PROCESS_SCOPE" || !removePrefixes.some(prefix => key.startsWith(prefix));
       if (value !== undefined && kept) this.env[key] = value;
     }
-    for (const name of ["home", "config", "state", "bin"]) mkdirSync(join(this.root, name));
+    for (const name of ["home", "config", "state", "runtime", "bin"]) mkdirSync(join(this.root, name));
     // Debian's zsh opens its new-user wizard in a home without startup files.
     writeFileSync(join(this.root, "home/.zshrc"), "");
     Object.assign(this.env, {
       HOME: join(this.root, "home"),
       XDG_CONFIG_HOME: join(this.root, "config"),
       XDG_STATE_HOME: join(this.root, "state"),
+      XDG_RUNTIME_DIR: join(this.root, "runtime"),
       CORGI_SOCKET: this.path,
       // The daemon stops if this process dies before tearing it down.
       CORGI_TEST_OWNER: String(process.pid),

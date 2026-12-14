@@ -219,4 +219,5 @@ class CmuxImport extends TestCase {
 
 registerCase("cmux import", CmuxImport, {
   skip: process.platform !== "darwin" ? "cmux is offered only on macOS" : undefined,
+  concurrent: true,
 });

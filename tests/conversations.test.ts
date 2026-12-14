@@ -408,5 +408,5 @@ class ClaudeConversations extends Runtime {
     this.assertEqual((await this.pane_snapshot(second)).agent.observation.read, 1);
   }
 }
-registerCase("CodexConversations", CodexConversations, { inherited: false });
-registerCase("ClaudeConversations", ClaudeConversations, { inherited: false });
+registerCase("CodexConversations", CodexConversations, { inherited: false, concurrent: true });
+registerCase("ClaudeConversations", ClaudeConversations, { inherited: false, concurrent: true });

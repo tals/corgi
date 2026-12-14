@@ -11,12 +11,13 @@ bun integration.ts        # or: bun run tests/run.ts
 ```
 
 The wrapper selects suites and runs them with Bun's `--parallel` worker pool
-and file isolation (`--jobs N`, default a quarter of the cores, at most 2).
-Bun streams test results and owns scheduling, sharding, and duration history.
-`--list` lists eligible files before sharding; `--shard K/N` lets Bun choose
-one slice. `--retry` reruns failed files once more, alone in fresh processes,
-and reports recovered suites as flaky. The subprocess watchdog still checks
-for leaked daemons before the run succeeds.
+and file isolation (`--jobs N`, default a quarter of the cores, at most 2) and
+adaptive per-worker test concurrency (`--max-concurrency`, up to 4).
+`--list` lists eligible files before sharding; `--shard K/N` partitions suites
+by cached duration using longest-processing-time bin-packing. `--retry` reruns
+failed files once more, alone in fresh processes, and reports recovered suites
+as flaky. The subprocess watchdog still checks for leaked daemons before the
+run succeeds.
 
 The suites that never start corgi-test (the harness's own, the release
 script's and the sleep budget) run apart: `bun integration.ts --standalone`.
@@ -28,9 +29,9 @@ integration shards leave them out. List a new suite in `standalones` in
 Local durations live in `.zig-cache/integration-timings/local.json`, in Bun's
 `--timings` format (milliseconds). CI restores the previous run's per-platform
 timings once in the build job and ships that same baseline to every shard.
-Bun balances shards by duration and starts slow files first. Each shard writes
-its own timings; successful runs combine and cache them for the next run.
-The old `.zig-cache/test-timings.json` is no longer used.
+`run.ts` balances shards by cached duration (LPT) and starts slow files first.
+Each shard writes its own timings; successful runs combine and cache them for
+the next run. The old `.zig-cache/test-timings.json` is no longer used.
 
 `progress.ts` is both the runner's reporter and a Bun preload. Workers record
 individual test starts and finishes; the parent prints counts and updates an
@@ -62,9 +63,10 @@ if the run takes longer, it shows `past estimate` until completion. It estimates
 test execution only, excluding build and cleanup time.
 
 Cases within a suite run one at a time unless the suite registers with
-`registerCase(..., { concurrent: true })`, and then at most two at a time,
-even under a bare `bun test`. Only mark suites whose cases share
-nothing beyond their own runtime and do not depend on tight timing. Each runtime
+`registerCase(..., { concurrent: true })`. Under a bare `bun test`, concurrent
+suites run at most two cases at a time; `tests/run.ts` scales up to four per
+worker based on available cores. Only mark suites whose cases share nothing
+beyond their own runtime and do not depend on tight timing. Each runtime
 uses a temporary home, provider settings, and socket; mock providers make no
 model requests. A test failure is not converted into a skip if Unix sockets or
 PTYs are unavailable in the execution environment.

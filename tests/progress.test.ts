@@ -68,6 +68,49 @@ test("duration estimates use selected files, timing history, and worker count", 
   }
 });
 
+test("LPT sharding balances a heavy mid-alphabet file across shards without starving neighbors", () => {
+  const { directory, cleanup } = fixture();
+  try {
+    const timingFile = join(directory, "timings.json");
+    const durations = {
+      "a.test.ts": 80_000,
+      "b.test.ts": 70_000,
+      "c.test.ts": 60_000,
+      "m_heavy.test.ts": 200_000,
+      "x.test.ts": 100_000,
+      "y.test.ts": 90_000,
+      "z.test.ts": 50_000,
+    };
+    writeFileSync(timingFile, JSON.stringify({ version: 1, files: durations }));
+    const all = [...Object.keys(durations), "new_unknown.test.ts"].map(name => join(directory, name));
+    const shards = [1, 2, 3, 4].map(i => progress.shard(all, [timingFile], directory, i, 4));
+    expect(shards.flat().sort()).toEqual([...all].sort());
+    const loads = shards.map(files =>
+      files.reduce((sum, f) => sum + (durations[f.split("/").at(-1)! as keyof typeof durations] ?? 0), 0),
+    );
+    // Heavy file gets its own shard (200s); the remaining 450s balances cleanly across the other 3 shards (150s each),
+    // and an unknown new file joins a lighter shard rather than piling onto the heaviest shard.
+    expect(Math.max(...loads)).toBe(200_000);
+    expect(Math.min(...loads)).toBe(150_000);
+    expect(shards[0]).toEqual([join(directory, "m_heavy.test.ts")]);
+
+    // Multiple unknown files spread across shards instead of crowding the single lightest shard.
+    const partialFile = join(directory, "partial.json");
+    writeFileSync(
+      partialFile,
+      JSON.stringify({
+        version: 1,
+        files: { "k1.test.ts": 120_000, "k2.test.ts": 121_000, "k3.test.ts": 122_000, "k4.test.ts": 123_000 },
+      }),
+    );
+    const mixed = ["k1", "k2", "k3", "k4", "u1", "u2", "u3", "u4"].map(name => join(directory, `${name}.test.ts`));
+    const mixedShards = [1, 2, 3, 4].map(i => progress.shard(mixed, [partialFile], directory, i, 4));
+    expect(mixedShards.map(files => files.length)).toEqual([2, 2, 2, 2]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("preload counts individual attempts across parallel workers, including failures and timeouts", async () => {
   const { directory, cleanup } = fixture();
   try {

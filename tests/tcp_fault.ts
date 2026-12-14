@@ -11,39 +11,63 @@ export class TcpFault {
     const pair = { client, upstream, upload: 0, download: 0, stranded: this.strand_next > 0 };
     if (this.strand_next > 0) this.strand_next--;
     const scheduled = { upload: 0, download: 0 };
-    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const queues: Record<"upload" | "download", { due: number; bytes: Buffer }[]> = { upload: [], download: [] };
+    const timers: Record<"upload" | "download", ReturnType<typeof setTimeout> | null> = {
+      upload: null,
+      download: null,
+    };
     this.accepted++;
     this.pairs.add(pair);
     client.setNoDelay(true);
     upstream.setNoDelay(true);
     const close = () => {
-      for (const timer of timers) clearTimeout(timer);
+      for (const direction of ["upload", "download"] as const) {
+        if (timers[direction]) clearTimeout(timers[direction]!);
+        timers[direction] = null;
+        queues[direction].length = 0;
+      }
       client.destroy();
       upstream.destroy();
       this.pairs.delete(pair);
     };
     client.on("error", close).on("close", close);
     upstream.on("error", close).on("close", close);
+    const drain = (direction: "upload" | "download", target: Socket) => {
+      timers[direction] = null;
+      const queue = queues[direction];
+      const now = performance.now();
+      while (queue.length && queue[0].due <= now) {
+        const chunk = queue.shift()!;
+        pair[direction] -= chunk.bytes.length;
+        if (!target.destroyed) target.write(chunk.bytes);
+      }
+      this.flow(pair);
+      if (queue.length && !target.destroyed) {
+        timers[direction] = setTimeout(
+          () => drain(direction, target),
+          Math.max(1, Math.ceil(queue[0].due - performance.now())),
+        );
+      }
+    };
     const forward = (source: Socket, target: Socket, bytes: Buffer) => {
+      const direction = source === client ? "upload" : "download";
       const rate = this.bytes_per_second;
-      if (!this.latency_ms && !rate) {
+      const queue = queues[direction];
+      if (!this.latency_ms && !rate && !queue.length) {
         if (!target.write(bytes)) source.pause();
         return;
       }
-      const direction = source === client ? "upload" : "download";
       const now = performance.now();
       const due = rate
-        ? (scheduled[direction] = Math.max(now + this.latency_ms, scheduled[direction]) + (bytes.length * 1000) / rate)
-        : now + this.latency_ms;
+        ? Math.max(now + this.latency_ms, scheduled[direction]) + (bytes.length * 1000) / rate
+        : Math.max(now + this.latency_ms, scheduled[direction]);
+      scheduled[direction] = due;
       pair[direction] += bytes.length;
       if (pair[direction] >= 1024 * 1024) source.pause();
-      const timer = setTimeout(() => {
-        timers.delete(timer);
-        pair[direction] -= bytes.length;
-        if (!target.destroyed) target.write(bytes);
-        this.flow(pair);
-      }, due - now);
-      timers.add(timer);
+      queue.push({ due, bytes });
+      if (!timers[direction]) {
+        timers[direction] = setTimeout(() => drain(direction, target), Math.max(1, Math.ceil(due - now)));
+      }
     };
     client.on("data", bytes => {
       this.uploaded += bytes.length;
@@ -53,12 +77,8 @@ export class TcpFault {
       this.downloaded += bytes.length;
       forward(upstream, client, bytes);
     });
-    client.on("drain", () => {
-      if (this.mode === "healthy" && !pair.stranded) upstream.resume();
-    });
-    upstream.on("drain", () => {
-      if (this.mode !== "blackhole" && !pair.stranded) client.resume();
-    });
+    client.on("drain", () => this.flow(pair));
+    upstream.on("drain", () => this.flow(pair));
     this.flow(pair);
   });
   accepted = 0;

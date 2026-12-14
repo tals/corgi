@@ -141,6 +141,9 @@ export class Server {
   /** The installation this daemon runs from, once looked up; deleting it uninstalls Corgi. */
   private install: string | null | undefined;
   private installChecked = 0;
+  private pluginFallback: string | null = null;
+  private deferExit = false;
+  private shuttingDown: Promise<void> | null = null;
   /** When this daemon next looks for a newer release. */
   private updateTimer: ReturnType<typeof setTimeout> | null = null;
   private updateFailure = "";
@@ -150,10 +153,13 @@ export class Server {
   private updateChecked = false;
   /** Stops a check under way when the daemon stops. */
   private readonly updateStop = new AbortController();
+  private updateCheck: Promise<void> | null = null;
   private uninstalling = false;
   /** The folder holding the Omarchy plugin that installed this Corgi, watched
    * so that removing the plugin removes Corgi too. */
   private pluginWatch: FSWatcher | null = null;
+  /** Set for long-running daemon processes so finished shutdown doesn't wait on detached workers. */
+  onShutdown?: () => void;
   constructor(
     readonly socket: string,
     readonly executable: string,
@@ -660,6 +666,10 @@ export class Server {
         }
       if (this.install && !existsSync(join(this.install, "current"))) {
         void this.uninstalled(this.install);
+        return;
+      }
+      if (this.install && this.pluginFallback && !existsSync(join(this.pluginFallback, "manifest.json"))) {
+        void this.pluginRemoved(this.install, this.pluginFallback);
         return;
       }
     }
@@ -1502,23 +1512,31 @@ export class Server {
   }
   /** Downloads a newer release for the next launch to activate: soon after
    * the daemon starts, then about hourly. */
-  private async checkForUpdates(): Promise<void> {
-    this.updateChecked = true;
-    const hourly = this.updateInterval();
-    let wait = hourly;
-    try {
-      // Another runtime's download, or the daemon this one took over from
-      // on its way out, held the lock: look again soon.
-      if (!(await updates.background(this.executable, this.updateStop.signal, this.terminals.list())))
-        wait = Math.min(hourly, 60_000);
-      this.updateFailure = "";
-    } catch (error) {
-      if (this.stopped) return;
-      const failure = errors.name(error) ?? String(error);
-      if (failure !== this.updateFailure) log.warn("update check failed", { err: error });
-      this.updateFailure = failure;
-    }
-    if (!this.stopped) this.updateTimer = setTimeout(() => void this.checkForUpdates(), wait);
+  private checkForUpdates(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    const run = (async () => {
+      this.updateChecked = true;
+      const hourly = this.updateInterval();
+      let wait = hourly;
+      try {
+        // Another runtime's download, or the daemon this one took over from
+        // on its way out, held the lock: look again soon.
+        if (!(await updates.background(this.executable, this.updateStop.signal, this.terminals.list())))
+          wait = Math.min(hourly, 60_000);
+        this.updateFailure = "";
+      } catch (error) {
+        if (this.stopped) return;
+        const failure = errors.name(error) ?? String(error);
+        if (failure !== this.updateFailure) log.warn("update check failed", { err: error });
+        this.updateFailure = failure;
+      }
+      if (!this.stopped) this.updateTimer = setTimeout(() => void this.checkForUpdates(), wait);
+    })();
+    this.updateCheck = run;
+    void run.finally(() => {
+      if (this.updateCheck === run) this.updateCheck = null;
+    });
+    return run;
   }
   /** Its installation at `root` was deleted: viewers see the corgi leave, the
    * launcher it left goes, and the runtime stops, keeping saved sessions. */
@@ -1547,8 +1565,14 @@ export class Server {
     };
     try {
       this.pluginWatch = watch(dirname(plugin), { persistent: false }, check);
-      this.pluginWatch.on("error", check);
+      this.pluginWatch.on("error", () => {
+        this.pluginFallback = plugin;
+        this.pluginWatch?.close();
+        this.pluginWatch = null;
+        check();
+      });
     } catch (error) {
+      this.pluginFallback = plugin;
       log.warn("could not watch the Omarchy plugin", { err: error });
     }
   }
@@ -1558,72 +1582,105 @@ export class Server {
   private async pluginRemoved(root: string, plugin: string): Promise<void> {
     if (this.stopped || this.uninstalling) return;
     log.info("Omarchy plugin removed, uninstalling Corgi", { plugin });
-    const script = join(root, "uninstall.sh"),
-      bin = updates.launcherOf(root);
-    await this.uninstalled(root);
-    if (!existsSync(script)) return;
-    // Its binary may go while it runs: Linux keeps a running file until it exits.
-    spawn("bash", [script, "uninstall"], {
-      detached: true,
-      stdio: ["ignore", "inherit", "inherit"],
-      env: { ...process.env, CORGI_UNINSTALLING: "1", CORGI_INSTALL_ROOT: root, CORGI_INSTALL_BIN: bin },
-    }).unref();
+    const script = join(root, "uninstall.sh");
+    this.deferExit = true;
+    try {
+      const bin = updates.launcherOf(root);
+      await this.uninstalled(root, false);
+      if (existsSync(script)) {
+        // Its binary may go while it runs: Linux keeps a running file until it exits.
+        spawn("bash", [script, "uninstall"], {
+          detached: true,
+          stdio: ["ignore", "inherit", "inherit"],
+          env: { ...process.env, CORGI_UNINSTALLING: "1", CORGI_INSTALL_ROOT: root, CORGI_INSTALL_BIN: bin },
+        }).unref();
+      }
+    } catch (error) {
+      log.error("could not run plugin uninstall", { err: error });
+    } finally {
+      this.deferExit = false;
+      this.onShutdown?.();
+    }
   }
-  private async uninstalled(root: string): Promise<void> {
+  private async uninstalled(root: string, exit = true): Promise<void> {
     if (this.stopped || this.uninstalling) return;
     this.uninstalling = true;
     for (const c of this.clients) if ((c.watching || c.stream) && !c.dead) c.queue({ type: "uninstalled" });
     updates.forget(root);
     // Long enough for viewers to hear it before their connections close.
     await Bun.sleep(300);
-    await this.shutdown();
+    await this.shutdown(exit);
   }
-  async shutdown(): Promise<void> {
-    if (this.stopped) return;
-    this.stopped = true;
-    clearInterval(this.timer);
-    // A download under way would keep this process, and its locks, alive.
-    if (this.updateTimer) clearTimeout(this.updateTimer);
-    this.updateStop.abort(Error("ServerShutdown"));
-    this.signins.destroy();
-    // A model read would keep its agent's CLI, and this process, alive.
-    for (const read of this.modelReads.values()) read.quit.signal();
-    this.pluginWatch?.close();
-    this.remote_jobs.close();
-    // Save before the socket and start lock go: whoever sees this daemon
-    // gone, such as `corgi shutdown` or the next daemon, reads the final state.
-    try {
-      await recovery.save(this.runtime, this.socket);
-    } catch (error) {
-      log.error("recovery save failed", { err: error });
+  async shutdown(exit = true): Promise<void> {
+    if (this.shuttingDown) {
+      await this.shuttingDown;
+      if (exit && !this.deferExit) this.onShutdown?.();
+      return;
     }
-    // Nothing new connects, and the path goes so pollers see it gone; replies
-    // already on their way, such as the one to `shutdown`, still leave.
-    void this.listening?.stop();
-    this.legacy?.close();
-    this.legacy = null;
-    // One bound for an older updater's window never takes the socket now.
-    this.unbind();
-    this.endOlderWindow?.();
-    this.socketPath?.release();
-    if (this.start_lock >= 0) start_lock.release(this.start_lock);
-    this.start_lock = -1;
-    await launch.stop(this);
-    observers.stop(this);
-    importer.stop(this);
-    // A request still waiting hears why it won't be answered, and a viewer
-    // that there's nothing to reconnect to, unless a reload has handed over
-    // to the daemon it should follow.
-    for (const cl of [...this.clients])
-      if (cl.http) cl.queue({ err: "ServerShutdown" });
-      else cl.close(this.handed_off ? wire_websocket.reloading : wire_websocket.shutting_down);
-    const until = performance.now() + 1000;
-    while (this.answering() && performance.now() < until) await Bun.sleep(5);
-    void this.listening?.stop(true);
-    this.runtime.destroy();
-    this.loop.close();
-    closeReadiness();
-    this.socketPath?.release();
+    this.stopped = true;
+    const run = (async () => {
+      clearInterval(this.timer);
+      // A download under way would keep this process, and its locks, alive.
+      if (this.updateTimer) clearTimeout(this.updateTimer);
+      this.updateTimer = null;
+      this.updateStop.abort(Error("ServerShutdown"));
+      this.signins.destroy();
+      // A model read would keep its agent's CLI, and this process, alive.
+      for (const read of this.modelReads.values()) read.quit.signal();
+      this.pluginWatch?.close();
+      this.remote_jobs.close();
+      // Save before the socket and start lock go: whoever sees this daemon
+      // gone, such as `corgi shutdown` or the next daemon, reads the final state.
+      try {
+        await this.flushWorkspaceWrites();
+        await recovery.save(this.runtime, this.socket);
+      } catch (error) {
+        log.error("recovery save failed", { err: error });
+      }
+      // Nothing new connects, and the path goes so pollers see it gone; replies
+      // already on their way, such as the one to `shutdown`, still leave.
+      void this.listening?.stop();
+      this.legacy?.close();
+      this.legacy = null;
+      // One bound for an older updater's window never takes the socket now.
+      this.unbind();
+      this.endOlderWindow?.();
+      this.socketPath?.release();
+      if (this.start_lock >= 0) start_lock.release(this.start_lock);
+      this.start_lock = -1;
+      await launch.stop(this);
+      observers.stop(this);
+      importer.stop(this);
+      // A request still waiting hears why it won't be answered, and a viewer
+      // that there's nothing to reconnect to, unless a reload has handed over
+      // to the daemon it should follow.
+      for (const cl of [...this.clients])
+        if (cl.http) cl.queue({ err: "ServerShutdown" });
+        else cl.close(this.handed_off ? wire_websocket.reloading : wire_websocket.shutting_down);
+      const until = performance.now() + 1000;
+      while (this.answering() && performance.now() < until) await Bun.sleep(5);
+      void this.listening?.stop(true);
+      this.runtime.destroy(this.onShutdown !== undefined);
+      this.loop.close();
+      closeReadiness();
+      this.socketPath?.release();
+      if (this.updateCheck) {
+        let timer: ReturnType<typeof setTimeout>;
+        try {
+          await Promise.race([
+            this.updateCheck.catch(() => {}),
+            new Promise<void>(resolve => {
+              timer = setTimeout(resolve, 5000);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer!);
+        }
+      }
+    })();
+    this.shuttingDown = run;
+    await run;
+    if (exit && !this.deferExit) this.onShutdown?.();
   }
 }
 /** XXX: Remove for next protocol bump. Settles once the release the install

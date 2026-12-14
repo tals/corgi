@@ -159,7 +159,12 @@ const list = (): ListRow[] => [
   "report_bug",
   "detach",
 ];
-export const items = list().filter((row): row is Item => typeof row === "string");
+const listedItems = (): Item[] => list().filter((row): row is Item => typeof row === "string");
+export const items = listedItems();
+/** Refreshes `items` after `catalog.available_sources` changes (used by pooled test viewers). */
+export function refreshItems(): void {
+  items.splice(0, items.length, ...listedItems());
+}
 const labels = (): Record<Item, string> => ({
   ui_style: i18n.t`UI Style`,
   readings: i18n.t`Resources`,
@@ -933,9 +938,10 @@ export class Menu implements LinkSource {
       return;
     }
     if (this.focus === "list") {
-      const index = items.indexOf(this.item),
-        n = items.length;
-      this.item = items[wrap ? (index + (next ? 1 : n - 1)) % n : next ? Math.min(index + 1, n - 1) : sat(index, 1)];
+      const current = listedItems();
+      const index = current.indexOf(this.item),
+        n = current.length;
+      this.item = current[wrap ? (index + (next ? 1 : n - 1)) % n : next ? Math.min(index + 1, n - 1) : sat(index, 1)];
       return;
     }
     const options = this.options(s, prefs),

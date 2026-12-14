@@ -346,6 +346,7 @@ registerCase("tmux import", TmuxImport, {
         test_two_tig_panes_restore_context_and_restart_independently: "tig is required",
       }
     : {},
+  concurrent: true,
 });
 
 for (const name of ["fish", "zsh"]) {
@@ -359,5 +360,6 @@ for (const name of ["fish", "zsh"]) {
   registerCase(`tmux import into ${name}`, ShellImport, {
     inherited: false,
     skip: !TMUX || !executable,
+    concurrent: true,
   });
 }

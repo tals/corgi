@@ -45,6 +45,10 @@ export function size(cell: Cell): { side: number; top: number } {
 }
 /** Each mark as last drawn, and the size and colors it was drawn at. */
 const drawn = new Map<string, { key: string; image: hostImages.Image }>();
+/** Drops cached tab mark images (used by pooled test viewers). */
+export function clearCache(): void {
+  drawn.clear();
+}
 
 /** Shows `brand`'s mark at column `col` of row `row`; `top` when it sits in
  * a card drawn over the rest, and `fade` (0–1) blends it toward `bg` for

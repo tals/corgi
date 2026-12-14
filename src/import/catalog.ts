@@ -14,6 +14,16 @@ export const available_sources: Source[] = [
   "herdr",
   ...(cmuxDetected(process.env.HOME) ? ["cmux" as const] : []),
 ];
+/** Re-evaluates detected import sources after env changes in pooled test viewers. */
+export function refreshAvailableSources(): void {
+  available_sources.splice(
+    0,
+    available_sources.length,
+    "tmux",
+    "herdr",
+    ...(cmuxDetected(process.env.HOME) ? ["cmux" as const] : []),
+  );
+}
 export type Pane = {
   id: string;
   name: string;
@@ -428,7 +438,7 @@ export function cmuxSession(dir: string): any {
   }
 }
 function cmuxExecutable(): string {
-  const found = Bun.which("cmux");
+  const found = Bun.which("cmux", { PATH: process.env.PATH });
   if (found) return found;
   if (process.platform === "darwin")
     for (const path of [

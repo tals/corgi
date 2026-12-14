@@ -18,6 +18,9 @@ delete process.env.CORGI_PANE;
 process.env.XDG_STATE_HOME = join(run, "state");
 process.env.XDG_CONFIG_HOME = join(run, "config");
 process.env.XDG_RUNTIME_DIR = join(run, "runtime");
+delete process.env.XDG_CACHE_HOME;
+delete process.env.XDG_DATA_HOME;
+delete process.env.MISE_DATA_DIR;
 delete process.env.CORGI_ENV_DIR;
 process.on("exit", () => rmSync(run, { recursive: true, force: true }));
 

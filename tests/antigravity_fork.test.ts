@@ -133,4 +133,4 @@ if (resumed && !cfg.title?.command) {
     this.assertEqual(submissions().length, 3);
   }
 }
-registerCase("Antigravity fork", AntigravityFork);
+registerCase("Antigravity fork", AntigravityFork, { concurrent: true });

@@ -888,7 +888,10 @@ console.log('LAUNCH FIXTURE READY'); await Bun.sleep(120000);
       this.assertEqual(message.preview.accounts.find((a: any) => a.name === "fast").option.account, "fast@example.com");
       const view = await Viewer.create(this, 160, 30);
       await view.input("\x02A");
-      await this.until(async () => (await view.poll()).data.includes("fast@example.com"));
+      await this.until(async () => {
+        const data = (await view.poll()).data;
+        return data.includes("fixture-codex") && data.includes("fast@example.com");
+      });
       const shown = screen_text((await view.poll()).data, 160, 30).join("\n");
       const frame = (text: string) => {
         const rows = text.split("\n"),
@@ -1490,7 +1493,10 @@ for await (const chunk of Bun.stdin.stream()) writeSync(fd, chunk);
       const shown = rows.some(
         row => row.includes("★ Sidebar flicker fixture") && row.includes("does it work on linux?"),
       );
-      if (!shown) await view.input("\x1b");
+      if (!shown) {
+        await view.input("\x1b");
+        await view.advance(0.1);
+      }
       return shown;
     }, 20);
     await view.input("/flicker");
@@ -1580,6 +1586,13 @@ for await (const chunk of Bun.stdin.stream()) writeSync(fd, chunk);
 
 registerCase("agent launcher", Launcher, {
   timeout: 120_000,
+  concurrent: true,
+  first: [
+    "test_claude_usage_timeout_reaps_child_and_keeps_login",
+    "test_pending_accounts_show_discovery_and_publish_independently",
+    "test_debounced_preview_is_frozen_on_add_and_delete_is_inline",
+    "test_manage_remove_restore_edit_and_reload",
+  ],
   skipTests: {
     test_zsh_alias_and_inline_environment: Bun.which("zsh") ? "" : "zsh is required",
     test_fish_alias_and_inline_environment: Bun.which("fish") ? "" : "fish is required",
@@ -1628,7 +1641,11 @@ class EnterpriseLauncher extends Launcher {
     );
   }
 }
-registerCase("claude enterprise launcher", EnterpriseLauncher, { inherited: false, timeout: 120_000 });
+registerCase("claude enterprise launcher", EnterpriseLauncher, {
+  inherited: false,
+  timeout: 120_000,
+  concurrent: true,
+});
 
 /** Omarchy's agents: mise shims for tools mise installs the first time each runs. */
 class LazyShims extends Launcher {
@@ -1745,4 +1762,4 @@ class LazyShims extends Launcher {
     );
   }
 }
-registerCase("lazy agent shims", LazyShims, { inherited: false, timeout: 120_000 });
+registerCase("lazy agent shims", LazyShims, { inherited: false, timeout: 120_000, concurrent: true });

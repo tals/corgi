@@ -52,8 +52,7 @@ export function results(xml: string, root: string): Result[] {
     });
 }
 
-/** Estimate total runtime with the selected files spread over the available workers. */
-export function duration(files: string[], timings: string[], root: string, jobs: number): number | null {
+function loadTimings(timings: string[], root: string): Map<string, number> {
   const history = new Map<string, number>();
   for (const path of timings) {
     try {
@@ -64,6 +63,53 @@ export function duration(files: string[], timings: string[], root: string, jobs:
           history.set(resolve(root, file), milliseconds);
     } catch {}
   }
+  return history;
+}
+
+/** Partition `files` into `total` balanced shards by cached duration (LPT greedy bin-packing).
+ * Unknown files get the mean known duration (or 1 on cold runs) so multiple new suites spread across shards. */
+export function shard(files: string[], timings: string[], root: string, index: number, total: number): string[] {
+  if (total <= 1) return files;
+  const history = loadTimings(timings, root);
+  const buckets = Array.from({ length: total }, () => ({ load: 0, files: [] as string[] }));
+  const known = files
+    .filter(file => history.has(file))
+    .sort((a, b) => history.get(b)! - history.get(a)! || (a < b ? -1 : a > b ? 1 : 0));
+  let knownTotal = 0;
+  for (const file of known) {
+    let best = 0;
+    for (let i = 1; i < total; i++) {
+      if (
+        buckets[i].load < buckets[best].load ||
+        (buckets[i].load === buckets[best].load && buckets[i].files.length < buckets[best].files.length)
+      )
+        best = i;
+    }
+    const duration = history.get(file)!;
+    knownTotal += duration;
+    buckets[best].load += duration;
+    buckets[best].files.push(file);
+  }
+  const unknown = files.filter(file => !history.has(file)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const estimate = (known.length ? knownTotal / known.length : 0) || 1;
+  for (const file of unknown) {
+    let best = 0;
+    for (let i = 1; i < total; i++) {
+      if (
+        buckets[i].load < buckets[best].load ||
+        (buckets[i].load === buckets[best].load && buckets[i].files.length < buckets[best].files.length)
+      )
+        best = i;
+    }
+    buckets[best].load += estimate;
+    buckets[best].files.push(file);
+  }
+  return buckets[index - 1].files;
+}
+
+/** Estimate total runtime with the selected files spread over the available workers. */
+export function duration(files: string[], timings: string[], root: string, jobs: number): number | null {
+  const history = loadTimings(timings, root);
   if (!files.length || files.some(file => !history.has(file))) return null;
   const workers = Array<number>(Math.min(jobs, files.length)).fill(0);
   const durations = files.map(file => history.get(file)!).sort((a, b) => b - a);

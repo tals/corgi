@@ -615,8 +615,8 @@ export class Runtime {
   [Symbol.dispose]() {
     this.destroy();
   }
-  destroy() {
-    this.resources.close();
+  destroy(exiting = false) {
+    this.resources.close(exiting);
     this.ports.close();
     this.git_push.close();
     this.git_status.close();

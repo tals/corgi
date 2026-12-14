@@ -48,6 +48,10 @@ export function pixels(quality: Quality, cell: Cell, fade = 0): Uint8Array {
 /** Each quality's bars as last drawn, and the cell size and colors they
  * were drawn for. */
 const drawn = new Map<string, { key: string; image: hostImages.Image }>();
+/** Drops cached signal bar images (used by pooled test viewers). */
+export function clearCache(): void {
+  drawn.clear();
+}
 
 /** Shows `quality`'s bars from column `col` of row `row`; on `top`, over
  * what the frame covers, for bars inside the box that covers it. `fade`

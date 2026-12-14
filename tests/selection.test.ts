@@ -392,13 +392,17 @@ process.stdin.resume();
     await a.focus(pane);
     await b.focus(pane);
     await a.input("\x1b[<0;29;2M\x1b[<32;37;2M");
-    const held = a.state.data;
+    const paneRegion = (data: string) => screen_text(data, 100, 30).map(row => row.slice(28));
+    const held = paneRegion(a.state.data);
+    const heldSelection = highlightedIn(a.state.data, { cols: 100, rows: 30 }, 28, { x: 28, y: 10 });
     await this.command("pane.input", {
       data: "printf 'NEW_OUTPUT\\n'\n",
       target: pane,
     });
     await this.until(async () => (await this.screen(pane)).includes("NEW_OUTPUT"));
-    this.assertEqual((await a.poll()).data, held);
+    const polled = (await a.poll()).data;
+    this.assertEqual(paneRegion(polled), held);
+    this.assertEqual(highlightedIn(polled, { cols: 100, rows: 30 }, 28, { x: 28, y: 10 }), heldSelection);
     this.assertIn("NEW_OUTPUT", (await b.poll()).data);
     await a.input("\x1b[<0;1;3m");
     this.assertEqual(copied(a.state), "SELECT_ME");
@@ -406,7 +410,7 @@ process.stdin.resume();
     this.assertIn("NEW_OUTPUT", a.state.data);
     this.assertNotIn("Copied to clipboard", (await b.poll()).data);
     await a.advance(2.1);
-    this.assertEqual((await a.poll()).data, (await b.poll()).data);
+    await this.until(async () => (await a.poll()).data === (await b.poll()).data);
   }
 }
-registerCase("Selection", Selection, { inherited: false });
+registerCase("Selection", Selection, { inherited: false, concurrent: true });

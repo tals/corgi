@@ -2,9 +2,22 @@
 import { colors } from "../src/palette";
 import * as preferences from "../src/preferences";
 import { adapter, Provider } from "../src/providers";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { EXE, ROOT, TestCase, run, sleep, tempDir, quote, versioned, writeExecutable } from "./support";
+import {
+  EXE,
+  ROOT,
+  TestCase,
+  deadline,
+  run,
+  sleep,
+  tempDir,
+  quote,
+  versioned,
+  waitUntil,
+  writeExecutable,
+} from "./support";
+import * as errors from "../src/errors";
 import * as rpc from "../src/rpc";
 import * as rpc_http from "../src/rpc_http";
 import { Viewer, pump } from "./viewer_client";
@@ -137,6 +150,7 @@ export class Runtime extends TestCase {
   pty: any = null;
   private started = false;
   private scope: Scope | null = null;
+  #daemonProc: Bun.Subprocess | null = null;
   // Private names: subclasses define their own `calls()` and `call()`.
   #callQueue: Promise<unknown> = Promise.resolve();
   #changes: rpc.Connection | null = null;
@@ -144,7 +158,7 @@ export class Runtime extends TestCase {
   #pushes = 0;
   #pushed: (() => void) | null = null;
   async setUp() {
-    this.scope = await Scope.start();
+    this.scope = this.usePooledScope ? await Scope.pooled() : await Scope.start();
     this.temp = tempDir();
     this.path = join(this.temp.name, "control.sock");
     this.http = new rpc_http.Client(this.path);
@@ -154,6 +168,7 @@ export class Runtime extends TestCase {
       HOME: this.temp.name,
       XDG_CONFIG_HOME: join(this.temp.name, ".config"),
       XDG_STATE_HOME: join(this.temp.name, ".local/state"),
+      XDG_RUNTIME_DIR: join(this.temp.name, "runtime"),
       CODEX_HOME: join(this.temp.name, ".codex"),
       CLAUDE_CONFIG_DIR: join(this.temp.name, ".claude"),
       CORGI_SOCKET: this.path,
@@ -177,6 +192,9 @@ export class Runtime extends TestCase {
     delete this.env.CODEX_THREAD_ID;
     delete this.env.CLAUDE_CODE_SESSION_KIND;
     delete this.env.CORGI_PANE;
+    delete this.env.XDG_CACHE_HOME;
+    delete this.env.XDG_DATA_HOME;
+    delete this.env.MISE_DATA_DIR;
     // A developer environment's own files must not stand in for the test's.
     delete this.env.CORGI_ENV_DIR;
     Object.assign(this.env, this.extraEnv);
@@ -185,8 +203,117 @@ export class Runtime extends TestCase {
     this.viewers = [];
     this.proc = null;
     if (this.configure) await this.configure();
-    await this.run_cli("start");
+    await this.#startDaemon();
     this.started = true;
+  }
+  async #startDaemon() {
+    // A subclass `configure()` may have already started the daemon.
+    if (existsSync(this.path)) {
+      try {
+        await this.http.post(versioned({ op: "ping" }), 500, 0);
+        return;
+      } catch {}
+    }
+    const log = join(this.temp.name, "server.log");
+    const fd = openSync(log, "a", 0o600);
+    let proc: Bun.Subprocess;
+    try {
+      const env = { ...this.env, CORGI_APP_EXE: EXE, CORGI_MACHINE: undefined };
+      proc = Bun.spawn([EXE, "serve"], {
+        env,
+        cwd: this.temp.name,
+        detached: true,
+        stdin: "ignore",
+        stdout: fd,
+        stderr: fd,
+      });
+      proc.unref();
+    } finally {
+      closeSync(fd);
+    }
+    this.#daemonProc = proc;
+    try {
+      const ready = await waitUntil(
+        async () => {
+          if (proc.exitCode !== null) return "exited";
+          if (!existsSync(this.path)) return false;
+          try {
+            await this.http.post(versioned({ op: "ping" }), 1000, 0);
+            return "ready";
+          } catch {
+            return false;
+          }
+        },
+        10,
+        "Daemon failed to start",
+        15,
+      );
+      if (ready === "ready") return;
+    } catch {}
+    if (proc.exitCode === null) {
+      proc.ref();
+      proc.kill();
+      try {
+        await deadline(proc.exited, 2000);
+      } catch {
+        proc.kill("SIGKILL");
+        await proc.exited;
+      }
+    }
+    const tail = existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(-40).join("\n") : "(no server.log)";
+    throw new Error(`Daemon failed to start (exit=${proc.exitCode})\nserver.log tail:\n${tail}`);
+  }
+  async #stopDaemon(): Promise<boolean> {
+    this.#disconnect();
+    const pid = await this.http.post(versioned({ op: "hello" }), 8000).then(
+      (hello: any) => (hello.err ? 0 : (hello.server_pid as number)),
+      () => 0,
+    );
+    if (!pid) {
+      if (this.#daemonProc && this.#daemonProc.exitCode === null) {
+        this.#daemonProc.ref();
+        try {
+          await deadline(this.#daemonProc.exited, 2000);
+        } catch {
+          const orphan = this.#daemonProc.pid;
+          this.#daemonProc.kill();
+          try {
+            await deadline(this.#daemonProc.exited, 2000);
+          } catch {
+            this.#daemonProc.kill("SIGKILL");
+            await this.#daemonProc.exited;
+          }
+          this.#daemonProc = null;
+          throw new Error(`Daemon ${orphan} did not answer hello`);
+        }
+      }
+      this.#daemonProc = null;
+      return true;
+    }
+    try {
+      const reply: any = await this.http.post(versioned({ op: "shutdown" }), 8000);
+      if (reply.err && reply.err !== "ServerShutdown") throw new Error(`shutdown: ${reply.err}`);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code !== "ENOENT" &&
+        code !== "ECONNREFUSED" &&
+        code !== "ECONNRESET" &&
+        code !== "EPIPE" &&
+        code !== "ECONNABORTED" &&
+        !errors.is(error, "IncompleteHttpReply")
+      )
+        throw error;
+    }
+    if (this.#daemonProc && this.#daemonProc.pid === pid) {
+      this.#daemonProc.ref();
+      await deadline(this.#daemonProc.exited, 5000, `Daemon ${pid} survived shutdown`);
+      this.#daemonProc = null;
+      return true;
+    }
+    await waitUntil(() => !running(pid), 5, `Daemon ${pid} survived shutdown`, 5);
+    this.#daemonProc = null;
+    return true;
   }
   /** config.json, where viewers keep shortcuts and the other settings a person chooses. */
   configFile(): string {
@@ -197,12 +324,12 @@ export class Runtime extends TestCase {
     preferences.update(changes, preferences.paths(this.env));
   }
   async tearDown() {
-    const errors: unknown[] = [];
+    const failures: unknown[] = [];
     for (const viewer of this.viewers ?? [])
       try {
         await viewer.close();
       } catch (error) {
-        errors.push(error);
+        failures.push(error);
       }
     try {
       if (this.pty) await this.pty.close();
@@ -211,46 +338,40 @@ export class Runtime extends TestCase {
         await this.proc.exited;
       }
     } catch (error) {
-      errors.push(error);
+      failures.push(error);
     }
     if (this.env) {
       const log = join(this.temp.name, "server.log");
-      if (this.started || existsSync(this.path)) {
+      if (this.started || this.#daemonProc || existsSync(this.path)) {
         // server.log is complete once the daemon has exited, which is after
         // shutdown returns. It may already be gone.
-        const pid = await this.rpc({ op: "hello" }).then(
-          hello => hello.server_pid as number,
-          () => 0,
-        );
         try {
-          await this.run_cli("shutdown");
+          await this.#stopDaemon();
         } catch (error) {
           const tail = existsSync(log)
             ? readFileSync(log, "utf8").split("\n").slice(-40).join("\n")
             : "(no server.log)";
-          errors.push(new Error(`${error}\nserver.log tail:\n${tail}`));
+          failures.push(new Error(`${error}\nserver.log tail:\n${tail}`));
         }
-        if (pid)
-          await this.until(() => !running(pid), 5).catch(() => {
-            errors.push(new Error(`Daemon ${pid} survived shutdown`));
-          });
       }
       this.#disconnect();
       if (existsSync(log))
         try {
           this.assertNotIn("panic:", readFileSync(log, "utf8"));
         } catch (error) {
-          errors.push(error);
+          failures.push(error);
         }
     }
-    try {
-      await this.scope?.assertClean();
-    } catch (error) {
-      errors.push(error);
+    if (this.scope) {
+      try {
+        await this.scope.assertClean();
+      } catch (error) {
+        failures.push(error);
+      }
     }
-    if (!errors.length) this.temp?.cleanup();
-    else if (this.temp) errors.push(new Error(`Runtime diagnostics retained at ${this.temp.name}`));
-    if (errors.length) throw new AggregateError(errors, "Runtime cleanup failed");
+    if (!failures.length) this.temp?.cleanup();
+    else if (this.temp) failures.push(new Error(`Runtime diagnostics retained at ${this.temp.name}`));
+    if (failures.length) throw new AggregateError(failures, "Runtime cleanup failed");
   }
   async run_cli(...args: string[]) {
     // A daemon that stops takes the kept connections with it.
@@ -307,7 +428,17 @@ export class Runtime extends TestCase {
   /** Like `corgi rpc`, with the versions its op carries: a reply with `err` throws. Calls go one at a time, in order, each its own HTTP request, which a daemon of any build answers. */
   #call(value: any): Promise<any> {
     const result = this.#callQueue.then(async () => {
-      const reply: any = await this.http.post(versioned(value), value.op === "server.reload" ? 30_000 : 8000);
+      let reply: any;
+      try {
+        reply = await this.http.post(versioned(value), value.op === "server.reload" ? 30_000 : 8000);
+      } catch (error) {
+        const log = join(this.temp.name, "server.log");
+        const tail = existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(-20).join("\n") : "(no server.log)";
+        throw new Error(
+          `rpc ${value.op} on ${this.path} failed (daemon exit=${this.#daemonProc?.exitCode ?? "unknown"}, signal=${this.#daemonProc?.signalCode ?? "none"}): ${error}\nserver.log tail:\n${tail}`,
+          { cause: error },
+        );
+      }
       if (reply.err) throw new Error(`rpc ${JSON.stringify(value)}: ${reply.err}`);
       return reply;
     });
@@ -565,9 +696,8 @@ export class Runtime extends TestCase {
       await this.client.close();
       this.client = null;
     }
-    await this.run_cli("shutdown");
-    await this.until(() => !existsSync(this.path));
-    await this.run_cli("start");
+    await this.#stopDaemon();
+    await this.#startDaemon();
   }
   async ordinary_agent(provider: string, hooks = false, initializing = false) {
     write_ordinary_agent(join(this.temp.name, provider));
