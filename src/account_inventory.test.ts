@@ -330,6 +330,132 @@ test.each([false, undefined])("an older shared directory toggle cannot grant YOL
   files.finishRollback("old", target);
   expect(files.read(true).inventory).toEqual(doc);
 });
+test("a shared split rollback stays readable until the last daemon returns", () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        work: { provider: "codex", dir, flags: "--work" },
+        "codex/default": { provider: "codex", dir: "", launches: { Codex: { label: "Codex" } } },
+      },
+    }),
+  );
+  expect(files.prepareRollback("one", ["28c68cc7785f"])).toBe(true);
+  expect(files.prepareRollback("two", ["28c68cc7785f"])).toBe(true);
+  expect(files.prepareRollback("two", ["28c68cc7785f"])).toBe(false);
+  files.finishRollback("one");
+  expect(existsSync(files.statePath())).toBe(true);
+  expect(JSON.parse(readFileSync(files.path(), "utf8")).format).toBeUndefined();
+  accounts.configure("codex", dir, "work", { flags: "--edited", env: [] });
+  expect(existsSync(files.statePath())).toBe(true);
+  expect(JSON.parse(readFileSync(files.path(), "utf8")).format).toBeUndefined();
+  files.finishRollback("two");
+  expect(existsSync(files.statePath())).toBe(false);
+  expect(existsSync(join(root, "corgi/accounts.before-split-rollback.json"))).toBe(false);
+  expect(accounts.launchOptions("codex", dir).flags).toBe("--edited");
+  expect(accounts.defaultName("codex")).toBe("");
+});
+test("a rollback started by the split build keeps YOLO after a newer write", () => {
+  mkdirSync(join(root, "corgi"));
+  writeFileSync(
+    join(root, "corgi/accounts.before-rollback.json"),
+    JSON.stringify({
+      sockets: ["old"],
+      profiles: [],
+      inventory: { accounts: { work: { provider: "claude", dir, yolo: true } } },
+      state: { format: "28c68cc7785f", launch: [] },
+    }),
+  );
+  writeFileSync(files.path(), JSON.stringify({ accounts: [{ provider: "claude", dir, name: "work" }] }));
+  accounts.renameDefault("codex", "Home");
+  using unprojected = new Runtime();
+  files.finishRollback("old", unprojected);
+  expect(unprojected.yolo("claude", dir)).toBe(true);
+  expect(accounts.defaultName("codex")).toBe("Home");
+});
+test("an unprojected session cannot grant or revoke YOLO on return", () => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        enabled: { provider: "claude", dir, yolo: true },
+        disabled: { provider: "codex", dir: "", yolo: false },
+      },
+    }),
+  );
+  expect(files.prepareRollback("old", [], {})).toBe(true);
+  using session = new Runtime();
+  session.agent_yolo.codex = true;
+  files.finishRollback("old", session);
+  expect(session.yolo("claude", dir)).toBe(true);
+  expect(session.yolo("codex", "")).toBe(false);
+});
+test("an unchanged session cannot undo an offline refresh that disables YOLO", () => {
+  const replace = (yolo: boolean) =>
+    inventory.refresh(JSON.stringify({ accounts: { work: { provider: "claude", dir, yolo } } }));
+  replace(true);
+  using old = new Runtime();
+  const projected = files.projectYolo(old);
+  expect(old.account_yolo).toEqual([dir]);
+  files.prepareRollback("old", [], projected);
+  replace(false);
+  files.finishRollback("old", old);
+  expect(old.yolo("claude", dir)).toBe(false);
+});
+test.each([true, false])("returning sessions keep only YOLO edits (edited session first %s)", editedFirst => {
+  inventory.refresh(
+    JSON.stringify({
+      accounts: {
+        work: { provider: "claude", dir, yolo: true },
+        personal: { provider: "codex", dir: "", yolo: false, launches: { deep: { label: "Deep" } } },
+      },
+    }),
+  );
+  using edited = new Runtime(),
+    unchanged = new Runtime();
+  files.prepareRollback("edited", [], files.projectYolo(edited));
+  files.prepareRollback("unchanged", [], files.projectYolo(unchanged));
+  edited.account_yolo = [];
+  edited.agent_yolo.codex = true;
+  if (editedFirst) files.finishRollback("edited", edited);
+  else files.finishRollback("unchanged", unchanged);
+  expect(Array.isArray(JSON.parse(readFileSync(files.path(), "utf8")).accounts)).toBe(true);
+  expect(unchanged.yolo("claude", dir)).toBe(!editedFirst);
+  accounts.renameDefault("codex", "Home");
+  if (editedFirst) files.finishRollback("unchanged", unchanged);
+  else files.finishRollback("edited", edited);
+  expect(unchanged.yolo("claude", dir)).toBe(false);
+  expect(unchanged.yolo("codex", "")).toBe(true);
+  expect(profiles.list()[0].yolo).toBe(false);
+  expect(accounts.defaultName("codex")).toBe("Home");
+  expect(existsSync(join(root, "corgi/accounts.before-rollback.json"))).toBe(false);
+});
+test.each([true, false])(
+  "independent YOLO edits from two returning sessions both survive (first %s)",
+  firstReturnsFirst => {
+    inventory.refresh(
+      JSON.stringify({
+        accounts: {
+          work: { provider: "claude", dir, yolo: true },
+          personal: { provider: "codex", dir: "", yolo: false },
+        },
+      }),
+    );
+    using first = new Runtime(),
+      second = new Runtime();
+    files.prepareRollback("first", [], files.projectYolo(first));
+    files.prepareRollback("second", [], files.projectYolo(second));
+    first.account_yolo = [];
+    second.agent_yolo.codex = true;
+    if (firstReturnsFirst) {
+      files.finishRollback("first", first);
+      files.finishRollback("second", second);
+    } else {
+      files.finishRollback("second", second);
+      files.finishRollback("first", first);
+    }
+    expect(first.yolo("claude", dir)).toBe(false);
+    expect(first.yolo("codex", "")).toBe(true);
+  },
+);
 test("edits on both sides of rollback preserve the current account and independent presets", () => {
   install({ fast: { label: "**Fast**" }, default: { effort: "low" } });
   const candidate: Options = { flags: "--new", env: [["MODE", "new"]], model: "new", effort: "high" };

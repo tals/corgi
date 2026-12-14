@@ -36,7 +36,9 @@ type LegacySettings = {
 };
 type SplitDefault = { key: string; provider: Provider; dir: string; label?: string; hidden?: inventory.Definition };
 type SplitState = State & LegacySettings & { format: string };
-type SplitRollback = { socket: string; format: string; defaults: SplitDefault[] };
+type SplitRollback = { sockets: string[]; format: string; defaults: SplitDefault[] };
+export type ProjectedYolo = Record<string, boolean>;
+type LegacyRollback = { sockets: string[]; projected_yolo?: Record<string, ProjectedYolo> };
 type Retained = Files & { splitLaunch?: LegacySettings["launch"] };
 type Stored = inventory.Document & { local: Partial<State> & LegacySettings };
 export type Files = { inventory: inventory.Document; state: State };
@@ -355,7 +357,7 @@ function fromLegacy(raw: unknown, saved?: Retained): Files {
 
 /** A private copy retains fields an unversioned writer cannot carry. Write
  * it first so either public file can be recovered after an interruption. */
-function exportLegacy(files: Files, sockets: string[]) {
+function exportLegacy(files: Files, { sockets, projected_yolo }: LegacyRollback) {
   const defaults: Partial<Record<Provider, string>> = {},
     launch: NonNullable<LegacySettings["launch"]> = [],
     registrations: [string, inventory.Definition][] = [];
@@ -376,6 +378,7 @@ function exportLegacy(files: Files, sockets: string[]) {
   const legacyProfiles = profiles.projection(files);
   write(rollbackPath(), {
     sockets,
+    projected_yolo,
     profiles: legacyProfiles,
     ...files.inventory,
     local: files.state,
@@ -384,6 +387,7 @@ function exportLegacy(files: Files, sockets: string[]) {
   write(profiles.path(), legacyProfiles);
   write(path(), legacy.inventory);
   rmSync(statePath(), { force: true });
+  rmSync(splitPath(), { force: true });
   cache = null;
 }
 function retained(): Retained | undefined {
@@ -410,6 +414,13 @@ function ambiguousYolo(rows: inventory.Account[]) {
   }
   return conflicts;
 }
+const yoloKey = (a: inventory.Account) => a.provider + "\0" + a.dir;
+function yoloSnapshot(rows: inventory.Account[], conflicts = ambiguousYolo(rows)): ProjectedYolo {
+  const settings: ProjectedYolo = {};
+  for (const row of rows)
+    if (row.options.yolo !== undefined && !conflicts.has(row.dir)) settings[yoloKey(row)] = row.options.yolo;
+  return settings;
+}
 /** Older daemons read primary YOLO toggles from the session. Project effective
  * inventory values into the outgoing copy without changing the live runtime. */
 export function projectYolo(target: Toggles) {
@@ -425,16 +436,20 @@ export function projectYolo(target: Toggles) {
   }
   target.agent_yolo = defaults;
   target.account_yolo = [...named];
+  return yoloSnapshot(rows, conflicts);
 }
-function restoreYolo(files: Snapshot, runtime: Toggles) {
-  const conflicts = ambiguousYolo(files.rows);
-  for (const row of files.rows) {
+function restoreYolo(doc: inventory.Document, runtime: Toggles, projected: ProjectedYolo) {
+  const rows = inventory.decode(doc);
+  const conflicts = ambiguousYolo(rows);
+  for (const row of rows) {
     if (conflicts.has(row.dir)) continue;
     const previous = row.options.yolo;
     if (previous === undefined) continue;
     const enabled = row.dir ? runtime.account_yolo.includes(row.dir) : runtime.agent_yolo[row.provider];
-    if (enabled === previous) continue;
-    const def = files.inventory.accounts[row.key];
+    // A CLI refresh or another returning session may already have changed the account.
+    // Only replay a toggle that differs from what this session received.
+    if (enabled === previous || projected[yoloKey(row)] !== previous) continue;
+    const def = doc.accounts[row.key];
     // The older release stores named presets independently from the primary.
     if (def.launches && def.launches.default !== null) (def.launches.default ??= {}).yolo = enabled;
     else {
@@ -443,7 +458,17 @@ function restoreYolo(files: Snapshot, runtime: Toggles) {
     }
   }
 }
-function exportSplit(files: Files, socket: string, target: string) {
+function isLegacy(raw: unknown): boolean {
+  return (
+    Array.isArray((raw as { accounts?: unknown } | null)?.accounts) ||
+    (!!raw &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      Object.keys(raw).length > 0 &&
+      Object.keys(raw).every(k => ["defaults", "forgotten", "removed", "launch"].includes(k)))
+  );
+}
+function exportSplit(files: Files, sockets: string[], target: string) {
   // XXX: Remove for next protocol bump. These builds required absolute default directories.
   const pair = formats.accounts.down({ ...files.inventory, local: files.state }, target) as Files;
   const implicit_defaults: SplitDefault[] = [];
@@ -467,34 +492,61 @@ function exportSplit(files: Files, socket: string, target: string) {
     implicit_defaults.push(entry);
   }
   inventory.decode(pair.inventory);
-  write(splitPath(), { socket, format: target, defaults: implicit_defaults });
+  write(splitPath(), { sockets, format: target, defaults: implicit_defaults });
   write(statePath(), { ...pair.state, format: target });
   write(path(), pair.inventory);
   cache = null;
 }
 /** Publish the format the incoming executable reads, after it accepts the
  * handoff. A failed start restores the current format from the same files. */
-export function prepareRollback(socket: string, readable: readonly string[] = []): boolean {
+export function prepareRollback(socket: string, readable: readonly string[] = [], projected?: ProjectedYolo): boolean {
   const target = formats.accounts.ancestors.find(id => readable.includes(id)) ?? null;
   if (target === formats.accounts.current || (!stamp(path()) && !stamp(statePath()))) return false;
   return withLock(() => {
     const raw = json(path());
-    if (target === null && Array.isArray(raw?.accounts) && !stamp(statePath())) {
+    if (target === null && isLegacy(raw) && !stamp(statePath())) {
       const saved = json(rollbackPath());
       if (!saved || saved.sockets.includes(socket)) return false;
+      if (saved.state || saved.format === formats.accounts.current)
+        (saved.projected_yolo ??= {})[socket] = projected ?? yoloSnapshot(readDisk(false).rows);
       write(rollbackPath(), { ...saved, sockets: [...saved.sockets, socket] });
+      cache = null;
       return true;
+    }
+    if (target !== null && stamp(statePath())) {
+      const split = json(splitPath()) as SplitRollback | undefined;
+      if (split) {
+        if (split.sockets.includes(socket)) return false;
+        if (split.format === target || readable.includes(split.format)) {
+          write(splitPath(), { ...split, sockets: [...split.sockets, socket] });
+          cache = null;
+          return true;
+        }
+        const files = readDisk(false);
+        try {
+          exportSplit(files, [...split.sockets, socket], target);
+        } catch (error) {
+          finishRollback(socket);
+          throw error;
+        }
+        return true;
+      }
     }
     const files = readDisk(false);
     if (target === null) {
       try {
-        exportLegacy(files, [socket]);
+        exportLegacy(files, { sockets: [socket], projected_yolo: { [socket]: projected ?? yoloSnapshot(files.rows) } });
       } catch (error) {
         finishRollback(socket);
         throw error;
       }
     } else {
-      exportSplit(files, socket, target);
+      try {
+        exportSplit(files, [socket], target);
+      } catch (error) {
+        finishRollback(socket);
+        throw error;
+      }
     }
     return true;
   });
@@ -504,8 +556,14 @@ export function prepareRollback(socket: string, readable: readonly string[] = []
 export function finishRollback(socket: string, runtime?: Toggles): void {
   if (!stamp(rollbackPath()) && !stamp(splitPath())) return;
   withLock(() => {
-    const split = json(splitPath());
-    if (split?.socket === socket) {
+    const split = json(splitPath()) as SplitRollback | undefined;
+    if (split?.sockets.includes(socket)) {
+      const sockets = split.sockets.filter(s => s !== socket);
+      if (sockets.length) {
+        write(splitPath(), { ...split, sockets });
+        cache = null;
+        return;
+      }
       commit(readDisk(false));
       rmSync(splitPath(), { force: true });
       return;
@@ -513,12 +571,20 @@ export function finishRollback(socket: string, runtime?: Toggles): void {
     const saved = json(rollbackPath());
     if (!saved?.sockets.includes(socket)) return;
     const sockets = saved.sockets.filter((s: string) => s !== socket);
-    if (sockets.length) {
+    const files = sockets.length ? null : readDisk(false);
+    const projected = saved.projected_yolo?.[socket];
+    if (runtime && projected)
+      restoreYolo(
+        files?.inventory ?? (saved.state ? saved.inventory : { accounts: saved.accounts }),
+        runtime,
+        projected,
+      );
+    if (!files) {
+      delete saved.projected_yolo?.[socket];
       write(rollbackPath(), { ...saved, sockets });
+      cache = null;
       return;
     }
-    const files = readDisk(false);
-    if (runtime && saved.format === formats.accounts.current) restoreYolo(files, runtime);
     commit(files);
     rmSync(profiles.path(), { force: true });
     rmSync(rollbackPath(), { force: true });
@@ -573,14 +639,7 @@ function readAccounts(replace: boolean): Snapshot {
       return result;
     }
   }
-  const legacy =
-    Array.isArray(raw?.accounts) ||
-    (raw &&
-      typeof raw === "object" &&
-      !Array.isArray(raw) &&
-      Object.keys(raw).length > 0 &&
-      Object.keys(raw).every(k => ["defaults", "forgotten", "removed", "launch"].includes(k)));
-  if (legacy) {
+  if (isLegacy(raw)) {
     if (!locked) return withLock(() => readDisk(replace));
     const files = fromLegacy(raw, backup);
     if (backup) {
@@ -644,12 +703,12 @@ export function update<T>(edit: (files: Files) => T, replace = false, passive = 
       throw Error("InventoryReadOnly");
     const rollback = json(rollbackPath());
     if (rollback) {
-      if (publicChange || (stateChange && !passive)) exportLegacy(files, rollback.sockets);
+      if (publicChange || (stateChange && !passive)) exportLegacy(files, rollback);
       return result;
     }
     if (publicChange || stateChange) {
-      const split = json(splitPath());
-      if (split) exportSplit(files, split.socket, split.format);
+      const split = json(splitPath()) as SplitRollback | undefined;
+      if (split) exportSplit(files, split.sockets, split.format);
       else commit(files);
     }
     return result;

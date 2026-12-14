@@ -28,6 +28,7 @@ import * as errors from "./errors";
 import * as json from "./json";
 import * as release_channel from "./release_channel";
 import * as user_agent from "./user_agent";
+import type { ProjectedYolo } from "./account_files";
 import type { Channel } from "./release_channel";
 import type { Failure } from "./state_report";
 import type { Info as HandoffInfo } from "./persist/transfer";
@@ -666,21 +667,25 @@ async function prepareCold(socket: string, target: string) {
   const accounts = await import("./account_files");
   const recovery = await import("./persist/recovery");
   const transfer = await import("./persist/transfer");
-  const candidate =
-    existsSync(recovery.path(socket)) || existsSync(accounts.path()) || existsSync(accounts.statePath())
-      ? await transfer.discover(target)
-      : null;
+  const hasAccounts = existsSync(accounts.path()) || existsSync(accounts.statePath());
+  const candidate = existsSync(recovery.path(socket)) || hasAccounts ? await transfer.discover(target) : null;
+  let yolo: ProjectedYolo | undefined;
   const checkpoint =
     candidate &&
     recovery.prepareRollback(
       socket,
       candidate.formats,
       undefined,
-      candidate.account_formats ? undefined : accounts.projectYolo,
+      candidate.account_formats || !hasAccounts
+        ? undefined
+        : runtime => {
+            yolo = accounts.projectYolo(runtime);
+          },
     );
   return {
     checkpoint,
     candidate,
+    yolo: checkpoint ? yolo : candidate?.account_formats ? undefined : {},
     [Symbol.dispose]() {
       checkpoint?.[Symbol.dispose]();
     },
@@ -751,7 +756,7 @@ async function activate(
       {
         using locks = new DisposableStack();
         if (cold.checkpoint) await guardStopped(daemon, locks);
-        exported = accounts.prepareRollback(daemon.socket, cold.candidate?.account_formats);
+        exported = accounts.prepareRollback(daemon.socket, cold.candidate?.account_formats, cold.yolo);
         cold.checkpoint?.install();
       }
       // An older release ignores --http; newer releases use it for check-in.

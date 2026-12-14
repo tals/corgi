@@ -186,7 +186,11 @@ export async function replace(
     // candidate hold it until the candidate listens and this one is gone.
     lock = (await start_lock.take(server.socket)) ?? -1;
     const captured = captureManifest(server, relayFD, request_id, lock, server.older(requester));
-    if (!candidateInfo?.account_formats) accountFiles.projectYolo(captured.runtime);
+    const yolo = candidateInfo?.account_formats
+      ? undefined
+      : candidateInfo && !retryCore
+        ? {}
+        : accountFiles.projectYolo(captured.runtime);
     const exported = candidateInfo ? captured : transferState.downgrade(server.runtime, captured);
     if (listening) {
       rmSync(listening, { force: true });
@@ -273,7 +277,7 @@ export async function replace(
       log.error("reload candidate failed", { ready });
       throw Error("ReloadCandidateFailed");
     }
-    accountsExported = accountFiles.prepareRollback(server.socket, candidateInfo?.account_formats);
+    accountsExported = accountFiles.prepareRollback(server.socket, candidateInfo?.account_formats, yolo);
     await control.write(Buffer.from("commit\n"));
     committed = true;
     // Closing a connection must not end what its client started: the candidate runs it now.

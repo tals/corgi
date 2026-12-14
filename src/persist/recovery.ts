@@ -83,7 +83,7 @@ export function prepareRollback(
   source = path(socket),
   project?: (runtime: ReturnType<typeof checkpoint.capture>) => void,
 ) {
-  if (readable.includes(state_formats.current)) return null;
+  if (!project && readable.includes(state_formats.current)) return null;
   const original = stamp(source);
   if (!original) return null;
   const bytes = transfer.exportRecovery(readFileSync(source, "utf8"), readable, state_formats.history, project);

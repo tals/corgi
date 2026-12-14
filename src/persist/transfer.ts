@@ -190,7 +190,7 @@ export function exportRecovery(
   const envelope = json.object(saved.transfer);
   if (
     envelope.protocol !== protocol ||
-    readable.includes(envelope.format) ||
+    (!project && readable.includes(envelope.format)) ||
     !formats.supported(history).includes(envelope.format)
   )
     return null;

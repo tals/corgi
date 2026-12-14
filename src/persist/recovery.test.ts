@@ -109,6 +109,29 @@ test("a save during the rollback backup wins over the staged checkpoint", async 
     rmSync(root, { recursive: true, force: true });
   }
 });
+test("prepareRollback still projects runtime toggles when the state format matches", async () => {
+  const root = mkdtempSync(join(tmpdir(), "corgi-rollback-project-")),
+    socket = join(root, "control.sock");
+  using env = scopedEnv({ XDG_STATE_HOME: root });
+  using runtime = new Runtime();
+  try {
+    await recovery.save(runtime, socket);
+    expect(recovery.prepareRollback(socket, transfer.info().formats)).toBeNull();
+    let projected = false;
+    using copy = recovery.prepareRollback(socket, transfer.info().formats, undefined, saved => {
+      saved.agent_yolo.codex = true;
+      saved.account_yolo = ["/work"];
+      projected = true;
+    })!;
+    expect(projected).toBe(true);
+    expect(copy).not.toBeNull();
+    const staged = transfer.recover(readFileSync(copy.staged, "utf8")).value;
+    expect(staged.agent_yolo.codex).toBe(true);
+    expect(staged.account_yolo).toEqual(["/work"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 test("successful migrated recovery keeps its backup when the final rewrite fails", async () => {
   const root = mkdtempSync(join(tmpdir(), "corgi-recovery-review-")),
     r = new Runtime();
