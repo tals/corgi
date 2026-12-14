@@ -2618,21 +2618,8 @@ export class Controller {
       };
     });
   }
-  /** A workspace's header in the grouped list, then its agents unless it's folded
-   * and the caller did not ask for every agent. */
-  private workspaceTree(
-    ws: Workspace,
-    machine: Machine,
-    label: string,
-    unfolded: boolean,
-    conversations: subagentTooltip.ConversationIndex,
-    compact?: WorkspaceEntry,
-    sort: sidebar.Sort = "manual",
-    activity?: agentSections.Since,
-  ): Entry[] {
-    const folded = machine.folded_groups.includes(ws.id),
-      here = machine === this.machine && ws.id === this.current().id,
-      counts = { agents: 0, working: 0, attention: 0, unread: 0 },
+  private workspaceCounts(ws: Workspace, machine: Machine) {
+    const counts = { agents: 0, working: 0, attention: 0, unread: 0 },
       runtime = machine.runtime;
     for (const p of runtime.panes) {
       if (p.agent.provider === null || ws.model.tabForPane(p.id) === null) continue;
@@ -2648,6 +2635,38 @@ export class Controller {
       if (sidebar.tally(counts, session.state, session.attention, paused, unread(session.observation)) === "unread")
         counts.unread += 1;
     }
+    return counts;
+  }
+  private machineCounts(machine: Machine) {
+    const counts = { agents: 0, working: 0, attention: 0, unread: 0 };
+    if (machine !== this.machine && !machine.presence().online) return counts;
+    const runtime = machine.runtime,
+      current = machine.navigation.current(runtime.workspaces).id;
+    for (const ws of runtime.workspaces.items) {
+      if (ws.archived && ws.id !== current) continue;
+      const ws_counts = this.workspaceCounts(ws, machine);
+      counts.agents += ws_counts.agents;
+      counts.working += ws_counts.working;
+      counts.attention += ws_counts.attention;
+      counts.unread += ws_counts.unread;
+    }
+    return counts;
+  }
+  /** A workspace's header in the grouped list, then its agents unless it's folded
+   * and the caller did not ask for every agent. */
+  private workspaceTree(
+    ws: Workspace,
+    machine: Machine,
+    label: string,
+    unfolded: boolean,
+    conversations: subagentTooltip.ConversationIndex,
+    compact?: WorkspaceEntry,
+    sort: sidebar.Sort = "manual",
+    activity?: agentSections.Since,
+  ): Entry[] {
+    const folded = !unfolded && machine.folded_groups.includes(ws.id),
+      here = machine === this.machine && ws.id === this.current().id,
+      counts = this.workspaceCounts(ws, machine);
     const header = sidebar.entry({
       target: { group: this.workspaceRef(ws.id, machine) },
       name: ws.name,
@@ -2662,7 +2681,7 @@ export class Controller {
         machine: label,
       },
     });
-    if (folded && !unfolded) return [header];
+    if (folded) return [header];
     const rows = this.machineAgents(ws.id, machine, conversations);
     const links =
       compact && !compact.unavailable
@@ -2747,15 +2766,15 @@ export class Controller {
       if (labels && machine !== last) {
         const run = runs.get(machine.name) ?? 0;
         runs.set(machine.name, run + 1);
+        const folded = !unfolded && machine.collapsed;
+        const counts = folded ? this.machineCounts(machine) : { agents: 0, working: 0, attention: 0, unread: 0 };
         entries.push(
           sidebar.entry({
             target: run > 0 ? { machine: machine.name, run } : { machine: machine.name },
             name: machine.name,
             group: {
-              agents: 0,
-              working: 0,
-              attention: 0,
-              folded: machine.collapsed,
+              ...counts,
+              folded,
               current: false,
               gap: entries.length > 0,
               link: { quality: row.link_quality, status: row.connection_status },
@@ -2957,6 +2976,99 @@ export class Controller {
       index = agentNavigation.indexOf(entries, target);
     }
     if (index !== null) this.revealEntry(entries, index, "center");
+  }
+  /** Scrolls to the nearest offscreen active agent a badge counts, unfolding
+   * any collapsed headings hiding it first without changing focus. */
+  private revealActiveBadge(entries: Entry[], found: Extract<sidebar.Hit, { tag: "active" }>): void {
+    const first = entries[found.entry];
+    if (!first || !sidebar.isHeading(first.target) || !first.group.folded) {
+      this.setColumnOffset(found.column ?? 0, found.offset);
+      return;
+    }
+    const side = found.side;
+    let current = entries,
+      index = found.entry,
+      counted = true;
+    for (let depth = 0; depth < 4; depth++) {
+      const entry = current[index];
+      if (!entry || !sidebar.isHeading(entry.target) || !entry.group.folded) break;
+      const target = entry.target;
+      if (!this.unfoldHeading(target)) break;
+      current = this.sidebarEntries();
+      const next = this.activeInHeading(current, target, side);
+      if (next === null) {
+        index = agentNavigation.indexOf(current, target) ?? 0;
+        counted = false;
+        break;
+      }
+      index = next.index;
+      counted = next.counted;
+    }
+    if (found.column === 1) this.right_header_push = null;
+    else this.sidebar_header_push = null;
+    const shown = this.sidebarView(current).revealInColumn(index, "center", counted ? side : undefined);
+    if (shown.column === 1) this.right_header_push = null;
+    else this.sidebar_header_push = null;
+    this.setColumnOffset(shown.column, shown.offset);
+  }
+  private unfoldHeading(target: sidebar.Heading): boolean {
+    if (sidebar.isMachine(target)) {
+      const machine = this.machines.find(m => m.name === target.machine);
+      if (!machine || !machine.collapsed) return false;
+      this.toggleMachine(machine);
+      this.sidebar_rows.discard();
+      return true;
+    }
+    if (sidebar.isGroup(target)) {
+      const owner = this.rowOf(target.group);
+      if (!owner || !owner.machine.folded_groups.includes(owner.id)) return false;
+      this.toggleGroup(target.group);
+      return true;
+    }
+    if (sidebar.isSection(target)) {
+      if (!this.folded_sections.delete(target.section)) return false;
+      this.top_columns.unfreeze();
+      this.sidebar_rows.reveal = true;
+      return true;
+    }
+    if ("worktree" in target) {
+      const owner = this.rowOf(target.workspace);
+      if (!owner) return false;
+      const key = worktreeAgents.key({ workspace: owner.id, path: target.worktree });
+      if (!owner.machine.worktree_agents.folded.delete(key)) return false;
+      this.top_columns.unfreeze();
+      this.sidebar_rows.discard();
+      return true;
+    }
+    return false;
+  }
+  private activeInHeading(
+    entries: Entry[],
+    target: sidebar.Heading,
+    side: sidebar.Badge["side"],
+  ): { index: number; counted: boolean } | null {
+    const candidates: number[] = [];
+    if (sidebar.isMachine(target)) {
+      const machine = this.machines.find(m => m.name === target.machine);
+      if (!machine) return null;
+      for (let i = 0; i < entries.length; i++) {
+        const owner = sidebar.owner(entries[i].target);
+        if (owner !== null && viewerRef.parts(owner).machine === machine.id) candidates.push(i);
+      }
+    } else {
+      const start = agentNavigation.indexOf(entries, target);
+      if (start === null) return null;
+      const end = sidebar.groupEnd(entries, start);
+      for (let i = start + 1; i < end; i++) candidates.push(i);
+    }
+    if (side === "above") candidates.reverse();
+    for (const i of candidates) if (sidebar.badgeCounts(entries[i]) !== null) return { index: i, counted: true };
+    for (const i of candidates) {
+      const e = entries[i];
+      if (sidebar.isAgent(e.target) && e.exit === null && e.state !== "done" && e.unread)
+        return { index: i, counted: false };
+    }
+    return null;
   }
   /** A launched agent shows up in the list only once it starts, so reveal it
    * then, unless focus has moved on. */
@@ -10356,7 +10468,7 @@ export class Controller {
             this.openScopeMenu(true);
             break;
           case "active":
-            this.setColumnOffset(found.column ?? 0, found.offset);
+            this.revealActiveBadge(entries, found);
             break;
           case "workspace": {
             const index = found.workspace;

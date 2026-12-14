@@ -792,6 +792,25 @@ export function badgeKind(e: Entry): BadgeKind | null {
   if (e.state === "working" || (e.state === "idle" && e.paused)) return "working";
   return e.attention === "finished" ? "unread" : null;
 }
+/** Active agent counts an entry carries for overflow badges: one for a live
+ * agent, or a folded heading's hidden active agents. */
+export function badgeCounts(e: Entry): BadgeCounts | null {
+  if (e.exit !== null) return null;
+  if (isHeading(e.target)) {
+    if (!e.group.folded) return null;
+    const working = e.group.working,
+      attention = e.group.attention,
+      unread = e.group.unread ?? 0;
+    return working > 0 || attention > 0 || unread > 0 ? { working, attention, unread } : null;
+  }
+  const kind = badgeKind(e);
+  if (kind === null) return null;
+  return {
+    working: kind === "working" ? 1 : 0,
+    attention: kind === "attention" ? 1 : 0,
+    unread: kind === "unread" ? 1 : 0,
+  };
+}
 export type Hit =
   | { tag: "none" }
   | { tag: "toggle" }
@@ -800,8 +819,9 @@ export type Hit =
   | { tag: "agent_options" }
   | { tag: "entry"; entry: number }
   | { tag: "link_pane"; pane: viewerRef.Pane }
-  /** A badge counting agents scrolled out of sight, and the scroll that shows the nearest. */
-  | { tag: "active"; offset: number; column?: 0 | 1 }
+  /** A badge counting agents scrolled out of sight, the nearest counted row,
+   * which edge it sat past, and the scroll that centers it. */
+  | { tag: "active"; offset: number; entry: number; side: Badge["side"]; column?: 0 | 1 }
   | { tag: "workspace_new" }
   | { tag: "archives" }
   | { tag: "archived_workspace"; workspace: number }
@@ -1095,11 +1115,11 @@ export class View {
     return this.columns && this.columns.right.includes(index) ? 1 : 0;
   }
   /** Reveal an entry within its assigned column. */
-  revealInColumn(index: number, mode: Reveal = "entry"): { column: 0 | 1; offset: number } {
+  revealInColumn(index: number, mode: Reveal = "entry", side?: Badge["side"]): { column: 0 | 1; offset: number } {
     const show = (view: View, pos: number) => {
       switch (mode) {
         case "center":
-          return view.center(pos);
+          return view.center(pos, side);
         case "group":
           return view.revealGroup(pos);
         case "section":
@@ -1589,9 +1609,17 @@ export class View {
       group.push(header);
       worktree.push(e.worktree ? (checkouts.get(e.worktree.path) ?? -1) : -1);
       prev.push(last);
-      const kind = badgeKind(e);
-      counts.push(kind === null ? counts[i] : { ...counts[i], [kind]: counts[i][kind] + 1 });
-      if (kind !== null) {
+      const add = badgeCounts(e);
+      counts.push(
+        add === null
+          ? counts[i]
+          : {
+              working: counts[i].working + add.working,
+              attention: counts[i].attention + add.attention,
+              unread: counts[i].unread + add.unread,
+            },
+      );
+      if (add !== null) {
         while (next.length <= i) next.push(i);
         last = i;
       }
@@ -1664,6 +1692,7 @@ export class View {
     let first = index,
       last = index;
     let best = Math.min(index, this.maxOffset()),
+      best_top = -1,
       distance = Infinity;
     for (let from = best; from >= 0; from--) {
       if (this.rowsBefore(from) + height < this.rowsBefore(index + 1)) break;
@@ -1673,7 +1702,7 @@ export class View {
       if (this.listEnd() === this.rows && this.rowsBefore(last_active + 1) > bottom) bottom--;
       if (this.rowsBefore(last + 1) > bottom) continue;
 
-      if (side === "above" && next[from] < first) {
+      if (side === "above" && next[from] >= 0 && next[from] < first) {
         first = next[from];
         distance = Infinity;
       }
@@ -1684,10 +1713,15 @@ export class View {
         }
       }
       const above = this.rowsBefore(first) - top,
-        below = bottom - this.rowsBefore(last + 1);
-      if (Math.abs(above - below) < distance) {
+        below = bottom - this.rowsBefore(last + 1),
+        diff = Math.abs(above - below);
+      if (
+        diff < distance ||
+        (diff === distance && top === best_top && this.leadingRows(from) < this.leadingRows(best))
+      ) {
         best = from;
-        distance = Math.abs(above - below);
+        best_top = top;
+        distance = diff;
       }
     }
     return best;
@@ -1874,9 +1908,10 @@ export class View {
       const lx = col === 0 ? x : x - split;
       const sub = v.colView(col);
       const res = sub.hit(lx, y);
-      if (res.tag === "active") return { ...res, column: col };
+      const indices = col === 0 ? v.columns.left : v.columns.right;
+      if (res.tag === "active")
+        return res.entry < indices.length ? { ...res, entry: indices[res.entry], column: col } : hit("none");
       if (res.tag === "entry") {
-        const indices = col === 0 ? v.columns.left : v.columns.right;
         return res.entry < indices.length ? { tag: "entry", entry: indices[res.entry] } : hit("none");
       }
       return res;
@@ -1884,7 +1919,7 @@ export class View {
     const below = v.badge("below");
     for (const b of [v.badge("above"), below]) {
       if (b && y === b.y && x >= b.x && x < b.x + displayWidth(View.badgeText(b)))
-        return { tag: "active", offset: v.center(b.nearest, b.side) };
+        return { tag: "active", offset: v.center(b.nearest, b.side), entry: b.nearest, side: b.side };
     }
     if (y < v.middle()) {
       const header = v.archivedHeader();

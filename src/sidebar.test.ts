@@ -22,6 +22,7 @@ import {
   targetKey,
   tally,
   badgeKind,
+  badgeCounts,
   animationKey,
   groupEnd,
   workspaceEntry,
@@ -2131,8 +2132,8 @@ test("badges reveal all the agents they count when those agents fit at the ends 
   expect(lines[20]).toContain(" 1 ▶ 1 ● 1 ● ↓ ");
   const above = view.lists().badge("above")!,
     below = view.lists().badge("below")!;
-  expect(view.hit(above.x + lists_x + 1, above.y)).toEqual({ tag: "active", offset: 0 });
-  expect(view.hit(below.x + lists_x + 1, below.y)).toEqual({ tag: "active", offset: 6 });
+  expect(view.hit(above.x + lists_x + 1, above.y)).toEqual({ tag: "active", offset: 0, entry: 1, side: "above" });
+  expect(view.hit(below.x + lists_x + 1, below.y)).toEqual({ tag: "active", offset: 6, entry: 7, side: "below" });
   // There, the three it counted all show, and nothing is left below.
   const scrolled = View.init(80, 21, true, 6, entries.length).withEntries(entries);
   const shown = hostText(draw(scrolled, entries, []), 80, 21);
@@ -2157,7 +2158,7 @@ test("both badges center the nearest agent when the others are too far away", ()
     const badge = view.lists().badge(side)!;
     const hit = view.hit(badge.x + lists_x + 1, badge.y);
     // Five two-line agents fit above the bottom badge.
-    expect(hit).toEqual({ tag: "active", offset: target - 2 });
+    expect(hit).toEqual({ tag: "active", offset: target - 2, entry: target, side });
     const scrolled = View.init(80, 25, true, target - 2, entries.length).withEntries(entries);
     expect(scrolled.hit(5, 18)).toEqual({ tag: "entry", entry: target });
     expect(scrolled.lists().badge(side)).not.toBeNull();
@@ -2170,13 +2171,86 @@ test("the arrow badges center nearby agents together without skipping the neares
     entry({ target: viewerRef.pane(0, i + 1), compact: true, state: active.has(i) ? "working" : "idle" }),
   );
   const view = View.init(80, 16, true, 30, entries.length, null, 0, true).withEntries(entries);
-  for (const [side, offset] of [
-    ["above", 12],
-    ["below", 51],
+  for (const [side, offset, target] of [
+    ["above", 12, 18],
+    ["below", 51, 55],
   ] as const) {
     const badge = view.lists().badge(side)!;
-    expect(view.hit(badge.x + lists_x, badge.y)).toEqual({ tag: "active", offset });
+    expect(view.hit(badge.x + lists_x, badge.y)).toEqual({ tag: "active", offset, entry: target, side });
   }
+});
+
+test("badges count offscreen folded headings and ignore open, idle, and exiting ones", () => {
+  const foldedGroup = (id: number, counts: { working?: number; attention?: number; unread?: number }) =>
+    entry({
+      target: { group: viewerRef.workspace(0, id) },
+      name: `ws ${id}`,
+      compact: true,
+      group: {
+        agents: (counts.working ?? 0) + (counts.attention ?? 0) + (counts.unread ?? 0),
+        working: counts.working ?? 0,
+        attention: counts.attention ?? 0,
+        unread: counts.unread ?? 0,
+        folded: true,
+        current: false,
+      },
+    });
+  const openGroup = entry({
+    target: { group: viewerRef.workspace(0, 99) },
+    name: "open",
+    compact: true,
+    group: { agents: 2, working: 2, attention: 0, unread: 0, folded: false, current: false },
+  });
+  const exitingFolded = entry({
+    target: { section: "working" },
+    name: "working",
+    exit: { frame_ms: 0, progress: 0.5 },
+    group: { agents: 2, working: 2, attention: 0, unread: 0, folded: true, current: false },
+  });
+  expect(badgeCounts(openGroup)).toBeNull();
+  expect(badgeCounts(exitingFolded)).toBeNull();
+  expect(badgeCounts(foldedGroup(1, {}))).toBeNull();
+  expect(badgeCounts(foldedGroup(1, { working: 2, attention: 1, unread: 3 }))).toEqual({
+    working: 2,
+    attention: 1,
+    unread: 3,
+  });
+
+  const entries = [
+    foldedGroup(1, { working: 2 }),
+    foldedGroup(2, { attention: 1 }),
+    foldedGroup(3, {}),
+    openGroup,
+    ...Array.from({ length: 8 }, (_, i) => entry({ target: viewerRef.pane(0, i + 1), compact: true, state: "idle" })),
+    entry({
+      target: { section: "ready" },
+      name: "ready",
+      compact: true,
+      group: { agents: 3, working: 0, attention: 1, unread: 2, folded: true, current: false },
+    }),
+    entry({
+      target: { machine: "remote" },
+      name: "remote",
+      compact: true,
+      group: { agents: 1, working: 1, attention: 0, unread: 0, folded: true, current: false },
+    }),
+  ];
+  const view = View.init(80, 14, true, 4, entries.length, null, 0, true).withEntries(entries);
+  const above = view.lists().badge("above")!,
+    below = view.lists().badge("below")!;
+  expect(above).toMatchObject({ working: 2, attention: 1, unread: 0, nearest: 1, side: "above" });
+  expect(below).toMatchObject({ working: 1, attention: 1, unread: 2, nearest: 12, side: "below" });
+  expect(view.hit(above.x + lists_x + 1, above.y)).toMatchObject({ tag: "active", entry: 1, side: "above" });
+  expect(view.hit(below.x + lists_x + 1, below.y)).toMatchObject({ tag: "active", entry: 12, side: "below" });
+
+  // Two-column top band maps the hit entry back to the full list index.
+  const top = View.init(160, 40, true, 0, entries.length, null, 10, true)
+    .withEntries(entries)
+    .withColumns({ left: [0, 1, 2, 3, 4, 5], right: [6, 7, 8, 9, 10, 11, 12, 13], right_offset: 0, right_push: null });
+  const right_below = top.agentColumnView(1).badge("below")!;
+  expect(right_below).toMatchObject({ working: 1, attention: 1, unread: 2, nearest: 6, side: "below" });
+  const x = top.agentsX() + lists_x + top.agents().lists().columnSplit() + right_below.x + 1;
+  expect(top.hit(x, right_below.y)).toMatchObject({ tag: "active", entry: 12, side: "below", column: 1 });
 });
 
 test("a visible name stays put even when its activity line is clipped, unless a badge hides the name", () => {

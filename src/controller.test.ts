@@ -7906,6 +7906,331 @@ test("a delayed launch and both arrow badges center in the agent's own column", 
   }
 });
 
+test("arrow badges count offscreen folded workspaces and unfold them to center the relevant agent", async () => {
+  const workspaces = Array.from({ length: 6 }, (_, i) => {
+    const ids = Array.from({ length: 6 }, (_, t) => (i + 1) * 10 + t + 1);
+    return {
+      id: i + 1,
+      cwd: `/ws${i + 1}`,
+      name: `ws${i + 1}`,
+      model: {
+        nodes: ids.map(id => ({ pane: id })),
+        tabs: ids.map((id, t) => ({ id, root: t, title: `w${i + 1}a${t + 1}` })),
+        revision: 0,
+      },
+    };
+  });
+  const panes = workspaces.flatMap((ws, i) =>
+    Array.from({ length: 6 }, (_, t) => ({
+      id: (i + 1) * 10 + t + 1,
+      workspace: ws.id,
+      tab: (i + 1) * 10 + t + 1,
+      cwd: ws.cwd,
+      title: `w${i + 1}a${t + 1}`,
+      label: `w${i + 1}a${t + 1}`,
+      cols: 80,
+      rows: 24,
+      agent: {
+        provider: "claude",
+        name: `w${i + 1}a${t + 1}`,
+        state: (i === 0 && t === 1) || (i === 5 && t === 3) ? "working" : "idle",
+        attention: i === 0 && t === 4 ? "finished" : i === 5 && t === 4 ? "needs_input" : "none",
+        activity: "",
+        session: `s-${i + 1}-${t + 1}`,
+        observation: { completed: 0, read: 0 },
+      },
+    })),
+  );
+  const { s } = recording({ workspaces, panes });
+  s.width = 100;
+  s.height = 14;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.prefs.sidebar_sorts = { unified_workspace: "manual" };
+  s.switchWorkspace(3);
+  // Fold ws1 (above: 1 working, 1 unread), ws2 (above: idle only), ws5 (below: idle only), ws6 (below: 1 working, 1 attention).
+  s.machine.folded_groups.push(1, 2, 5, 6);
+  const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
+  const row = (id: number) => view().fieldRect(viewerRef.pane(s.machine.id, id), s.workspaceRows())?.y;
+  const click = async (side: "above" | "below") => {
+    const badge = view().lists().badge(side)!;
+    await s.input(
+      bytes(
+        `\x1b[<0;${badge.x + sidebar.lists_x + 1};${badge.y + 1}M\x1b[<0;${badge.x + sidebar.lists_x + 1};${badge.y + 1}m`,
+      ),
+    );
+  };
+  try {
+    // Scroll into ws3 so ws1/ws2 are above and ws5/ws6 are below.
+    s.all_offset = 4;
+    expect(s.focused().id).toBe(31);
+    expect(view().lists().badge("above")).toMatchObject({ working: 1, attention: 0, unread: 1 });
+    expect(view().lists().badge("below")).toMatchObject({ working: 1, attention: 1, unread: 0 });
+    // Clicking ↓ unfolds ws6 (leaving idle ws5 folded) and centers its relevant agents without changing focus.
+    await click("below");
+    expect(s.machine.folded_groups).toEqual([1, 2, 5]);
+    expect(row(64)).toBeDefined();
+    expect(row(65)).toBeDefined();
+    expect(view().lists().badge("below")).toBeNull();
+    expect(s.focused().id).toBe(31);
+    // Clicking ↑ unfolds ws1 (leaving idle ws2 folded) and centers its relevant agents.
+    await click("above");
+    expect([...s.machine.folded_groups].sort()).toEqual([2, 5]);
+    expect(row(12)).toBeDefined();
+    expect(row(15)).toBeDefined();
+    expect(view().lists().badge("above")).toBeNull();
+    expect(s.focused().id).toBe(31);
+    // Works the same in Dual View → All agents.
+    s.prefs.sidebar_render = "dual_all";
+    s.prefs.sidebar_sorts = { dual_all: "manual" };
+    s.machine.folded_groups = [1, 2, 5, 6];
+    s.all_offset = 4;
+    expect(view().lists().badge("below")).toMatchObject({ working: 1, attention: 1, unread: 0 });
+    await click("below");
+    expect([...s.machine.folded_groups].sort()).toEqual([1, 2, 5]);
+    expect(row(64)).toBeDefined();
+    expect(s.focused().id).toBe(31);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("unfolding a large folded workspace via ↑ or ↓ centers its nearest active agent", async () => {
+  const mkWs = (id: number, count: number) => {
+    const ids = Array.from({ length: count }, (_, t) => id * 100 + t + 1);
+    return {
+      ws: {
+        id,
+        cwd: `/ws${id}`,
+        name: `ws${id}`,
+        model: {
+          nodes: ids.map(pane => ({ pane })),
+          tabs: ids.map((pane, t) => ({ id: pane, root: t, title: `w${id}a${t + 1}` })),
+          revision: 0,
+        },
+      },
+      ids,
+    };
+  };
+  const w1 = mkWs(1, 20),
+    w2 = mkWs(2, 10),
+    w3 = mkWs(3, 20);
+  const panes = [w1, w2, w3].flatMap(({ ws, ids }) =>
+    ids.map((id, t) => ({
+      id,
+      workspace: ws.id,
+      tab: id,
+      cwd: ws.cwd,
+      title: `w${ws.id}a${t + 1}`,
+      label: `w${ws.id}a${t + 1}`,
+      cols: 80,
+      rows: 24,
+      agent: {
+        provider: "claude",
+        name: `w${ws.id}a${t + 1}`,
+        state: (ws.id === 1 && (t === 2 || t === 17)) || (ws.id === 3 && t === 14) ? "working" : "idle",
+        attention: "none",
+        activity: "",
+        session: `s-${id}`,
+        observation: { completed: 0, read: 0 },
+      },
+    })),
+  );
+  const { s } = recording({ workspaces: [w1.ws, w2.ws, w3.ws], panes });
+  s.width = 100;
+  s.height = 14;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.prefs.sidebar_sorts = { unified_workspace: "manual" };
+  s.switchWorkspace(2);
+  s.machine.folded_groups.push(1, 3);
+  const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
+  const row = (id: number) => view().fieldRect(viewerRef.pane(s.machine.id, id), s.workspaceRows())?.y;
+  const click = async (side: "above" | "below") => {
+    const badge = view().lists().badge(side)!;
+    await s.input(
+      bytes(
+        `\x1b[<0;${badge.x + sidebar.lists_x + 1};${badge.y + 1}M\x1b[<0;${badge.x + sidebar.lists_x + 1};${badge.y + 1}m`,
+      ),
+    );
+  };
+  try {
+    s.all_offset = 1;
+    // Below: ws3 has 20 agents with only #15 (pane 315) working; clicking ↓ unfolds ws3 and centers pane 315.
+    expect(view().lists().badge("below")).toMatchObject({ working: 1, attention: 0, unread: 0 });
+    await click("below");
+    expect(s.machine.folded_groups).toEqual([1]);
+    expect(row(315)).toBeDefined();
+    expect(row(301)).toBeUndefined();
+    expect(view().lists().badge("below")).toBeNull();
+    // Above: ws1 has 20 agents with #3 (pane 103) and #18 (pane 118) working; first ↑ unfolds ws1 and centers #18.
+    expect(view().lists().badge("above")).toMatchObject({ working: 2, attention: 0, unread: 0 });
+    await click("above");
+    expect(s.machine.folded_groups).toEqual([]);
+    expect(row(118)).toBeDefined();
+    expect(row(103)).toBeUndefined();
+    expect(view().lists().badge("above")).toMatchObject({ working: 1, attention: 0, unread: 0 });
+    // Second ↑ centers #3 and clears the badge.
+    await click("above");
+    expect(row(103)).toBeDefined();
+    expect(view().lists().badge("above")).toBeNull();
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("arrow badges count offscreen folded sections and unfold them while ignoring done", async () => {
+  const snapshot = agentTabs();
+  snapshot.panes[0].agent.state = "working";
+  snapshot.panes[1].agent.state = "blocked";
+  snapshot.panes[2].agent.attention = "finished";
+  snapshot.panes[3].agent.state = "done";
+  const { s } = recording(snapshot);
+  s.width = 100;
+  s.height = 18;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_render = "dual_workspace";
+  s.prefs.sidebar_sorts = { dual_workspace: "activity" };
+  s.folded_sections.add("working");
+  s.folded_sections.add("ready");
+  const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
+  const row = (id: number) => view().fieldRect(viewerRef.pane(s.machine.id, id), s.workspaceRows())?.y;
+  const click = async (side: "above" | "below") => {
+    const badge = view().lists().badge(side)!;
+    await s.input(
+      bytes(
+        `\x1b[<0;${badge.x + sidebar.lists_x + 1};${badge.y + 1}M\x1b[<0;${badge.x + sidebar.lists_x + 1};${badge.y + 1}m`,
+      ),
+    );
+  };
+  try {
+    // Scroll down into idle so folded working (working + blocked) and ready (unread) are above, and folded done is below.
+    s.navigation.agentOffset(s.runtime.workspaces).set(10);
+    expect(view().lists().badge("below")).toBeNull();
+    expect(view().lists().badge("above")).toMatchObject({ working: 1, attention: 1, unread: 1 });
+    // Nearest above is folded `ready`: clicking ↑ unfolds ready and shows its unread agent.
+    await click("above");
+    expect(s.folded_sections.has("ready")).toBe(false);
+    expect(s.folded_sections.has("working")).toBe(true);
+    expect(row(12)).toBeDefined();
+    // Scroll down again so `ready` is visible or scroll so `working` is above, then unfold `working` via ↑.
+    s.navigation.agentOffset(s.runtime.workspaces).set(1);
+    expect(view().lists().badge("above")).toMatchObject({ working: 1, attention: 1, unread: 0 });
+    await click("above");
+    expect(s.folded_sections.has("working")).toBe(false);
+    expect(row(10)).toBeDefined();
+    expect(row(11)).toBeDefined();
+    expect(s.folded_sections.has("done")).toBe(true);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("arrow badges count a collapsed remote machine and unfold nested folded workspaces", async () => {
+  const s = controller(),
+    other = new Machine({ request: transport(async () => ({})).request }, "work", true);
+  s.input_state.attached = true;
+  s.width = 100;
+  s.height = 14;
+  s.prefs.sidebar_position = "left";
+  s.prefs.sidebar_render = "unified_workspace";
+  s.prefs.sidebar_sorts = { unified_workspace: "manual" };
+  s.adopt(other);
+  const local = agentTabs();
+  const remote = pair();
+  remote.panes[2].agent.state = "working";
+  remote.panes[2].agent.name = "remote-worker";
+  const base_presence = other.presence();
+  let remote_online = true;
+  other.presence = () => ({ ...base_presence, online: remote_online });
+  try {
+    s.receiveSnapshot(local);
+    s.receiveSnapshot(remote, other);
+    other.collapsed = true;
+    other.folded_groups.push(2);
+    const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
+    const row = (id: number) => view().fieldRect(viewerRef.pane(other.id, id), s.workspaceRows())?.y;
+    // Offline remote machines do not advertise unreachable agents.
+    remote_online = false;
+    expect(view().lists().badge("below")).toBeNull();
+    remote_online = true;
+    expect(view().lists().badge("below")).toMatchObject({ working: 1, attention: 0, unread: 0 });
+    const badge = view().lists().badge("below")!;
+    await s.input(
+      bytes(
+        `\x1b[<0;${badge.x + sidebar.lists_x + 1};${badge.y + 1}M\x1b[<0;${badge.x + sidebar.lists_x + 1};${badge.y + 1}m`,
+      ),
+    );
+    expect(other.collapsed).toBe(false);
+    expect(other.folded_groups).toEqual([]);
+    expect(row(3)).toBeDefined();
+    expect(s.machine).not.toBe(other);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("top-band column badge unfolds a folded workspace and centers its agent in that column", async () => {
+  const workspaces = Array.from({ length: 4 }, (_, i) => {
+    const ids = Array.from({ length: 8 }, (_, t) => (i + 1) * 10 + t + 1);
+    return {
+      id: i + 1,
+      cwd: `/w${i + 1}`,
+      name: `w${i + 1}`,
+      model: {
+        nodes: ids.map(id => ({ pane: id })),
+        tabs: ids.map((id, t) => ({ id, root: t, title: `w${i + 1}a${t + 1}` })),
+        revision: 0,
+      },
+    };
+  });
+  const panes = workspaces.flatMap((ws, i) =>
+    Array.from({ length: 8 }, (_, t) => ({
+      id: (i + 1) * 10 + t + 1,
+      workspace: ws.id,
+      tab: (i + 1) * 10 + t + 1,
+      cwd: ws.cwd,
+      title: `w${i + 1}a${t + 1}`,
+      label: `w${i + 1}a${t + 1}`,
+      cols: 80,
+      rows: 24,
+      agent: {
+        provider: "claude",
+        name: `w${i + 1}a${t + 1}`,
+        state: i === 3 && t === 5 ? "working" : "idle",
+        attention: "none",
+        activity: "",
+        session: `s-${i + 1}-${t + 1}`,
+        observation: { completed: 0, read: 0 },
+      },
+    })),
+  );
+  const { s } = recording({ workspaces, active_workspace: 1, panes });
+  s.width = 160;
+  s.height = 48;
+  s.prefs.sidebar_position = "top";
+  s.prefs.sidebar_height = 12;
+  s.prefs.sidebar_render = "unified_workspace";
+  s.prefs.sidebar_sorts = { unified_workspace: "manual" };
+  s.machine.folded_groups.push(4);
+  const view = (): sidebar.View => s.sidebarView(s.sidebarEntries());
+  const row = (id: number) => view().fieldRect(viewerRef.pane(s.machine.id, id), s.workspaceRows())?.y;
+  try {
+    s.frame();
+    const list = view(),
+      badge = list.agentColumnView(1).badge("below")!;
+    expect(badge).toMatchObject({ working: 1, attention: 0, unread: 0 });
+    const x = list.agentsX() + sidebar.lists_x + list.agents().lists().columnSplit() + badge.x + 1;
+    await s.input(bytes(`\x1b[<0;${x};${badge.y + 1}M\x1b[<0;${x};${badge.y + 1}m`));
+    expect(s.machine.folded_groups).toEqual([]);
+    expect(row(46)).toBeDefined();
+    expect(view().offset).toBe(0);
+    expect(s.focused().id).toBe(11);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("the field closes when its row scrolls out of the agent list", async () => {
   const { s } = recording(agentTabs());
   try {
