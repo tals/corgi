@@ -8,10 +8,11 @@ import { Terminal } from "../../pane/terminal";
 import { Pane, Launch } from "../../runtime";
 import { Server } from "../../server";
 import { childrenAvailable, conversation } from "../../subagent_tooltip";
+import { Snapshot } from "../snapshot";
 import { directory } from "./config";
 import { database } from "./summaries";
 import { decode } from "./hooks";
-import { Worker } from "./observer";
+import { Worker, metadata } from "./observer";
 import { selected, selectedAll } from "./presence";
 
 const first = "11111111-1111-4111-8111-111111111111",
@@ -540,3 +541,66 @@ supported(
     }
   },
 );
+
+test("Antigravity resolves untitled subagent roles from raw_summary for parallel launches and DB polls", () => {
+  const { server, pane, root } = fixture();
+  const varint = (n: number) => (n < 128 ? [n] : [(n & 0x7f) | 0x80, n >> 7]);
+  const encodeField = (field: number, data: Uint8Array) =>
+    Buffer.concat([Buffer.from([...varint(field * 8 + 2), ...varint(data.length)]), data]);
+  const rawSummary = (type: string, role: string) =>
+    encodeField(
+      17,
+      encodeField(8, Buffer.concat([encodeField(1, Buffer.from(type)), encodeField(2, Buffer.from(role))])),
+    );
+  const parentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    childA = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    childB = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const db = new Database(database(root));
+  try {
+    db.exec(
+      "CREATE TABLE conversation_summaries (conversation_id TEXT, parent_conversation_id TEXT, title TEXT, agent_name TEXT, workspace_uris TEXT, status TEXT, not_fully_idle INTEGER, killed INTEGER, raw_summary BLOB, last_modified_time TEXT)",
+    );
+    const insert = db.query(
+      "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, '[]', 'CASCADE_RUN_STATUS_RUNNING', 0, 0, ?, '2025-01-01')",
+    );
+    insert.run(parentId, "", "Parent Task", "", null);
+    insert.run(childA, parentId, "", "research", rawSummary("research", "Test Fidelity Reviewer"));
+    insert.run(childB, parentId, "", "research", rawSummary("research", "Flakiness Reviewer"));
+
+    const snap = new Snapshot({ pane: pane.id, pid: 1, actor: 0, generation: 1n }, parentId, "unknown");
+    metadata(db, root, snap);
+    expect(snap.children.map(c => [c.session, c.role.text(), c.name.text()])).toEqual([
+      [childA, "research", "Test Fidelity Reviewer"],
+      [childB, "research", "Flakiness Reviewer"],
+    ]);
+
+    pane.detection.pid = 0;
+    const parent = server.runtime.conversations.get("antigravity", parentId);
+    pane.attachment.select(parent);
+    const hook = (seq: bigint, event: Record<string, unknown>) =>
+      observers.hook(server, {
+        pane: pane.id,
+        provider: "antigravity",
+        event,
+        pid: process.pid,
+        seq,
+        background: false,
+      });
+    hook(10n, {
+      conversationId: parentId,
+      hookEventName: "PreToolUse",
+      toolCall: { id: "c1", name: "invoke_subagent", args: { TypeName: "research", Role: "Test Fidelity Reviewer" } },
+    });
+    hook(20n, {
+      conversationId: parentId,
+      hookEventName: "PreToolUse",
+      toolCall: { id: "c2", name: "invoke_subagent", args: { TypeName: "research", Role: "Flakiness Reviewer" } },
+    });
+    hook(30n, { conversationId: childA, hookEventName: "SessionStart" });
+    hook(40n, { conversationId: childB, hookEventName: "SessionStart" });
+    expect(server.runtime.conversations.find("antigravity", childA)?.state.name.text()).toBe("Test Fidelity Reviewer");
+    expect(server.runtime.conversations.find("antigravity", childB)?.state.name.text()).toBe("Flakiness Reviewer");
+  } finally {
+    db.close();
+  }
+});

@@ -411,3 +411,38 @@ test("Antigravity planner thinking populates commentary and update while keeping
   expect(tail.progress.view().commentary.text()).toBe("Latest agent update: Applying CSS fix now.");
   expect(tail.update.text()).toBe("Applying CSS fix now.");
 });
+
+test("Antigravity transcript reader falls back to raw_summary subagent role when title is empty", async () => {
+  const home = mkdtempSync(join(tmpdir(), "corgi-agy-role-title-")),
+    runtime = new Runtime(),
+    worker = new Worker(),
+    pane = new Pane(1, Terminal.create(20, 4), home),
+    parent = runtime.conversations.get("antigravity", "11111111-1111-4111-8111-111111111111"),
+    child = runtime.conversations.get("antigravity", "22222222-2222-4222-8222-222222222222");
+  runtime.workspaces.items.push(new Workspace(1, home));
+  runtime.panes.push(pane);
+  parent.workspace = child.workspace = 1;
+  child.parent = parent.id;
+  pane.attachment.select(parent);
+  pane.launch = new Launch({ provider: "antigravity", env: [["HOME", home]] });
+  mkdirSync(directory(home), { recursive: true });
+  const db = new Database(database(directory(home)));
+  const varint = (n: number) => (n < 128 ? [n] : [(n & 0x7f) | 0x80, n >> 7]);
+  const fieldBytes = (field: number, data: Uint8Array) =>
+    Buffer.concat([Buffer.from([...varint(field * 8 + 2), ...varint(data.length)]), data]);
+  const raw = fieldBytes(17, fieldBytes(8, fieldBytes(2, Buffer.from("Production Safety Reviewer"))));
+  try {
+    db.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, raw_summary BLOB)");
+    const insert = db.query("INSERT INTO conversation_summaries VALUES (?,?,?)");
+    insert.run(parent.state.sessionId(), "Parent title", null);
+    insert.run(child.state.sessionId(), "", raw);
+    worker.reconcile(runtime);
+    await worker.run();
+    expect(worker.take().map(r => r.name.text())).toEqual(["Parent title", "Production Safety Reviewer"]);
+  } finally {
+    worker.stop();
+    runtime.destroy();
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});

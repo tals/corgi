@@ -4,7 +4,7 @@ import type { Runtime } from "../../runtime";
 import type { Observer } from "../adapter";
 import { Child, Name, Role, Snapshot, type Lost } from "../snapshot";
 import { directory, validSession } from "./config";
-import { database, indexStamp, openReader, workspace } from "./summaries";
+import { database, indexStamp, openReader, subagentRole, summaryColumns, workspace } from "./summaries";
 import { selectedAll } from "./presence";
 import { path } from "./transcript";
 
@@ -19,15 +19,15 @@ type Row = {
   status: string;
   killed: number;
   not_fully_idle?: number;
+  raw_summary?: Uint8Array | null;
   updated: number;
 };
 export function metadata(db: Database, root: string, out: Snapshot) {
   const columns =
     "conversation_id,title,agent_name,workspace_uris,status,killed,unixepoch(last_modified_time) AS updated";
-  const hasIdle = db
-    .query<{ name: string }, []>("PRAGMA table_info(conversation_summaries)")
-    .all()
-    .some(col => col.name === "not_fully_idle");
+  const table = summaryColumns(db),
+    hasIdle = table.has("not_fully_idle"),
+    hasRaw = table.has("raw_summary");
   const parent = db
     .query<Row, [string]>(
       "SELECT parent_conversation_id," +
@@ -50,7 +50,7 @@ export function metadata(db: Database, root: string, out: Snapshot) {
          FROM conversation_summaries c JOIN tree ON c.parent_conversation_id = tree.id
          WHERE tree.depth < 16 ORDER BY 2, 3 DESC LIMIT 257
        )
-       SELECT ${columns}, parent_conversation_id ${hasIdle ? ",not_fully_idle" : ""}
+       SELECT ${columns}, parent_conversation_id ${hasIdle ? ",not_fully_idle" : ""}${hasRaw ? ",raw_summary" : ""}
        FROM tree JOIN conversation_summaries ON conversation_id = tree.id ORDER BY tree.depth, tree.modified DESC`,
     )
     .all(out.session);
@@ -62,7 +62,7 @@ export function metadata(db: Database, root: string, out: Snapshot) {
     const child = new Child();
     child.session = row.conversation_id;
     child.parent = row.parent_conversation_id;
-    child.name = new Name(row.title || "");
+    child.name = new Name(row.title || subagentRole(row.raw_summary));
     child.role = new Role(row.agent_name || "");
     child.transcript = new Path(path(root, child.session));
     child.killed = Boolean(row.killed);

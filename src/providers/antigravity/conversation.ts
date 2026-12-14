@@ -9,7 +9,7 @@ import { owns, type Hook } from "../common";
 import * as modelNames from "./model_names";
 import { directory } from "./config";
 import { info } from "./info";
-import { database, openReader } from "./summaries";
+import { database, openReader, subagentRole, summaryColumns } from "./summaries";
 
 type PendingLaunch = { call: string; name: string; role: string; at: number };
 type PendingState = { queue: PendingLaunch[]; consumed: Set<string> };
@@ -17,6 +17,7 @@ type IndexRow = {
   parent_conversation_id: string;
   title: string;
   agent_name: string;
+  raw_summary?: Uint8Array | null;
 };
 const pending = new WeakMap<Actor, PendingState>();
 const launch_window_us = 15_000_000;
@@ -115,9 +116,10 @@ function indexedParent(account: string, session: string): IndexRow | null | unde
   let db: Database | undefined;
   try {
     db = openReader(database(directory(account)));
+    const extra = summaryColumns(db).has("raw_summary") ? ",raw_summary" : "";
     return db
       .query<IndexRow, [string]>(
-        "SELECT parent_conversation_id,title,agent_name FROM conversation_summaries WHERE conversation_id=?",
+        `SELECT parent_conversation_id,title,agent_name${extra} FROM conversation_summaries WHERE conversation_id=?`,
       )
       .get(session);
   } catch {
@@ -169,7 +171,7 @@ export function childHook(registry: Registry, pane: Pane, event: Hook, seq: bigi
     }
     if (!registry.linkChild(parent, child)) return null;
     const role = row?.agent_name || launch?.role;
-    const name = row?.title || launch?.name;
+    const name = row?.title || subagentRole(row?.raw_summary) || launch?.name;
     if (role && !child.role.len) child.role = new Text(role);
     if (name && !child.state.name.len) child.state.setName(name);
   }
