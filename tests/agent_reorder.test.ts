@@ -109,6 +109,25 @@ class AgentReorder extends Viewers {
     this.assertEqual(after.workspaces[0].pinned_agents, []);
   }
 
+  async test_bulk_actions_update_and_close_many_agents_concurrently() {
+    const ids = await this.agents(20);
+    const viewer = await this.newViewer();
+    await viewer.focus(ids[0]);
+    await viewer.input("\x02aa");
+    await viewer.input("ms");
+    this.assertEqual(
+      (await this.session()).workspaces[0].pinned_agents,
+      ids.map(pane => ({ pane })),
+    );
+    await viewer.input(" mxy");
+    this.assertEqual(
+      (await this.session()).panes.map((p: any) => p.id),
+      [ids[0]],
+    );
+    const screen = screen_text(viewer.state.data, 100, 30).join("\n");
+    this.assertNotIn("selected agents are no longer available", screen);
+  }
+
   async test_ctrl_click_selects_without_changing_the_presented_agent() {
     const [a, b] = await this.agents();
     const viewer = await this.newViewer();

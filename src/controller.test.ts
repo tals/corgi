@@ -11581,57 +11581,67 @@ test.each(["dual_all", "unified_workspace", "unified_all"] as const)(
 );
 
 test("bulk actions use the captured selection, revalidate identities and confirm closing panes", async () => {
-  const { s } = steering();
+  const sent: protocol.CommandInput[] = [];
+  const snapshot = pair();
+  const s = controller(async (op, fields) => {
+    if (op === "session.command") {
+      sent.push((fields as protocol.RequestInput<"session.command">).command);
+      return { result: {} };
+    }
+    return snapshot;
+  });
+  s.input_state.attached = true;
+  s.receiveSnapshot(snapshot);
   try {
     const expected: protocol.AgentIdentity = { provider: "claude", session: "", conversation: 0, binding: 0n };
     s.prefs.sidebar_sorts = { dual_workspace: "manual" };
     s.focusPane(1);
     await s.perform({ name: "choose-agent" });
     await s.input(bytes("am"));
-    const edits: unknown[] = [];
-    s.edit = async (command: unknown) => {
-      edits.push(command);
-    };
     s.pane(2).binding++;
     await s.input(bytes("s"));
     await s.tasks.idle();
-    expect(edits).toEqual([{ "agent.pin": { workspace: 1, target: { pane: 1 }, pinned: true, expected } }]);
+    expect(sent).toEqual([{ "agent.pin": { workspace: 1, target: { pane: 1 }, pinned: true, expected } }]);
     expect(s.message).toContain("1 skipped");
     expect(s.sidebar_focus).not.toBeNull();
     s.receiveSnapshot(pair());
-    const closed: protocol.CommandInputs["pane.close"][] = [];
-    s.edit = async (command: { "pane.close": protocol.CommandInputs["pane.close"] }) => {
-      closed.push(command["pane.close"]);
-    };
+    sent.length = 0;
     await s.input(bytes("mx"));
-    expect(closed).toEqual([]);
+    expect(sent).toEqual([]);
     expect(s.tab_menu.selection.confirm).toBe(true);
     await s.input(bytes("\r")); // Cancel is the default.
-    expect(closed).toEqual([]);
+    expect(sent).toEqual([]);
     await s.input(bytes("mxy"));
+    // Closing panes deselect immediately without waiting on snapshots.
+    expect(s.agent_selection.targets).toEqual([]);
     await s.tasks.idle();
-    expect(closed).toEqual([
-      { target: 1, expected },
-      { target: 2, expected },
-    ]);
+    expect(sent).toEqual([{ "pane.close": { target: 1, expected } }, { "pane.close": { target: 2, expected } }]);
   } finally {
     viewer.close(s);
   }
 });
 
 test("a daemon refusing a stale selection skips that agent and continues without retrying unguarded", async () => {
-  const { s } = steering();
+  const sent: number[] = [];
+  const snapshot = pair();
+  const s = controller(async (op, fields) => {
+    if (op === "session.command") {
+      const command = (fields as protocol.RequestInput<"session.command">).command;
+      if (!("pane.close" in command)) throw Error("UnexpectedCommand");
+      const { target, expected } = command["pane.close"];
+      sent.push(target);
+      if (!expected) throw Error("MissingIdentity");
+      if (target === 1) return { err: "StaleAgent" };
+      return { result: {} };
+    }
+    return snapshot;
+  });
+  s.input_state.attached = true;
+  s.receiveSnapshot(snapshot);
   try {
     s.prefs.sidebar_sorts = { dual_workspace: "manual" };
     s.focusPane(1);
     await s.perform({ name: "choose-agent" });
-    const sent: number[] = [];
-    s.edit = async (command: { "pane.close": protocol.CommandInputs["pane.close"] }) => {
-      const { target, expected } = command["pane.close"];
-      sent.push(target);
-      if (!expected) throw Error("MissingIdentity");
-      if (target === 1) throw Error("StaleAgent");
-    };
     await s.input(bytes("amxy"));
     await s.tasks.idle();
     expect(sent).toEqual([1, 2]);
@@ -11729,19 +11739,51 @@ test("bulk actions route equal pane IDs to their owning machines and keep the di
   }
 });
 
-test("a slow bulk action leaves input responsive and rechecks each identity before sending", async () => {
-  const snapshot = pair(),
-    sent: unknown[] = [];
-  let finish!: () => void;
-  const held = new Promise<void>(resolve => {
-    finish = resolve;
+test("bulk actions cap concurrency, stay responsive, recheck queued identities, and refresh once", async () => {
+  const total = 20;
+  const makeMany = () => ({
+    workspaces: [
+      {
+        id: 1,
+        name: "work",
+        cwd: "/a",
+        model: {
+          nodes: Array.from({ length: total }, (_, i) => ({ pane: i + 1 })),
+          tabs: Array.from({ length: total }, (_, i) => ({ id: i + 1, root: i, title: `Agent-${i + 1}` })),
+          revision: 0,
+        },
+        agent_order: Array.from({ length: total }, (_, i) => ({ pane: i + 1 })),
+        pinned_agents: [] as { pane: number }[],
+      },
+    ],
+    panes: Array.from({ length: total }, (_, i) => ({
+      id: i + 1,
+      workspace: 1,
+      tab: i + 1,
+      cols: 80,
+      rows: 24,
+      exited: false,
+      agent: { provider: "claude", session: `s-${i + 1}`, conversation: i + 1 },
+      binding: 0n,
+    })),
   });
+  const snapshot = makeMany();
+  const sent: number[] = [];
+  const releases: Array<() => void> = [];
+  let inFlight = 0,
+    maxInFlight = 0,
+    snapshots = 0;
   const s = controller(async (op, fields) => {
     if (op === "session.command") {
-      sent.push((fields as protocol.RequestInput<"session.command">).command);
-      await held;
+      const cmd = (fields as protocol.RequestInput<"session.command">).command;
+      if ("agent.pin" in cmd && "pane" in cmd["agent.pin"].target) sent.push(cmd["agent.pin"].target.pane);
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      await new Promise<void>(resolve => releases.push(resolve));
+      inFlight--;
       return { result: {} };
     }
+    if (op === "session.snapshot") snapshots++;
     return snapshot;
   });
   s.input_state.attached = true;
@@ -11751,16 +11793,25 @@ test("a slow bulk action leaves input responsive and rechecks each identity befo
     s.focusPane(1);
     await s.perform({ name: "choose-agent" });
     await s.input(bytes("ams"));
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(16);
+    expect(maxInFlight).toBe(16);
     await s.perform({ name: "agent-select-clear" });
     expect(s.agent_selection.targets).toEqual([]);
-    Object.assign(snapshot.panes[1].agent, { session: "replacement" });
-    finish();
+    const replaced = makeMany();
+    replaced.panes[18].agent.session = "replacement";
+    s.receiveSnapshot(replaced);
+    while (releases.length) {
+      releases.shift()!();
+      await Bun.sleep(0);
+    }
     await s.tasks.idle();
-    expect(sent).toMatchObject([{ "agent.pin": { workspace: 1, target: { pane: 1 }, pinned: true } }]);
-    expect(s.message).toContain("1 skipped");
+    expect(maxInFlight).toBe(16);
+    expect(sent).not.toContain(19);
+    expect(sent).toHaveLength(19);
+    expect(snapshots).toBe(1);
+    expect(s.message).toContain("19 agents updated · 1 skipped · 0 failed");
   } finally {
-    finish();
+    while (releases.length) releases.shift()!();
     await s.tasks.idle();
     viewer.close(s);
   }

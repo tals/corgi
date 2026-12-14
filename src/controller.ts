@@ -170,6 +170,7 @@ import { Opening } from "./opening";
 import { Machine, type Focus, type Stopped } from "./machine";
 import type * as machineAdd from "./machine_add";
 
+const bulk_concurrency = 16;
 /** `machine` names the SSH machine whose pane had the link, which may point
  * at that machine's own loopback, or whose image or binary file it is; a link
  * from this computer has none. */
@@ -2091,6 +2092,14 @@ export class Controller {
       return;
     }
     this.closeAgentSelectionMenu();
+    if (item === "close") {
+      // Deselect closing panes immediately so snapshots don't announce them as missing.
+      const closing = new Set<viewerRef.Agent>(selection.targets.filter(viewerRef.isPane));
+      this.agent_selection.keep(t => !closing.has(t));
+      for (const key of closing) this.agent_selection_bindings.delete(key);
+      if (!this.agent_selection.active()) this.agent_selection_bindings.clear();
+      this.dirty = true;
+    }
     let changed = 0,
       skipped = 0,
       failed = 0;
@@ -2101,42 +2110,45 @@ export class Controller {
         skipped++;
         continue;
       }
-      const targets = machines.get(owner.machine) ?? [];
-      targets.push(target);
-      machines.set(owner.machine, targets);
+      const list = machines.get(owner.machine) ?? [];
+      list.push(target);
+      machines.set(owner.machine, list);
     }
     void Promise.all(
       [...machines].map(([machine, targets]) =>
         machine.tasks.run(async lane => {
-          for (const ref of targets) {
+          let next = 0,
+            machineChanged = 0;
+          const runOne = async (ref: viewerRef.Agent) => {
             const expected = selection.bindings.get(ref),
               resolved = this.resolveAgent(ref);
             if (!resolved || !expected || !protocol.sameAgent(expected, this.agentSelectionBinding(ref))) {
               skipped++;
-              continue;
+              return;
             }
             const target = resolved.target;
             try {
               if (item === "star" || item === "unstar") {
-                const owner = this.resolveWorkspace(this.agentWorkspace(ref)),
-                  ws = owner?.workspace;
+                const ws = this.resolveWorkspace(this.agentWorkspace(ref))?.workspace;
                 if (!ws) {
                   skipped++;
-                  continue;
+                  return;
                 }
                 const pinned = item === "star";
                 if (ws.pinned_agents.some(t => agentOrder.equal(t, target)) === pinned) {
                   skipped++;
-                  continue;
+                  return;
                 }
-                await this.edit({ "agent.pin": { workspace: ws.id, target, pinned, expected } }, lane, machine);
+                await lane.call("session.command", {
+                  command: { "agent.pin": { workspace: ws.id, target, pinned, expected } },
+                });
               } else if ("pane" in target && item === "close") {
-                await this.edit({ "pane.close": { target: target.pane, expected } }, lane, machine);
+                await lane.call("session.command", { command: { "pane.close": { target: target.pane, expected } } });
               } else if ("pane" in target && item === "mark-unread") {
                 const p = machine.runtime.pane(target.pane);
                 if (!p || p.agent.observation.completed === 0n || unread(p.agent.observation)) {
                   skipped++;
-                  continue;
+                  return;
                 }
                 await lane.call("pane.mark_unread", {
                   pane: p.id,
@@ -2147,17 +2159,33 @@ export class Controller {
                 machine.marked_unread.set(p.id, machine === this.machine && this.focused()?.id === p.id);
               } else {
                 skipped++;
-                continue;
+                return;
               }
               changed++;
+              machineChanged++;
             } catch (error) {
               if (errors.is(error, "StaleAgent") || errors.is(error, "StaleAcknowledgement")) skipped++;
               else failed++;
             }
+          };
+          const workers = Math.min(bulk_concurrency, targets.length);
+          await Promise.all(
+            Array.from({ length: workers }, async () => {
+              while (next < targets.length) await runOne(targets[next++]);
+            }),
+          );
+          if (machineChanged > 0) {
+            try {
+              await this.refresh(machine);
+            } catch {}
+            this.dirty = true;
           }
         }),
       ),
-    ).then(() => this.notice(i18n.t`${changed} agents updated · ${skipped} skipped · ${failed} failed`));
+    ).then(() => {
+      this.notice(i18n.t`${changed} agents updated · ${skipped} skipped · ${failed} failed`);
+      this.wake();
+    });
   }
   private agentOffset(list = this.agentList()): { get(): number; set(value: number): void } {
     if (list !== null) return this.navigation.agentOffset(this.runtime.workspaces);
