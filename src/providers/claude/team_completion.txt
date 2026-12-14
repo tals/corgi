@@ -59,6 +59,8 @@ export function register(on) {
     const settled = agent => {
       // A separate pane reports its last roster entry, even if the pane died.
       if (agent.id === agent.teammateId) return false;
+      // A teammate another agent started reports to that agent, never to the leader.
+      if (agent.parentId) return true;
       if (["completed", "failed", "killed"].includes(agent.status)) return true;
       return agent.status === "idle" && !candidate.leader.pending.has(agent.name) && !undelivered.has(agent.name);
     };
