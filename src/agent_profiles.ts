@@ -1,5 +1,6 @@
 //! Saved launch configurations share an account, but own their name and options.
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { Provider, adapter } from "./providers";
 import * as inventory from "./account_inventory";
@@ -34,8 +35,6 @@ function rows(
       pair.state.removed.some(r => r.provider === a.provider && r.inventory === a.key)
     )
       continue;
-    const base =
-      pair.state.launch.find(l => l.provider === a.provider && l.account === a.dir)?.options ?? options.empty();
     for (const launch of a.launches) {
       if (launch.primary) continue;
       rows.push({
@@ -43,7 +42,7 @@ function rows(
         provider: a.provider,
         account: a.dir,
         name: names === "label" ? accountLabel.parse(launch.label).text : launch.name,
-        options: inventory.effective(base, launch.options),
+        options: inventory.effective(launch.options),
         yolo: launch.options.yolo ?? false,
       });
     }
@@ -51,7 +50,7 @@ function rows(
   return rows;
 }
 export function projection(pair: files.Files) {
-  return rows(pair, "label");
+  return rows(pair, "label", inventory.decode(pair.inventory, "stored"));
 }
 export function list(): Profile[] {
   const pair = files.read();
@@ -102,22 +101,17 @@ export function parse(raw: unknown): Profile[] {
   });
 }
 export const find = (id: string) => list().find(p => p.id === id) ?? null;
-function accountFor(pair: files.Files, provider: Provider, account: string) {
-  const existing = Object.entries(pair.inventory.accounts).find(
-    ([, a]) => a.provider === provider && inventory.directory(a) === account,
-  );
-  if (existing) return existing;
-  const key = provider + "/default";
-  const label = account
-    ? accounts.folder(provider, account).split("/").at(-1)!
-    : pair.state.defaults[provider] || adapter(provider).label;
-  const wanted = account ? label : key;
-  files.put(pair, wanted, { provider, dir: accounts.directory(provider, account), label: accountLabel.literal(label) });
-  return Object.entries(pair.inventory.accounts).find(
-    ([, a]) => a.provider === provider && inventory.directory(a) === account,
-  )!;
+/** Older presets use the stored path even when the provider temporarily uses
+ * that path as its home. In particular "" must stay on the implicit account. */
+function presetAccount(pair: files.Files, p: Profile, stored: boolean) {
+  if (stored) {
+    const entry = Object.entries(pair.inventory.accounts).find(
+      ([, a]) => a.provider === p.provider && (a.dir && accounts.canonical(a.dir)) === p.account,
+    );
+    if (entry) return entry;
+  }
+  return accounts.accountFor(pair, p.provider, p.account);
 }
-
 /** Keep old profile row IDs and workspace references private when the public key changes. */
 function writePreset(
   pair: files.Files,
@@ -126,25 +120,15 @@ function writePreset(
   migrating = false,
   sourceModel?: string,
 ): Profile {
-  const [key, definition] = accountFor(pair, profile.provider, profile.account);
+  const [key, definition] = presetAccount(pair, profile, migrating);
   const launches = (definition.launches ??= {});
-  const taken = new Set([...Object.keys(launches), "default", accountLabel.name(key, definition.label)]);
+  const taken = new Set([...Object.keys(launches), "default", inventory.nameOf(key, definition)]);
   if (old) taken.delete(old.name);
   const source = old ? launches[old.name]?.label : undefined;
   const name = old?.name ?? (migrating ? agentName.available(profile.name, taken) : profile.name);
   if (taken.has(name)) throw Error("AgentNameInUse");
-  const base =
-    pair.state.launch.find(l => l.provider === profile.provider && l.account === profile.account)?.options ??
-    options.empty();
-  if (migrating) {
-    if (definition.model === undefined && base.model) definition.model = base.model;
-    if (definition.effort === undefined && base.effort) definition.effort = base.effort;
-  }
   if (!migrating && (!old || profile.options.model !== old.options.model)) {
-    const accountSettings = definition.launches?.default
-      ? { ...definition, ...definition.launches.default }
-      : definition;
-    const accountModel = inventory.effective(base, accountSettings).model;
+    const accountModel = inventory.primary(definition).model;
     inventory.setPinned(
       pair.state,
       profile.provider,
@@ -160,7 +144,7 @@ function writePreset(
     );
   }
   const settings: inventory.LaunchSettings = {
-    ...inventory.overrides(inventory.effective(base, definition), profile.options),
+    ...inventory.overrides(inventory.effective(definition), profile.options),
     label:
       source !== undefined && accountLabel.parse(source).text === profile.name
         ? source
@@ -176,8 +160,8 @@ function writePreset(
   if (derived !== profile.id) (pair.state.preset_ids ??= {})[derived] = profile.id;
   return { ...profile, name };
 }
-function removePreset(pair: files.Files, p: Profile) {
-  const [key, a] = accountFor(pair, p.provider, p.account);
+function removePreset(pair: files.Files, p: Profile, migrating = false) {
+  const [key, a] = presetAccount(pair, p, migrating);
   if (a.launches) delete a.launches[p.name];
   if (pair.state.preset_ids) delete pair.state.preset_ids[inventory.launchId(p.provider, key, p.name)];
   inventory.setPinned(pair.state, p.provider, p.account, false, p.name);
@@ -185,15 +169,17 @@ function removePreset(pair: files.Files, p: Profile) {
 
 /** Replay edits made by a release that stored presets in agents.json. */
 export function migrate(pair: files.Files, oldRows: Profile[], newRows: Profile[]) {
-  const current = new Map(rows(pair).map(p => [p.id, p]));
+  const current = new Map(rows(pair, "key", inventory.decode(pair.inventory, "stored")).map(p => [p.id, p]));
   const old = new Map(oldRows.map(p => [p.id, p]));
   const next = new Set(newRows.map(p => p.id));
-  for (const p of oldRows) if (!next.has(p.id) && current.has(p.id)) removePreset(pair, current.get(p.id)!);
+  for (const p of oldRows) if (!next.has(p.id) && current.has(p.id)) removePreset(pair, current.get(p.id)!, true);
   for (const p of newRows) {
-    if (JSON.stringify(old.get(p.id)) === JSON.stringify(p)) continue;
     let prior = current.get(p.id);
+    // Older presets store complete options. A change to the account can also
+    // change a preset that inherited those fields before the rollback.
+    if (isDeepStrictEqual(old.get(p.id), p) && (!prior || isDeepStrictEqual(prior.options, p.options))) continue;
     if (prior && (prior.provider !== p.provider || prior.account !== p.account)) {
-      removePreset(pair, prior);
+      removePreset(pair, prior, true);
       prior = undefined;
     }
     writePreset(pair, p, prior, true);

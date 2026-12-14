@@ -271,26 +271,16 @@ that account's matching inventory entries while leaving floating aliases like
 `opus` or `sonnet` unchanged. Explicitly choosing a non-frontier model pins that
 entry so Corgi does not upgrade it again until you select a frontier model,
 switch to Auto, or re-import the inventory.
-Corgi validates the complete document, atomically replaces its machine-wide
-`accounts.json`, and refreshes the local daemon's launcher. After a successful
-replacement, the CLI prints the destination path and the installed JSON to stderr.
-With the daemon offline, the next start reads the replacement. If you edit
-`accounts.json` directly, run `corgi account refresh` to update an open launcher.
 
-The CLI and the launcher use this same file, normally
-`~/.local/state/corgi/accounts.json` (under `CORGI_ENV_BASE` or `XDG_STATE_HOME` when set).
-On first read, Corgi migrates existing registrations and moves saved profiles
-from `agents.json` into their account’s `launches`. Workspace order and visibility
-continue to refer to the same presets. Omitting a registration removes it from the
-file and leaves its directory on disk. Provider defaults and accounts independently
-discovered through Omarchy can still appear in the launcher.
+The CLI and the launcher share `~/.local/state/corgi/accounts.json` (under `CORGI_ENV_BASE` or `XDG_STATE_HOME` when set). On first read, Corgi upgrades older registrations in place, folds in settings from any existing `account-state.json` and moves presets from `agents.json` into their account’s `launches`. If an older registration is unreadable, Corgi saves the original file as `accounts.json.unreadable-…` before migrating the readable entries. Workspace order and visibility keep referring to the same presets.
 
-Reloading into a build that expects the old accounts list, or selecting that
-release with `corgi update rollback`, exports the registrations and settings
-in its format. Corgi keeps inventory keys, wrapper commands and named launches
-in a private copy while the older build runs. When the runtime returns to the
-newer build, it restores those details for accounts that remain and picks up
-account edits made on the older build.
+`corgi account refresh -i` validates the input and atomically replaces all account definitions, including default names, launch settings and presets. Omitted settings disappear. Omitting an account leaves its directory on disk. Provider defaults and accounts discovered through Omarchy can still appear. The CLI prints the destination and the installed account definitions to stderr and refreshes the local launcher. If the daemon is offline, it reads the file on its next start.
+
+The file also contains a format revision and a `local` section for directory ownership, forgotten accounts, stable preset IDs, model observations, pins and the read-only owner. Imports ignore incoming local records. Corgi records the identity of each folder it creates and checks that identity and the folder’s location again before deleting it. When editing the file directly, keep the `local` section intact and run `corgi account refresh` to update an open launcher.
+
+Reloading into a build that expects the old accounts list, or selecting that release with `corgi update rollback`, exports the registrations and settings in its format. Corgi keeps a private copy of inventory keys, wrapper commands and named launches while the older build runs. When the runtime returns to the newer build, it restores those details for accounts that remain and picks up edits made on the older build.
+
+Older releases store one YOLO toggle per named directory. If two providers share a directory and their settings disagree, Corgi disables YOLO for that directory on rollback and restores each provider’s setting on return. Builds that use the two-file account format also need a temporary mapping for provider defaults. Corgi removes that mapping and `account-state.json` on re-upgrade.
 
 ```json
 {
@@ -314,8 +304,7 @@ account edits made on the older build.
 }
 ```
 
-Each account key is a unique ID. Provider-qualified keys such as `claude/private` and
-`codex/private` can coexist. The `provider` field selects the provider.
+Each account key is a unique ID. Provider-qualified keys such as `claude/private` and `codex/private` can coexist. The `provider` field selects the provider. Set `dir` to an absolute path or use `"dir": ""` to follow the provider’s default directory. An unlabeled default uses the provider’s name.
 Account and launch labels support single-line Markdown in the launcher and Manage
 agents, including bold, italics, strikethrough, inline code and link text.
 

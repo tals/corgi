@@ -327,7 +327,8 @@ test("the default account's name stays with the default, whoever signs in to it"
   expect(accounts.defaultName("claude")).toBe("acme");
   accounts.renameDefault("claude", "");
   expect(accounts.defaultName("claude")).toBe("");
-  expect(JSON.parse(readFileSync(accountFiles.statePath(), "utf8")).defaults).toEqual({});
+  expect(JSON.parse(readFileSync(accounts.path(), "utf8")).accounts["claude/default"].label).toBeUndefined();
+  expect(existsSync(accountFiles.statePath())).toBe(false);
 });
 
 test("removing an account deletes a folder Corgi made, and only forgets another", async () => {
@@ -384,7 +385,6 @@ test("a replacement directory and an old record without creation identity are on
   writeFileSync(join(owned.dir, "keep"), "replacement");
   expect(await accounts.remove(owned)).toBe(false);
   expect(readFileSync(join(owned.dir, "keep"), "utf8")).toBe("replacement");
-  rmSync(accountFiles.statePath());
   writeFileSync(accounts.path(), JSON.stringify({ accounts: [owned] }));
   accounts.reset();
   expect(accounts.named("work")?.managed).toBe(false);
@@ -586,7 +586,6 @@ test("invalid account edits are atomic, and account files upgrade on first use",
   expect(() => accounts.configure("claude", "", "bad\nname", { flags: "", env: [] })).toThrow("InvalidAccountName");
   expect(readFileSync(accounts.path(), "utf8")).toBe(before);
   expect(accounts.defaultName("claude")).toBe("home");
-  rmSync(accountFiles.statePath());
   writeFileSync(accounts.path(), JSON.stringify({ accounts: [], forgotten: [], defaults: { claude: "legacy" } }));
   accounts.reset();
   expect(accounts.defaultName("claude")).toBe("legacy");

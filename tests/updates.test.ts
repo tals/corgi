@@ -230,6 +230,67 @@ test("rolling back with the daemon stopped keeps the inventory readable to the s
   const restored = JSON.parse(await readFile(file, "utf8"));
   expect(restored.accounts).toEqual(keyed ? doc.accounts : [{ provider: "codex", dir, name: "work", managed: false }]);
 }, 30_000);
+for (const stopped of [false, true])
+  test(
+    "rollback keeps YOLO disabled after an edit on the older release " +
+      (stopped ? "with a stopped daemon" : "during live handoff"),
+    async () => {
+      await cli(["update"]);
+      const dir = join(home, "work");
+      await mkdir(dir);
+      await rpc({
+        op: "account.refresh",
+        input: JSON.stringify({
+          accounts: {
+            work: { provider: "claude", dir, yolo: true },
+            personal: {
+              provider: "codex",
+              dir: "",
+              label: "Personal",
+              yolo: true,
+              launches: { default: { yolo: true }, deep: { label: "Deep" } },
+            },
+          },
+        }),
+      });
+      const rows = ["codex", "claude:" + (await realpath(dir))];
+      const catalog = async () => {
+        const workspace = (await rpc({ op: "session.snapshot" })).workspaces[0].id;
+        return (await rpc({ op: "launcher.catalog", workspace, preview: false })).agents as {
+          row: string;
+          yolo: boolean;
+          label: string;
+        }[];
+      };
+      const check = async (enabled: boolean) => {
+        const agents = await catalog();
+        for (const row of rows) expect(agents.find(a => a.row === row)?.yolo).toBe(enabled);
+      };
+      async function stop() {
+        if (!stopped) return;
+        const active = await rpc({ op: "hello" });
+        await cli(["shutdown"]);
+        await waitFor(async () => !running(active.server_pid));
+      }
+      await check(true);
+      await stop();
+      await cli(["update", "rollback"]);
+      await check(true);
+      for (const row of rows) {
+        const result = await rpc({
+          op: "session.command",
+          command: { "agent.launcher.configure": { row, yolo: false } },
+        });
+        expect(result.result?.text).toBe(row);
+      }
+      await check(false);
+      await stop();
+      await cli(["update"]);
+      await check(false);
+      expect((await catalog()).find(a => a.label === "Deep")?.yolo).toBe(true);
+    },
+    60000,
+  );
 async function namedSplit(runtime = env) {
   const send = (value: Parameters<typeof rpc>[0]) => rpc(value, runtime);
   const workspace = (await send({ op: "session.snapshot" })).workspaces[0].id;

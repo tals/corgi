@@ -77,11 +77,16 @@ function stamp(file: string) {
 }
 
 /** Stage a private copy for the target's check. Only swap it in when the target is about to start. */
-export function prepareRollback(socket: string, readable: readonly string[], source = path(socket)) {
-  if (readable.includes(state_formats.current)) return null;
+export function prepareRollback(
+  socket: string,
+  readable: readonly string[],
+  source = path(socket),
+  project?: (runtime: ReturnType<typeof checkpoint.capture>) => void,
+) {
+  if (!project && readable.includes(state_formats.current)) return null;
   const original = stamp(source);
   if (!original) return null;
-  const bytes = transfer.exportRecovery(readFileSync(source, "utf8"), readable);
+  const bytes = transfer.exportRecovery(readFileSync(source, "utf8"), readable, state_formats.history, project);
   if (bytes === null) return null;
   const staged = source + ".update-" + process.pid,
     backup = source + ".before-update";

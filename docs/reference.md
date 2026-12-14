@@ -577,8 +577,8 @@ to `~/.local/state/corgi`:
 | `settings.json` | Runtime settings, including `shell`, `scrollback_limit` (default `10mb`, or `"unlimited"`), and inference choices |
 | `recovery/` | Saved layout, terminal output and agent recovery context |
 | `account-previews/`, `limit-history/` | Each account's latest usage reading, and its limit and spend history |
-| `account-state.json` | Local account preferences, forgotten directories and ownership of folders Corgi created |
-| `accounts.json`, `accounts/` | The replaceable [account inventory](agent-launcher.md#import-an-account-inventory) and the folders Corgi made for accounts; shared by every environment. A new one waits in a private `corgi-account-*` folder in the temporary directory until it's signed in |
+| `accounts.json` | The [account inventory](agent-launcher.md#import-an-account-inventory), launch settings, presets and local records of directories Corgi created or forgot. All environments share this file. |
+| `accounts/` | Folders Corgi created for accounts. Each new account waits in a private `corgi-account-*` folder in the temporary directory until sign-in completes. |
 
 Settings you choose, including shortcuts and sidebar style, live in `config.json` under
 `$XDG_CONFIG_HOME/corgi`, defaulting to `~/.config/corgi`. Corgi moves those

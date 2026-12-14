@@ -183,16 +183,15 @@ console.log('LAUNCH FIXTURE READY'); await Bun.sleep(120000);
     this.assertIn("Edit agent", (await view.poll()).data);
     this.assertFalse(existsSync(this.launches), "editing must not start an agent");
     await view.input("\x1b[B\r");
-    const file = join(this.env.XDG_STATE_HOME!, "corgi", "account-state.json");
-    await this.until(() => existsSync(file) && json(file).launch?.some((a: any) => a.provider === "codex"));
-    this.assertEqual(json(file).defaults.codex, "Codex / Astra 🤖 (work)");
-    this.assertEqual(json(file).launch, [
-      {
-        provider: "codex",
-        account: "",
-        options: { flags: '--model custom --label "two words"', env: [["LAUNCH_TEST_VALUE", "two words = $literal"]] },
-      },
-    ]);
+    const file = join(this.env.XDG_STATE_HOME!, "corgi", "accounts.json");
+    await this.until(() => existsSync(file) && !!json(file).accounts["codex/default"]?.flags);
+    this.assertEqual(json(file).accounts["codex/default"], {
+      provider: "codex",
+      dir: "",
+      label: "Codex / Astra 🤖 (work)",
+      flags: '--model custom --label "two words"',
+      env: [["LAUNCH_TEST_VALUE", "two words = $literal"]],
+    });
     this.assertFalse(existsSync(this.launches), "editing must not start an agent");
     await view.advance(0.3);
     await this.managerOpen(view, "Codex");

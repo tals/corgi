@@ -657,9 +657,10 @@ steps discard auxiliary state; replace those resets when retaining metadata
 matters. An additive field with defaults can use identity steps in both directions.
 For `workspaces.json`, pass `--workspaces`; its generated steps preserve the
 workspace list by default. The generator selects that history without changing
-the daemon-state head. Use `--accounts` for the machine-wide account inventory
-and its private metadata. New daemon changes go in the shared state history.
+the daemon-state head. New daemon changes go in the shared state history.
 Checkpoint and handoff histories before the core baseline are fixed.
+
+Use `--accounts` for the machine-wide `accounts.json`. The file records its revision in `format`. Its `accounts` map holds the portable definitions, including launch options and presets. Only the local reader loads `local`, which contains ownership records and other machine-specific metadata. The revision steps join or split the older pair of files. The account reader resolves provider directories and launch inheritance when translating older settings.
 
 For the viewer's preference files, pass `--viewer`. Its steps take both files
 as one value, `{ viewer, config }`, so a revision can move a field from
