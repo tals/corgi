@@ -1,25 +1,10 @@
 //! Viewer preferences that survive restarts: what a person chooses, such as
 //! shortcuts and theme, in config.json, and what viewers remember, such as
-//! sidebar sizes, in viewer.json. Viewers on one machine share both; the daemon
-//! never reads them. The viewer saved-state history moves fields between them.
+//! sidebar sizes, in viewer.json. Viewers on one machine share both. A release
+//! switch steps the files down together for an older viewer.
 //! A setting or shortcut this build can't use falls back alone and is
 //! reported; saving rewrites only the fields it changes.
-import { join, dirname, basename } from "node:path";
-import { tmpdir, userInfo } from "node:os";
-import {
-  readFileSync,
-  mkdirSync,
-  openSync,
-  writeSync,
-  fsyncSync,
-  closeSync,
-  renameSync,
-  statSync,
-  accessSync,
-  fchmodSync,
-  constants,
-} from "node:fs";
-import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
 import { supportedPreset, parsePrefix, defaultPrefix, type Preset, type Prefix } from "./keymap";
 import * as palette from "./palette";
 import { Provider } from "./providers";
@@ -38,11 +23,16 @@ import * as worktreeFolder from "./worktree_folder";
 import * as keybindings from "./keybindings";
 import * as ghosttyIntegration from "./ghostty_integration";
 import type { Binding } from "./bindings";
-import { flock } from "./native_bridge";
-import * as os from "./os";
+import * as preferenceFiles from "./preference_files";
+import type { Paths } from "./preference_files";
+import type { ViewerFiles as Files } from "./persist/revision_values";
 import * as locale from "./locale";
 import * as i18n from "./i18n";
 import * as state_formats from "./persist/state_formats";
+export type { Paths } from "./preference_files";
+export const { path, configPath, paths, sharedLock } = preferenceFiles;
+const { readRaw, same } = preferenceFiles;
+const history = state_formats.viewer;
 
 /** Resource readings shown in the sidebar. Disabling removes the row and,
  * once every attached viewer is off, stops the daemon's sampling. Settings
@@ -151,24 +141,6 @@ const settings: readonly string[] = [
   "worktree_folder",
   "sidebar_position",
 ];
-/** viewer.json, which viewers write. */
-export function path(env = process.env): string {
-  if (env.XDG_STATE_HOME) return join(env.XDG_STATE_HOME, "corgi", "viewer.json");
-  if (!env.HOME) throw Error("NoHome");
-  return join(env.HOME, ".local", "state", "corgi", "viewer.json");
-}
-/** config.json, which a person may keep with their dotfiles. A developer
- * environment keeps its own. */
-export function configPath(env = process.env): string {
-  if (env.CORGI_ENV_DIR) return join(env.CORGI_ENV_DIR, "config", "corgi", "config.json");
-  if (env.XDG_CONFIG_HOME) return join(env.XDG_CONFIG_HOME, "corgi", "config.json");
-  if (!env.HOME) throw Error("NoHome");
-  return join(env.HOME, ".config", "corgi", "config.json");
-}
-export type Paths = { viewer: string; config: string };
-export function paths(env = process.env): Paths {
-  return { viewer: path(env), config: configPath(env) };
-}
 /** Something a file sets that this build skipped, or a file it can't read. */
 export type Problem = { file: string; text: string };
 /** What a read found. */
@@ -178,22 +150,10 @@ export type Reading = {
   problems: Problem[];
 };
 type Raw = Record<string, unknown>;
-/** Both files as viewer revisions step them; config is null without one. */
-type Files = { viewer: Raw; config: Raw | null };
-const history = state_formats.viewer,
-  /** The revision of a viewer.json that records none, from before it did. */
-  unstamped = history.ancestors.at(-1)!;
-function stamp(viewer: Raw): string {
-  return typeof viewer.format === "string" ? viewer.format : unstamped;
-}
-/** Whether this build knows viewer.json's revision; one it doesn't came from a newer build. */
-function known(viewer: Raw): boolean {
-  return history.ancestors.includes(stamp(viewer));
-}
 /** Steps the files to this build's revision. Files from a newer build stay
  * as they are, read as far as this build can. */
 function upgrade(files: Files): Files {
-  const from = stamp(files.viewer);
+  const from = preferenceFiles.stamp(files.viewer);
   if (!history.ancestors.includes(from) || from === history.current) return files;
   return history.up(files, from) as Files;
 }
@@ -214,14 +174,12 @@ export function downgrade(files: Files, target: string): Files {
     if (Object.hasOwn(files.config, "prefix")) config.prefix = files.config.prefix;
     input = { viewer: files.viewer, config };
   }
-  const output = history.down(input, target) as Files;
+  const output = preferenceFiles.downgrade(input, target);
   if (legacy) {
     const prefix = output.config?.prefix;
     output.config = structuredClone(files.config);
     if (output.config && prefix !== undefined) output.config.prefix = prefix;
   }
-  if (target === unstamped) delete output.viewer.format;
-  else output.viewer.format = target;
   return output;
 }
 /** Both files as this build reads them, stepped in memory: nothing is written. */
@@ -306,7 +264,7 @@ export function load(migrating = false): Preferences {
   const finish = () => {
     if (migrating) {
       try {
-        return save(where, () => {});
+        return save(where, () => {}, { migrate: true });
       } catch {}
     }
     return saved;
@@ -340,7 +298,7 @@ export function load(migrating = false): Preferences {
     if (Object.keys(chosen).length) files.config = { ...files.config, ...chosen };
   };
   try {
-    return save(where, carry, { base: old, strict: false });
+    return save(where, carry, { base: old, strict: false, migrate: true });
   } catch {
     // Keep the legacy setup in memory even if another viewer is saving it.
     try {
@@ -350,10 +308,10 @@ export function load(migrating = false): Preferences {
     }
   }
 }
-/** Brings both files to this build's revision, as every save does.
+/** Brings both files to this build's revision.
  * Throws when another viewer holds the lock. */
 export function migrate(where = paths()): void {
-  save(where, () => {});
+  save(where, () => {}, { migrate: true });
 }
 /** Saves the given fields, each in its file, and keeps the rest as another viewer may have left them. */
 export function update(changes: Partial<Preferences>, where = paths()): void {
@@ -428,10 +386,12 @@ export function write(value: Preferences, where = paths()): void {
       for (const [key, field] of Object.entries(value))
         assign(settings.includes(key) ? files.config : files.viewer, key, field);
     },
-    { strict: false },
+    { strict: false, migrate: true },
   );
 }
 type Options = {
+  /** Only a new viewer or an explicit migration takes over a rolled-back file. */
+  migrate?: boolean;
   /** Unless false, an edit that would make another setting or shortcut fall back throws. */
   strict?: boolean;
   /** What stands in for a missing viewer.json. */
@@ -466,7 +426,7 @@ function plan(where: Paths, edit: Edit, options: Options = {}): Plan {
     viewer: viewer.raw ?? (viewer.error ? {} : (options.base ?? {})),
     config: config.error ? {} : config.raw,
   };
-  const steps = !viewer.error && !config.error && known(start.viewer),
+  const steps = !viewer.error && !config.error && preferenceFiles.known(start.viewer),
     files: Files = structuredClone(steps ? upgrade(start) : start);
   if (steps) files.viewer.format = history.current;
   const stepped = structuredClone(files),
@@ -497,48 +457,30 @@ function plan(where: Paths, edit: Edit, options: Options = {}): Plan {
  * same steps run again. Each file is written only when it changed, and
  * neither when either would be too large to read back. */
 function save(where: Paths, edit: Edit, options: Options = {}): Preferences {
-  return locked(where, () => {
-    const { disk, files, prefs, unreadable } = plan(where, edit, options);
+  return preferenceFiles.locked(where, () => {
+    const { disk, files: planned, prefs, unreadable } = plan(where, edit, options);
+    // An outgoing viewer can still save a scroll or a setting after handoff.
+    // Keep those edits in the release's format until a new viewer starts.
+    const keep =
+      !options.migrate &&
+      !unreadable.config &&
+      disk.viewer?.format === preferenceFiles.previousViewer &&
+      !preferenceFiles.hasSidebar(disk.config);
+    const files = keep ? preferenceFiles.downgrade(planned, preferenceFiles.previousViewer) : planned;
+    if (keep && !disk.config && files.config && !Object.keys(files.config).length) files.config = null;
     const writes: [string, string][] = [];
     if (!unreadable.config && files.config !== null && !same(files.config, disk.config))
-      writes.push([where.config, serialize(where.config, files.config)]);
+      writes.push([where.config, preferenceFiles.serialize(where.config, files.config)]);
     if (!unreadable.viewer && !same(files.viewer, disk.viewer))
-      writes.push([where.viewer, serialize(where.viewer, files.viewer)]);
-    for (const [file, text] of writes) atomicWrite(file, text);
+      writes.push([where.viewer, preferenceFiles.serialize(where.viewer, files.viewer)]);
+    for (const [file, text] of writes) preferenceFiles.atomicWrite(file, text);
     return prefs;
   });
-}
-/** The previous release, like this one, reads neither file past 64 KiB, so
- * a long workspace order drops the indentation before it doesn't fit. */
-function serialize(file: string, value: Raw): string {
-  for (const text of [JSON.stringify(value, null, 2), JSON.stringify(value)])
-    if (Buffer.byteLength(text) <= limit) return text;
-  const name = basename(file),
-    reason = i18n.t`larger than 64 KiB`;
-  throw Error(i18n.t`Can't save ${name} (${reason})`);
-}
-const limit = 64 * 1024;
-function same(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
 }
 function cantRead(file: string, error: Error): Error {
   const name = basename(file),
     reason = error.message;
   return Error(i18n.t`Can't read ${name} (${reason}); repair it before saving preferences.`);
-}
-/** The file's JSON object, or null when there is no file. */
-function readRaw(file: string): Raw | null {
-  let text: string;
-  try {
-    if (statSync(file).size > limit) throw Error(i18n.t`larger than 64 KiB`);
-    text = readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-  const d = JSON.parse(text);
-  if (!d || typeof d !== "object" || Array.isArray(d)) throw Error(i18n.t`not a JSON object`);
-  return d;
 }
 /** A setting, such as `prefix` or `keys.new`, that fell back to its default. */
 type Skipped = { field: string; reason: string };
@@ -748,61 +690,4 @@ function promptModel(value: any): PromptModel | "auto" | null {
     { account, model, name } = value;
   if (!provider || typeof account !== "string" || typeof model !== "string" || typeof name !== "string") return null;
   return { provider, account, model, name, effort: effort.parse(value.effort) };
-}
-/** Holds the older viewers' lock, then the shared preferences lock. Atomic
- * replacement changes the files' own inodes, so neither can hold a lock. */
-function locked<T>(where: Paths, body: () => T): T {
-  mkdirSync(dirname(where.viewer), { recursive: true });
-  const busy = () => Error("Preferences are being saved by another viewer. Try again.");
-  // XXX: Remove for next protocol bump. Older viewers only take this lock.
-  const state = openSync(`${where.viewer}.lock`, "a", 0o600);
-  let shared: number | null = null;
-  try {
-    if (!flock(state)) throw busy();
-    shared = openSync(sharedLock(), "a", 0o600);
-    if (!flock(shared)) throw busy();
-    return body();
-  } finally {
-    if (shared !== null) closeSync(shared);
-    closeSync(state);
-  }
-}
-/** One named lock in the user's runtime directory serializes preference saves,
- * including separate configs and paths through linked folders. It stays outside
- * ~/.config, which may be read-only or on NFS. */
-export function sharedLock(): string {
-  const runtime = process.env.XDG_RUNTIME_DIR,
-    folder = runtime
-      ? join(runtime, "corgi", "locks")
-      : join(tmpdir(), `corgi-${process.getuid?.() ?? userInfo().uid}`, "locks");
-  os.privateDirectory(folder);
-  return join(folder, "preferences.lock");
-}
-function atomicWrite(file: string, text: string): void {
-  const path = os.linkTarget(file);
-  let mode = 0o600;
-  try {
-    mode = statSync(path).mode & 0o777;
-    accessSync(path, constants.W_OK);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    // One its owner made read-only, as dotfile managers do, stays as it is.
-    if (code === "EACCES" || code === "EPERM" || code === "EROFS") {
-      const name = basename(file);
-      throw Error(i18n.t`${name} is read-only; Corgi leaves it as it is`);
-    }
-    if (code !== "ENOENT") throw error;
-  }
-  mkdirSync(dirname(path), { recursive: true });
-  // Every viewer uses these files, so each writer needs its own temporary file.
-  const temp = `${path}.${randomUUID()}.tmp`;
-  const fd = openSync(temp, "wx", mode);
-  try {
-    fchmodSync(fd, mode);
-    writeSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(temp, path);
 }

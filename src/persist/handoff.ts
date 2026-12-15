@@ -173,7 +173,8 @@ export async function replace(
     loop: ReadyLoop | undefined,
     candidate: Bun.Subprocess | undefined,
     timeout: ReturnType<typeof setTimeout> | undefined,
-    restoreAccounts: (() => void) | null = null,
+    rollbackFiles: DisposableStack | null = null,
+    prepared = false,
     committed = false;
   // XXX: Remove for next protocol bump. An older candidate adopts a listener
   // here, which moves over the socket once it commits.
@@ -254,7 +255,7 @@ export async function replace(
     ]);
     clearTimeout(timeout);
     let retainsSummaries = true;
-    let prepared = ready === "ready" && !negotiated;
+    prepared = ready === "ready" && !negotiated;
     if (negotiated && ready.startsWith("{")) {
       const receipt = json.object(json.parse(ready));
       prepared = receipt.ready === true && typeof receipt.summaries === "boolean" && Array.isArray(receipt.sessions);
@@ -273,7 +274,7 @@ export async function replace(
       log.error("reload candidate failed", { ready });
       throw Error("ReloadCandidateFailed");
     }
-    restoreAccounts = accountFiles.prepareRollback(candidateInfo?.account_formats);
+    rollbackFiles = handoff_rollback.prepareFiles(candidateInfo);
     await control.write(Buffer.from("commit\n"));
     committed = true;
     // Closing a connection must not end what its client started: the candidate runs it now.
@@ -302,7 +303,8 @@ export async function replace(
     if (committed) process.exit(0);
     candidate?.kill("SIGKILL");
     if (candidate) await candidate.exited;
-    if (!retryCore && (legacy || candidateInfo || !handoff_rollback.supported(error))) throw error;
+    // Retrying a file write failure with less session state cannot fix it.
+    if (prepared || (!retryCore && (legacy || candidateInfo || !handoff_rollback.supported(error)))) throw error;
   } finally {
     clearTimeout(timeout);
     loop?.close();
@@ -312,7 +314,7 @@ export async function replace(
     if (!committed) {
       server.resume();
       observers.unpause(server);
-      restoreAccounts?.();
+      rollbackFiles?.dispose();
     }
   }
   // Auxiliary state must not prevent a terminal-only handoff.

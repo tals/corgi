@@ -13,6 +13,7 @@ import { channelKeys, installer, targets as releaseTargets } from "../scripts/pu
 import { Scope } from "../scripts/process_scope";
 import { flock } from "../src/native_bridge";
 import * as current_release from "../src/current_release";
+import * as preferences from "../src/preferences";
 import * as text from "../src/text";
 import * as updates from "../src/updates";
 let base: string;
@@ -214,6 +215,47 @@ test("explicit update preserves real pane PID and supports rollback", async () =
   const rollbackProtocol = (await rpc({ op: "hello", protocol: 1 })).protocol;
   expect((await rpc({ op: "session.snapshot", protocol: rollbackProtocol })).panes[0].pid).toBe(before.panes[0].pid);
 }, 30_000);
+for (const stopped of [false, true])
+  test(
+    "rollback transfers the sidebar scope and order " + (stopped ? "with the daemon stopped" : "during live handoff"),
+    async () => {
+      await cli(["update"]);
+      const where = preferences.paths(env);
+      preferences.update(
+        {
+          sidebar_render: "dual_all",
+          sidebar_sorts: { dual_all: "manual", dual_workspace: "manual" },
+          sidebar_width: 42,
+        },
+        where,
+      );
+      const probe = JSON.parse((await exec([fixture("1.0.0"), "__handoff-info"])).out);
+      const before = JSON.parse(await readFile(where.viewer, "utf8"));
+      if (stopped) {
+        const active = await rpc({ op: "hello" });
+        await cli(["shutdown"]);
+        await waitFor(async () => !running(active.server_pid));
+      }
+      await cli(["update", "rollback"]);
+      const after = JSON.parse(await readFile(where.viewer, "utf8"));
+      if (probe.viewer_formats?.includes(before.format)) {
+        expect(after).toEqual(before);
+        expect(preferences.read(where).sidebar_sorts).toEqual({ dual_all: "manual", dual_workspace: "manual" });
+        return;
+      }
+      expect(after).toEqual({ format: "7f791e9ff70d", sidebar_width: 42, agents: "all", agent_sort: "manual" });
+      expect(JSON.parse(await readFile(where.config, "utf8"))).toEqual({});
+      await writeFile(where.viewer, JSON.stringify({ ...after, agents: "workspace", agent_sort: "activity" }));
+      await cli(["update"]);
+      preferences.migrate(where);
+      expect(preferences.read(where).agentListMode()).toEqual({ render: "dual_workspace", sort: "activity" });
+      expect(JSON.parse(await readFile(where.config, "utf8"))).toEqual({
+        sidebar_render: "dual_workspace",
+        sidebar_sorts: { dual_workspace: "activity" },
+      });
+    },
+    60000,
+  );
 test("rolling back with the daemon stopped keeps the inventory readable to the selected release", async () => {
   await cli(["update"]);
   const dir = join(home, "profile"),

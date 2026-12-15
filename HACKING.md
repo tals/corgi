@@ -662,26 +662,9 @@ Checkpoint and handoff histories before the core baseline are fixed.
 
 Use `--accounts` for the machine-wide `accounts.json`. The file records its revision in `format`. Its `accounts` map holds the portable definitions, including launch options and presets. Only the local reader loads `local`, which contains ownership records and other machine-specific metadata. The revision steps join or split the older pair of files. The account reader resolves provider directories and launch inheritance when translating older settings.
 
-For the viewer's preference files, pass `--viewer`. Its steps take both files
-as one value, `{ viewer, config }`, so a revision can move a field from
-`viewer.json` to `config.json`; `config` is null when there is none.
-`viewer.json` records the revision it holds as `format`, unset before the
-first. Viewers step both files up when they start and before every save,
-writing `config.json` first. They hold one shared `preferences.lock` in the
-user's runtime folder, so saves serialize across config paths, linked folders
-and developer environments. The lock beside `viewer.json` also coordinates
-with older viewers. A save requires both locks and atomically replaces each
-file. Nothing steps while either file can't be read. A
-revision they don't know came from a newer build: they read what they can,
-step nothing, and save only the fields they change.
+For the viewer’s preference files, pass `--viewer`. Its steps take both files as one value, `{ viewer, config }`, so a revision can move a field from `viewer.json` to `config.json`. `config` is null when there is none. `viewer.json` records the revision in `format`. Viewers step both files up on startup and write `config.json` first. They hold the lock beside `viewer.json` and a shared `preferences.lock` in the user’s runtime folder. Saves serialize across config paths, linked folders and developer environments. Each file is replaced atomically. Nothing steps while either file can’t be read. A viewer that encounters a newer revision reads what it can and saves only the fields it changes.
 
-Settings live only in `config.json` after migration. Export a pair at the current
-revision with `preferences.downgrade(files, target)`. The export passes the
-working settings to the down steps that reconstruct the older viewer fields,
-records the target revision, and retains the original config on downgrade. An older
-viewer's save can drop `format`, so up steps must also work on a file stepped
-up once already. Releases predating viewer migrations need a reverse
-migration before they can read settings from this layout.
+`__handoff-info` advertises readable preference revisions in `viewer_formats`. The December 2 release predates that field and reads `7f791e9ff70d`. After preflight, both live and stopped rollback use `preference_files.prepareRollback` to export the active scope and order to `viewer.json` before removing the newer sidebar settings from `config.json`. A viewer still attached during rollback saves edits in the older format until a new viewer starts. Only a failed switch can restore the original files from memory.
 
 Viewer revision `7f791e9ff70d` stores the prefix as a key chord. Its up step rewrites only `ctrl_a` and `ctrl_b`; other values pass through. The down step keeps `ctrl+a` and uses the old Ctrl+B default for every other explicit prefix. This is intentionally asymmetric: downgrading loses a custom prefix.
 

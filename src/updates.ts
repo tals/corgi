@@ -667,7 +667,10 @@ async function prepareCold(socket: string, target: string) {
   const recovery = await import("./persist/recovery");
   const transfer = await import("./persist/transfer");
   const hasAccounts = existsSync(accounts.path()) || existsSync(accounts.statePath());
-  const candidate = existsSync(recovery.path(socket)) || hasAccounts ? await transfer.discover(target) : null;
+  const preferenceFiles = await import("./preference_files");
+  const hasPreferences = existsSync(preferenceFiles.path()) || existsSync(preferenceFiles.configPath());
+  const candidate =
+    existsSync(recovery.path(socket)) || hasAccounts || hasPreferences ? await transfer.discover(target) : null;
   const checkpoint =
     candidate &&
     recovery.prepareRollback(
@@ -725,7 +728,7 @@ async function activate(
   target: string,
   cold: Awaited<ReturnType<typeof prepareCold>> | null,
 ) {
-  const accounts = await import("./account_files");
+  const handoff_rollback = await import("./persist/handoff_rollback");
   using files = new DisposableStack();
   const pending = await stageSiblings(root, daemon.socket, target, cold?.candidate ?? null, files);
   let switched = false;
@@ -736,7 +739,7 @@ async function activate(
       if (!switched) copy.restore();
     });
   }
-  let restoreAccounts: (() => void) | null = null;
+  let rollbackFiles: DisposableStack | null = null;
   try {
     if (!cold) {
       try {
@@ -749,7 +752,7 @@ async function activate(
       {
         using locks = new DisposableStack();
         if (cold.checkpoint) await guardStopped(daemon, locks);
-        restoreAccounts = accounts.prepareRollback(cold.candidate?.account_formats);
+        rollbackFiles = handoff_rollback.prepareFiles(cold.candidate);
         cold.checkpoint?.install();
       }
       // An older release ignores --http; newer releases use it for check-in.
@@ -766,11 +769,11 @@ async function activate(
     if (h.executable !== target) throw Error("UpdateRuntimeChanged");
   } catch (error) {
     // Restore only when the old daemon definitely did not take the socket.
-    if ((restoreAccounts || cold?.checkpoint) && (await hello(daemon))?.executable !== target) {
+    if ((rollbackFiles || cold?.checkpoint) && (await hello(daemon))?.executable !== target) {
       try {
         cold?.checkpoint?.restore();
       } finally {
-        restoreAccounts?.();
+        rollbackFiles?.dispose();
       }
     }
     throw error;

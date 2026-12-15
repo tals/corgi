@@ -10,14 +10,16 @@ export const revision: Revision = {
     const { viewer } = files;
     if ("agents" in viewer || "agent_sort" in viewer) {
       // Config is written first; an interrupted save or existing config choice wins.
-      const hasConfig = files.config != null && ("sidebar_render" in files.config || "sidebar_sort" in files.config);
+      const hasConfig =
+        files.config != null &&
+        ("sidebar_render" in files.config || "sidebar_sort" in files.config || "sidebar_sorts" in files.config);
       if (!hasConfig) {
         const render = viewer.agents === "all" ? "dual_all" : "dual_workspace";
-        const sort = viewer.agents === "all" ? "manual" : viewer.agent_sort === "activity" ? "activity" : "manual";
-        if (render !== "dual_workspace" || sort !== "manual") {
+        const sort = viewer.agent_sort;
+        if (render === "dual_all" || sort === "activity" || sort === "manual") {
           files.config ??= {};
           files.config.sidebar_render = render;
-          files.config.sidebar_sort = sort;
+          files.config.sidebar_sort = sort === "activity" ? "activity" : "manual";
         }
       }
       delete viewer.agents;
@@ -29,10 +31,9 @@ export const revision: Revision = {
     const { viewer, config } = value as ViewerFiles;
     if (config && ("sidebar_render" in config || "sidebar_sort" in config)) {
       const render = config.sidebar_render ?? "dual_workspace";
-      if (render === "dual_all" || render === "dual_workspace") {
-        viewer.agents = render === "dual_all" ? "all" : "workspace";
-        viewer.agent_sort = config.sidebar_sort === "activity" ? "activity" : "manual";
-      }
+      // Older viewers have two lists, but can still show the active scope and order.
+      viewer.agents = render === "dual_all" || render === "unified_all" ? "all" : "workspace";
+      viewer.agent_sort = config.sidebar_sort === "manual" ? "manual" : "activity";
       delete config.sidebar_render;
       delete config.sidebar_sort;
     }

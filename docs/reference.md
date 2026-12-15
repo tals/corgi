@@ -581,12 +581,9 @@ to `~/.local/state/corgi`:
 | `accounts.json` | The [account inventory](agent-launcher.md#import-an-account-inventory), launch settings, presets and local records of directories Corgi created or forgot. All environments share this file. |
 | `accounts/` | Folders Corgi created for accounts. Each new account waits in a private `corgi-account-*` folder in the temporary directory until sign-in completes. |
 
-Settings you choose, including shortcuts and sidebar style, live in `config.json` under
-`$XDG_CONFIG_HOME/corgi`, defaulting to `~/.config/corgi`. Corgi moves those
-you changed there from an older `viewer.json`; a `config.json` already there,
-such as one restored from dotfiles, wins. `viewer.json` then contains only
-viewer state. Close older viewers before upgrading; they read settings from
-the old file. Downgrading requires a reverse migration.
+Settings you choose, including shortcuts and sidebar style, live in `config.json` under `$XDG_CONFIG_HOME/corgi`, defaulting to `~/.config/corgi`. Corgi moves settings from an older `viewer.json` on startup. A `config.json` already there, such as one restored from dotfiles, takes precedence.
+
+When you roll back to the December 2 release, Corgi moves the active sidebar scope and sort order back to `viewer.json`. That release uses two lists, so a unified view becomes a dual view with the same scope and order. Sort choices for inactive views are discarded. On the next upgrade, Corgi uses the choices you made in the older viewer.
 
 An explicit `CORGI_SOCKET` selects another runtime; its workspace/settings
 files live beside the socket. Viewer preferences remain shared. Developer
