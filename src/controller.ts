@@ -513,6 +513,10 @@ export class Controller {
   /** The dormant pane whose resume the daemon hasn't answered yet. */
   private waking: number | null = null;
   sidebar_rows = new SidebarRows();
+  /** Agents whose rows have a turn status line; it stays as it is under the pointer. */
+  private turn_status_rows = new Set<string>();
+  /** The last input was typed, so a pointer resting on the list isn't about to click. */
+  private typing = false;
   get host_pacer(): framePacing.Pacer | null {
     return this.host.pacer;
   }
@@ -1760,6 +1764,11 @@ export class Controller {
       !this.overlayOpen()
     );
   }
+  /** The pointer is over the compact list, where a click may be coming. */
+  private compactListHovered(): boolean {
+    if (this.pointer === null || this.typing || !this.compactSidebar() || this.overlayOpen()) return false;
+    return this.sidebarBand() > 0 ? this.topBandHovered() : this.pointer.x < this.sidebarView([]).width;
+  }
   /** Machine-qualified list key for top-band column planning. */
   private topColumnsList(mode = this.agentListMode()): viewerRef.Workspace | null {
     return mode.render === "dual_workspace" ? this.workspaceRef(this.current().id) : null;
@@ -2269,11 +2278,12 @@ export class Controller {
       }
     }
   }
-  private setSidebarBrandIcons(on: boolean): void {
-    this.prefs.sidebar_brand_icons = on;
+  private setSidebarToggle(toggle: sidebar.SidebarToggle, on = !this.prefs[`sidebar_${toggle}`]): void {
+    this.prefs[`sidebar_${toggle}`] = on;
+    if (toggle === "turn_status" && this.compactSidebar()) this.applySidebarLayout(this.prefs.sidebar);
     this.dirty = true;
     try {
-      preferences.update({ sidebar: { brand_icons: on } });
+      preferences.update({ sidebar: { [toggle]: on } });
     } catch (error) {
       this.notice((error as Error).message);
     }
@@ -2404,7 +2414,8 @@ export class Controller {
     if (saved) {
       if (
         !sidebar.sameMode(saved.agentListMode(), this.agentListMode()) ||
-        saved.sidebar_position !== this.prefs.sidebar_position
+        saved.sidebar_position !== this.prefs.sidebar_position ||
+        saved.sidebar_turn_status !== this.prefs.sidebar_turn_status
       )
         this.applySidebarLayout(saved.sidebar, true);
       else if (saved.sidebar_brand_icons !== this.prefs.sidebar_brand_icons) {
@@ -2912,7 +2923,9 @@ export class Controller {
     const shown = machine === this.machine,
       focus = this.model().count > 0 ? this.nav().tab().focus : 0;
     const index = conversations ?? subagentTooltip.indexConversations(runtime.conversations);
-    const rows = agentRows.rows(runtime, ws, milliTimestamp(), index);
+    const rows = agentRows.rows(runtime, ws, milliTimestamp(), index),
+      hovered = this.prefs.sidebar_turn_status && this.compactListHovered();
+    if (!this.prefs.sidebar_turn_status) this.turn_status_rows.clear();
     for (const { entry } of rows) {
       const target = entry.target,
         chat = "headless" in target ? runtime.corgi_sessions.find(s => s.id === target.headless) : null,
@@ -2924,6 +2937,11 @@ export class Controller {
           : "headless" in target && this.headless_notice === target.headless);
       const conversation = index.by_id.get(entry.conversation);
       if (conversation) entry.context = contextView(conversation.context);
+      if (this.prefs.sidebar_turn_status) {
+        const key = `${machine.id}:${agentOrder.key(target)}`;
+        if (!hovered) this.turn_status_rows[entry.state === "working" ? "add" : "delete"](key);
+        entry.turn_status = this.turn_status_rows.has(key);
+      }
       if (shown && "pane" in target) entry.notes = this.review.noteCount(target.pane);
     }
     return rows.sort(
@@ -8009,8 +8027,8 @@ export class Controller {
         this.openHelp();
         this.help.editPrefix();
         return;
-      case "sidebar_brand_icons":
-        return this.setSidebarBrandIcons(apply.on);
+      case "sidebar_toggle":
+        return this.setSidebarToggle(apply.toggle, apply.on);
       case "sidebar_style":
         return this.setAgentScope(apply.choice);
       case "sidebar_position":
@@ -8391,7 +8409,7 @@ export class Controller {
       const current = this.agentListMode();
       if (byte === 13) {
         const next = this.scope_menu.confirm(this.prefs.sidebarSort());
-        if (next === "brand_icons") this.setSidebarBrandIcons(!this.prefs.sidebar_brand_icons);
+        if (next === "brand_icons" || next === "turn_status") this.setSidebarToggle(next);
         else if (next) this.setAgentScope(next);
         else this.closeMenu();
         return;
@@ -9289,6 +9307,8 @@ export class Controller {
           }
         }
       }
+      if (input.kind === "mouse") this.typing = false;
+      else if (input.kind === "key" || input.kind === "text" || input.kind === "paste") this.typing = true;
       cl.key_link =
         input.kind === "key" || input.kind === "text"
           ? (this.pointedLinkCard() ?? (this.prefix ? cl.key_link : null))
@@ -10522,9 +10542,9 @@ export class Controller {
           scope_menu.edit_hovered = found.sort;
           this.setAgentScope({ render: found.render, sort: found.sort });
         } else if (found?.kind === "render") this.setAgentScope(found.render);
-        else if (found?.kind === "brand_icons") {
-          scope_menu.edit_hovered = "brand_icons";
-          this.setSidebarBrandIcons(!this.prefs.sidebar_brand_icons);
+        else if (found?.kind === "toggle") {
+          scope_menu.edit_hovered = found.toggle;
+          this.setSidebarToggle(found.toggle);
         } else if (scope_menu.editing !== null && scope_menu.bounds(side, this.width, this.height).contains(x, y))
           return;
         else if (side.hit(x, y).tag === "agent_scope" && !scope_menu.pinned) scope_menu.pinned = true;

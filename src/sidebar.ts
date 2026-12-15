@@ -365,8 +365,10 @@ export interface Entry<T = Target, Workspace = viewerRef.Workspace> {
   starred: boolean;
   /** The server pane behind a compact link, labelled as its tab appears in the tab bar. */
   link_pane?: { pane: viewerRef.Pane; label: string };
-  /** One row instead of two: the compact sidebar's name line alone. */
+  /** Use the Unified layout for this entry. */
   compact: boolean;
+  /** Keep the activity line for a working agent in Unified View. */
+  turn_status?: boolean;
 }
 export type Data = Omit<Entry, "target" | "worktree">;
 export function entry<const T = Target, Workspace = viewerRef.Workspace>(
@@ -1479,13 +1481,13 @@ export class View {
     }
   }
   /** An agent's name line, then its activity line unless compact. */
-  static agentHeight(compact: boolean): number {
-    return compact ? 1 : 2;
+  static agentHeight(e: Entry): number {
+    return singleLine(e) ? 1 : 2;
   }
   static height(e: Entry): number {
     const content = isHeading(e.target)
       ? (e.compact && isGroup(e.target) ? 2 : 1) + Number(e.group.gap === true)
-      : View.agentHeight(e.compact);
+      : View.agentHeight(e);
     return (
       content +
       (e.worktree?.ghost ? Number(isHeading(e.target) && "worktree" in e.target) + Number(e.worktree.end === true) : 0)
@@ -1602,7 +1604,7 @@ export class View {
     return start;
   }
   agentRows(): number {
-    return View.agentHeight(this.compact);
+    return this.compact ? 1 : 2;
   }
   rowsBefore(index: number): number {
     if (this.entries.length === 0) return index * this.agentRows();
@@ -1837,7 +1839,7 @@ export class View {
   }
   /** The columns an agent row's name has before its status and other details. */
   nameRoom(e: Entry): number {
-    const compacting = e.compact && e.state === "working" && e.compacting;
+    const compacting = singleLine(e) && e.state === "working" && e.compacting;
     const figure = compacting ? null : contextFigure(e, false, colors.bg);
     const room = sat(this.width - 2 - this.nameLead(e), rowRight(e, figure));
     const compaction = compacting ? compactCompactionWidth(room) : 0;
@@ -2891,7 +2893,7 @@ export class View {
     });
     // A compact row's next line is the next row, so its rename message goes over it last.
     visible.forEach((e, index) => {
-      if (e.compact && viewerRef.isPane(e.target))
+      if (singleLine(e) && viewerRef.isPane(e.target))
         v.drawRenameMessage(w, v.renaming(e.target), lands[index] + e.slide, bg("bg"));
     });
     if (v.search !== null && !v.in_column) v.line(w, v.rows - 1, i18n.t`↑↓  ↵ jump  Esc back`, panel);
@@ -2971,13 +2973,14 @@ export class View {
       : napping && e.attention !== "finished"
         ? "\x1b[22m" + nap_fg
         : "\x1b[22m" + fg("faint");
-    const context = contextFigure(e, compacting && !e.compact, background);
+    const single = singleLine(e);
+    const context = contextFigure(e, compacting && !single, background);
     const notes = noteLabel(e);
     const badge = subagentBadge(e.subagents, e.children);
     const badge_width = displayWidth(badge);
     // A compact row has no activity line, so its subagents sit after the name.
-    const inline_badge = e.compact && badge_width > 0;
-    const compact_compaction = e.compact && compacting;
+    const inline_badge = single && badge_width > 0;
+    const compact_compaction = single && compacting;
     const figure = compact_compaction ? null : context;
     const details = rowRight(e, figure);
     const compaction = compact_compaction ? compactCompactionWidth(sat(room, details)) : 0;
@@ -3017,7 +3020,7 @@ export class View {
       w.write(fgRgb(figure.color));
       w.write(figure.text);
     }
-    if (e.compact) {
+    if (single) {
       if (inline_badge && room > right + 2) {
         const color = e.subagents.blocked > 0 ? fg("warm") : fg("accent");
         w.write(`${w.cup(y + 1, x + v.width - right)}${color}${badge}`);
@@ -3425,8 +3428,11 @@ function noteLabel(e: Entry): string {
   return count > 0 ? (count === 1 ? i18n.t`${count} note` : i18n.t`${count} notes`) : "";
 }
 /** Columns right of an agent's name: `nameRight`, and on a compact row its subagent badge. */
+function singleLine(e: Entry): boolean {
+  return e.compact && !e.turn_status;
+}
 function rowRight(e: Entry, figure: { text: string } | null): number {
-  const badge = e.compact ? displayWidth(subagentBadge(e.subagents, e.children)) : 0;
+  const badge = singleLine(e) ? displayWidth(subagentBadge(e.subagents, e.children)) : 0;
   return nameRight(e, figure) + (badge > 0 ? badge + 1 : 0);
 }
 /** Leave room for the title and a gap before the compact row's animation. */
@@ -3980,7 +3986,17 @@ const layout_rows: readonly MenuRow[] = [
   "dual_workspace",
   "dual_all",
 ];
-const sort_page_rows = 4;
+/** The switches under the sorts on a view's options page; turn status is for the Unified views. */
+export type SidebarToggle = "brand_icons" | "turn_status";
+export function viewToggles(render: RenderMethod): readonly SidebarToggle[] {
+  return isCompact(render) ? ["brand_icons", "turn_status"] : ["brand_icons"];
+}
+export function isToggle(value: Sort | SidebarToggle | null): value is SidebarToggle {
+  return value === "brand_icons" || value === "turn_status";
+}
+function menuRows(editing: RenderMethod | null): number {
+  return editing === null ? layout_rows.length : 3 + viewToggles(editing).length;
+}
 function selectable(row: MenuRow): row is RenderMethod {
   return row !== "unified_heading" && row !== "dual_heading";
 }
@@ -3988,13 +4004,14 @@ export type ScopeHit =
   | { kind: "render"; render: RenderMethod }
   | { kind: "edit"; render: RenderMethod }
   | { kind: "back" }
-  | { kind: "brand_icons" }
+  | { kind: "toggle"; toggle: SidebarToggle }
   | { kind: "sort"; render: RenderMethod; sort: Sort };
 export function sortLabel(sort: Sort): string {
   return sort === "activity" ? i18n.t`Adaptive` : i18n.t`Manual`;
 }
 export const sortOptionsTitle = () => i18n.t`Sidebar options`;
-export const brandIconsLabel = () => i18n.t`Show brand icons`;
+export const toggleLabel = (toggle: SidebarToggle) =>
+  toggle === "brand_icons" ? i18n.t`Show brand icons` : i18n.t`Show turn status`;
 export const backHeaderLabel = () => ` ← ${i18n.t`back`} `;
 /** Shared sort state beside a view, with a chevron to edit it. */
 export function sortSummary(sort: Sort, lit = false): Pick<dropdown.Choice, "note" | "runs"> {
@@ -4024,23 +4041,23 @@ export class ScopeMenu {
   hovered: RenderMethod | null = null;
   hovered_sort = false;
   editing: RenderMethod | null = null;
-  edit_hovered: Sort | "brand_icons" | null = null;
+  edit_hovered: Sort | SidebarToggle | null = null;
   transition = new Slide();
   constructor(fields: Partial<ScopeMenu> = {}) {
     Object.assign(this, fields);
   }
   /** Under the agents header, or moved up as far as it must to fit. */
-  static bounds(side: View, cols: number, rows: number, editing = false): Rect {
+  static bounds(side: View, cols: number, rows: number, editing: RenderMethod | null = null): Rect {
     const agents = side.agents(),
       wide = Math.max(sat(agents.width, 2 + lists_x), scope_menu_width),
       width = Math.min(cols, side.band ? scope_menu_width : wide),
       x = Math.min(side.agentsX() + 1 + lists_x, cols - width);
-    const height = Math.min((editing ? sort_page_rows : layout_rows.length) + 2, sat(rows, 1));
+    const height = Math.min(menuRows(editing) + 2, sat(rows, 1));
     const y = Math.min(agents.middle() + 1, sat(sat(rows, 1), height));
     return new Rect(x, y, width, height);
   }
   bounds(side: View, cols: number, rows: number): Rect {
-    return ScopeMenu.bounds(side, cols, rows, this.editing !== null);
+    return ScopeMenu.bounds(side, cols, rows, this.editing);
   }
   /** The top-border ` ← back ` hit span on the sort-options page, in 0-based cells. */
   static backSpan(b: Rect): { x: number; w: number } | null {
@@ -4058,14 +4075,14 @@ export class ScopeMenu {
   hit(side: View, cols: number, rows: number, x: number, y: number, sort: Sort = "activity"): ScopeHit | null {
     const b = this.bounds(side, cols, rows);
     if (this.editing !== null) {
-      if (b.h < sort_page_rows + 2) return null;
+      if (b.h < menuRows(this.editing) + 2) return null;
       const back = ScopeMenu.backSpan(b);
       if (back && y === b.y && x >= back.x && x < back.x + back.w) return { kind: "back" };
       if (x <= b.x || x + 1 >= b.x + b.w || y <= b.y || y + 1 >= b.y + b.h) return null;
       if (y === b.y + 2)
         return { kind: "sort", render: this.editing, sort: sidebar_sorts[sortColumn(b.x + 1, b.w - 2, x)] };
-      if (y === b.y + 4) return { kind: "brand_icons" };
-      return null;
+      const toggle = viewToggles(this.editing)[y - b.y - 4];
+      return toggle ? { kind: "toggle", toggle } : null;
     }
     if (b.h < layout_rows.length + 2) return null;
     const index = dropdown.hit(b, layout_rows.length, x, y),
@@ -4077,7 +4094,7 @@ export class ScopeMenu {
   hoverAt(side: View, cols: number, rows: number, x: number, y: number, sort: Sort = "activity"): void {
     const found = this.hit(side, cols, rows, x, y, sort);
     if (this.editing !== null) {
-      this.edit_hovered = found?.kind === "sort" ? found.sort : found?.kind === "brand_icons" ? "brand_icons" : null;
+      this.edit_hovered = found?.kind === "sort" ? found.sort : found?.kind === "toggle" ? found.toggle : null;
       return;
     }
     this.hovered = found?.kind === "edit" || found?.kind === "render" ? found.render : null;
@@ -4103,7 +4120,9 @@ export class ScopeMenu {
   }
   move(current: AgentListMode, step: number, sort: Sort = "activity"): void {
     if (this.editing !== null) {
-      this.edit_hovered = step > 0 ? "brand_icons" : sort;
+      const stops = [sort, ...viewToggles(this.editing)],
+        at = isToggle(this.edit_hovered) ? stops.indexOf(this.edit_hovered) : 0;
+      this.edit_hovered = stops[Math.max(0, Math.min(at + step, stops.length - 1))];
       return;
     }
     const choices = layout_rows.filter(selectable);
@@ -4114,8 +4133,8 @@ export class ScopeMenu {
   }
   horizontal(current: AgentListMode, step: number, sort: Sort = "activity"): void {
     if (this.editing !== null) {
-      if (step < 0 && (this.edit_hovered === "brand_icons" || this.editSort(sort) === "activity")) this.closeEdit();
-      else if (this.edit_hovered !== "brand_icons") this.edit_hovered = step < 0 ? "activity" : "manual";
+      if (step < 0 && (isToggle(this.edit_hovered) || this.editSort(sort) === "activity")) this.closeEdit();
+      else if (!isToggle(this.edit_hovered)) this.edit_hovered = step < 0 ? "activity" : "manual";
     } else if (step > 0) this.openEdit(this.hovered ?? current.render, sort);
   }
   preview(current: AgentListMode, sort: Sort = "activity"): AgentListMode | null {
@@ -4124,11 +4143,11 @@ export class ScopeMenu {
     return null;
   }
   private editSort(sort: Sort = "activity"): Sort {
-    return this.edit_hovered !== null && this.edit_hovered !== "brand_icons" ? this.edit_hovered : sort;
+    return this.edit_hovered !== null && !isToggle(this.edit_hovered) ? this.edit_hovered : sort;
   }
-  confirm(sort: Sort = "activity"): ScopeChoice | "brand_icons" | null {
+  confirm(sort: Sort = "activity"): ScopeChoice | SidebarToggle | null {
     if (this.editing !== null)
-      return this.edit_hovered === "brand_icons" ? "brand_icons" : { render: this.editing, sort: this.editSort(sort) };
+      return isToggle(this.edit_hovered) ? this.edit_hovered : { render: this.editing, sort: this.editSort(sort) };
     return this.hovered;
   }
   draw(
@@ -4138,15 +4157,15 @@ export class ScopeMenu {
     rows: number,
     mode: AgentListMode,
     sort: Sort = "activity",
-    brand_icons = true,
+    toggles: Record<SidebarToggle, boolean> = { brand_icons: true, turn_status: false },
     marks: Marks | null = null,
   ): Rect | null {
     const b = this.bounds(side, cols, rows),
-      needed = (this.editing !== null ? sort_page_rows : layout_rows.length) + 2;
+      needed = menuRows(this.editing) + 2;
     if (b.h < needed || b.w < 16) return null;
     const body = new Writer(),
       pictures = slideMarks(marks);
-    this.drawCard(body, b, mode, sort, brand_icons, pictures.capture);
+    this.drawCard(body, b, mode, sort, toggles, pictures.capture);
     return this.transition.draw(w, body.s, b, cols, rows, true, pictures);
   }
   private drawCard(
@@ -4154,7 +4173,7 @@ export class ScopeMenu {
     b: Rect,
     mode: AgentListMode,
     sort: Sort,
-    brand_icons: boolean,
+    toggles: Record<SidebarToggle, boolean>,
     marks: Marks | null,
   ): void {
     if (this.editing !== null) {
@@ -4180,7 +4199,9 @@ export class ScopeMenu {
       const active = sort;
       drawSortOptions(w, b.x + 1, b.y + 2, b.w - 2, active, this.edit_hovered);
       dropdown.row(w, b, 3, { text: "", note: "", current: false, hovered: false, divider: true });
-      drawBrandIconsToggle(w, b.x + 1, b.y + 4, b.w - 2, brand_icons, this.edit_hovered === "brand_icons", marks);
+      viewToggles(this.editing).forEach((toggle, i) =>
+        drawViewToggle(w, b.x + 1, b.y + 4 + i, b.w - 2, toggle, toggles[toggle], this.edit_hovered === toggle, marks),
+      );
       w.write("\x1b[0m");
       return;
     }
@@ -4220,7 +4241,7 @@ export function drawSortOptions(
   y: number,
   width: number,
   active: Sort,
-  hovered: Sort | "brand_icons" | null,
+  hovered: Sort | SidebarToggle | null,
 ): void {
   const split = Math.floor(width / 2);
   sortOptions(active).forEach((opt, i) => {
@@ -4242,21 +4263,23 @@ export function drawSortOptions(
   });
 }
 
-export function drawBrandIconsToggle(
+export function drawViewToggle(
   w: Writer,
   x: number,
   y: number,
   width: number,
+  toggle: SidebarToggle,
   on: boolean,
   here: boolean,
   marks: Marks | null,
 ): void {
   settingRow.drawToggle(w, x, y, width, {
-    label: brandIconsLabel(),
+    label: toggleLabel(toggle),
     label_inset: 3,
     on,
     here,
     after_label: (end, room) => {
+      if (toggle !== "brand_icons") return;
       const providers = ["codex", "claude", "antigravity", "pi", "opencode2"] as const;
       const count = Math.floor((room - 1) / tabIcons.cols);
       providers.slice(0, count).forEach((provider, i) => writeMark(w, provider, end + 1 + i * tabIcons.cols, y, marks));

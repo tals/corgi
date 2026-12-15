@@ -2060,6 +2060,229 @@ test("compact All agents shares manual order and pins the workspace and worktree
   }
 });
 
+test("Unified turn status expands only working agents and follows the turn in both layouts", async () => {
+  const { s } = recording(pair());
+  s.width = 100;
+  s.height = 30;
+  s.prefs.sidebar_render = "unified_workspace";
+  const agent = s.runtime.pane(1).agent;
+  agent.state = "working";
+  agent.activity = "Reading config";
+  const save = spyOn(preferences, "update").mockImplementation(() => {});
+  const lines = () => screen.lines(s.frame(), s.width, s.height);
+  const heights = () =>
+    (s.agentEntries(true) as sidebar.Entry[]).filter(e => sidebar.isAgent(e.target)).map(sidebar.View.height);
+  try {
+    expect(heights()).toEqual([1, 1, 1]);
+    const view = s.sidebarView(s.agentEntries()) as sidebar.View;
+    const x = view.scopeStart() + 1,
+      y = view.middle() + 1;
+    await s.input(bytes(`\x1b[<0;${x};${y}M\x1b[<0;${x};${y}m\x1b[C`));
+    s.scope_menu.transition.tick(Date.now() + 500);
+    expect(lines().join("\n")).toMatch(/Show turn status +○ Off/);
+    await s.input(bytes("\x1b[B\x1b[B"));
+    expect(save).not.toHaveBeenCalled();
+    await s.input(bytes("\r"));
+    expect(save).toHaveBeenLastCalledWith({ sidebar: { turn_status: true } });
+    expect(lines().join("\n")).toMatch(/Show turn status +● On/);
+    const b = s.scope_menu.bounds(view, s.width, s.height);
+    await s.input(bytes(`\x1b[<0;${b.x + 6};${b.y + 6}M\x1b[<0;${b.x + 6};${b.y + 6}m`));
+    expect(save).toHaveBeenLastCalledWith({ sidebar: { turn_status: false } });
+    expect(heights()).toEqual([1, 1, 1]);
+    await s.input(bytes("\x1b[27u\x1b[27u"));
+    await s.input(bytes("\x1b[<35;90;10M"));
+    s.reloadSettings({
+      prefs: Object.assign(new preferences.Preferences(), {
+        sidebar: { ...preferences.sidebarViewSettings("unified_workspace"), turn_status: true },
+      }),
+      problems: [],
+    });
+    const rows = lines();
+    const top = rows.findIndex(line => line.slice(0, view.width).includes("agent 1"));
+    expect(rows[top + 1]).toContain("Reading config");
+    expect(rows[top + 2]).toContain("agent 2");
+    const side = s.sidebarView(s.agentEntries()) as sidebar.View;
+    expect(side.hit(5, top + 1)).toEqual(side.hit(5, top));
+    expect(side.hit(5, top + 2)).not.toEqual(side.hit(5, top));
+    for (const render of ["unified_workspace", "unified_all"]) {
+      s.prefs.sidebar_render = render;
+      for (const sort of ["manual", "activity"]) {
+        s.prefs.sidebar.sort = sort;
+        agent.state = "working";
+        expect(heights()).toEqual([2, 1, 1]);
+        for (const state of ["idle", "blocked", "done", "initializing"]) {
+          agent.state = state;
+          expect(heights()).toEqual([1, 1, 1]);
+        }
+      }
+    }
+    s.prefs.sidebar_render = "dual_workspace";
+    expect(heights()).toEqual([2, 2]);
+  } finally {
+    save.mockRestore();
+    viewer.close(s);
+  }
+});
+
+test("turn status lines hold still while the mouse is over the list", async () => {
+  const { s } = recording(pair());
+  s.width = 100;
+  s.height = 30;
+  s.prefs.sidebar_render = "unified_workspace";
+  s.prefs.sidebar_turn_status = true;
+  const [one, two] = [1, 2].map(id => s.runtime.pane(id).agent),
+    heights = () =>
+      Object.fromEntries(
+        (s.agentEntries(true) as sidebar.Entry[])
+          .filter(e => sidebar.isAgent(e.target))
+          .map(e => [e.name, sidebar.View.height(e)]),
+      ),
+    move = (x: number, y: number) => s.input(bytes(`\x1b[<35;${x};${y}M`));
+  try {
+    const x = s.sidebarView([]).width + 10;
+    one.state = "working";
+    two.state = "idle";
+    await move(x, 10);
+    expect(heights()).toMatchObject({ "agent 1": 2, "agent 2": 1 });
+    await move(5, 10);
+    one.state = "idle";
+    two.state = "working";
+    expect(heights()).toMatchObject({ "agent 1": 2, "agent 2": 1 });
+    // A pointer left on the list while you type isn't about to click.
+    await s.input(bytes("a"));
+    expect(heights()).toMatchObject({ "agent 1": 1, "agent 2": 2 });
+    await move(6, 10);
+    one.state = "working";
+    expect(heights()).toMatchObject({ "agent 1": 1, "agent 2": 2 });
+    await move(x, 10);
+    expect(heights()).toMatchObject({ "agent 1": 2, "agent 2": 2 });
+  } finally {
+    viewer.close(s);
+  }
+});
+
+/** A viewer with turn status on, its agents' row heights, and a mouse that points and clicks at 0-based cells. */
+function turnStatus(render: sidebar.RenderMethod = "unified_workspace") {
+  const { s } = recording(pair());
+  s.width = 100;
+  s.height = 30;
+  s.prefs.sidebar_render = render;
+  s.prefs.sidebar.sort = "manual";
+  s.prefs.sidebar_turn_status = true;
+  return {
+    s,
+    agent: (id: number) => s.runtime.pane(id).agent,
+    heights: () =>
+      (s.agentEntries(true) as sidebar.Entry[]).filter(e => sidebar.isAgent(e.target)).map(sidebar.View.height),
+    /** The screen row an agent's name is drawn on. */
+    row: (name: string) => {
+      const { width } = s.sidebarView([]);
+      return screen.lines(s.frame(), s.width, s.height).findIndex(line => line.slice(0, width).includes(name));
+    },
+    point: (x: number, y: number) => s.input(bytes(`\x1b[<35;${x + 1};${y + 1}M`)),
+    click: (x: number, y: number) => s.input(bytes(`\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`)),
+    /** Another viewer or an editor saved the setting. */
+    reload: (on: boolean) =>
+      s.reloadSettings({
+        prefs: Object.assign(new preferences.Preferences(), {
+          sidebar: { ...preferences.sidebarViewSettings(render), sort: "manual", turn_status: on },
+        }),
+        problems: [],
+      }),
+  };
+}
+
+test.each(["unified_workspace", "unified_all"])(
+  "a click in %s reaches the agent pointed at when one above it starts or stops working",
+  async render => {
+    for (const [before, after] of [
+      ["working", "idle"],
+      ["idle", "working"],
+    ]) {
+      const { s, agent, row, point, click } = turnStatus(render);
+      try {
+        agent(1).state = before;
+        const y = row("agent 2");
+        expect(y - row("agent 1")).toBe(before === "working" ? 2 : 1);
+        await point(5, y);
+        agent(1).state = after;
+        expect(row("agent 2")).toBe(y);
+        expect(s.focused().id).toBe(1);
+        await click(5, y);
+        expect(s.focused().id).toBe(2);
+      } finally {
+        viewer.close(s);
+      }
+    }
+  },
+);
+
+test.each(["left", "top"])(
+  "turn status lines in a %s sidebar catch up when the terminal loses focus",
+  async position => {
+    const { s, agent, heights, point } = turnStatus();
+    s.prefs.sidebar_position = position;
+    try {
+      agent(1).state = "working";
+      expect(heights()).toEqual([2, 1, 1]);
+      await point(5, 3);
+      agent(1).state = "idle";
+      agent(3).state = "working";
+      expect(heights()).toEqual([2, 1, 1]);
+      await s.input(bytes("\x1b[O"));
+      expect(heights()).toEqual([1, 1, 2]);
+    } finally {
+      viewer.close(s);
+    }
+  },
+);
+
+test("an open layout menu over the list doesn't hold turn status lines", async () => {
+  const save = spyOn(preferences, "update").mockImplementation(() => {});
+  const { s, agent, heights, click } = turnStatus();
+  s.prefs.sidebar_turn_status = false;
+  try {
+    agent(1).state = "working";
+    const view = s.sidebarView(s.agentEntries()) as sidebar.View;
+    await click(view.scopeStart(), view.middle());
+    await s.input(bytes("\x1b[C"));
+    s.scope_menu.transition.tick(Date.now() + 500);
+    const b = s.scope_menu.bounds(view, s.width, s.height),
+      toggle = () => click(b.x + 5, b.y + 5);
+    expect(b.x + 5).toBeLessThan(view.width);
+    expect(heights()).toEqual([1, 1, 1]);
+    await toggle();
+    expect(s.prefs.sidebar_turn_status).toBe(true);
+    expect(heights()).toEqual([2, 1, 1]);
+    agent(1).state = "idle";
+    agent(2).state = "working";
+    expect(heights()).toEqual([1, 2, 1]);
+    await toggle();
+    expect(heights()).toEqual([1, 1, 1]);
+    expect(s.scope_menu).not.toBeNull();
+  } finally {
+    save.mockRestore();
+    viewer.close(s);
+  }
+});
+
+test("turning turn status off clears held lines, and turning it on again doesn't bring them back", async () => {
+  const { s, agent, heights, point, reload } = turnStatus();
+  try {
+    agent(1).state = "working";
+    expect(heights()).toEqual([2, 1, 1]);
+    await point(5, 10);
+    reload(false);
+    expect(heights()).toEqual([1, 1, 1]);
+    agent(1).state = "idle";
+    expect(heights()).toEqual([1, 1, 1]);
+    reload(true);
+    expect(heights()).toEqual([1, 1, 1]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 test("the layout menu previews behind a fixed anchor, shares the sort across views, slides into Sidebar options, and saves only on click or Enter", async () => {
   const { s } = recording(pair());
   s.prefs.sidebar_render = "unified_workspace";

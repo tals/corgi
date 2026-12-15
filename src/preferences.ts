@@ -40,6 +40,8 @@ type SidebarSettings = {
   scope?: (typeof sidebar_scopes)[number];
   sort?: Sort;
   brand_icons?: boolean;
+  /** Show a second line for working agents in both Unified layouts. */
+  turn_status?: boolean;
   position?: SidebarPosition;
 };
 export function sidebarViewSettings(render: RenderMethod): Pick<Required<SidebarSettings>, "mode" | "scope"> {
@@ -106,6 +108,12 @@ export class Preferences {
   }
   set sidebar_brand_icons(on: boolean) {
     this.sidebar.brand_icons = on;
+  }
+  get sidebar_turn_status(): boolean {
+    return this.sidebar.turn_status ?? false;
+  }
+  set sidebar_turn_status(on: boolean) {
+    this.sidebar.turn_status = on;
   }
   sidebarRender(): RenderMethod {
     return `${this.sidebar.mode ?? "dual"}_${this.sidebar.scope ?? "workspace"}`;
@@ -553,9 +561,11 @@ function readSettings(d: Record<string, any>, v: Preferences): Skipped[] {
           skip(`sidebar.${key}`, i18n.t`use one of ${list}`);
         }
       }
-      if ("brand_icons" in sidebar) {
-        if (typeof sidebar.brand_icons === "boolean") v.sidebar.brand_icons = sidebar.brand_icons;
-        else unexpected("sidebar.brand_icons");
+      for (const key of ["brand_icons", "turn_status"] as const) {
+        if (!(key in sidebar)) continue;
+        const value = sidebar[key];
+        if (typeof value === "boolean") v.sidebar[key] = value;
+        else unexpected(`sidebar.${key}`);
       }
     }
   }
