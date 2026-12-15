@@ -271,7 +271,7 @@ export class State {
       const col = slot.column;
       const at = rows[col];
       // Animate a full agent row of travel, even when it takes just one line.
-      const min_move = View.agentHeight(slot.entry.compact);
+      const min_move = View.agentHeight(slot.entry);
       if (
         shown.has(index) &&
         !arrivals.has(index) &&

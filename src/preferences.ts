@@ -74,6 +74,8 @@ export class Preferences {
   sidebar_render: RenderMethod | undefined = undefined;
   /** Explicit per-view sidebar agent sorts; unset views default to adaptive activity sorting. */
   sidebar_sorts: SidebarSorts | undefined = undefined;
+  /** Show a second line for working agents in both Unified layouts. */
+  sidebar_turn_status = false;
   /** Decorative sidebar corgi brightness, from off (0) to full (100). */
   corgi_intensity = 50;
   /** The theme picked in setup or onboarding; unset, the terminal picks
@@ -138,6 +140,7 @@ const settings: readonly string[] = [
   "resources",
   "sidebar_render",
   "sidebar_sorts",
+  "sidebar_turn_status",
   "worktree_folder",
   "sidebar_position",
 ];
@@ -520,6 +523,10 @@ function readSettings(d: Record<string, any>, v: Preferences): Skipped[] {
       const list = values.join(", ");
       skip(key, i18n.t`use one of ${list}`);
     }
+  }
+  if ("sidebar_turn_status" in d) {
+    if (typeof d.sidebar_turn_status === "boolean") v.sidebar_turn_status = d.sidebar_turn_status;
+    else unexpected("sidebar_turn_status");
   }
   if ("sidebar_sorts" in d) {
     const written = d.sidebar_sorts;

@@ -1210,6 +1210,29 @@ test("Sidebar style per-view sort chevron slides into Agent sort options and sav
   expect(draw(menu, 100, 36, settled + 1000, s, prefs).join("\n")).toContain("╭─ Unified View");
 });
 
+test("Unified sidebar options include the shared turn status toggle without moving the slider", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  menu.item = "ui_style";
+  const rows = draw(menu, 100, 36, 0, s, prefs);
+  const y = rows.findIndex(row => row.includes("Unified View")) + 1;
+  menu.click(menu.hit(100, 36, rows[y].lastIndexOf("›"), y, s, prefs)!, s, prefs);
+  const edited = draw(menu, 100, 36, Date.now() + 500, s, prefs);
+  const toggle = edited.findIndex(row => row.includes("Show turn status"));
+  expect(edited[toggle]).toContain("Off");
+  expect(edited.findIndex(row => row.includes("Visual flourishes"))).toBe(
+    rows.findIndex(row => row.includes("Visual flourishes")),
+  );
+  expect(menu.click(menu.hit(100, 36, edited[toggle].indexOf("Show"), toggle, s, prefs)!, s, prefs)).toEqual({
+    kind: "sidebar_style",
+    choice: "toggle_turn_status",
+  });
+  expect(menu.previewSidebar(s, prefs)).toEqual({ render: "unified_workspace", sort: "activity" });
+  prefs.sidebar_turn_status = true;
+  expect(draw(menu, 100, 36, Date.now() + 600, s, prefs)[toggle]).toContain("On");
+});
+
 test("the intensity slider previews a drag, clamps outside its track, and cancels", () => {
   for (const [cols, rows] of [
     [100, 30],

@@ -1,7 +1,7 @@
 import * as viewerRef from "./viewer_ref";
 import { test, expect } from "bun:test";
 import { relative, sameTarget, History, Picker } from "./agent_navigation";
-import { entry, type Entry, type Target } from "./sidebar";
+import { entry, View, type Entry, type Target } from "./sidebar";
 test("navigation distinguishes agents and headings with overlapping identities", () => {
   const targets: (Target | null)[] = [
     null,
@@ -62,17 +62,43 @@ test("picker preserves target identity across reordering and removes filtered or
     }),
   ];
   const p = new Picker(1);
+  const view = (rows: Entry[]) => View.init(100, 13, true, p.offset, rows.length, 8).withEntries(rows);
   p.selected = entries[1].target;
-  p.reconcile(entries, 1);
+  p.reconcile(view(entries));
   expect(p.offset).toBe(1);
   entries.reverse();
-  p.reconcile(entries, 1);
+  p.reconcile(view(entries));
   expect(p.offset).toBe(0);
   p.query.key(65);
   p.query.key(76);
   const filtered = p.list(entries);
-  p.reconcile(filtered, 1);
+  p.reconcile(view(filtered));
   expect(p.selected).toEqual(entries[1].target);
-  p.reconcile([], 1);
+  p.reconcile(view([]));
   expect(p.selected).toBeNull();
+});
+
+test("search reveals a working agent in one pass when the rows above it are shorter", () => {
+  const entries = Array.from({ length: 16 }, (_, i) =>
+    entry({
+      target: viewerRef.pane(0, i + 1),
+      compact: true,
+      state: i < 8 ? "idle" : "working",
+      turn_status: i >= 8,
+    }),
+  );
+  const picker = new Picker(1);
+  const view = () =>
+    View.init(100, 13, true, picker.offset, entries.length, null, 0, true)
+      .withSearch({ text: "", cursor: 0, selection: null })
+      .withEntries(entries);
+  picker.selected = entries[15].target;
+  picker.reconcile(view());
+  expect(picker.offset).toBe(12);
+  picker.reconcile(view());
+  expect(picker.offset).toBe(12);
+  picker.move(view(), true);
+  expect(picker.offset).toBe(0);
+  picker.move(view(), false);
+  expect(picker.offset).toBe(12);
 });

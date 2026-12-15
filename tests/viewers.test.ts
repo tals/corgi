@@ -182,12 +182,16 @@ process.stdout.write("PREFIX_READY");
     this.assertIn("Alpha", rows().join("\n"));
     await viewer.input("\x1b[<0;11;3M\x1b[<0;11;3m");
     this.assertTrue(rows().some(row => /✓ All agents +Adaptive ▶ ● ○ ›/.test(row)));
-    // Open Agent sort options via →, switch Unified · All agents to Manual, and verify slide back shows Manual › on that row only.
+    // Open Agent options via →, switch Unified · All agents to Manual, and verify slide back shows Manual › on that row only.
     await viewer.input("\x1b[C");
     await viewer.advance(0.3);
-    this.assertIn("← back ─ Agent sort options", rows().join("\n"));
+    this.assertIn("← back ─ Agent options", rows().join("\n"));
     this.assertIn("Unified View · All agents", rows().join("\n"));
-    await viewer.input("\x1b[B\r");
+    this.assertTrue(rows().some(row => /Show turn status +Off/.test(row)));
+    await viewer.input("\x1b[A\r");
+    this.assertTrue(rows().some(row => /Show turn status +On/.test(row)));
+    this.assertTrue(JSON.parse(readFileSync(this.configFile(), "utf8")).sidebar_turn_status);
+    await viewer.input("\x1b[A\r");
     await viewer.advance(0.3);
     this.assertTrue(rows().some(row => /✓ All agents +Manual ›/.test(row)));
     this.assertTrue(rows().some(row => /  By Workspace +Adaptive ▶ ● ○ ›/.test(row)));
@@ -199,6 +203,35 @@ process.stdout.write("PREFIX_READY");
     await viewer.close();
     viewer = await this.newViewer();
     this.assertIn("Unified", rows()[2]);
+  }
+
+  async test_unified_turn_status_collapses_when_a_turn_ends() {
+    this.writeConfig({ sidebar_render: "unified_workspace", sidebar_turn_status: true });
+    const first = await this.new(),
+      second = await this.new();
+    await this.mark_agent(second, "Other-agent");
+    await this.mark_agent(first, "Active-agent");
+    const hook = (seq: number, event: object) =>
+      this.rpc({
+        op: "hook",
+        pane: first,
+        provider: "claude",
+        seq,
+        event: { ...event, session_id: String(first) },
+      });
+    await hook(2, { hook_event_name: "UserPromptSubmit" });
+    const viewer = await this.newViewer();
+    const spacing = async () => {
+      const rows = screen_text((await viewer.poll()).data, 100, 30).map(row => row.slice(0, 27));
+      const active = rows.findIndex(row => row.includes("Active-agent"));
+      const other = rows.findIndex(row => row.includes("Other-agent"));
+      this.assertTrue(active >= 0 && other >= 0);
+      return Math.abs(active - other);
+    };
+    this.assertEqual(await spacing(), 2);
+    // A plain Stop is provisional until the transcript confirms completion.
+    await hook(3, { hook_event_name: "Stop", corgi_team_complete: true });
+    await this.until(async () => (await spacing()) === 1);
   }
 
   async test_top_sidebar_previews_and_restores_unified_and_dual_views() {

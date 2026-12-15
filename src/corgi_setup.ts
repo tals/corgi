@@ -707,6 +707,7 @@ export class Menu implements LinkSource {
     if (!opt) return null;
     if (opt.sidebar_sort !== undefined && this.sidebar_edit !== null)
       return { render: this.sidebar_edit, sort: opt.sidebar_sort };
+    if (opt.toggle !== undefined && this.sidebar_edit !== null) return prefs.agentListMode(this.sidebar_edit);
     if (opt.sidebar_render !== undefined) return prefs.agentListMode(opt.sidebar_render);
     return null;
   }
@@ -2145,7 +2146,12 @@ export class Menu implements LinkSource {
           { tag: "section", text: i18n.t`Sidebar style` },
           ...(this.sidebar_edit !== null
             ? [
-                { tag: "group_rule", edge: "top", button: "back", text: sidebar.sortOptionsTitle() } as Line,
+                {
+                  tag: "group_rule",
+                  edge: "top",
+                  button: "back",
+                  text: sidebar.optionsTitle(this.sidebar_edit),
+                } as Line,
                 { tag: "group_subtitle", text: sidebar.renderTitle(this.sidebar_edit) } as Line,
                 ...sidebar.sortOptions(prefs.sidebarSort(this.sidebar_edit)).map((opt): Line =>
                   option({
@@ -2161,6 +2167,19 @@ export class Menu implements LinkSource {
                     sidebar_sort: opt.sort,
                   }),
                 ),
+                ...(sidebar.isCompact(this.sidebar_edit)
+                  ? [
+                      option({
+                        boxed: true,
+                        label: sidebar.turnStatusLabel(),
+                        detail: "",
+                        mark: "none",
+                        toggle: prefs.sidebar_turn_status,
+                        apply: { kind: "sidebar_style", choice: "toggle_turn_status" },
+                        action: prefs.sidebar_turn_status ? i18n.t`turn off` : i18n.t`turn on`,
+                      }),
+                    ]
+                  : []),
               ]
             : sidebar
                 .scopeOptions(prefs.agentListMode(), prefs.sidebar_sorts, this.sidebar_hover_sort)
@@ -2183,7 +2202,7 @@ export class Menu implements LinkSource {
                       }),
                 )),
           { tag: "group_rule", edge: "bottom" },
-          ...(this.sidebar_edit !== null ? [blank, blank] : []),
+          ...(this.sidebar_edit === null ? [] : sidebar.isCompact(this.sidebar_edit) ? [blank] : [blank, blank]),
           blank,
           { tag: "section", text: i18n.t`Visual flourishes` },
           option({
