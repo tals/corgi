@@ -2,7 +2,7 @@
 // installation is touched. A test build at releases/<v>/corgi is release <v>.
 import { beforeAll, afterAll, beforeEach, afterEach, test, expect } from "bun:test";
 import { generateKeyPairSync, sign, createHash } from "node:crypto";
-import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, rm, symlink, utimes } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, rm, stat, symlink, utimes } from "node:fs/promises";
 import { closeSync, openSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { hostname, tmpdir } from "node:os";
@@ -256,6 +256,115 @@ for (const stopped of [false, true])
     },
     60000,
   );
+for (const stopped of [false, true])
+  test(
+    "a launcher account edit survives an upgrade " + (stopped ? "with a stopped daemon" : "during live handoff"),
+    async () => {
+      if (!stopped) await cli(["start"]);
+      await cli(["update", "--download-only"]);
+      const file = join(env.XDG_STATE_HOME, "corgi/accounts.json"),
+        options = { flags: "--work", env: [["MODE", "work"]] };
+      await mkdir(dirname(file), { recursive: true });
+      await mkdir(join(home, "work"));
+      const dir = await realpath(join(home, "work"));
+      const legacy = {
+        accounts: [{ provider: "claude", name: "work", dir, managed: false }],
+        launch: [{ provider: "claude", account: dir, options }],
+      };
+      await writeFile(file, JSON.stringify(legacy));
+      const target = join(root, "releases/1.0.1/corgi");
+      // Pause after the incoming daemon answers but before the updater switches the launcher.
+      const lock = openSync(join(root, "activation.lock"), "a", 0o600);
+      try {
+        expect(flock(lock)).toBe(true);
+        if (stopped) await exec([target, "__update-start", "--http"]);
+        else await cli(["reload", target]);
+        expect(await readFile(join(root, "current"), "utf8")).toBe("1.0.0");
+        expect(JSON.parse(await readFile(file, "utf8"))).toEqual(legacy);
+        await cli(["account", "rename", "codex/default", "personal"]);
+      } finally {
+        closeSync(lock);
+      }
+      await cli(["update"]);
+      await waitFor(async () => !!JSON.parse(await readFile(file, "utf8")).format);
+      expect(JSON.parse(await readFile(file, "utf8")).accounts).toEqual({
+        work: { provider: "claude", dir, ...options },
+        "codex/default": { provider: "codex", dir: "", label: "personal" },
+      });
+    },
+    30_000,
+  );
+test("a first account saved while the launcher is switching also migrates", async () => {
+  await cli(["update", "--download-only"]);
+  const target = join(root, "releases/1.0.1/corgi"),
+    file = join(env.XDG_STATE_HOME, "corgi/accounts.json");
+  await exec([target, "__update-start", "--http"]);
+  expect((await exec([target, "account", "rename", "codex/default", "early"], env, false)).code).not.toBe(0);
+  expect(await Bun.file(file).exists()).toBe(false);
+  // What the previous CLI writes when rename creates the file.
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({ accounts: [], defaults: { codex: "personal" } }));
+  await cli(["update"]);
+  await waitFor(async () => !!JSON.parse(await readFile(file, "utf8")).format);
+  expect(JSON.parse(await readFile(file, "utf8")).accounts["codex/default"].label).toBe("personal");
+}, 30_000);
+test("account migration waits for a command already running from the previous release", async () => {
+  await cli(["update", "--download-only"]);
+  const folder = join(env.XDG_STATE_HOME, "corgi", "accounts", "claude", "1"),
+    file = join(env.XDG_STATE_HOME, "corgi", "accounts.json"),
+    logout = join(home, "claude"),
+    started = join(home, "started"),
+    finish = join(home, "finish");
+  await mkdir(folder, { recursive: true });
+  const dir = await realpath(folder),
+    work = await realpath(home),
+    id = await stat(dir, { bigint: true }),
+    created = `${id.dev}:${id.ino}:${id.birthtimeNs}`;
+  const legacy = {
+    accounts: [
+      { provider: "claude", name: "slow", dir, managed: true, created },
+      { provider: "claude", name: "work", dir: work, managed: false },
+    ],
+  };
+  await writeFile(file, JSON.stringify(legacy));
+  await writeFile(
+    logout,
+    `#!/bin/sh
+[ "$1 $2" = "auth logout" ] || exit 0
+touch ${quote(started)}
+while [ ! -f ${quote(finish)} ]; do sleep 0.05; done
+`,
+    { mode: 0o755 },
+  );
+  const removing = exec([bin, "--machine", "local", "account", "remove", "slow"], { ...env, CORGI_CLAUDE_BIN: logout });
+  try {
+    await waitFor(() => Bun.file(started).exists());
+    await cli(["update"]);
+    expect((await rpc({ op: "account.refresh", input: null })).err).toBe("UpdateInProgress");
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(legacy);
+  } finally {
+    await writeFile(finish, "go");
+    await removing;
+  }
+  await waitFor(async () => !!JSON.parse(await readFile(file, "utf8")).format);
+  expect(JSON.parse(await readFile(file, "utf8")).accounts).toEqual({ work: { provider: "claude", dir: work } });
+}, 30_000);
+test("offline refresh leaves a stopped rollback's account export alone", async () => {
+  await cli(["update", "--download-only"]);
+  await writeFile(join(root, "current"), "1.0.1");
+  const file = join(env.XDG_STATE_HOME, "corgi/accounts.json"),
+    legacy = JSON.stringify({ accounts: [], defaults: { codex: "personal" } });
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, legacy);
+  const lock = openSync(join(root, "activation.lock"), "a", 0o600);
+  try {
+    expect(flock(lock)).toBe(true);
+    expect((await cli(["account", "refresh"], false)).err).toContain("UpdateInProgress");
+    expect(await readFile(file, "utf8")).toBe(legacy);
+  } finally {
+    closeSync(lock);
+  }
+}, 30_000);
 test("rolling back with the daemon stopped keeps the inventory readable to the selected release", async () => {
   await cli(["update"]);
   const dir = join(home, "profile"),

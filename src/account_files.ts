@@ -5,6 +5,8 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { flock } from "./native_bridge";
 import * as os from "./os";
+import * as build_id from "./build_id";
+import * as updates from "./updates";
 import * as formats from "./persist/state_formats";
 import * as accounts from "./accounts";
 import * as inventory from "./account_inventory";
@@ -411,12 +413,25 @@ export function prepareRollback(readable: readonly string[] = []): (() => void) 
   });
 }
 
-/** A newer CLI can inspect an older daemon's files without switching their format.
- * The daemon that takes over the session performs the persistent migration. */
+/** An old command can still create the first account or finish an edit without
+ * taking our lock. Retry from disk if it saved while we checked. */
+function readForWrite(mode: "activate" | "replace" | "edit") {
+  const first = !stamp(path());
+  // A normal edit keeps the existing format.
+  if (!first && mode === "edit") return readDisk(false);
+  const before = version(),
+    files = readDisk(mode === "replace");
+  if (
+    (first || files.format !== formats.accounts.current) &&
+    (!updates.canMigrateAccounts(build_id.self()) || version() !== before)
+  )
+    throw Error("UpdateInProgress");
+  return files;
+}
+/** Only the daemon taking over or an explicit refresh upgrades the files. */
 export function activate(): void {
-  if (!stamp(base())) return;
   withLock(() => {
-    const files = readDisk(false);
+    const files = readForWrite("activate");
     if (files.format !== formats.accounts.current) commit(files);
     if (files.state.presets_imported) rmSync(profiles.path(), { force: true });
     // XXX: Remove for next protocol bump. Discard snapshots left by development builds.
@@ -510,7 +525,7 @@ export function unlock(): boolean {
 }
 export function update<T>(edit: (files: Files) => T, replace = false): T {
   return withLock(() => {
-    const before = readDisk(replace),
+    const before = readForWrite(replace ? "replace" : "edit"),
       files: Files = { inventory: structuredClone(before.inventory), state: structuredClone(before.state) };
     const result = edit(files);
     track(files.state, inventory.decode(files.inventory));

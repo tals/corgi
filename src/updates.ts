@@ -18,7 +18,8 @@ import {
 import { open } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
-import { atomicWrite, socketPath } from "./os";
+import { atomicWrite, processArgs, processPath, socketPath } from "./os";
+import * as resource_os from "./trackers/resource_os";
 import * as start_lock from "./start_lock";
 import { flock } from "./native_bridge";
 import * as rpc_http from "./rpc_http";
@@ -146,6 +147,28 @@ export function activating(exe: string): boolean {
 export function currentOf(exe: string): (() => string | null) | null {
   const root = managed(release(exe), exe);
   return root === null ? null : () => pointer(root, "current");
+}
+/** The old launcher starts account commands that rewrite accounts.json directly.
+ * Check only when changing its format, after the launcher has switched. */
+export function canMigrateAccounts(exe: string): boolean {
+  const rel = release(exe),
+    root = managed(rel, exe);
+  if (!root) return true;
+  // A stopped rollback exports the file while this release is still current.
+  if (pointer(root, "current") !== rel.version || activating(exe)) return false;
+  const releases = join(root, "releases"),
+    processes = resource_os.inventory();
+  if (processes.truncated) return false;
+  for (const { pid, name } of processes.items) {
+    if (name !== "corgi" || pid === process.pid) continue;
+    const other = processPath(pid);
+    if (!other || other === exe || dirname(dirname(other)) !== releases) continue;
+    const args = processArgs(pid)?.argv;
+    if (!args) return false;
+    const command = args[args[1] === "--machine" ? 3 : 1];
+    if (command === "account" || command === "serve" || command === "__handoff") return false;
+  }
+  return true;
 }
 /** The channel the installation at `root` follows: stable without a choice,
  * or with one a newer release named. */

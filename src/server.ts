@@ -141,6 +141,7 @@ export class Server {
   /** The installation this daemon runs from, once looked up; deleting it uninstalls Corgi. */
   private install: string | null | undefined;
   private installChecked = 0;
+  private accountsPending = false;
   /** When this daemon next looks for a newer release. */
   private updateTimer: ReturnType<typeof setTimeout> | null = null;
   private updateFailure = "";
@@ -356,11 +357,7 @@ export class Server {
         if (this.default_folder_pending) await this.runtime.workspaces.add("", process.cwd());
         this.preferred_workspace = selected ?? this.runtime.workspaces.items[0]?.id ?? Workspace.Id.none;
       }
-      try {
-        accountFiles.activate();
-      } catch (error) {
-        log.error("could not migrate account inventory", { err: error });
-      }
+      this.activateAccounts();
       // Setup asks which agents are there, so mise answers for its shims first.
       await discovery.ready();
       // A handoff to a newer Corgi may hook more events than the old one did.
@@ -647,6 +644,16 @@ export class Server {
       telemetry.end("daemon.collect", telemetry_started);
     }
   }
+  /** The updater waits for us to listen before switching the launcher. */
+  private activateAccounts(): void {
+    this.accountsPending = false;
+    try {
+      accountFiles.activate();
+    } catch (error) {
+      if (errors.is(error, "UpdateInProgress")) this.accountsPending = true;
+      else log.error("could not migrate account inventory", { err: error });
+    }
+  }
   private async collectNow(): Promise<void> {
     if (Date.now() - this.installChecked >= 1000) {
       this.installChecked = Date.now();
@@ -660,6 +667,7 @@ export class Server {
         void this.uninstalled(this.install);
         return;
       }
+      if (this.accountsPending) this.activateAccounts();
     }
     if (this.owner && Date.now() - this.ownerChecked >= 1000) {
       this.ownerChecked = Date.now();
