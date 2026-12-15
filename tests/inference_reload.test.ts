@@ -86,4 +86,4 @@ class InferenceReload extends Summaries {
     this.assertEqual([this.sessions()[1].pid, this.sessions()[1].turn], [first.pid, 2]);
   }
 }
-registerCase("InferenceReload", InferenceReload, { inherited: false });
+registerCase("InferenceReload", InferenceReload, { inherited: false, concurrent: true });

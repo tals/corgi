@@ -541,15 +541,11 @@ m.summaries.launches = { codex: 7, claude: 4, latest: 'claude' };
     this.assertTrue(saved.startsWith(join(this.env.XDG_STATE_HOME!, "corgi", "recovery") + "/"));
     this.assertEqual(statSync(saved).mode & 0o777, 0o600);
     process.kill(before.server_pid, "SIGKILL");
-    await this.until(
-      async () =>
-        (
-          await run([EXE, "ping"], {
-            env: this.env,
-            timeout: 3000,
-            check: false,
-          })
-        ).code !== 0,
+    await this.until(async () =>
+      this.raw_rpc({ op: "ping" }).then(
+        () => false,
+        () => true,
+      ),
     );
     await this.run_cli("start");
     const after = await this.session();
@@ -933,4 +929,4 @@ process.stdin.resume();
     this.assertNotEqual(before.server_pid, (await this.session()).server_pid);
   }
 }
-registerCase("Reloads", Reloads, { inherited: false });
+registerCase("Reloads", Reloads, { inherited: false, concurrent: true });

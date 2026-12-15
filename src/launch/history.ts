@@ -199,6 +199,14 @@ function sources(removed: row.Removed): row.Launch[] {
     ...accounts.known().map(a => ({ provider: a.provider, account: a.dir })),
   ].filter(l => !row.removed(removed, l, used));
 }
+async function rootStamp(root: string): Promise<string | null> {
+  try {
+    const s = await stat(root);
+    return `${s.ino}:${s.nlink}:${s.mtimeMs}:${s.ctimeMs}`;
+  } catch {
+    return null;
+  }
+}
 export type Update = {
   epoch: bigint;
   revision: bigint;
@@ -216,6 +224,12 @@ export class Worker {
   histories = new Map<string, Promise<SessionHistory | null>>();
   /** Each account's watchers, by the root each watches. */
   watching = new Map<string, Map<string, FSWatcher>>();
+  /** Last directory stamp for each root, catching missed recursive events and failed watches. */
+  stamps = new Map<string, string>();
+  /** True when an existing root could not be watched (e.g. EMFILE/ENOSPC) or its watcher errored. */
+  unwatched = false;
+  /** True when a watcher reported a change without a relative path. */
+  full_refresh = false;
   /** Looks for accounts that came or went, and roots that showed up. */
   syncing: ReturnType<typeof setInterval> | null = null;
   timer: ReturnType<typeof setTimeout> | null = null;
@@ -225,8 +239,12 @@ export class Worker {
   static start(removed?: row.Removed) {
     const w = new Worker();
     if (removed) w.removed = row.removedOf(removed);
-    void w.refresh();
-    void w.startWatching();
+    w.refreshing = w
+      .startWatching()
+      .then(() => (w.stopping ? undefined : w.read()))
+      .finally(() => {
+        w.refreshing = null;
+      });
     w.syncing = setInterval(() => void w.sync(), 10000);
     w.syncing.unref();
     return w;
@@ -246,10 +264,14 @@ export class Worker {
     if (!history) this.histories.set(key, (history = adapter(p).history?.(account) ?? Promise.resolve(null)));
     return history;
   }
-  /** Reads again once an account came or went, or a root it couldn't watch,
-   * such as a new account's `projects`, showed up. */
+  /** Reads again once an account came or went, a root changed or showed up,
+   * or an existing root could not be watched. */
   async sync() {
-    if (!this.stopping && (await this.startWatching())) await this.refresh();
+    if (this.stopping) return;
+    if ((await this.startWatching()) || this.unwatched) {
+      await this.refreshing;
+      if (!this.stopping) await this.refresh();
+    }
   }
   /** Follows the rows Manage agents took out: their sessions leave the
    * list, and come back with them. */
@@ -286,11 +308,13 @@ export class Worker {
     };
   }
   /** Watches every account's roots it doesn't yet, and lets go of accounts
-   * Corgi no longer knows; true when either happened. */
+   * Corgi no longer knows; true when either happened or a root's directory changed. */
   async startWatching(): Promise<boolean> {
-    let moved = false;
+    let moved = false,
+      unwatched = false;
     const listed = sources(this.removed),
-      wanted = new Set(listed.map(s => source(s.provider, s.account)));
+      wanted = new Set(listed.map(s => source(s.provider, s.account))),
+      seen = new Set<string>();
     for (const [key, roots] of this.watching) {
       if (wanted.has(key)) continue;
       for (const watcher of roots.values()) watcher.close();
@@ -315,23 +339,51 @@ export class Worker {
         continue;
       }
       for (const root of history?.roots() ?? []) {
-        if (roots.has(root)) continue;
+        seen.add(root);
+        const current = await rootStamp(root);
+        if (this.stopping) return moved;
+        const previous = this.stamps.get(root) ?? null;
+        if (current !== previous) {
+          if (current === null) this.stamps.delete(root);
+          else this.stamps.set(root, current);
+          if (previous !== null || current !== null) moved = true;
+        }
+        const existing = roots.get(root);
+        if (existing) {
+          if (current === null || (previous !== null && current.split(":")[0] !== previous.split(":")[0])) {
+            existing.close();
+            roots.delete(root);
+          } else continue;
+        }
+        if (current === null) continue;
         try {
-          roots.set(
-            root,
-            watch(root, { recursive: true }, (_event, file) => {
-              if (file) {
-                const paths = this.changed.get(key) ?? new Set();
-                this.changed.set(key, paths.add(join(root, file.toString())));
-              }
-              if (this.timer) clearTimeout(this.timer);
-              this.timer = setTimeout(() => void this.readChanged(), 1000);
-            }),
-          );
+          const watcher = watch(root, { recursive: true }, (_event, file) => {
+            const rel = file?.toString() ?? "";
+            if (!rel || rel === ".") this.full_refresh = true;
+            else {
+              const paths = this.changed.get(key) ?? new Set();
+              this.changed.set(key, paths.add(join(root, rel)));
+            }
+            if (this.timer) clearTimeout(this.timer);
+            this.timer = setTimeout(() => {
+              this.timer = null;
+              void this.readChanged();
+            }, 1000);
+          });
+          watcher.on("error", () => {
+            watcher.close();
+            if (roots.get(root) === watcher) roots.delete(root);
+            this.unwatched = true;
+          });
+          roots.set(root, watcher);
           moved = true;
-        } catch {}
+        } catch {
+          unwatched = true;
+        }
       }
     }
+    for (const root of this.stamps.keys()) if (!seen.has(root)) this.stamps.delete(root);
+    this.unwatched = unwatched;
     // With nothing to watch, it reads everything again now and then.
     if (![...this.watching.values()].some(roots => roots.size) && !this.timer) {
       this.timer = setTimeout(() => {
@@ -345,6 +397,13 @@ export class Worker {
   async readChanged() {
     if (this.stopping) return;
     if (this.refreshing) await this.refreshing;
+    if (this.stopping) return;
+    if (this.full_refresh) {
+      this.full_refresh = false;
+      this.changed.clear();
+      await this.refresh();
+      return;
+    }
     const changes = [...this.changed];
     this.changed.clear();
     for (const [key, paths] of changes) {

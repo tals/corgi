@@ -251,7 +251,12 @@ export async function ready(providers: readonly Provider[] = Provider.all, cwd =
   await Promise.all(providers.map(provider => resolve(provider, cwd).catch(() => {})));
 }
 /** Discard version verdicts and resolve the selected workspace again. */
-export async function rescan(providers: readonly Provider[] = Provider.all, cwd = process.cwd()): Promise<void> {
+export function rescan(providers: readonly Provider[] = Provider.all, cwd = process.cwd()): Promise<void> {
   for (const provider of providers) for (const candidate of candidates(provider, cwd)) verdicts.delete(candidate);
-  await ready(providers, cwd);
+  return ready(providers, cwd);
+}
+/** Drops cached discovery verdicts and mise paths (used by pooled test viewers). */
+export function clearCache(): void {
+  verdicts.clear();
+  managed.clear();
 }

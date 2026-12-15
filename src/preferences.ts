@@ -677,6 +677,10 @@ function shortcuts(
 /** Shortcuts already resolved, by what was written: every read of an
  * unchanged config.json would otherwise rebuild a table per clash. */
 const resolved = new Map<string, { keys: keybindings.Config; skipped: [string, string][] }>();
+/** Drops memoized shortcut resolutions (used by pooled test viewers). */
+export function clearCache(): void {
+  resolved.clear();
+}
 /** The overrides an error from `table` blames, by action id. */
 function culprits(error: unknown): readonly string[] {
   if (error instanceof keybindings.InvalidKeys) return error.ids;

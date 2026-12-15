@@ -63,4 +63,4 @@ class Splits extends Viewers {
     this.assertEqual((await this.tree()).ratio, 500);
   }
 }
-registerCase("Splits", Splits, { inherited: false });
+registerCase("Splits", Splits, { inherited: false, concurrent: true });

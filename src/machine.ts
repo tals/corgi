@@ -72,6 +72,10 @@ export class Profiles {
   }
 }
 let next_machine_id = 1;
+/** Resets machine IDs between pooled test viewer sessions. */
+export function resetIds(): void {
+  next_machine_id = 1;
+}
 export class Machine {
   /** Identity within this viewer process, kept across reconnects and never reused. */
   readonly id = next_machine_id++;

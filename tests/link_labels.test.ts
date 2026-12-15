@@ -138,4 +138,4 @@ class LinkLabels extends Viewers {
     this.assertNotIn("Stale App ↗", (await viewer.poll()).data);
   }
 }
-registerCase("LinkLabels", LinkLabels, { inherited: false });
+registerCase("LinkLabels", LinkLabels, { inherited: false, concurrent: true });

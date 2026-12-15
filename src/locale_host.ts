@@ -2,6 +2,10 @@
 import * as locale from "./locale";
 import * as i18n from "./i18n";
 let appleLanguages: string[] | undefined;
+/** Drops cached macOS language lookups (used by pooled test viewers). */
+export function clearCache(): void {
+  appleLanguages = undefined;
+}
 
 export function detect(preference?: locale.Locale): locale.Locale {
   const env = process.env;

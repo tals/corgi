@@ -138,4 +138,4 @@ class Worktrees extends Runtime {
     }
   }
 }
-registerCase("Worktrees", Worktrees);
+registerCase("Worktrees", Worktrees, { concurrent: true });

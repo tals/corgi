@@ -27,6 +27,11 @@ export interface Tint {
 /** The tints the sidebar and the agent manager glide. */
 export const sidebar_tint: Tint = { drawn: null },
   manager_tint: Tint = { drawn: null };
+/** Drops cached glide tint images (used by pooled test viewers). */
+export function clearCache(): void {
+  sidebar_tint.drawn = null;
+  manager_tint.drawn = null;
+}
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 function ease(x: number) {

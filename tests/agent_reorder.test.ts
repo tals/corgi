@@ -284,7 +284,7 @@ class AgentReorder extends Viewers {
   }
 }
 
-registerCase("AgentReorder", AgentReorder);
+registerCase("AgentReorder", AgentReorder, { concurrent: true });
 
 // At 30 rows the agent list starts at row 16: the idle section's header, then
 // two rows per agent, the newest first. Once one is starred, the starred
@@ -463,4 +463,4 @@ class AgentStars extends AgentReorder {
   }
 }
 
-registerCase("AgentStars", AgentStars, { inherited: false });
+registerCase("AgentStars", AgentStars, { inherited: false, concurrent: true });

@@ -196,12 +196,15 @@ if (args.includes('--version')) console.log('opencode v2.1.2');
 else if (args[0] === 'api') {
   await Bun.write(${JSON.stringify(helper)}, String(process.pid));
   await new Promise(resolve => {
+    let watcher: ReturnType<typeof watch> | null = null;
+    const poll = setInterval(() => ready(), 10);
     const ready = () => {
       if (!existsSync(${JSON.stringify(release)})) return;
-      watcher.close();
+      clearInterval(poll);
+      watcher?.close();
       resolve();
     };
-    const watcher = watch(${JSON.stringify(this.temp.name)}, ready);
+    try { watcher = watch(${JSON.stringify(this.temp.name)}, ready); } catch {}
     console.error('mise opencode@2.1.2 downloading');
     ready();
   });
@@ -354,4 +357,4 @@ else if (args[0] === 'api') {
     this.assertEqual(await Bun.file(config).json(), { session: { sidebar: "hide" }, tabs: { mode: "off" } });
   }
 }
-registerCase("OpenCode", OpenCode);
+registerCase("OpenCode", OpenCode, { concurrent: true });

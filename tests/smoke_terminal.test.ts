@@ -943,7 +943,16 @@ appendFileSync(${JSON.stringify(played)}, JSON.stringify({hash:createHash('sha25
   }
 }
 
-registerCase("smoke terminal", SmokeTerminal, { timeout: 120_000 });
+registerCase("smoke terminal", SmokeTerminal, {
+  timeout: 120_000,
+  concurrent: true,
+  first: [
+    "test_kitty_badge_waits_for_cell_size_and_confirms_a_wrong_id_acknowledgement",
+    "test_real_client_plays_embedded_request_and_completion_sounds",
+    "test_codex_fallback_tool_icon_without_hooks",
+    "test_plain_agent_detection_and_terminal_attention_without_hooks",
+  ],
+});
 
 class Discovery extends TestCase {
   temp!: ReturnType<typeof tempDir>;
@@ -955,10 +964,18 @@ class Discovery extends TestCase {
     this.env = {
       ...process.env,
       HOME: this.root,
+      XDG_CONFIG_HOME: join(this.root, ".config"),
+      XDG_STATE_HOME: join(this.root, ".local/state"),
+      XDG_RUNTIME_DIR: join(this.root, "runtime"),
+      CORGI_SOCKET: join(this.root, "control.sock"),
       PATH: "",
       CORGI_TEST_SYSTEM_ROOT: join(this.root, "system"),
     };
     delete this.env.CORGI_CODEX_BIN;
+    delete this.env.CORGI_PANE;
+    delete this.env.XDG_CACHE_HOME;
+    delete this.env.XDG_DATA_HOME;
+    delete this.env.MISE_DATA_DIR;
   }
   async tearDown() {
     this.temp?.cleanup();
@@ -1034,4 +1051,5 @@ registerCase("executable discovery", Discovery, {
   skipTests: {
     test_renamed_user_app_bundle_fallback: process.platform === "darwin" ? "" : "macOS app bundles",
   },
+  concurrent: true,
 });

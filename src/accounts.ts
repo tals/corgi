@@ -683,6 +683,7 @@ function make(provider: Provider, dir: string) {
 /** Forgets what `known` and `home` read, after the environment changes. */
 export function reset() {
   defaults.clear();
+  homes = ["", ""];
   files.reset();
   found = null;
   gone = null;

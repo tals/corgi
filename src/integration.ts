@@ -73,6 +73,9 @@ export async function launch(
           pid: process.pid,
         });
     }
+    // Yield once so queued SIGHUP/SIGTERM signals caught by Reporter dispatch
+    // before progress.close() drops the handlers and execve replaces the process.
+    await new Promise<void>(resolve => setImmediate(resolve));
     progress.check();
   } finally {
     progress.close();

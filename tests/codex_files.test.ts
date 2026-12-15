@@ -219,4 +219,8 @@ class Files extends Runtime {
     }
   }
 }
-registerCase("Files", Files, { inherited: false });
+registerCase("Files", Files, {
+  inherited: false,
+  concurrent: true,
+  first: ["test_session_switch_keeps_names_and_evidence_separate"],
+});

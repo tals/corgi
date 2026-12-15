@@ -281,8 +281,7 @@ writeFileSync(process.argv[2], String(server.port));
 `,
     );
     await this.new(`exec ${shellJoin(["bun", fixture, ready])}`);
-    await this.until(() => existsSync(ready));
-    const port = Number(readFileSync(ready, "utf8"));
+    const port = await this.until(() => (existsSync(ready) ? Number(readFileSync(ready, "utf8").trim()) || 0 : 0));
     await this.until(
       async () =>
         (await this.session()).ports.workspaces.some((w: any) =>
@@ -290,6 +289,7 @@ writeFileSync(process.argv[2], String(server.port));
         ),
       20,
     );
+    this.writeConfig({ resources: { enabled: false } });
     this.opener(opened);
     const pty = await Pty.spawn([EXE, "attach"], {
       env: this.env,
@@ -301,7 +301,10 @@ writeFileSync(process.argv[2], String(server.port));
     const frame = () => {
       const frames = [...pty.output.matchAll(/\x1b\[\?2026h([\s\S]*?)\x1b\[\?2026l/g)];
       if (!frames.length) return null;
-      const rows = screen_text(frames.at(-1)![1], 80, 24);
+      const rows = screen_text(frames.map(f => f[1]).join(""), 80, 24);
+      // Wait for the pane's output too: before viewer.open completes the sidebar
+      // shows the connecting snapshot dimmed and ignores port clicks.
+      if (!rows.some(row => row.includes(`Listening on port ${port}`))) return null;
       for (const [y, row] of rows.entries())
         if (row.includes("Open Link")) return [row.indexOf("Open Link") + 2, y + 1];
       return null;
@@ -340,4 +343,4 @@ writeFileSync(process.argv[2], String(server.port));
     await pty.waitFor("Copied");
   }
 }
-registerCase("Links", Links, { inherited: false });
+registerCase("Links", Links, { inherited: false, concurrent: true });

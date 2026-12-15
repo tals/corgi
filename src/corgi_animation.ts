@@ -1269,6 +1269,15 @@ const slots = Array.from({ length: 256 }, () => ({
   presentation: new Presentation(),
 }));
 let frame_delay = 75;
+/** Resets animation slot state between pooled test viewer sessions. */
+export function clearCache(): void {
+  frame_delay = 75;
+  for (const slot of slots) {
+    slot.key = null;
+    slot.seen = false;
+    slot.presentation = new Presentation();
+  }
+}
 export function beginFrame() {
   for (const slot of slots) slot.seen = false;
 }

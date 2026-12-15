@@ -1514,6 +1514,8 @@ process.stdin.resume();
 
 registerCase("Viewers", ViewerScenarios, {
   inherited: false,
+  concurrent: true,
+  first: ["test_workspace_away_usage_resets_on_visit_and_respects_other_viewers"],
   skipTests:
     process.platform === "darwin"
       ? {}

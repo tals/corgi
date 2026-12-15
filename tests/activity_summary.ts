@@ -318,7 +318,7 @@ export class ClaudeSummaries extends Runtime {
   async test_running_command_alone_gets_summary_without_completion_or_commentary() {
     writeFileSync(this.control, JSON.stringify({ delay: 0, label: "Running smoke tests" }));
     await this.hook("SessionStart");
-    await sleep(0.6);
+    await this.advance(0.6);
     await this.hook("UserPromptSubmit");
     await this.hook("PreToolUse", {
       tool_name: "Bash",
@@ -346,7 +346,7 @@ export class ClaudeSummaries extends Runtime {
   }
   async test_claude_labels_timeline_and_cached_usage_match_codex() {
     await this.hook("SessionStart");
-    await sleep(0.6);
+    await this.advance(0.6);
     await this.hook("UserPromptSubmit");
     await this.hook("PreToolUse", {
       tool_name: "Read",
@@ -411,7 +411,7 @@ export class ClaudeSummaries extends Runtime {
   async test_claude_label_survives_text_written_during_inference() {
     writeFileSync(this.control, JSON.stringify({ delay: 1.5, label: "Tracing hook routing" }));
     await this.hook("SessionStart");
-    await sleep(0.6);
+    await this.advance(0.6);
     await this.hook("UserPromptSubmit");
     this.record({
       type: "assistant",

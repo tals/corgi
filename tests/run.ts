@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /** Select integration suites and let Bun schedule their execution. */
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { resolve } from "node:path";
 import { Scope } from "../scripts/process_scope";
@@ -20,7 +20,7 @@ let list = false,
   jobs = Math.max(1, Math.min(2, Math.floor(availableParallelism() / 4)));
 function usage(): never {
   console.log(
-    "Usage: bun run tests/run.ts [suite ...] [--list|--check] [--jobs N] [--shard K/N] [--retry] [--external] [--dev] [--standalone] [--corgi PATH] [--herdr PATH] [-- bun-test-options]\nWithout suite names, runs normal suites with Bun file isolation (--jobs N workers); --list lists eligible suites before sharding; --shard K/N delegates partitioning to Bun; --retry runs each failed suite once more, alone. Herdr handoff, real-Codex and developer-launch suites are opt-in. --standalone runs the suites that don't need corgi-test instead.",
+    "Usage: bun run tests/run.ts [suite ...] [--list|--check] [--jobs N] [--shard K/N] [--retry] [--external] [--dev] [--standalone] [--corgi PATH] [--herdr PATH] [-- bun-test-options]\nWithout suite names, runs normal suites with Bun file isolation (--jobs N workers); --list lists eligible suites before sharding; --shard K/N balances suites across N shards by cached duration; --retry runs each failed suite once more, alone. Herdr handoff, real-Codex and developer-launch suites are opt-in. --standalone runs the suites that don't need corgi-test instead.",
   );
   process.exit(0);
 }
@@ -92,15 +92,20 @@ mkdirSync(resolve(timingOutput, ".."), { recursive: true });
 // All CI shards read the same immutable baseline shipped with the build.
 if (shard) rmSync(timingOutput, { force: true });
 const baseline = resolve(timingRoot, "baseline");
-const timings = [
-  timingOutput,
-  ...(existsSync(baseline)
-    ? readdirSync(baseline)
-        .filter(file => file.endsWith(".json"))
-        .sort()
-        .map(file => resolve(baseline, file))
-    : []),
-];
+const baselineFiles = existsSync(baseline)
+  ? readdirSync(baseline)
+      .filter(file => file.endsWith(".json"))
+      .sort()
+      .map(file => resolve(baseline, file))
+  : [];
+const timings = [...baselineFiles, timingOutput];
+const envConcurrency = Math.floor(Number(env.CORGI_TEST_CONCURRENCY));
+const concurrency = Math.max(
+  1,
+  Number.isFinite(envConcurrency) && envConcurrency > 0
+    ? envConcurrency
+    : Math.max(2, Math.min(4, Math.floor(availableParallelism() / jobs))),
+);
 const scope = await Scope.start(env);
 const reporter = await progress.Reporter.start();
 const reports = resolve(reporter.directory, "reports");
@@ -118,11 +123,12 @@ async function run(
   files: string[],
   phase: string,
   flags: string[],
+  maxConcurrency: number,
   total: number | null = null,
   duration: number | null = null,
 ) {
   const report = resolve(reports, `${++reportNumber}.xml`);
-  const command = [process.execPath, "test", "--max-concurrency=2", ...flags, ...forwarded, ...files];
+  const command = [process.execPath, "test", `--max-concurrency=${maxConcurrency}`, ...flags, ...forwarded, ...files];
   if (total === null && !interrupted) {
     await reporter.update("Counting tests");
     // Filtering every test still produces JUnit inventory, without running hooks or test bodies.
@@ -154,7 +160,11 @@ async function run(
       } catch {}
     }
   }
-  const environment = { ...scope.env, ...reporter.begin(phase, total, duration) };
+  const environment = {
+    ...scope.env,
+    CORGI_TEST_CONCURRENCY: String(maxConcurrency),
+    ...reporter.begin(phase, total, duration),
+  };
   await reporter.update();
   if (interrupted) return { code: 130, results: [] };
   child = Bun.spawn(
@@ -169,9 +179,8 @@ async function run(
   );
   const code = await child.exited;
   child = null;
-  // Bun exits successfully without a report when a shard has no files.
-  const results =
-    interrupted || (code === 0 && !existsSync(report)) ? [] : progress.results(readFileSync(report, "utf8"), root);
+  // Bun exits without a report when a shard has no files or crashes early.
+  const results = interrupted || !existsSync(report) ? [] : progress.results(readFileSync(report, "utf8"), root);
   const selected = new Set(files);
   if (results.some(result => !selected.has(result.file))) throw Error("JUnit report contains an unselected suite");
   return { code, results };
@@ -180,16 +189,20 @@ let code = 1;
 let results: progress.Result[] = [];
 const flaky: string[] = [];
 try {
-  if (suites.length) {
+  const allFiles = suites.map(file => resolve(import.meta.dir, file));
+  const selectedFiles = shard ? progress.shard(allFiles, timings, root, shard[0], shard[1]) : allFiles;
+  if (selectedFiles.length) {
+    // Under --shard, write only this shard's measured durations to current/<k>.json
+    // so merging shards never overwrites fresh timings with stale baseline entries.
+    // Otherwise pass timingOutput first so Bun's --update-timings writes local.json.
+    const timingFlags = shard
+      ? [`--timings=${timingOutput}`]
+      : [timingOutput, ...baselineFiles].map(path => `--timings=${path}`);
     const initial = await run(
-      suites.map(file => resolve(import.meta.dir, file)),
+      selectedFiles,
       "Testing",
-      [
-        `--parallel=${jobs}`,
-        ...timings.map(path => `--timings=${path}`),
-        "--update-timings",
-        ...(shard ? [`--shard=${shard.join("/")}`] : []),
-      ],
+      [`--parallel=${jobs}`, ...timingFlags, "--update-timings"],
+      concurrency,
     );
     code = initial.code;
     results = initial.results;
@@ -202,6 +215,7 @@ try {
           [result.file],
           `Retrying ${result.file.split("/").at(-1)}`,
           ["--parallel=1"],
+          1,
           result.tests,
           result.seconds * 1000 || null,
         );
@@ -214,7 +228,10 @@ try {
       }
       if (recovered && !interrupted) code = 0;
     }
-  } else code = 0;
+  } else {
+    if (shard) writeFileSync(timingOutput, JSON.stringify({ version: 1, files: {} }));
+    code = 0;
+  }
 } catch (error) {
   console.error(error);
   code = 1;

@@ -189,8 +189,9 @@ export class Client {
       this.default_checked = true;
       try {
         await this.start(executable, stopping, quit, Date.now() + 5000);
-      } catch {
+      } catch (e) {
         this.close();
+        if (cancelled(stopping) || quit?.aborted || errors.is(e, "Cancelled")) throw Error("Cancelled");
       }
     }
     if (this.account.signed_in !== true || this.account.limits === "metered" || this.account.usage_error.len) {

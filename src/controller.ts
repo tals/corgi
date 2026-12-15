@@ -8463,9 +8463,15 @@ export class Controller {
     const upload = machine.connection.image;
     if (!upload) return path;
     const result = await upload(path, mime, (received, total) => {
-      if (progress && this.paste_progress === progress) progress.update(received, total);
+      if (progress && this.paste_progress === progress) {
+        progress.update(received, total);
+        this.dirty = true;
+      }
     });
-    if (progress && this.paste_progress === progress) progress.phase = "attaching";
+    if (progress && this.paste_progress === progress) {
+      progress.phase = "attaching";
+      this.dirty = true;
+    }
     return result;
   }
   /** The paste the host clipboard was asked for won't come: its connection
@@ -8514,9 +8520,13 @@ export class Controller {
           else if ("path" in result || ("relay" in result && result.relay.image))
             progress.finish(shown() && this.pane(progress.pane) !== null);
           else this.paste_progress = null;
+          this.dirty = true;
         }
       } catch (error) {
-        if (progress && this.paste_progress === progress) progress.finish(false);
+        if (progress && this.paste_progress === progress) {
+          progress.finish(false);
+          this.dirty = true;
+        }
         throw error;
       }
     });
@@ -12238,6 +12248,8 @@ export class Controller {
   compose(retain = true): composition.Output {
     this.next_frame = Infinity;
     if (this.paste_progress && Date.now() >= this.paste_progress.until) this.paste_progress = null;
+    else if (this.paste_progress && this.paste_progress.until < Infinity)
+      this.next_frame = Math.min(this.next_frame, this.paste_progress.until);
     // Each frame lists its pictures anew; presenting it shows the host the change.
     const pictures = this.host.images.frame(this.cell_pixels ?? { width: 1, height: 1 });
     this.pictures = this.supports_kitty_graphics && this.cell_pixels ? pictures : null;

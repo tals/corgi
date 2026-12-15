@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Connection } from "../src/rpc";
 import { Stats } from "../src/connection_stats";
@@ -28,11 +28,17 @@ const operation = args.includes('--format=%(refname)%09%(committerdate:unix)') ?
 const armed = join(gate, 'armed'), release = join(gate, 'release');
 if (operation && existsSync(armed) && readFileSync(armed, 'utf8') === operation) {
   await new Promise(resolve => {
-    const watcher = watch(gate, () => {
-      if (existsSync(release)) { watcher.close(); resolve(); }
-    });
+    let watcher: ReturnType<typeof watch> | null = null;
+    const done = () => {
+      if (!existsSync(release)) return;
+      clearInterval(poll);
+      watcher?.close();
+      resolve();
+    };
+    const poll = setInterval(done, 10);
+    try { watcher = watch(gate, done); } catch {}
     writeFileSync(join(gate, 'started'), '');
-    if (existsSync(release)) { watcher.close(); resolve(); }
+    done();
   });
   if (readFileSync(release, 'utf8') === 'fail') process.exit(1);
 }
@@ -44,12 +50,15 @@ process.exit(await Bun.spawn([${JSON.stringify(git)}, ...args], {
     this.env.PATH = bin + ":" + this.env.PATH;
   }
   private arm(operation: "branches" | "worktree" | "review") {
-    for (const file of ["started", "release"]) rmSync(join(this.gate, file), { force: true });
-    writeFileSync(join(this.gate, "armed"), operation);
+    for (const file of ["started", "release", "armed.tmp", "release.tmp"])
+      rmSync(join(this.gate, file), { force: true });
+    writeFileSync(join(this.gate, "armed.tmp"), operation);
+    renameSync(join(this.gate, "armed.tmp"), join(this.gate, "armed"));
   }
   private release(fail = false) {
     rmSync(join(this.gate, "armed"), { force: true });
-    writeFileSync(join(this.gate, "release"), fail ? "fail" : "ok");
+    writeFileSync(join(this.gate, "release.tmp"), fail ? "fail" : "ok");
+    renameSync(join(this.gate, "release.tmp"), join(this.gate, "release"));
   }
   async test_a_reload_closes_subscriptions_and_a_viewer_resumes_its_link() {
     const viewer = new viewer_connection.Connection(this.path),
@@ -392,4 +401,4 @@ process.exit(await Bun.spawn([${JSON.stringify(git)}, ...args], {
     }
   }
 }
-registerCase("Rpc", Rpc);
+registerCase("Rpc", Rpc, { concurrent: true });
