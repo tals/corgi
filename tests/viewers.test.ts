@@ -343,7 +343,8 @@ process.stdout.write("PREFIX_READY");
     this.assertTrue(/By Workspace +Adaptive ▶ ● ○ ›/.test(rows[17]));
     this.assertTrue(/All agents +Adaptive ▶ ● ○ ›/.test(rows[18]));
     this.assertIn("⊟ Dual View", rows[19]);
-    this.assertTrue(/✓ By Workspace +Adaptive ▶ ● ○ ›/.test(rows[20]));
+    // The old viewer saved Manual for this scope. Only the other views default to Adaptive.
+    this.assertTrue(/✓ By Workspace +Manual ›/.test(rows[20]), rows[20]);
     this.assertTrue(/All agents +Adaptive ▶ ● ○ ›/.test(rows[21]));
     this.assertTrue(rows[22].trim().startsWith("╰"));
     this.assertFalse(rows.slice(15, 24).some(row => row.includes("Other")));
@@ -373,7 +374,7 @@ process.stdout.write("PREFIX_READY");
     this.assertTrue(sidebar().some(line => line.includes("Alpha")));
     const savedAll = JSON.parse(readFileSync(this.configFile(), "utf8"));
     this.assertEqual(savedAll.sidebar_render, "dual_all");
-    this.assertEqual(savedAll.sidebar_sorts, undefined);
+    this.assertEqual(savedAll.sidebar_sorts, { dual_workspace: "manual" });
     const migrated = JSON.parse(readFileSync(preferences, "utf8"));
     this.assertFalse("agents" in migrated || "agent_sort" in migrated);
     await a.close();
