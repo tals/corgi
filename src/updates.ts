@@ -164,6 +164,21 @@ function launcherScript(pid: number) {
   const cwd = processCwd(pid);
   return cwd && fileIdentity(join(cwd, script));
 }
+/** The daemon postpones reload during sign-in and sign-out. Standalone
+ * commands hold the installation's activation lock until the edit finishes. */
+let accountWriter: string | null = null;
+export async function holdActivation(exe: string) {
+  const root = managed(release(exe), exe);
+  if (!root) return;
+  const unlock = await setupLock(root, 3000);
+  accountWriter = root;
+  return {
+    [Symbol.dispose]() {
+      accountWriter = null;
+      unlock();
+    },
+  };
+}
 /** The old launcher starts account commands that rewrite accounts.json directly.
  * Check only when changing its format, after the launcher has switched. */
 export function canMigrateAccounts(exe: string): boolean {
@@ -171,7 +186,11 @@ export function canMigrateAccounts(exe: string): boolean {
     root = managed(rel, exe);
   if (!root) return true;
   // A stopped rollback exports the file while this release is still current.
-  if (pointer(root, "current") !== rel.version || activating(exe)) return false;
+  if (pointer(root, "current") !== rel.version) return false;
+  // The command already waited for old writers. Any launcher starting under
+  // its lock can only select this release, even before the first account exists.
+  if (root === accountWriter) return true;
+  if (activating(exe)) return false;
   const releases = join(root, "releases"),
     launchers = [launcherOf(root), join(root, "bin", "corgi")].map(fileIdentity),
     shell = realpathSync("/bin/sh"),

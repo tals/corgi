@@ -588,6 +588,18 @@ updateTest("a first account saved while the launcher is switching also migrates"
   expect(JSON.parse(await readFile(file, "utf8")).accounts["codex/default"].label).toBe("personal");
 });
 
+async function pause(script: string, setup: string, ready: string, resume: string) {
+  await writeFile(
+    script,
+    `#!/bin/sh
+${setup}
+touch ${quote(ready)}
+while [ ! -f ${quote(resume)} ]; do sleep 0.05; done
+`,
+    { mode: 0o755 },
+  );
+}
+
 async function slowLogout(c: Context) {
   const folder = join(c.env.XDG_STATE_HOME, "corgi", "accounts", "claude", "1"),
     file = join(c.env.XDG_STATE_HOME, "corgi", "accounts.json"),
@@ -608,17 +620,6 @@ async function slowLogout(c: Context) {
     ],
   };
   await writeFile(file, JSON.stringify(legacy));
-  async function pause(script: string, setup: string, ready: string, resume: string) {
-    await writeFile(
-      script,
-      `#!/bin/sh
-${setup}
-touch ${quote(ready)}
-while [ ! -f ${quote(resume)} ]; do sleep 0.05; done
-`,
-      { mode: 0o755 },
-    );
-  }
   await pause(join(c.home, "cat"), '/bin/cat "$@"', selected, run);
   await pause(logout, '[ "$1 $2" = "auth logout" ] || exit 0', started, finish);
   return { dir, work, file, legacy, logout, selected, run, started, finish };
@@ -667,6 +668,55 @@ updateTest("account migration waits for a command already running from the previ
     work: { provider: "claude", dir: work },
     ...(!oldWriter && { slow: { provider: "claude", dir } }),
   });
+});
+
+updateTest("rollback waits for the first standalone account sign-in to finish", async c => {
+  await c.cli(["update"]);
+  const agent = join(c.home, "claude"),
+    file = join(c.env.XDG_STATE_HOME, "corgi/accounts.json"),
+    selected = join(c.home, "selected"),
+    run = join(c.home, "run"),
+    finish = join(c.home, "finish");
+  await pause(join(c.home, "cat"), '/bin/cat "$@"', selected, run);
+  await writeFile(
+    agent,
+    `#!/bin/sh
+login="$CLAUDE_CONFIG_DIR/.claude.json"
+if [ "$1 $2" = "auth logout" ]; then exit 0; fi
+if [ "$1 $2" = "auth status" ]; then grep -q oauthAccount "$login"; exit $?; fi
+if grep -q oauthAccount "$login" 2>/dev/null; then echo "Agent running"; exec sleep 30; fi
+echo "Select login method:"
+while [ ! -f ${quote(finish)} ]; do sleep 0.05; done
+echo '{"oauthAccount":{"emailAddress":"work@example.com","accountUuid":"work","organizationUuid":"org"},"hasCompletedOnboarding":true}' > "$login"
+exec sleep 30
+`,
+    { mode: 0o755 },
+  );
+  const terminal = await Pty.spawn([c.bin, "account", "add", "claude", "work"], {
+    env: { ...c.env, CORGI_CLAUDE_BIN: agent },
+    cols: 160,
+    rows: 40,
+  });
+  const lock = openSync(join(c.root, "activation.lock"), "a", 0o600);
+  let rollback, result;
+  try {
+    await terminal.waitFor("Select login method");
+    expect(flock(lock)).toBe(false);
+    // Another launcher selecting the same release cannot interrupt adoption.
+    rollback = c.exec([c.bin, "update", "rollback"], { ...c.env, PATH: c.home + ":" + c.env.PATH }, false);
+    await waitFor(() => Bun.file(selected).exists());
+    await writeFile(finish, "go");
+    await terminal.waitFor("Agent running", 15000);
+    expect(flock(lock)).toBe(true);
+    expect(JSON.parse(await readFile(file, "utf8")).accounts.work.provider).toBe("claude");
+  } finally {
+    closeSync(lock);
+    await writeFile(run, "go");
+    await terminal.close();
+    result = await rollback;
+  }
+  expect(result?.code).toBe(0);
+  expect((await c.cli(["account", "list"])).out).toContain("work@example.com");
 });
 
 updateTest("rollback waits for a standalone account removal to finish", async c => {

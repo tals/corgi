@@ -439,13 +439,6 @@ export function activate(): void {
       rmSync(join(base(), name), { force: true });
   });
 }
-/** The daemon already holds off reload during removal. A standalone CLI must
- * keep the updater out from sign-out through the inventory write. */
-export async function holdActivation() {
-  const exe = build_id.self(),
-    root = updates.managed(updates.release(exe), exe);
-  if (root) return { [Symbol.dispose]: await updates.setupLock(root, 3000) };
-}
 function readDisk(mode: Write | "read" = "read"): Snapshot & { format: string | null } {
   const replace = mode === "replace";
   let raw;
