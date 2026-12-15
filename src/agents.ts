@@ -60,6 +60,8 @@ export class Agent {
   /** When its current stretch of work began, in µs; 0 at rest. */
   working_since = 0;
   updated_at = 0;
+  /** The turn and finished turns as of its last ring for input; kept out of saved state. */
+  #rang: { epoch: number; completed: bigint } | null = null;
   constructor(fields: Partial<Agent> = {}) {
     Object.assign(this, fields);
   }
@@ -89,6 +91,7 @@ export class Agent {
     out.cwd = new Path(this.cwd.text());
     out.subagents = { ...this.subagents };
     out.observation = new observation.State({ ...this.observation });
+    out.#rang = this.#rang;
     return out;
   }
   /** Saved identity and unread results, without a running process's state. */
@@ -154,7 +157,38 @@ export class Agent {
   }
   acknowledge() {
     this.attention = "none";
+    this.#rang = null;
     this.readThrough(this.observation.completed);
+  }
+  /** The user saw it as it was at `attention_at`, its `changed_at` then, and read through `through`. */
+  seen(through: bigint, attention_at: bigint | null) {
+    if (attention_at !== null && attention_at === BigInt(this.changed_at)) {
+      this.attention = "none";
+      this.#rang = null;
+    }
+    this.readThrough(through);
+  }
+  /** Whether `ding`, observed in its current state, rings. Needing input
+   * rings once until the user sees it, it rests, finishes a turn or starts
+   * another, so a state that flaps while it waits doesn't ring again. */
+  ring(ding: boolean, watched = false) {
+    // A watched prompt can ring without leaving attention for the viewer to acknowledge.
+    if (watched) {
+      this.#rang = null;
+      return ding;
+    }
+    const rang = this.#rang;
+    if (
+      rang &&
+      (rang.epoch !== this.turn_epoch ||
+        rang.completed !== this.observation.completed ||
+        !["working", "blocked"].includes(this.state))
+    )
+      this.#rang = null;
+    if (!ding || this.state !== "blocked") return ding;
+    if (this.#rang) return false;
+    this.#rang = { epoch: this.turn_epoch, completed: this.observation.completed };
+    return true;
   }
   readThrough(through: bigint) {
     this.observation.acknowledge(through);
@@ -395,6 +429,7 @@ export class Agent {
       }
     }
     if (start || next === "working") this.attention = this.observation.unread() ? "finished" : "none";
+    if (event === "prompt") this.#rang = null;
     if (this.observation.pending_stop && hook.outcome)
       return this.endTurn(this.turnId(), hook.outcome, "hook", now) && !watched;
     if (this.observation.pending_stop) return false;
@@ -427,6 +462,7 @@ export class Agent {
   }
   observeAnswer(next: State, now: number) {
     if (this.state !== "blocked") return;
+    this.#rang = null;
     if (next === "working") {
       this.state = "working";
       this.changed_at = now;

@@ -934,3 +934,166 @@ test("Antigravity live screen progress feeds summaries without ping-ponging with
   await pollTranscript();
   expect(slot.commentary.text()).toBe("Latest agent update: Earlier transcript summary.");
 });
+
+/** Each ringing call to `server.attention`, with the state it rang for. */
+function rings(server: Server) {
+  const spy = spyOn(server, "attention");
+  afterEach(() => spy.mockRestore());
+  return () => spy.mock.calls.filter(([ding]) => ding).map(([, state]) => state);
+}
+
+function observedCodex() {
+  const { server, pane, terminal, registry } = fixture();
+  terminal.exited = true;
+  const actor = registry.get("codex", id);
+  pane.attachment.select(actor);
+  const workers = start(server);
+  workers.transcripts.stop();
+  workers.usage.stop();
+  workers.summaries.stop();
+  for (const { observer } of workers.observers.values()) observer.stop();
+  workers.observers.clear();
+  workers.settling = 1;
+  const queue: Snapshot[] = [];
+  workers.observers.set("codex\0", {
+    provider: "codex",
+    account: "",
+    observer: {
+      running: true,
+      stopping: false,
+      reconcile() {},
+      run: async () => {},
+      take: () => queue.splice(0),
+      takeMissed: () => [],
+      stop() {},
+    },
+  });
+  let at = Date.now() * 1000;
+  const rang = rings(server),
+    observe = async (state: "idle" | "working" | "blocked", turn = "turn-1", outcome: Snapshot["outcome"] = null) => {
+      const snapshot = new Snapshot(
+        { pane: pane.id, pid: 42, generation: pane.attachment.generation, actor: actor.id },
+        id,
+        state,
+      );
+      snapshot.turn = new Turn(turn);
+      snapshot.outcome = outcome;
+      snapshot.observed_at = at += 1000;
+      queue.push(snapshot);
+      await tick(server);
+    };
+  return { server, pane, terminal, actor, observe, rang };
+}
+
+test("a Codex question first reported by a hook stays quiet when snapshots disagree", async () => {
+  const { server, actor, observe, rang } = observedCodex();
+  await observe("working");
+  hook(server, {
+    pane: 1,
+    provider: "codex",
+    seq: BigInt(actor.state.last_seq) + 1n,
+    pid: 0,
+    background: false,
+    event: { hook_event_name: "PreToolUse", session_id: id, tool_name: "request_user_input" },
+  });
+  expect(rang()).toEqual(["blocked"]);
+  await observe("working");
+  expect(actor.state.state).toBe("working");
+  await observe("blocked");
+  expect(actor.state.attention).toBe("needs_input");
+  expect(rang()).toEqual(["blocked"]);
+});
+
+for (const state of ["blocked", "working"] as const)
+  test(`watching a ${state} snapshot lets the next question ring without an acknowledgement`, async () => {
+    const { server, pane, terminal, observe, rang } = observedCodex();
+    pane.detection.pid = 0;
+    terminal.exited = false;
+    const due = spyOn(pane, "detectionDue").mockReturnValue(false);
+    afterEach(() => due.mockRestore());
+    await observe("working");
+    await observe("blocked");
+    server.clients.push({ dead: false, viewer: true, watched: true, view_focus: pane.id, touched: Date.now() } as any);
+    await observe(state);
+    server.clients.pop();
+    await observe("working");
+    await observe("blocked");
+    expect(rang()).toEqual(["blocked", "blocked"]);
+  });
+
+test("a conversation whose snapshots flap while it waits rings for input once until seen or idle", async () => {
+  const { actor, observe, rang } = observedCodex();
+  await observe("working");
+  await observe("blocked");
+  await observe("working");
+  await observe("blocked");
+  await observe("working");
+  await observe("blocked");
+  expect(rang()).toEqual(["blocked"]);
+  expect(actor.state.attention).toBe("needs_input");
+  actor.acknowledge(0n, BigInt(actor.state.changed_at));
+  await observe("working");
+  await observe("blocked");
+  expect(rang()).toEqual(["blocked", "blocked"]);
+  await observe("idle");
+  await observe("blocked");
+  expect(rang()).toEqual(["blocked", "blocked", "blocked"]);
+  await observe("idle", "turn-1", "completed");
+  await observe("working", "turn-2");
+  await observe("idle", "turn-2", "completed");
+  expect(rang()).toEqual(["blocked", "blocked", "blocked", "idle", "idle"]);
+});
+
+test("Claude hooks that flap while it waits ring for input once until prompted again", () => {
+  const { server, pane, registry } = fixture();
+  pane.detection.pid = 0;
+  pane.attachment.provisional.provider = "claude";
+  const rang = rings(server),
+    send = (seq: bigint, event: object) =>
+      hook(server, {
+        pane: 1,
+        provider: "claude",
+        event: { session_id: "flapping", ...event },
+        seq,
+        pid: 0,
+        background: false,
+      });
+  const ask = { hook_event_name: "Notification", notification_type: "permission_prompt" };
+  send(1n, { hook_event_name: "SessionStart" });
+  send(2n, { hook_event_name: "UserPromptSubmit" });
+  send(3n, ask);
+  send(4n, { hook_event_name: "PostToolUse", tool_name: "Bash" });
+  send(5n, ask);
+  const actor = registry.find("claude", "flapping")!;
+  expect(actor.state).toMatchObject({ state: "blocked", attention: "needs_input" });
+  expect(rang()).toEqual(["blocked"]);
+  send(6n, { hook_event_name: "UserPromptSubmit" });
+  server.clients.push({ dead: false, viewer: true, watched: true, view_focus: pane.id, touched: Date.now() } as any);
+  send(7n, ask);
+  expect(rang()).toEqual(["blocked", "blocked"]);
+  expect(actor.state.attention).toBe("none");
+  send(8n, { hook_event_name: "PostToolUse", tool_name: "Bash" });
+  server.clients.pop();
+  send(9n, ask);
+  expect(rang()).toEqual(["blocked", "blocked", "blocked"]);
+});
+
+test("a screen that flaps while it waits rings for input once until seen", () => {
+  const { server, pane, terminal } = fixture();
+  claimPane(server, { pane: 1, provider: "claude", owner: process.pid });
+  const rang = rings(server),
+    show = (screen: string) => {
+      terminal.feed("\x1b[2J\x1b[H" + screen);
+      for (let i = 0; i < 3; i++) detectPane(server, pane, null);
+    };
+  show("Working (esc to interrupt)");
+  show("Enter to confirm · Esc to cancel");
+  show("Working (esc to interrupt)");
+  show("Enter to confirm · Esc to cancel");
+  expect(pane.agent()).toMatchObject({ state: "blocked", attention: "needs_input" });
+  expect(rang()).toEqual(["blocked"]);
+  pane.agent().seen(0n, BigInt(pane.agent().changed_at));
+  show("Working (esc to interrupt)");
+  show("Enter to confirm · Esc to cancel");
+  expect(rang()).toEqual(["blocked", "blocked"]);
+});

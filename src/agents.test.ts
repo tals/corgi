@@ -501,3 +501,51 @@ test("watched hook completions suppress bells while blocked prompts still ring",
   expect(observe(agent, "antigravity", { kind: "prompt", session: "a", prompt: "step-2" }, 5n, false, 50)).toBe(false);
   expect(observe(agent, "antigravity", { kind: "stop", session: "a", outcome: "completed" }, 6n, false, 60)).toBe(true);
 });
+test("needing input rings once while its state flaps, until it is seen, rests or is prompted", () => {
+  const a = new Agent({ provider: "claude" });
+  const ring = (kind: string, seq: number) =>
+    a.ring(observe(a, "claude", { kind, session: "s", turn: "t" }, BigInt(seq), false, seq) === true);
+  expect(ring("prompt", 1)).toBe(false);
+  expect(ring("permission", 2)).toBe(true);
+  expect(ring("tool_finish", 3)).toBe(false);
+  expect(ring("permission", 4)).toBe(false);
+  // Only the sound stops: it still shows it needs you.
+  expect([a.state, a.attention]).toEqual(["blocked", "needs_input"]);
+  // Seeing an older state doesn't count.
+  a.seen(0n, 1n);
+  ring("tool_finish", 5);
+  expect(ring("permission", 6)).toBe(false);
+  a.seen(0n, BigInt(a.changed_at));
+  expect(a.attention).toBe("none");
+  ring("tool_finish", 7);
+  expect(ring("permission", 8)).toBe(true);
+  expect(ring("idle", 9)).toBe(false);
+  expect(ring("permission", 10)).toBe(true);
+  ring("tool_finish", 11);
+  expect(ring("permission", 12)).toBe(false);
+  ring("prompt", 13);
+  expect(ring("permission", 14)).toBe(true);
+  a.acknowledge();
+  ring("tool_finish", 15);
+  expect(ring("permission", 16)).toBe(true);
+});
+test("ringing for input leaves finished turns ringing and starts over with the next turn", () => {
+  const a = new Agent({ provider: "codex" });
+  a.beginTurn("a");
+  a.state = "blocked";
+  expect(a.ring(true)).toBe(true);
+  a.state = "working";
+  expect(a.ring(false)).toBe(false);
+  expect(a.ring(a.endTurn("a", "completed", "protocol", 1))).toBe(true);
+  a.beginTurn("b");
+  a.state = "blocked";
+  expect(a.ring(true)).toBe(true);
+  expect(a.ring(a.endTurn("b", "completed", "protocol", 2))).toBe(true);
+  // A new turn alone starts over, even with no rest seen between.
+  a.beginTurn("c");
+  a.state = "blocked";
+  expect(a.ring(true)).toBe(true);
+  a.setTurn("d");
+  expect(a.ring(true)).toBe(true);
+  expect(a.ring(true)).toBe(false);
+});

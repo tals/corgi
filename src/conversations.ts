@@ -292,8 +292,7 @@ export class Actor {
     return ding;
   }
   acknowledge(through: bigint, attention_at: bigint | null) {
-    if (attention_at !== null && attention_at === BigInt(this.state.changed_at)) this.state.attention = "none";
-    this.state.readThrough(through);
+    this.state.seen(through, attention_at);
   }
 }
 export class Attachment {
