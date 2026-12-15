@@ -178,9 +178,9 @@ export async function run(
     // Over SSH itself, the viewer has no browser to open.
     if (sshViewer()) return;
     const forwards = from?.machine.forwards ?? null;
-    // Another machine's localhost isn't this computer's: with no forward to it, it stays shut.
+    // Another machine's localhost isn't this computer's: with no browser here, it stays shut.
     const there = portForwards.target(url);
-    if (from?.remote && !forwards && there) {
+    if (from?.remote && there && (!forwards || !host.opens_desktop)) {
       view.notice(` No browser here to forward ${from.name}:${there.port} to`);
       return notify();
     }
@@ -277,6 +277,7 @@ export async function run(
       connection_hover.notice = `Stopped forwarding ${endpoint!.name}:${forward.port}`;
       return;
     }
+    if (!host.opens_desktop) return;
     try {
       openers.open(forward.url);
       connection_hover.notice = `Opened ${forward.url}`;
@@ -983,6 +984,7 @@ export async function run(
           height,
           performance.now(),
           cardPorts(card_endpoint),
+          host.opens_desktop,
         );
         view.sync_notice = syncNotice(Date.now());
         frame = active.render();

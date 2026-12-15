@@ -419,3 +419,27 @@ test("card draws rounded popover chrome and keeps its divider inside on short 12
   expect(barRow[pinned.rect.x]).toBe("│");
   expect(barRow[pinned.rect.x + pinned.rect.w - 1]).toBe("│");
 });
+
+test("card still exposes manual port forwarding without a desktop browser and omits the open action", () => {
+  const hover = new Hover(),
+    atlas = connection("atlas"),
+    header = { machine: "atlas", rect: new Rect(1, 2, 30, 1) };
+  hover.move(header, 10, 2, 0);
+  const empty = hover.update(atlas, 120, 40, 1000, [], false)!;
+  const emptyText = screen(empty);
+  expect(emptyText).toContain("Forwarded ports");
+  expect(emptyText).toContain("+ Forward port");
+  expect(emptyText).toContain("Forward a remote port to localhost on this computer");
+
+  const ports = [{ forward: forward(5173, 5173), name: "vite" }];
+  hover.update(atlas, 120, 40, 1010, ports, false);
+  hover.pin();
+  const pinned = hover.update(atlas, 120, 40, 1020, ports, false)!;
+  const pinnedText = screen(pinned);
+  expect(pinnedText).toContain("localhost:5173");
+  expect(pinnedText).toContain("x stop");
+  expect(pinnedText).not.toContain("↵ open");
+  const bar = pinned.rect.y + pinned.rect.h - 3;
+  expect(buttonAt(pinned, pinned.rect.x + pinned.rect.w - 4, bar)).toBe("stop");
+  expect(buttonAt(pinned, pinned.rect.x + pinned.rect.w - 11, bar)).toBeNull();
+});

@@ -337,6 +337,8 @@ export interface Ports {
   adding: AddPort | null;
   /** Pointer location for subtle hover highlights on interactive controls. */
   pointer: { x: number; y: number } | null;
+  /** Whether this host can open forwarded URLs in a desktop browser. */
+  can_open?: boolean;
 }
 export interface Card {
   rect: Rect;
@@ -523,12 +525,16 @@ export function portAt(card: Card, x: number, y: number): Forward | null {
     i = y - first;
   return i >= 0 && i < ports.room ? (ports.list[ports.offset + i]?.forward ?? null) : null;
 }
-function buttonSpans(rect: Rect): { button: "open" | "stop"; key: string; label: string; x: number; width: number }[] {
+function buttonSpans(
+  rect: Rect,
+  can_open = true,
+): { button: "open" | "stop"; key: string; label: string; x: number; width: number }[] {
   let x = rect.x + rect.w - 2;
-  return [
-    { button: "stop" as const, key: "x", label: "stop" },
-    { button: "open" as const, key: "↵", label: "open" },
-  ].map(b => {
+  const items: { button: "open" | "stop"; key: string; label: string }[] = [
+    { button: "stop", key: "x", label: "stop" },
+    ...(can_open ? [{ button: "open" as const, key: "↵", label: "open" }] : []),
+  ];
+  return items.map(b => {
     const width = text.displayWidth(`${b.key} ${b.label}`);
     x -= width;
     const span = { ...b, x, width };
@@ -549,7 +555,7 @@ export function buttonAt(card: Card, x: number, y: number): Button | null {
     return null;
   }
   if (!ports.pinned || !ports.list.length || y !== barY(card.rect)) return null;
-  return buttonSpans(card.rect).find(b => x >= b.x - 1 && x <= b.x + b.width)?.button ?? null;
+  return buttonSpans(card.rect, ports.can_open !== false).find(b => x >= b.x - 1 && x <= b.x + b.width)?.button ?? null;
 }
 /** What interactive part of the add-port bar is under (`x`, `y`). */
 export function addHit(card: Card, x: number, y: number): AddHit | null {
@@ -732,6 +738,7 @@ export class Hover {
     rows: number,
     now: number,
     ports: Port[] | null = null,
+    can_open = true,
   ): Card | null {
     if (!this.target || !connection || connection.name !== this.target.machine || cols < 32 || rows < 12) {
       this.clear();
@@ -789,6 +796,7 @@ export class Hover {
         notice: this.notice,
         adding: this.adding,
         pointer: this.pointer,
+        can_open,
       },
     });
   }
@@ -1036,9 +1044,19 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
 
   if (ports.adding) return drawAddBar(w, rect, ports, ports.adding);
 
+  const can_open = ports.can_open !== false;
   const y = barY(rect);
   if (!ports.list.length) {
-    at(w, x, heading + 1, muted, "Open a localhost link from this machine, or forward a port", width);
+    at(
+      w,
+      x,
+      heading + 1,
+      muted,
+      can_open
+        ? "Open a localhost link from this machine, or forward a port"
+        : "Forward a remote port to localhost on this computer",
+      width,
+    );
     at(w, x, y + 1, faint, "+ forward port", width);
     return null;
   }
@@ -1048,14 +1066,23 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
   }
   w.write(w.cup(y + 1, rect.x + 2) + bar);
   w.splat(" ", Math.max(0, rect.w - 2));
-  const spans = buttonSpans(rect),
+  const spans = buttonSpans(rect, can_open),
     left = spans.at(-1)!.x - 2 - x;
-  at(w, x, y, bar, ports.notice || ports.selected?.url || "", left);
+  const summary =
+    ports.notice || (can_open ? ports.selected?.url : ports.selected ? `localhost:${ports.selected.local}` : "") || "";
+  at(w, x, y, bar, summary, left);
   for (const b of spans) {
     const off = ports.selected === null;
     at(w, b.x, y, off ? bar_off : bar_key, b.key, 1);
     at(w, b.x + 2, y, off ? bar_off : bar_faint, b.label, text.displayWidth(b.label));
   }
-  at(w, x, y + 1, faint, "↑↓ select  ↵ open  x stop  + forward  esc close", width);
+  at(
+    w,
+    x,
+    y + 1,
+    faint,
+    can_open ? "↑↓ select  ↵ open  x stop  + forward  esc close" : "↑↓ select  x stop  + forward  esc close",
+    width,
+  );
   return null;
 }

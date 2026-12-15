@@ -24,7 +24,6 @@ import * as protocol from "./protocol";
 import * as rpc_http from "./rpc_http";
 import * as i18n from "./i18n";
 import { sshViewer } from "./trackers/ports";
-import * as webLinks from "./web_links";
 import { Forwards, type Link } from "./port_forwards";
 
 /** A request that must run once, waiting for its reply. It gets its number
@@ -231,8 +230,8 @@ export class Endpoint {
     this.sample = newPath(false, false);
     this.machine = new Machine(this.transport(), this.name, remote);
     // Forwards outlive paths: each connection takes the current one's way.
-    // With no browser here, there's nothing to forward links to.
-    if (this.sample.ports && webLinks.opensLinks())
+    // Manual TCP forwarding works even without a desktop browser on this host.
+    if (this.sample.ports)
       this.machine.forwards = new Forwards({
         prepare: signal => this.ports().prepare(signal),
         dial: (host, port) => this.ports().dial(host, port),

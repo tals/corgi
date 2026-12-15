@@ -1469,3 +1469,16 @@ function queued(endpoint: Endpoint): number[] {
   const events: Input[] = Reflect.get(Reflect.get(endpoint, "input"), "events");
   return Array.from(Buffer.concat(events.map(input => input.bytes)));
 }
+
+test("an SSH endpoint enables port forwarding even when this host has no desktop browser", async () => {
+  const endpoint = sshEndpoint(
+    { name: "work", target: "work", socket: "/tmp/unused.sock", home: "/tmp", executable: "/tmp/corgi" },
+    new Probe(),
+    new Host(),
+  );
+  try {
+    expect(endpoint.machine.forwards).not.toBeNull();
+  } finally {
+    await endpoint.close();
+  }
+});
