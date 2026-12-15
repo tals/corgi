@@ -354,13 +354,17 @@ test("AddPort supports colon jump, paste formats, validation errors, and immedia
   expect(adding.validate()).toBeNull();
   expect(adding.error).toContain("1–65535");
 
-  // Typing remote:local jumps straight to the local field on ":".
+  // Typing remote:local jumps straight to the local field on ":", both one key at a time and grouped.
   for (const ch of "3000:9000") adding.key(null, ch, 10);
   expect(adding.remote).toBe("3000");
   expect(adding.local).toBe("9000");
   expect(adding.local_open).toBe(true);
   expect(adding.custom).toBe(true);
   expect(adding.validate()).toEqual({ port: 3000, local: 9000, preferred: null });
+
+  const grouped = new AddPort();
+  grouped.key(null, "3000:9000", 10);
+  expect([grouped.remote, grouped.local, grouped.custom]).toEqual(["3000", "9000", true]);
 
   // Out-of-range port produces a validation error.
   const bad = new AddPort();
@@ -387,4 +391,31 @@ test("AddPort supports colon jump, paste formats, validation errors, and immedia
   // Cancelling with pointer outside closes the card when empty.
   hover.cancelAdd();
   expect(hover.card).toBeNull();
+});
+
+test("card draws rounded popover chrome and keeps its divider inside on short 12-row screens", () => {
+  const hover = new Hover(),
+    atlas = connection("atlas"),
+    ports = Array.from({ length: 6 }, (_, i) => ({ forward: forward(3000 + i), name: "" }));
+  hover.move({ machine: "atlas", rect: new Rect(1, 2, 24, 1) }, 10, 2, 0);
+  const card = hover.update(atlas, 80, 12, 1000, ports)!;
+  expect(card.rect.h).toBe(10);
+  expect(card.ports!.room).toBeLessThanOrEqual(2);
+  const rows = screen(card, 80, 12).split("\n");
+  // Nothing draws above or below the card's rect.
+  for (let y = 0; y < card.rect.y; y++) expect(rows[y].trim()).toBe("");
+  for (let y = card.rect.y + card.rect.h; y < rows.length; y++) expect(rows[y].trim()).toBe("");
+  const top = rows[card.rect.y].slice(card.rect.x, card.rect.x + card.rect.w);
+  const bottom = rows[card.rect.y + card.rect.h - 1].slice(card.rect.x, card.rect.x + card.rect.w);
+  expect(top).toBe(`╭${"─".repeat(card.rect.w - 2)}╮`);
+  expect(bottom).toBe(`╰${"─".repeat(card.rect.w - 2)}╯`);
+  // Interior rows keep vertical borders intact, including pinned bars and the joined section divider.
+  hover.pin();
+  const pinned = hover.update(atlas, 80, 12, 1010, ports)!;
+  const pinnedRows = screen(pinned, 80, 12).split("\n");
+  const divider = pinnedRows.find(row => row.includes("├"));
+  expect(divider?.slice(pinned.rect.x, pinned.rect.x + pinned.rect.w)).toBe(`├${"─".repeat(pinned.rect.w - 2)}┤`);
+  const barRow = pinnedRows[pinned.rect.y + pinned.rect.h - 3];
+  expect(barRow[pinned.rect.x]).toBe("│");
+  expect(barRow[pinned.rect.x + pinned.rect.w - 1]).toBe("│");
 });

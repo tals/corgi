@@ -247,8 +247,10 @@ export class AddPort {
         this.syncCustom(now);
         return "none";
       default:
-        if (char === ":" && this.focus === "remote" && f.value.length > 0) this.openLocal();
-        else if (/^\d+$/.test(char)) this.insertDigits(char, now);
+        for (const ch of char) {
+          if (ch === ":" && this.focus === "remote" && this.fields.remote.value.length > 0) this.openLocal();
+          else if (ch >= "0" && ch <= "9") this.insertDigits(ch, now);
+        }
         return "none";
     }
   }
@@ -352,6 +354,11 @@ export type AddHit =
   | { kind: "submit" };
 /** At most this many port rows; more scroll. */
 const port_rows = 6;
+/** At most this many port rows fit in a card of height `h` while keeping
+ * its border, header line, divider, bar and footer inside the box. */
+function maxPortRoom(h: number): number {
+  return Math.max(1, Math.min(port_rows, h - 8));
+}
 
 let row: string,
   row_faint: string,
@@ -744,12 +751,13 @@ export class Hover {
     // the details above the ports, whose lines are cut short instead.
     const count = ports?.length ?? 0;
     if (!this.size || this.size.cols !== cols || this.size.rows !== rows) {
-      const room = Math.min(port_rows, count),
-        section = ports ? Math.max(1, room) + 5 : 0;
-      this.size = { cols, rows, room, h: Math.min(rows - 2, lines.length + 2 + section) };
+      const wanted = Math.min(port_rows, count),
+        section = ports ? Math.max(1, wanted) + 5 : 0,
+        h = Math.min(rows - 2, lines.length + 2 + section),
+        room = Math.min(wanted, maxPortRoom(h));
+      this.size = { cols, rows, room, h };
     } else if (count > this.size.room && this.size.room < port_rows) {
-      const max_room = Math.max(1, this.size.h - 10);
-      this.size = { ...this.size, room: Math.min(port_rows, max_room, count) };
+      this.size = { ...this.size, room: Math.min(count, maxPortRoom(this.size.h)) };
     }
     const size = this.size;
     if (!ports?.some(p => p.forward === this.selected)) {
@@ -804,13 +812,22 @@ function status(forward: Forward): { label: string; color: palette.Token } {
   }
 }
 
-/** Draws `card` and returns the cursor position inside an active input, or null. */
+/** Draws `card` inside rounded popover chrome and returns the cursor position inside an active input, or null. */
 export function draw(w: text.Writer, card: Card): { x: number; y: number } | null {
   const { rect, lines, ports } = card;
   const style = new palette.Style({ fg: "text", bg: "surface" }).sgr();
+  const inner = Math.max(0, rect.w - 2);
   for (let y = 0; y < rect.h; y++) {
-    w.write(w.cup(rect.y + y + 1, rect.x + 1) + style);
-    w.splat(" ", rect.w);
+    w.write(w.cup(rect.y + y + 1, rect.x + 1) + rule_style);
+    if (y === 0 || y === rect.h - 1) {
+      w.write(y === 0 ? "╭" : "╰");
+      w.write("─".repeat(inner));
+      w.write(y === 0 ? "╮" : "╯");
+    } else {
+      w.write("│" + style);
+      w.splat(" ", inner);
+      w.write(rule_style + "│");
+    }
   }
   // The measurements take what the ports leave.
   const room = (ports ? portsTop(rect, ports) : rect.y + rect.h - 1) - rect.y - 1;
@@ -878,8 +895,8 @@ function drawAddBar(w: text.Writer, rect: Rect, ports: Ports, adding: AddPort): 
     hot = new palette.Style({ fg: "hot", bg: "surface" }).sgr(),
     muted = new palette.Style({ fg: "muted", bg: "surface" }).sgr();
 
-  w.write(w.cup(y + 1, rect.x + 1) + bar);
-  w.splat(" ", rect.w);
+  w.write(w.cup(y + 1, rect.x + 2) + bar);
+  w.splat(" ", Math.max(0, rect.w - 2));
 
   if (layout.label_x !== null) at(w, layout.label_x, y, bar_faint, "Port", 4);
   drawPortInput(w, layout.remote_x, y, adding.remote, "port", adding.focus === "remote", adding.remote_selected);
@@ -968,8 +985,9 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
     faint = new palette.Style({ fg: "faint", bg: "surface" }).sgr(),
     muted = new palette.Style({ fg: "muted", bg: "surface" }).sgr();
 
-  // Quiet boundary separating connection measurements from port forwarding.
-  w.write(w.cup(rule + 1, x + 1) + rule_style + "─".repeat(Math.max(0, width)));
+  // Quiet boundary joining the card's border between measurements and port forwarding.
+  if (rule > rect.y && rule < rect.y + rect.h - 1)
+    w.write(w.cup(rule + 1, rect.x + 1) + rule_style + "├" + "─".repeat(Math.max(0, rect.w - 2)) + "┤");
 
   const add = addButtonSpan(rect, ports);
   const title_width = add ? Math.max(0, add.x - x - 1) : width;
@@ -1028,8 +1046,8 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
     at(w, x, y + 1, faint, "↑↓ or click to select · + forward port", width);
     return null;
   }
-  w.write(w.cup(y + 1, rect.x + 1) + bar);
-  w.splat(" ", rect.w);
+  w.write(w.cup(y + 1, rect.x + 2) + bar);
+  w.splat(" ", Math.max(0, rect.w - 2));
   const spans = buttonSpans(rect),
     left = spans.at(-1)!.x - 2 - x;
   at(w, x, y, bar, ports.notice || ports.selected?.url || "", left);
