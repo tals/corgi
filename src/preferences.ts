@@ -28,11 +28,11 @@ import type { Paths } from "./preference_files";
 import type { ViewerFiles as Files } from "./persist/revision_values";
 import * as locale from "./locale";
 import * as i18n from "./i18n";
-import * as state_formats from "./persist/state_formats";
+import * as viewerMigrations from "./persist/viewer_migrations";
 export type { Paths } from "./preference_files";
 export const { path, configPath, paths, sharedLock } = preferenceFiles;
 const { readRaw, same } = preferenceFiles;
-const history = state_formats.viewer;
+const { upgrade } = viewerMigrations;
 
 /** Resource readings shown in the sidebar. Disabling removes the row and,
  * once every attached viewer is off, stops the daemon's sampling. Settings
@@ -150,13 +150,6 @@ export type Reading = {
   problems: Problem[];
 };
 type Raw = Record<string, unknown>;
-/** Steps the files to this build's revision. Files from a newer build stay
- * as they are, read as far as this build can. */
-function upgrade(files: Files): Files {
-  const from = preferenceFiles.stamp(files.viewer);
-  if (!history.ancestors.includes(from) || from === history.current) return files;
-  return history.up(files, from) as Files;
-}
 /** Exports files at this build's revision for a reader at `target`. Older
  * viewers reject the whole file for one bad setting, so their copy contains
  * only settings they can use. The original config stays available on upgrade. */
@@ -174,7 +167,7 @@ export function downgrade(files: Files, target: string): Files {
     if (Object.hasOwn(files.config, "prefix")) config.prefix = files.config.prefix;
     input = { viewer: files.viewer, config };
   }
-  const output = preferenceFiles.downgrade(input, target);
+  const output = viewerMigrations.downgrade(input, target);
   if (legacy) {
     const prefix = output.config?.prefix;
     output.config = structuredClone(files.config);
@@ -382,7 +375,7 @@ export function write(value: Preferences, where = paths()): void {
     where,
     files => {
       files.config = {};
-      files.viewer = { format: history.current };
+      files.viewer = { format: viewerMigrations.current };
       for (const [key, field] of Object.entries(value))
         assign(settings.includes(key) ? files.config : files.viewer, key, field);
     },
@@ -390,7 +383,7 @@ export function write(value: Preferences, where = paths()): void {
   );
 }
 type Options = {
-  /** Only a new viewer or an explicit migration takes over a rolled-back file. */
+  /** Upgrade the files at startup. */
   migrate?: boolean;
   /** Unless false, an edit that would make another setting or shortcut fall back throws. */
   strict?: boolean;
@@ -408,7 +401,7 @@ type Plan = {
   /** Files this build can't read, which it never writes. */
   unreadable: { viewer: boolean; config: boolean };
 };
-/** Steps both files, then applies the edit. An unreadable file is never written
+/** Applies an edit to the files on disk. An unreadable file is never written
  * and blocks migration, since viewer.json may still hold settings. */
 function plan(where: Paths, edit: Edit, options: Options = {}): Plan {
   const attempt = (file: string): { raw: Raw | null; error: Error | null } => {
@@ -426,10 +419,9 @@ function plan(where: Paths, edit: Edit, options: Options = {}): Plan {
     viewer: viewer.raw ?? (viewer.error ? {} : (options.base ?? {})),
     config: config.error ? {} : config.raw,
   };
-  const steps = !viewer.error && !config.error && preferenceFiles.known(start.viewer),
-    files: Files = structuredClone(steps ? upgrade(start) : start);
-  if (steps) files.viewer.format = history.current;
-  const stepped = structuredClone(files),
+  // Unstamped files hold settings that must move before config.json is created.
+  const base = !viewer.error && !config.error && (options.migrate || !start.viewer.format) ? upgrade(start) : start;
+  const files = structuredClone(base),
     current = new Preferences();
   readState(files.viewer, current);
   const skipped = readSettings(files.config ?? {}, current).map(p => p.field);
@@ -443,8 +435,10 @@ function plan(where: Paths, edit: Edit, options: Options = {}): Plan {
   };
   for (const part of ["viewer", "config"] as const) {
     const block = blocked[part];
-    if (block && !same(files[part], stepped[part])) throw cantRead(block.file, block.error);
+    if (block && !same(files[part], base[part])) throw cantRead(block.file, block.error);
   }
+  if (!same(files.config, base.config) && viewerMigrations.older(base))
+    throw Error("Corgi changed versions. Reopen the viewer to edit settings.");
   const prefs = new Preferences();
   readState(files.viewer, prefs);
   if (viewer.error) prefs.onboarding_complete = true;
@@ -458,16 +452,7 @@ function plan(where: Paths, edit: Edit, options: Options = {}): Plan {
  * neither when either would be too large to read back. */
 function save(where: Paths, edit: Edit, options: Options = {}): Preferences {
   return preferenceFiles.locked(where, () => {
-    const { disk, files: planned, prefs, unreadable } = plan(where, edit, options);
-    // An outgoing viewer can still save a scroll or a setting after handoff.
-    // Keep those edits in the release's format until a new viewer starts.
-    const keep =
-      !options.migrate &&
-      !unreadable.config &&
-      disk.viewer?.format === preferenceFiles.previousViewer &&
-      !preferenceFiles.hasSidebar(disk.config);
-    const files = keep ? preferenceFiles.downgrade(planned, preferenceFiles.previousViewer) : planned;
-    if (keep && !disk.config && files.config && !Object.keys(files.config).length) files.config = null;
+    const { disk, files, prefs, unreadable } = plan(where, edit, options);
     const writes: [string, string][] = [];
     if (!unreadable.config && files.config !== null && !same(files.config, disk.config))
       writes.push([where.config, preferenceFiles.serialize(where.config, files.config)]);

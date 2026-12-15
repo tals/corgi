@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto";
 import { flock } from "./native_bridge";
 import * as os from "./os";
 import * as i18n from "./i18n";
-import * as state_formats from "./persist/state_formats";
+import * as viewerMigrations from "./persist/viewer_migrations";
 import type { ViewerFiles as Files } from "./persist/revision_values";
 
 type Raw = Record<string, unknown>;
@@ -42,47 +42,24 @@ export type Paths = { viewer: string; config: string; lock?: string };
 export function paths(env = process.env): Paths {
   return { viewer: path(env), config: configPath(env), lock: sharedLockPath(env) };
 }
-const history = state_formats.viewer,
-  /** The revision of a viewer.json that records none, from before it did. */
-  unstamped = history.ancestors.at(-1)!;
-export function stamp(viewer: Raw): string {
-  return typeof viewer.format === "string" ? viewer.format : unstamped;
-}
-/** Whether this build knows viewer.json's revision; one it doesn't came from a newer build. */
-export function known(viewer: Raw): boolean {
-  return history.ancestors.includes(stamp(viewer));
-}
-export function downgrade(input: Files, target: string): Files {
-  const output = history.down(input, target) as Files;
-  if (target === unstamped) delete output.viewer.format;
-  else output.viewer.format = target;
-  return output;
-}
-/** The last release before viewers advertised their readable revisions. */
-export const previousViewer = "7f791e9ff70d";
-export function hasSidebar(config: Raw | null) {
-  return config && ("sidebar_render" in config || "sidebar_sort" in config || "sidebar_sorts" in config);
+function readPair(where: Paths) {
+  try {
+    return { viewer: readRaw(where.viewer), config: readRaw(where.config) };
+  } catch {
+    // As on startup, leave an unreadable pair alone.
+    return null;
+  }
 }
 /** Publish the older viewer's own preferences. Write viewer.json first so a
  * failed config write cannot leave the choices missing from both files. */
-export function prepareRollback(readable: readonly string[] = [previousViewer], where = paths()): (() => void) | null {
-  const target = history.ancestors.find(id => readable.includes(id));
-  if (!target || target === history.current || (!existsSync(where.viewer) && !existsSync(where.config))) return null;
+export function prepareRollback(readable?: readonly string[], where = paths()): (() => void) | null {
+  const rollback = viewerMigrations.rollback(readable);
+  if (!rollback || (!existsSync(where.viewer) && !existsSync(where.config))) return null;
   return locked(where, () => {
-    let viewer, config;
-    try {
-      viewer = readRaw(where.viewer);
-      config = readRaw(where.config);
-    } catch {
-      // As on startup, leave an unreadable pair alone.
-      return null;
-    }
-    const disk = { viewer, config };
-    const from = stamp(viewer ?? {});
-    if (!history.ancestors.includes(from)) return null;
-    // A config restored from dotfiles may be the only file present.
-    if (!hasSidebar(config) && history.ancestors.indexOf(from) >= history.ancestors.indexOf(target)) return null;
-    const output = downgrade({ viewer: viewer ?? {}, config }, target);
+    const disk = readPair(where);
+    if (!disk) return null;
+    const output = rollback(disk);
+    if (!output) return null;
     const changes: { key: keyof Files; before: string | null; after: string }[] = [];
     for (const key of ["viewer", "config"] as const) {
       const value = output[key];
@@ -103,36 +80,28 @@ export function prepareRollback(readable: readonly string[] = [previousViewer], 
         else atomicWrite(where[key], before);
       }
     }
-    function undo() {
-      // A viewer may have saved during startup. Check both files, even if only
-      // one needed writing. A new sidebar choice wins over the whole export.
+    const undo = () => {
+      // A late edit to a migrated field wins. Keep unrelated edits such as scroll.
+      const latest = readPair(where);
+      if (!latest) return;
+      const upgraded = viewerMigrations.upgrade(output);
       for (const key of ["viewer", "config"] as const) {
-        let current;
-        try {
-          current = readRaw(where[key]);
-        } catch {
-          return;
-        }
+        const current = latest[key];
         if (same(current, output[key])) continue;
         if (!current) return;
         const original = disk[key] ?? {},
           exported = output[key] ?? {};
-        const fields = new Set(
-          key === "viewer" ? ["format", "agents", "agent_sort"] : ["sidebar_render", "sidebar_sort", "sidebar_sorts"],
-        );
-        for (const field of [...Object.keys(original), ...Object.keys(exported)])
-          if (!same(original[field], exported[field])) fields.add(field);
-        for (const field of fields) {
+        for (const field of new Set([...Object.keys(original), ...Object.keys(exported)])) {
+          if (same(original[field], exported[field]) && same(upgraded[key]?.[field], exported[field])) continue;
           if (!same(current[field], exported[field])) return;
           if (Object.hasOwn(original, field)) current[field] = original[field];
           else delete current[field];
         }
-        // Preserve unrelated changes such as a new theme or scroll position.
         const change = written.find(change => change.key === key);
         if (change) change.before = serialize(where[key], current);
       }
       restore();
-    }
+    };
     try {
       for (const change of changes) {
         atomicWrite(where[change.key], change.after);
