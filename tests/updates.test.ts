@@ -51,11 +51,15 @@ const contexts = new Map<string, Context>();
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
 async function cloneFile(src: string, dst: string) {
-  try {
-    await link(src, dst);
-  } catch {
-    await copyFile(src, dst, constants.COPYFILE_FICLONE);
+  // On macOS proc_pidpath can name another hard link to a running binary.
+  // Give each installation its own inode so account commands stay in their test.
+  if (process.platform !== "darwin") {
+    try {
+      await link(src, dst);
+      return;
+    } catch {}
   }
+  await copyFile(src, dst, constants.COPYFILE_FICLONE);
 }
 
 function buildManifest(feedUrl: string, v: string): string {
@@ -178,7 +182,7 @@ class Context {
       delete ctx.env.XDG_CACHE_HOME;
       delete ctx.env.XDG_DATA_HOME;
       delete ctx.env.MISE_DATA_DIR;
-      // Clone the template installation built in beforeAll with a hardlinked binary.
+      // Clone the template installation built in beforeAll.
       await mkdir(join(ctx.root, "releases/1.0.0"), { recursive: true, mode: 0o700 });
       await mkdir(dirname(ctx.bin), { recursive: true });
       await cloneFile(templateExe, join(ctx.root, "releases/1.0.0/corgi"));
@@ -1125,7 +1129,7 @@ updateTest("pane commands use their socket's release through the stable launcher
     });
   await mkdir(dirname(c.socket), { recursive: true });
   await new Promise<void>(resolve => daemon.listen(c.socket, resolve));
-  // Unlink the hardlinked template binary before replacing it with a shell stub.
+  // Unlink the template binary before replacing it with a shell stub.
   await rm(target, { force: true });
   await writeFile(target, `#!/bin/sh\nprintf '%s\\n' "$CORGI_APP_EXE" "$@"\n`, { mode: 0o700 });
   try {
