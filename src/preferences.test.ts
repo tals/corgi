@@ -602,6 +602,33 @@ test("a failed switch respects sidebar edits even when only config.json needed e
     await rm(root, { recursive: true, force: true });
   }
 });
+test("rollback exports restored settings without advancing an unstamped viewer", async () => {
+  const { root, where } = await scratch("viewer-restored");
+  try {
+    await put(where.viewer, { sidebar_width: 42 });
+    await put(where.config, { sidebar_render: "unified_all", sidebar_sorts: { unified_all: "manual" } });
+    preferenceFiles.prepareRollback(undefined, where);
+    expect(await json(where.config)).toEqual({});
+    expect(await json(where.viewer)).toEqual({ sidebar_width: 42, agents: "all", agent_sort: "manual" });
+    await put(where.viewer, { format: "7f791e9ff70d", agents: "workspace", agent_sort: "activity" });
+    migrate(where);
+    expect(read(where).agentListMode()).toEqual({ render: "dual_workspace", sort: "activity" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test("undo keeps the first sidebar choice made during a switch", async () => {
+  const { root, where } = await scratch("viewer-undo-first");
+  try {
+    migrate(where);
+    const undo = preferenceFiles.prepareRollback(undefined, where)!;
+    await put(where.viewer, { ...(await json(where.viewer)), agents: "all", agent_sort: "manual" });
+    undo();
+    expect(read(where).agentListMode()).toEqual({ render: "dual_all", sort: "manual" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 test("undo keeps late scroll when only config.json needed exporting", async () => {
   const { root, where } = await scratch("viewer-undo-scroll");
   try {

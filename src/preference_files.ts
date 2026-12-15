@@ -83,16 +83,16 @@ export function prepareRollback(readable?: readonly string[], where = paths()): 
     const undo = () => {
       // A late edit to a migrated field wins. Keep unrelated edits such as scroll.
       const latest = readPair(where);
-      if (!latest) return;
-      const upgraded = viewerMigrations.upgrade(output);
+      if (!latest?.viewer) return;
+      const upgraded = viewerMigrations.upgrade({ viewer: latest.viewer, config: latest.config });
       for (const key of ["viewer", "config"] as const) {
         const current = latest[key];
         if (same(current, output[key])) continue;
         if (!current) return;
         const original = disk[key] ?? {},
           exported = output[key] ?? {};
-        for (const field of new Set([...Object.keys(original), ...Object.keys(exported)])) {
-          if (same(original[field], exported[field]) && same(upgraded[key]?.[field], exported[field])) continue;
+        for (const field of Object.keys({ ...original, ...exported, ...current })) {
+          if (same(original[field], exported[field]) && same(upgraded[key]?.[field], current[field])) continue;
           if (!same(current[field], exported[field])) return;
           if (Object.hasOwn(original, field)) current[field] = original[field];
           else delete current[field];

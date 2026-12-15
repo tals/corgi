@@ -21,6 +21,8 @@ export function upgrade(files: Files): Files {
 }
 export function downgrade(input: Files, target: string): Files {
   const output = history.down(input, target) as Files;
+  // A restored config can be newer than its viewer. Never advance the viewer on rollback.
+  if (history.ancestors.indexOf(stamp(input)) > history.ancestors.indexOf(target)) return output;
   if (target === unstamped) delete output.viewer.format;
   else output.viewer.format = target;
   return output;
@@ -32,8 +34,6 @@ export function rollback(readable: readonly string[] = [previousViewer]) {
   return (disk: { viewer: Files["viewer"] | null; config: Files["config"] }): Files | null => {
     // A restored config may be the only file present.
     const files = { viewer: disk.viewer ?? { format: current }, config: disk.config };
-    const from = history.ancestors.indexOf(stamp(files));
-    if (from < 0 || from > history.ancestors.indexOf(target)) return null;
-    return downgrade(files, target);
+    return history.ancestors.includes(stamp(files)) ? downgrade(files, target) : null;
   };
 }
