@@ -165,9 +165,9 @@ export function configPath(env = process.env): string {
   if (!env.HOME) throw Error("NoHome");
   return join(env.HOME, ".config", "corgi", "config.json");
 }
-export type Paths = { viewer: string; config: string };
+export type Paths = { viewer: string; config: string; lock?: string };
 export function paths(env = process.env): Paths {
-  return { viewer: path(env), config: configPath(env) };
+  return { viewer: path(env), config: configPath(env), lock: sharedLockPath(env) };
 }
 /** Something a file sets that this build skipped, or a file it can't read. */
 export type Problem = { file: string; text: string };
@@ -735,6 +735,10 @@ function shortcuts(
 /** Shortcuts already resolved, by what was written: every read of an
  * unchanged config.json would otherwise rebuild a table per clash. */
 const resolved = new Map<string, { keys: keybindings.Config; skipped: [string, string][] }>();
+/** Drops memoized shortcut resolutions (used by pooled test viewers). */
+export function clearCache(): void {
+  resolved.clear();
+}
 /** The overrides an error from `table` blames, by action id. */
 function culprits(error: unknown): readonly string[] {
   if (error instanceof keybindings.InvalidKeys) return error.ids;
@@ -759,7 +763,9 @@ function locked<T>(where: Paths, body: () => T): T {
   let shared: number | null = null;
   try {
     if (!flock(state)) throw busy();
-    shared = openSync(sharedLock(), "a", 0o600);
+    const lockFile = where.lock ?? sharedLock();
+    if (where.lock) os.privateDirectory(dirname(lockFile));
+    shared = openSync(lockFile, "a", 0o600);
     if (!flock(shared)) throw busy();
     return body();
   } finally {
@@ -767,16 +773,20 @@ function locked<T>(where: Paths, body: () => T): T {
     closeSync(state);
   }
 }
-/** One named lock in the user's runtime directory serializes preference saves,
- * including separate configs and paths through linked folders. It stays outside
- * ~/.config, which may be read-only or on NFS. */
-export function sharedLock(): string {
-  const runtime = process.env.XDG_RUNTIME_DIR,
+function sharedLockPath(env = process.env): string {
+  const runtime = env.XDG_RUNTIME_DIR,
     folder = runtime
       ? join(runtime, "corgi", "locks")
       : join(tmpdir(), `corgi-${process.getuid?.() ?? userInfo().uid}`, "locks");
-  os.privateDirectory(folder);
   return join(folder, "preferences.lock");
+}
+/** One named lock in the user's runtime directory serializes preference saves,
+ * including separate configs and paths through linked folders. It stays outside
+ * ~/.config, which may be read-only or on NFS. */
+export function sharedLock(env = process.env): string {
+  const file = sharedLockPath(env);
+  os.privateDirectory(dirname(file));
+  return file;
 }
 function atomicWrite(file: string, text: string): void {
   const path = os.linkTarget(file);

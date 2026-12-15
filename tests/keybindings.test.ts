@@ -110,4 +110,4 @@ class Keybindings extends Viewers {
     this.assertFalse("keys" in JSON.parse(readFileSync(stateFile, "utf8")));
   }
 }
-registerCase("Keybindings", Keybindings, { inherited: false });
+registerCase("Keybindings", Keybindings, { inherited: false, concurrent: true });

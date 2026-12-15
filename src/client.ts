@@ -2,7 +2,7 @@
 import { Connection } from "./viewer_connection";
 import { writeAll, Stdin } from "./viewer";
 import { run, type Options } from "./machine_viewer";
-import { runTest } from "./viewer_test";
+import { runTest, runTestPool } from "./viewer_test";
 import * as terminal_info from "./terminal_info";
 import { Parser, type Input } from "./terminal_input";
 import * as keyboard from "./keyboard";
@@ -118,7 +118,16 @@ async function attachOnce(path: string, selected: string, options: Options): Pro
     process.off("SIGHUP", stop);
   }
 }
-export async function test(path: string): Promise<void> {
+export async function test(path: string, pool = false): Promise<void> {
+  if (pool) {
+    try {
+      await runTestPool();
+    } catch (error) {
+      if (error instanceof Error && error.cause !== undefined) process.stderr.write(`cause: ${String(error.cause)}\n`);
+      throw error;
+    }
+    return;
+  }
   const conn = new Connection(path);
   try {
     // The test viewer reconnects through reloads, as a machine's endpoint does.

@@ -27,13 +27,16 @@ export interface Bound {
   /** Stops it, and removes its name. */
   abandon(): void;
 }
+/** Bun pings after half this window without incoming traffic, then closes on missed pongs. */
+export const defaultIdleTimeout = 32;
+
 /** Binds `socket` at once. */
-export function listen(socket: string, accept: Accept): Server {
-  return bind(socket, accept).publish();
+export function listen(socket: string, accept: Accept, options?: { idleTimeout?: number }): Server {
+  return bind(socket, accept, options).publish();
 }
 /** Binds a temporary name in `socket`'s folder, short so any socket path
  * that fits does too; `publish` moves it over `socket`. */
-export function bind(socket: string, accept: Accept): Bound {
+export function bind(socket: string, accept: Accept, options?: { idleTimeout?: number }): Bound {
   os.privateDirectory(path.dirname(socket));
   os.unixAddress(socket);
   const next = os.unixAddress(path.join(path.dirname(socket), `.${process.pid}`));
@@ -64,9 +67,9 @@ export function bind(socket: string, accept: Accept): Bound {
     },
     websocket: {
       perMessageDeflate: false,
-      // Bun pings after ~16s without incoming traffic, then allows ~16s for a pong.
+      // Bun pings after ~half the window without incoming traffic, then allows the rest for a pong.
       // Pongs keep idle clients connected; unanswered pings close the connection.
-      idleTimeout: 32,
+      idleTimeout: options?.idleTimeout ?? defaultIdleTimeout,
       sendPings: true,
       maxPayloadLength: limit,
       open(ws) {

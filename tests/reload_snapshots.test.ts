@@ -115,4 +115,4 @@ process.stdin.on('data', data => {
     await this.until(async () => (await text()).includes(`ALIVE ${pid} twice`));
   }
 }
-registerCase("ReloadSnapshots", ReloadSnapshots);
+registerCase("ReloadSnapshots", ReloadSnapshots, { concurrent: true });

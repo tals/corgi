@@ -91,6 +91,8 @@ export function close(view: Controller): void {
   view.closeMoonlander();
   view.launch_previews.disconnect();
   if (view.onboarding) view.onboarding.close();
+  view.corgi_setup?.close();
+  view.corgi_setup = null;
   view.dismissName();
   view.clearEffects();
   view.runtime.destroy();

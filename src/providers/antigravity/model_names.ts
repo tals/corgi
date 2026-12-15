@@ -8,6 +8,11 @@ const Text = Model.resolve("").name.constructor as new (value: string) => Model[
 
 let loadedRoot: string | null = null;
 let cache = new Map<string, string>();
+/** Drops cached model names (used by pooled test viewers). */
+export function clearCache(): void {
+  loadedRoot = null;
+  cache = new Map();
+}
 
 function stateRoot(): string | null {
   if (process.env.XDG_STATE_HOME) return join(process.env.XDG_STATE_HOME, "corgi");

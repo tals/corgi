@@ -200,6 +200,7 @@ const result = await Bun.build({
     `${root}/src/conversation_grep_worker.ts`,
   ],
   target: "bun",
+  splitting: true,
   compile: { target: `bun-${platform}-${arch}` as any, outfile: candidate },
   plugins: [
     {

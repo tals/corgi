@@ -66,4 +66,4 @@ class Onboarding extends Runtime {
     this.assertEqual([session.workspaces, session.panes], [[], []]);
   }
 }
-registerCase("Fresh onboarding", Onboarding);
+registerCase("Fresh onboarding", Onboarding, { concurrent: true });

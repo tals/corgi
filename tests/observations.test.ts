@@ -596,4 +596,4 @@ class Observations extends Runtime {
     this.assertFalse((await usage()).partial);
   }
 }
-registerCase("Observations", Observations, { inherited: false });
+registerCase("Observations", Observations, { inherited: false, concurrent: true });

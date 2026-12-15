@@ -10,14 +10,20 @@ import { Workspace } from "../src/workspace";
 import { deadline, tempDir, waitUntil } from "./support";
 
 test("idle pongs keep a client connected; a silent client closes and releases its worktree interest", async () => {
+  expect(socketServer.defaultIdleTimeout).toBe(32);
+  const idleTimeout = 4;
   const temp = tempDir("corgi-idle-"),
     path = join(temp.name, "s"),
     server = new Server(path, "", "0".repeat(64));
   server.runtime.workspaces.items.push(new Workspace(1, temp.name), new Workspace(2, temp.name));
-  const listener = socketServer.listen(path, {
-      connection: transport => server.addClient(transport),
-      request: () => null,
-    }),
+  const listener = socketServer.listen(
+      path,
+      {
+        connection: transport => server.addClient(transport),
+        request: () => null,
+      },
+      { idleTimeout },
+    ),
     healthy = new Connection(path),
     silent = connect(path),
     opened = Promise.withResolvers<void>(),
@@ -54,11 +60,11 @@ test("idle pongs keep a client connected; a silent client closes and releases it
     const live = server.clients.find(client => client.worktree_detail === 1)!,
       dead = server.clients.find(client => client.worktree_detail === 2)!,
       started = performance.now();
-    await deadline(closed.promise, 45_000, "Unanswered WebSocket pings did not close the client");
+    await deadline(closed.promise, 15_000, "Unanswered WebSocket pings did not close the client");
     expect(dead.dead).toBe(true);
     expect(server.clients).not.toContain(dead);
-    // Cross the configured 32-second boundary without application traffic.
-    await Bun.sleep(Math.max(0, 34_000 - (performance.now() - started)));
+    // Cross the configured idle-timeout boundary without application traffic.
+    await Bun.sleep(Math.max(0, (idleTimeout + 2) * 1000 - (performance.now() - started)));
     expect(healthy.disconnected).toBe(false);
     expect(server.clients).toEqual([live]);
     expect(live.worktree_detail).toBe(1);

@@ -479,4 +479,4 @@ class Hibernation extends Runtime {
     this.assertEqual((await this.pane(recovered.id)).dormant, true);
   }
 }
-registerCase("Hibernation", Hibernation, { inherited: false });
+registerCase("Hibernation", Hibernation, { inherited: false, concurrent: true });

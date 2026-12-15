@@ -242,4 +242,4 @@ class ViewerCompatibility extends Runtime {
     this.assertEqual(await pty.settings(), before);
   }
 }
-registerCase("ViewerCompatibility", ViewerCompatibility, { inherited: false });
+registerCase("ViewerCompatibility", ViewerCompatibility, { inherited: false, concurrent: true });

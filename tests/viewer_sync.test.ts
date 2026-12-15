@@ -178,7 +178,7 @@ process.stdout.write("READY\\r\\n");
     await this.ready(viewer, "IDLE_SURFACE");
     const reply = await this.until(async () => {
       const result = await viewer.sync();
-      return result.session == null ? result : null;
+      return result.session == null && result.resources == null ? result : null;
     });
     this.assertEqual(reply.surfaces, []);
     this.assertLess(viewer.response_bytes, 400);
@@ -395,4 +395,4 @@ await Bun.sleep(60000);
     this.assertEqual(copied(await viewer.input("y")), "NEEDLE");
   }
 }
-registerCase("ViewerSync", ViewerSync);
+registerCase("ViewerSync", ViewerSync, { concurrent: true });

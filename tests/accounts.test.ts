@@ -598,4 +598,4 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
     }
   }
 }
-registerCase("accounts", Accounts, { timeout: 90_000 });
+registerCase("accounts", Accounts, { timeout: 90_000, concurrent: true });

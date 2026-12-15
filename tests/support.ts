@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { describe, test } from "bun:test";
+import { afterAll, describe, test } from "bun:test";
+import { Scope } from "../scripts/process_scope";
 import * as protocol from "../src/protocol";
 import * as rpc from "../src/rpc";
 import type * as stream from "node:stream";
@@ -40,18 +41,19 @@ export async function deadline<T>(promise: Promise<T>, milliseconds: number, mes
     clearTimeout(timer!);
   }
 }
-/** The first truthy result of `predicate`, checked every 30 ms for up to `seconds`. */
+/** The first truthy result of `predicate`, checked every `intervalMs` ms for up to `seconds`. */
 export async function waitUntil<T>(
   predicate: () => T | Promise<T>,
   seconds: number,
   message: string | (() => string) = "Condition timed out",
+  intervalMs = 30,
 ): Promise<T> {
   const end = performance.now() + seconds * 1000;
   for (;;) {
     const value = await predicate();
     if (value) return value;
     if (performance.now() >= end) throw new Error(typeof message === "string" ? message : message());
-    await Bun.sleep(30);
+    await Bun.sleep(intervalMs);
   }
 }
 export async function run(
@@ -243,8 +245,13 @@ export class Pty {
       if (result) return this.output;
       await Bun.sleep(10);
     } while (Date.now() < until);
-    // The latest output says where it stalled; CI annotations cut off long messages.
-    throw new Error(`PTY output timed out:\n${this.output.slice(-2000)}`);
+    // The latest output says where it stalled; CI annotations cut off long messages
+    // and can split astral code points into lone surrogates that crash the Actions runner.
+    const tail = Bun.stripANSI(this.output)
+      .slice(-2000)
+      .toWellFormed()
+      .replace(/[\u{10000}-\u{10FFFF}]/gu, ch => `\\u{${ch.codePointAt(0)!.toString(16)}}`);
+    throw new Error(`PTY output timed out:\n${tail}`);
   }
   /** Reuse the slave PTY to inspect all flags, speeds and control characters. */
   async settings() {
@@ -278,7 +285,16 @@ export class TestCase {
     this.cleanups.push(() => fn(...args));
   }
   async doCleanups() {
-    for (const fn of this.cleanups.reverse()) await fn();
+    const failures: unknown[] = [];
+    for (const fn of this.cleanups.splice(0).reverse()) {
+      try {
+        await fn();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Test cleanup failed");
   }
   fail(message?: unknown): never {
     throw new assert.AssertionError({
@@ -346,18 +362,28 @@ function contains(collection: any, item: any) {
   return Object.hasOwn(collection, item);
 }
 // Each concurrent case runs a whole Corgi, and a bare `bun test` starts 20 at once.
-let freeSlots = 2;
-const slotWaiters: (() => void)[] = [];
-async function inSlot(run: () => Promise<void>) {
-  if (freeSlots > 0) freeSlots--;
-  else await new Promise<void>(resolve => slotWaiters.push(resolve));
-  try {
-    await run();
-  } finally {
-    const next = slotWaiters.shift();
-    if (next) next();
-    else freeSlots++;
-  }
+export function slotLimit(env: Record<string, string | undefined> = process.env) {
+  const value = Math.floor(Number(env.CORGI_TEST_CONCURRENCY));
+  return Number.isFinite(value) && value > 0 ? value : 2;
+}
+function semaphore(limit: number) {
+  let free = limit;
+  const waiters: (() => void)[] = [];
+  return async (run: () => Promise<void>) => {
+    if (free > 0) free--;
+    else await new Promise<void>(resolve => waiters.push(resolve));
+    try {
+      await run();
+    } finally {
+      const next = waiters.shift();
+      if (next) next();
+      else free++;
+    }
+  };
+}
+const globalSlot = semaphore(slotLimit());
+export function inSlot(run: () => Promise<void>) {
+  return globalSlot(run);
 }
 export function registerCase(
   name: string,
@@ -369,6 +395,10 @@ export function registerCase(
     skipTests?: Record<string, string>;
     /** Cases share no state beyond their own runtime, so they may overlap. */
     concurrent?: boolean;
+    /** Optional per-suite cap below the global concurrency limit (e.g. heavy multi-daemon suites on macOS). */
+    maxConcurrency?: number;
+    /** Slow tests to register first so concurrent suites avoid tail stragglers. */
+    first?: string[];
   } = {},
 ) {
   const names = new Set<string>();
@@ -380,25 +410,54 @@ export function registerCase(
     for (const key of Object.getOwnPropertyNames(proto))
       if (key.startsWith("test_") && typeof proto[key] === "function") names.add(key);
   }
+  const priority = new Map((options.first ?? []).map((n, i) => [n, i]));
+  const ordered = [...names].sort((a, b) => {
+    const pa = priority.get(a) ?? Infinity,
+      pb = priority.get(b) ?? Infinity;
+    return pa !== pb ? pa - pb : a < b ? -1 : a > b ? 1 : 0;
+  });
+  const suiteSlot =
+    options.concurrent && options.maxConcurrency && options.maxConcurrency > 0
+      ? semaphore(options.maxConcurrency)
+      : null;
   describe(name, () => {
-    for (const method of [...names].sort()) {
+    for (const method of ordered) {
       const register =
-        options.skip || options.skipTests?.[method] ? test.skip : options.concurrent ? test.concurrent : test;
+        options.skip || options.skipTests?.[method]
+          ? options.concurrent
+            ? test.concurrent.skip
+            : test.skip
+          : options.concurrent
+            ? test.concurrent
+            : test;
       const run = async () => {
         const instance = new Suite();
+        instance.usePooledScope = true;
         try {
           await instance.setUp();
           await instance[method]();
         } finally {
           try {
-            await instance.tearDown();
-          } finally {
             await instance.doCleanups();
+          } finally {
+            await instance.tearDown();
           }
         }
       };
-      register(method, options.concurrent ? () => inSlot(run) : run, options.timeout ?? 120_000);
+      register(
+        method,
+        options.concurrent ? () => (suiteSlot ? suiteSlot(() => inSlot(run)) : inSlot(run)) : run,
+        options.timeout ?? 120_000,
+      );
     }
+    afterAll(async () => {
+      const { drainViewerPool } = await import("./viewer_client");
+      try {
+        await drainViewerPool();
+      } finally {
+        await Scope.drainPool();
+      }
+    });
   });
 }
 

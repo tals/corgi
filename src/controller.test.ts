@@ -9245,12 +9245,18 @@ test("remote image progress covers preparation, receipts and failure without lea
     await s.pasteEvent("image/png");
     expect(s.paste_progress?.phase).toBe("preparing");
     const first = s.pasteResult({ path: "/tmp/image.png" });
+    s.dirty = false;
     report(512, 1024);
+    expect(s.dirty).toBe(true);
     expect(s.paste_progress?.phase).toBe("uploading");
     expect(s.paste_progress?.received).toBe(512);
+    s.dirty = false;
     resolve("/remote/image.png");
     await first;
+    expect(s.dirty).toBe(true);
     expect(s.paste_progress?.phase).toBe("done");
+    s.frame();
+    expect(s.nextFrame()).toBeLessThanOrEqual(s.paste_progress!.until);
     expect(s.runtime.panes[0].terminal.pending.length).toBeGreaterThan(0);
     // The pane takes another paste once the path has gone to the daemon.
     s.runtime.panes[0].terminal.pending = [];

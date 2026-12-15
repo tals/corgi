@@ -232,4 +232,4 @@ class Docking extends Viewers {
     this.assertEqual((await this.session()).workspaces[0].model, original);
   }
 }
-registerCase("Docking", Docking, { inherited: false });
+registerCase("Docking", Docking, { inherited: false, concurrent: true });

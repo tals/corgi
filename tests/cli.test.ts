@@ -6,10 +6,6 @@ import { write_ordinary_agent } from "./provider_sim";
 import { Provider } from "../src/providers";
 
 class AgentCli extends Runtime {
-  async configure() {
-    // Start in the isolated directory so repository tracker updates cannot race CLI snapshots.
-    await run([EXE, "start"], { env: this.env, cwd: this.temp.name });
-  }
   async cli(args: any[], { caller, error, stdin }: { caller?: number; error?: string; stdin?: string } = {}) {
     const env = { ...this.env };
     delete env.CORGI_PANE;
@@ -35,7 +31,7 @@ class AgentCli extends Runtime {
     return (await this.cli(["tab", "new", "--name", name, "--workspace", workspace])).result;
   }
   async snapshot() {
-    return (await this.cli(["list"])).result;
+    return this.session();
   }
   async topology() {
     return (await this.snapshot()).workspaces.map((w: any) => [w.id, w.model.tabs]);
@@ -59,7 +55,7 @@ class AgentCli extends Runtime {
     const one = await this.new("one"),
       two = await this.new("two");
     const split = (await this.cli(["pane", "split", one.pane, "--down"])).result;
-    const before = await this.snapshot(),
+    const before = (await this.cli(["list"])).result,
       sourceTree = layout_tree(before.workspaces[0]);
     const pids = Object.fromEntries(before.panes.map((p: any) => [p.id, p.pid]));
     await this.cli(["tab", "rename", one.tab, "Backend"]);
@@ -157,7 +153,7 @@ class AgentCli extends Runtime {
     this.assertIn(table, reference, "docs/reference.md is stale: paste in the table `corgi keys` prints");
   }
   async test_discovery_errors_and_terminal_io() {
-    for (const args of [
+    const helpArgs = [
       ["--help"],
       ["--skill"],
       ["--skill", "--help"],
@@ -169,10 +165,15 @@ class AgentCli extends Runtime {
       ["shutdown", "--name", "--help"],
       ["help", "pane", "read"],
       ["account", "remove", "--help"],
-    ])
-      await run([EXE, ...args], {
-        env: { ...this.env, CORGI_SOCKET: this.temp.name + "/absent.sock" },
-      });
+    ];
+    for (let i = 0; i < helpArgs.length; i += 4)
+      await Promise.all(
+        helpArgs.slice(i, i + 4).map(args =>
+          run([EXE, ...args], {
+            env: { ...this.env, CORGI_SOCKET: this.temp.name + "/absent.sock" },
+          }),
+        ),
+      );
     this.assertIn("Otherwise run: corgi --skill", await this.run_cli("help", "--all"));
     this.assertEqual(
       await this.cli(["pane", "split", "current", "--right"], {
@@ -184,7 +185,8 @@ class AgentCli extends Runtime {
     await this.cli(["pane", "send", one.pane, "--stdin", "--enter"], {
       stdin: "printf 'cli_marker_123\\n'",
     });
-    await this.until(async () => (await this.cli(["pane", "read", one.pane])).result.text.includes("cli_marker_123"));
+    await this.until(async () => (await this.screen(one.pane)).includes("cli_marker_123"));
+    this.assertIn("cli_marker_123", (await this.cli(["pane", "read", one.pane])).result.text);
     this.assertIn("cli_marker_123", await this.run_cli("pane", "read", String(one.pane)));
     this.assertIn(`    pane ${one.pane}`, await this.run_cli("list"));
     // A shell would run a message as a command.
@@ -218,7 +220,7 @@ class AgentCli extends Runtime {
         ])
       ).result;
       const state = async () => (await this.snapshot()).panes.find((p: any) => p.id === one.pane).agent;
-      await this.until(async () => (await this.cli(["pane", "read", one.pane])).result.text.includes("BRIDGE_WORKING"));
+      await this.until(async () => (await this.screen(one.pane)).includes("BRIDGE_WORKING"));
       const other = await this.new("viewer"),
         viewer = await Viewer.create(this);
       await viewer.focus(other.pane);
@@ -340,9 +342,8 @@ class AgentCli extends Runtime {
       "i=0; while [ $i -lt 150 ]; do printf 'row_%03d\\n' $i; i=$((i+1)); done",
       "--enter",
     ]);
-    await this.until(async () =>
-      (await this.cli(["pane", "read", one.pane, "--lines", 10])).result.text.includes("row_149"),
-    );
+    await this.until(async () => (await this.screen(one.pane)).includes("row_149"));
+    this.assertIn("row_149", (await this.cli(["pane", "read", one.pane, "--lines", 10])).result.text);
     const recent = (await this.cli(["pane", "read", one.pane, "--lines", 100])).result.text;
     this.assertIn("row_080", recent);
     this.assertNotIn("row_000", recent);
@@ -364,21 +365,25 @@ class AgentCli extends Runtime {
     mkdirSync(empty);
     const folder = realpathSync(path),
       idle = async (...args: any[]) =>
-        (await this.cli(["pane", "idle", ...args])).panes.map((p: any) => p.pane) as number[];
+        (await this.cli(["pane", "idle", ...args])).panes.map((p: any) => p.pane) as number[],
+      idlePanes = async (query: Record<string, unknown>) =>
+        (await this.rpc({ op: "pane.idle", ...query })).panes.map((p: any) => p.pane) as number[];
     const one = (await this.cli(["tab", "new", "--workspace", 1, "--cwd", folder])).result,
       two = (await this.cli(["tab", "new", "--workspace", 1, "--cwd", folder])).result;
     // A pane that runs a command isn't a shell to reuse, even one that became a shell.
     await this.cli(["tab", "new", "--workspace", 1, "--cwd", folder, "--command", "exec /bin/sh"]);
-    await this.until(async () => (await idle("--cwd", folder)).length === 2);
+    await this.until(async () => (await idlePanes({ cwd: folder })).length === 2);
     this.assertEqual(await idle("--cwd", folder), [one.pane, two.pane]);
     this.assertEqual(await idle("--cwd", folder, "--workspace", 1, "--first"), [one.pane]);
     await this.cli(["pane", "send", one.pane, "sleep 30", "--enter"]);
-    await this.until(async () => (await idle("--cwd", folder, "--first"))[0] === two.pane);
+    await this.until(async () => (await idlePanes({ cwd: folder, first: true }))[0] === two.pane);
     this.assertEqual(await idle("--cwd", folder), [two.pane]);
     await this.cli(["pane", "keys", one.pane, "ctrl+c"]);
-    await this.until(async () => (await idle("--cwd", folder)).length === 2);
+    await this.until(async () => (await idlePanes({ cwd: folder })).length === 2);
+    this.assertEqual(await idle("--cwd", folder), [one.pane, two.pane]);
     await this.cli(["pane", "send", two.pane, "cd ..", "--enter"]);
-    await this.until(async () => (await idle("--cwd", folder)).length === 1);
+    await this.until(async () => (await idlePanes({ cwd: folder })).length === 1);
+    this.assertEqual(await idle("--cwd", folder), [one.pane]);
     this.assertEqual(await idle("--cwd", realpathSync(empty)), []);
     await this.cli(["pane", "idle", "--workspace", 99], { error: "NoWorkspace" });
   }
@@ -517,8 +522,10 @@ class AgentCli extends Runtime {
     const two = (
       await this.cli(["pane", "split", one.pane, "--down", "--command", "printf 'SPLIT_COMMAND_OK\\n'; exec /bin/sh"])
     ).result;
-    await this.until(async () => (await this.cli(["pane", "read", one.pane])).result.text.includes("TAB_COMMAND_OK"));
-    await this.until(async () => (await this.cli(["pane", "read", two.pane])).result.text.includes("SPLIT_COMMAND_OK"));
+    await this.until(async () => (await this.screen(one.pane)).includes("TAB_COMMAND_OK"));
+    await this.until(async () => (await this.screen(two.pane)).includes("SPLIT_COMMAND_OK"));
+    this.assertIn("TAB_COMMAND_OK", (await this.cli(["pane", "read", one.pane])).result.text);
+    this.assertIn("SPLIT_COMMAND_OK", (await this.cli(["pane", "read", two.pane])).result.text);
   }
   async test_workspace_commands_share_validation_and_error_output() {
     const created = (await this.cli(["workspace", "new", "Project", "--cwd", this.temp.name])).result,
@@ -682,4 +689,12 @@ class AgentCli extends Runtime {
     }
   }
 }
-registerCase("AgentCli", AgentCli, { inherited: false });
+registerCase("AgentCli", AgentCli, {
+  inherited: false,
+  concurrent: true,
+  first: [
+    "test_autodetected_agents_share_screen_completion_without_claims_or_hooks",
+    "test_watch_prints_agent_changes_and_follows_the_daemon",
+    "test_bridge_claims_scrape_screens_survive_reload_and_expire_with_the_owner",
+  ],
+});

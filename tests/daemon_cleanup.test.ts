@@ -250,7 +250,7 @@ class DaemonChildren extends Runtime {
   }
 }
 
-registerCase("daemon children", DaemonChildren, { timeout: 60_000 });
+registerCase("daemon children", DaemonChildren, { timeout: 60_000, concurrent: true });
 
 class OrphanedDaemon extends Runtime {
   standIn!: Bun.Subprocess;
@@ -270,4 +270,4 @@ class OrphanedDaemon extends Runtime {
     await this.run_cli("start");
   }
 }
-registerCase("orphaned daemon", OrphanedDaemon);
+registerCase("orphaned daemon", OrphanedDaemon, { concurrent: true });

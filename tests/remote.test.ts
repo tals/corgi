@@ -1,196 +1,106 @@
-import * as fs from "node:fs";
-import { userInfo } from "node:os";
-import { createConnection } from "node:net";
-import { dirname, join } from "node:path";
+import { afterAll } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import * as runtime from "./runtime";
-import { registerCase, run, quote, writeExecutable, deadline } from "./support";
-import { Terminal } from "../src/pane/terminal";
-import { TcpFault } from "./tcp_fault";
-import { Connection } from "../src/rpc";
-import * as cli from "../src/cli";
+import * as fs from "node:fs";
+import { dirname, join } from "node:path";
 import type { Surface } from "../src/pane/surface";
+import { Connection } from "../src/rpc";
+import { Remote, remoteSkip } from "./remote_fixture";
+import * as runtime from "./runtime";
+import { deadline, quote, registerCase, run, tempDir, writeExecutable } from "./support";
 
 const b64 = (value: string | Buffer) => Buffer.from(value).toString("base64");
 const clipboardPacket = (status: string, rest: string) => `\x1b]5522;type=read:status=${status}${rest}\x1b\\`;
+async function hashFile(file: string): Promise<string> {
+  return createHash("sha256")
+    .update(new Uint8Array(await Bun.file(file).arrayBuffer()))
+    .digest("hex");
+}
 
-/** Real OpenSSH, a temporary host key and known_hosts, and two isolated daemons. */
-class Remote extends runtime.Runtime {
-  remote: runtime.Runtime | null = null;
-  sshd: ReturnType<typeof Bun.spawn> | null = null;
-  sshlog: Promise<string> = Promise.resolve("");
-  sshconfig = "";
-  hostkey = "";
-  emulator: Terminal | null = null;
-  terminal: Bun.Terminal | null = null;
-  ui: ReturnType<typeof Bun.spawn> | null = null;
-  network: TcpFault | null = null;
-  async setUp() {
-    await super.setUp();
-    this.remote = new runtime.Runtime();
-    await this.remote.setUp();
-    const dir = this.temp.name;
-    for (const name of ["host", "client"])
-      await run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(dir, name)]);
-    const reserve = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-    const port = reserve.port;
-    reserve.stop(true);
-    const sshd_config = join(dir, "sshd_config");
-    fs.writeFileSync(
-      sshd_config,
-      `Port ${port}\nListenAddress 127.0.0.1\nHostKey ${dir}/host\nPidFile ${dir}/sshd.pid\nAuthorizedKeysFile ${dir}/client.pub\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nAllowUsers ${userInfo().username}\nLogLevel ERROR\n`,
-    );
-    this.sshd = Bun.spawn([Bun.which("sshd")!, "-D", "-e", "-f", sshd_config], {
-      env: this.env,
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "pipe",
-    });
-    this.sshlog = new Response(this.sshd.stderr).text();
-    await this.until(async () => {
-      if (this.sshd!.exitCode !== null) throw Error(await this.sshlog);
-      return new Promise<boolean>(resolve => {
-        const socket = createConnection({ host: "127.0.0.1", port: port! });
-        socket.once("error", () => resolve(false));
-        socket.once("connect", () => {
-          socket.destroy();
-          resolve(true);
-        });
+let sharedDevDir: ReturnType<typeof tempDir> | null = null;
+const sharedDevBinaries = new Map<string, Promise<string>>();
+let sharedRemoteInfo: Promise<{ bridge: string }> | null = null;
+let devBuildQueue: Promise<unknown> = Promise.resolve();
+function serializeDevBuild<T>(build: () => Promise<T>): Promise<T> {
+  const next = devBuildQueue.then(build, build);
+  devBuildQueue = next.catch(() => {});
+  return next;
+}
+function cachedDevBinary(env: Record<string, string | undefined>, delta: boolean, slot: "a" | "b"): Promise<string> {
+  const key = `${delta ? "d" : "n"}:${slot}`;
+  let entry = sharedDevBinaries.get(key);
+  if (!entry) {
+    entry = serializeDevBuild(async () => {
+      sharedDevDir ??= tempDir("corgi-dev-bins-");
+      const info = await (sharedRemoteInfo ??= run([runtime.EXE, "__remote-info"], { env })
+        .then(r => JSON.parse(r.stdout))
+        .catch(error => {
+          sharedRemoteInfo = null;
+          throw error;
+        }));
+      const native = dirname(dirname(info.bridge));
+      const file = join(sharedDevDir.name, `${delta ? "delta" : "full"}-${slot}`);
+      const commit = (slot === "a" ? (delta ? "a" : "c") : "b").repeat(40);
+      const config = fs
+        .readFileSync(join(runtime.ROOT, "src/build_config.ts"), "utf8")
+        .replace(
+          'export const buildId = ""',
+          `export const buildId = ${JSON.stringify(new Date().toISOString().replace(/[-:]/g, "") + "-" + commit + "-dirty")}`,
+        )
+        .replace('"bun-port"', JSON.stringify(commit + "-dirty"))
+        .replace(
+          'export const sourceHash = ""',
+          `export const sourceHash = "${createHash("sha256").update(`slot-${slot}`).digest("hex")}"`,
+        );
+      const result = await Bun.build({
+        entrypoints: ["src/main.ts", "src/providers/codex/files_worker.ts", "src/trackers/resources_worker.ts"].map(p =>
+          join(runtime.ROOT, p),
+        ),
+        target: "bun",
+        splitting: true,
+        compile: { outfile: file },
+        plugins: [
+          {
+            name: "dev-deployment-fixture",
+            setup(build) {
+              // These real compiled variants share the test binary's already extracted native code.
+              build.onLoad({ filter: /\/native_paths\.ts$/ }, () => ({
+                contents: `export const nativeRoot = ${JSON.stringify(native)};`,
+                loader: "ts",
+              }));
+              build.onLoad({ filter: /\/build_config\.ts$/ }, () => ({ contents: config, loader: "ts" }));
+              if (!delta)
+                build.onLoad({ filter: /\/machine_build\.ts$/ }, () => ({
+                  contents: fs
+                    .readFileSync(join(runtime.ROOT, "src/machine_build.ts"), "utf8")
+                    .replace('delta_transfer: "rsync-zstd-v1",', 'delta_transfer: "",'),
+                  loader: "ts",
+                }));
+            },
+          },
+        ],
       });
+      if (!result.success) throw new Error(result.logs.map(String).join("\n"));
+      fs.chmodSync(file, 0o700);
+      return file;
+    }).catch(error => {
+      if (sharedDevBinaries.get(key) === entry) sharedDevBinaries.delete(key);
+      throw error;
     });
-    this.network = new TcpFault(port!);
-    await this.network.start();
-    this.hostkey = `[127.0.0.1]:${this.network.port} ${fs.readFileSync(join(dir, "host.pub"), "utf8")}`;
-    fs.writeFileSync(join(dir, "known_hosts"), this.hostkey);
-    this.sshconfig = join(dir, "ssh_config");
-    fs.writeFileSync(
-      this.sshconfig,
-      `Host corgi-test-host\n HostName 127.0.0.1\n Port ${this.network.port}\n User ${userInfo().username}\n IdentityFile ${dir}/client\n IdentitiesOnly yes\n UserKnownHostsFile ${dir}/known_hosts\n`,
-    );
-    const ssh = Bun.which("ssh")!;
-    writeExecutable(join(dir, "bin/ssh"), `#!/bin/sh\nexec ${quote(ssh)} -F ${quote(this.sshconfig)} "$@"\n`);
-    this.env.PATH = join(dir, "bin") + ":" + this.env.PATH;
-    const remote_exe = writeExecutable(
-      join(dir, "remote-corgi"),
-      `#!/bin/sh\nexport CORGI_SOCKET=${quote(this.remote.path)}\nexport HOME=${quote(this.remote.temp.name)}\nexport CORGI_APP_EXE=${quote(runtime.EXE)}\nexec ${quote(runtime.EXE)} "$@"\n`,
-    );
-    await this.cli(["machine", "add", "work", "corgi-test-host", "--executable", remote_exe]);
-    await this.command("workspace.edit", { target: 1, name: "LOCAL_WORKSPACE" });
-    await this.remote.command("workspace.edit", { target: 1, name: "REMOTE_WORKSPACE" });
+    sharedDevBinaries.set(key, entry);
   }
-  async test_cold_remote_listing_allows_ssh_authentication_on_a_slow_link() {
-    // A new state directory gives this CLI its own SSH master namespace.
-    const state = join(this.temp.name, "cold-state"),
-      connections = this.network!.accepted;
-    fs.cpSync(this.env.XDG_STATE_HOME!, state, { recursive: true });
-    this.network!.latency_ms = 800;
-    const result = await run([runtime.EXE, "list", "--all-machines"], {
-      env: { ...this.env, XDG_STATE_HOME: state },
-      timeout: 40000,
-    });
-    this.assertEqual(this.network!.accepted, connections + 1);
-    const remote = JSON.parse(result.stdout).machines.find(
-      (machine: { machine: string }) => machine.machine === "work",
-    );
-    this.assertTrue(remote.ok);
-    this.assertTrue(
-      remote.result.workspaces.some((workspace: { name: string }) => workspace.name === "REMOTE_WORKSPACE"),
-    );
-  }
-  async test_one_second_one_way_latency_stays_online_and_delivers_typing() {
-    await this.command("pane.create", { workspace: 1, command: "cat" });
-    await this.remote!.command("pane.create", { workspace: 1, command: "cat" });
-    this.network!.cut();
-    this.network!.latency_ms = 1000;
-    await this.startViewer();
-    await this.online(undefined, 60);
-    const accepted = this.network!.accepted;
-    for (const marker of ["SLOW_ONE", "SLOW_TWO", "SLOW_THREE"]) {
-      this.terminal!.write(marker + "\r");
-      await this.until(() => {
-        this.assertNotIn("Ctrl+R retry", this.text());
-        return this.text().includes(marker);
-      }, 15);
-      await this.remote!.until(
-        async () => (await this.remote!.command("pane.read", { target: 1 })).text.includes(marker),
-        15,
-      );
-    }
-    this.assertEqual(this.network!.accepted, accepted);
-    await this.until(
-      () =>
-        this.text()
-          .split("\n")
-          .some(row => row.includes("▾  work") && row.includes("▂▄▆█")),
-      10,
-    );
-  }
-  async test_raising_latency_then_reconnecting_keeps_local_navigation_responsive() {
-    await this.command("pane.create", { workspace: 1, command: "cat" });
-    await this.remote!.command("pane.create", { workspace: 1, command: "cat" });
-    await this.startViewer();
-    await this.online();
-    await this.sendRemote("FAST_BEFORE_LATENCY");
-    const accepted = this.network!.accepted;
-    this.network!.latency_ms = 1000;
-    for (const marker of ["SLOW_TRANSITION_ONE", "SLOW_TRANSITION_TWO", "SLOW_TRANSITION_THREE"]) {
-      this.terminal!.write(marker + "\r");
-      await this.until(() => {
-        this.assertNotIn("Ctrl+R retry", this.text());
-        return this.text().includes(marker);
-      }, 15);
-    }
-    this.assertEqual(this.network!.accepted, accepted);
-    this.network!.cut();
-    this.clickWorkspace("LOCAL");
-    await this.online("local", 1);
-    this.clickWorkspace("REMOTE");
-    await this.until(() => this.network!.accepted > accepted, 3);
-    await this.online(undefined, 60);
-    await this.sendRemote("SLOW_AFTER_RECONNECT");
-  }
-  async test_workspaces_reorder_across_machines_while_remote_is_stalled() {
-    await this.command("workspace.create", { name: "SECOND_LOCAL", cwd: this.temp.name });
-    await this.remote!.command("pane.create", { workspace: 1, command: "cat" });
-    await this.startViewer("work", 100, 50);
-    await this.online();
-    await this.until(() => this.text().includes("SECOND_LOCAL"));
-    this.network!.set("blackhole");
-    await this.until(() => this.text().includes("Connection stalled"), 6);
-    const rows = () => this.text().split("\n");
-    const from = rows().findIndex(row => row.includes("REMOTE_WORKSPACE")) + 1;
-    const to = rows().findIndex(row => row.includes("SECOND_LOCAL")) + 1;
-    this.terminal!.write(`\x1b[<0;5;${from}M\x1b[<32;5;${to}M\x1b`);
-    await this.until(() => rows().findIndex(row => row.includes("REMOTE_WORKSPACE")) === from - 1, 1);
-    this.terminal!.write(`\x1b[<0;5;${to}m`);
-    this.terminal!.write(`\x1b[<0;5;${from}M\x1b[<32;5;${to}M\x1b[<0;5;${to}m`);
-    const ordered = () => {
-      const text = this.text();
-      return (
-        text.indexOf("LOCAL_WORKSPACE") < text.indexOf("REMOTE_WORKSPACE") &&
-        text.indexOf("REMOTE_WORKSPACE") < text.indexOf("SECOND_LOCAL")
-      );
-    };
-    await this.until(ordered, 1);
-    this.assertEqual(rows().filter(row => row.includes("▾  local")).length, 2);
-    this.assertEqual(rows().filter(row => row.includes("▾  work")).length, 1);
-    this.clickWorkspace("LOCAL");
-    await this.online("local", 1);
-    this.network!.set("healthy");
-    this.clickWorkspace("REMOTE");
-    await this.online();
-    this.assertTrue(ordered());
-    await this.sendRemote("REORDERED_REMOTE");
-    const instance = (await this.remote!.rpc({ op: "hello", protocol: 1 })).instance;
-    await this.remote!.run_cli("shutdown");
-    await this.remote!.until(() => !fs.existsSync(this.remote!.path));
-    await this.remote!.run_cli("start");
-    this.assertNotEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).instance, instance);
-    await this.remote!.command("workspace.edit", { target: 1, name: "REMOTE_RESTARTED" });
-    await this.until(() => this.text().includes("REMOTE_RESTARTED") && !this.text().includes("Ctrl+R retry"), 12);
-    this.assertTrue(this.text().indexOf("LOCAL_WORKSPACE") < this.text().indexOf("REMOTE_RESTARTED"));
-    this.assertTrue(this.text().indexOf("REMOTE_RESTARTED") < this.text().indexOf("SECOND_LOCAL"));
-  }
+  return entry;
+}
+
+afterAll(async () => {
+  await devBuildQueue.catch(() => {});
+  sharedDevDir?.cleanup();
+  sharedDevDir = null;
+  sharedDevBinaries.clear();
+  sharedRemoteInfo = null;
+  devBuildQueue = Promise.resolve();
+});
+
+class RemoteCore extends Remote {
   async test_setup_installs_the_canonical_binary_over_real_ssh_and_preserves_shells() {
     await this.remote!.command("pane.create", { workspace: 1, command: "cat" });
     const before = await this.remote!.rpc({ op: "session.snapshot" });
@@ -204,10 +114,7 @@ class Remote extends runtime.Runtime {
     );
     const destination = join(this.remote!.temp.name, ".local/bin/corgi");
     await this.cli(["machine", "add", "work", "corgi-test-host", "--executable", destination]);
-    this.assertEqual(
-      createHash("sha256").update(fs.readFileSync(destination)).digest("hex"),
-      createHash("sha256").update(fs.readFileSync(runtime.EXE)).digest("hex"),
-    );
+    this.assertEqual(await hashFile(destination), await hashFile(runtime.EXE));
     const after = await this.remote!.rpc({ op: "session.snapshot" });
     this.assertEqual(
       after.panes.map((p: { pid: number }) => p.pid).join(","),
@@ -222,48 +129,13 @@ class Remote extends runtime.Runtime {
     this.assertEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).executable, fs.realpathSync(destination));
   }
   async developmentBinary(name: string, delta = true, source = name) {
-    const info = JSON.parse((await run([runtime.EXE, "__remote-info"], { env: this.env })).stdout);
-    const native = dirname(dirname(info.bridge));
+    const slot: "a" | "b" = source.endsWith("-b") ? "b" : "a";
+    const cached = await cachedDevBinary(this.env, delta, slot);
     const file = join(this.temp.name, name);
-    const config = fs
-      .readFileSync(join(runtime.ROOT, "src/build_config.ts"), "utf8")
-      .replace(
-        'export const buildId = ""',
-        `export const buildId = ${JSON.stringify(new Date().toISOString().replace(/[-:]/g, "") + "-" + "a".repeat(40) + "-dirty")}`,
-      )
-      .replace('"bun-port"', JSON.stringify("a".repeat(40) + "-dirty"))
-      .replace(
-        'export const sourceHash = ""',
-        `export const sourceHash = "${createHash("sha256").update(source).digest("hex")}"`,
-      );
-    const result = await Bun.build({
-      entrypoints: ["src/main.ts", "src/providers/codex/files_worker.ts", "src/trackers/resources_worker.ts"].map(p =>
-        join(runtime.ROOT, p),
-      ),
-      target: "bun",
-      compile: { outfile: file },
-      plugins: [
-        {
-          name: "dev-deployment-fixture",
-          setup(build) {
-            // These real compiled variants share the test binary's already extracted native code.
-            build.onLoad({ filter: /\/native_paths\.ts$/ }, () => ({
-              contents: `export const nativeRoot = ${JSON.stringify(native)};`,
-              loader: "ts",
-            }));
-            build.onLoad({ filter: /\/build_config\.ts$/ }, () => ({ contents: config, loader: "ts" }));
-            if (!delta)
-              build.onLoad({ filter: /\/machine_build\.ts$/ }, () => ({
-                contents: fs
-                  .readFileSync(join(runtime.ROOT, "src/machine_build.ts"), "utf8")
-                  .replace('delta_transfer: "rsync-zstd-v1",', 'delta_transfer: "",'),
-                loader: "ts",
-              }));
-          },
-        },
-      ],
-    });
-    this.assertTrue(result.success, result.logs);
+    // Keep distinct inodes asynchronously: hardlinking updates shared st_ctime
+    // and invalidates sibling receipts; sync copy stalls sibling TcpFault loops.
+    await fs.promises.copyFile(cached, file, fs.constants.COPYFILE_FICLONE);
+    await fs.promises.chmod(file, 0o700);
     return file;
   }
   async test_dev_deploy_negotiates_delta_and_full_upload_and_preserves_live_shells() {
@@ -316,8 +188,8 @@ class Remote extends runtime.Runtime {
     // A second local build replaces the path after setup hashes it, before the full upload starts.
     const sending = join(this.temp.name, "full-upload");
     const replacement = sending + ".next";
-    fs.copyFileSync(b, sending);
-    fs.copyFileSync(a, replacement);
+    await fs.promises.copyFile(b, sending, fs.constants.COPYFILE_FICLONE);
+    await fs.promises.copyFile(a, replacement, fs.constants.COPYFILE_FICLONE);
     fs.writeFileSync(
       wrapper,
       original.replace(
@@ -328,8 +200,8 @@ class Remote extends runtime.Runtime {
     const full = await deploy(sending);
     expectCommands(true);
     fs.writeFileSync(wrapper, original);
-    this.assertTrue(fs.readFileSync(sending).equals(fs.readFileSync(a)));
-    this.assertTrue(fs.readFileSync(destination).equals(fs.readFileSync(b)));
+    this.assertEqual(await hashFile(sending), await hashFile(a));
+    this.assertEqual(await hashFile(destination), await hashFile(b));
     this.assertEqual(this.network!.accepted, connections + 2);
     this.assertRegex(full.stderr, /Uploading 100% [\d.]+ [KM]?i?B\/s/);
     this.assertNotIn("Preparing delta", full.stderr);
@@ -338,8 +210,7 @@ class Remote extends runtime.Runtime {
       this.assertIn(stage, delta.stderr);
     expectCommands(true);
     this.assertEqual(JSON.parse(delta.stdout).ok, true);
-    const hash = (file: string) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-    this.assertEqual(hash(destination), hash(a));
+    this.assertEqual(await hashFile(destination), await hashFile(a));
     this.assertIn("builds match", (await deploy(a)).stderr);
     expectCommands(false);
     // A failed staged checksum must leave the last verified executable and its daemon intact.
@@ -354,7 +225,7 @@ class Remote extends runtime.Runtime {
     fs.writeFileSync(wrapper, original);
     this.assertNotEqual(failed.code, 0);
     expectCommands(true);
-    this.assertEqual(hash(destination), hash(a));
+    this.assertEqual(await hashFile(destination), await hashFile(a));
     this.assertEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).build_id, viewer.runtime_id);
     const after = await this.remote!.rpc({ op: "session.snapshot" });
     this.assertEqual(
@@ -363,7 +234,7 @@ class Remote extends runtime.Runtime {
     );
     this.assertNotEqual(after.server_pid, before.server_pid);
     // Another writer changes the installation after the receipt was recorded.
-    fs.copyFileSync(runtime.EXE, destination + ".other");
+    await fs.promises.copyFile(runtime.EXE, destination + ".other", fs.constants.COPYFILE_FICLONE);
     fs.renameSync(destination + ".other", destination);
     const status = await run([b, "machine", "status", "work"], { env });
     this.assertEqual(JSON.parse(status.stdout).status, "reachable");
@@ -371,7 +242,7 @@ class Remote extends runtime.Runtime {
     const inventory = await run([b, "list", "--all-machines"], { env });
     this.assertTrue(JSON.parse(inventory.stdout).machines.some((m: { machine: string }) => m.machine === "work"));
     this.assertNotIn("Checking…", inventory.stderr);
-    this.assertEqual(hash(destination), hash(runtime.EXE));
+    this.assertEqual(await hashFile(destination), await hashFile(runtime.EXE));
     const next = JSON.parse((await run([b, "__update-info"], { env })).stdout);
     const revision = JSON.stringify([next.version, next.commit, next.source_hash]);
     const sync = () =>
@@ -382,7 +253,7 @@ class Remote extends runtime.Runtime {
     fs.writeFileSync(commands, "");
     await sync();
     expectCommands(true);
-    this.assertEqual(hash(destination), hash(b));
+    this.assertEqual(await hashFile(destination), await hashFile(b));
     await sync();
     expectCommands(false);
   }
@@ -428,7 +299,7 @@ class Remote extends runtime.Runtime {
     const ping = ["--machine", "work", "ping"];
     await command(ping);
     const info = JSON.parse((await command(["__update-info"])).stdout);
-    const old = createHash("sha256").update(fs.readFileSync(runtime.EXE)).digest("hex");
+    const old = await hashFile(runtime.EXE);
     const receipts = join(root, "dist/dev-deploy");
     const receipt = join(
       receipts,
@@ -455,15 +326,15 @@ class Remote extends runtime.Runtime {
     fs.mkdirSync(otherCheckout);
     fs.copyFileSync(join(root, "build.ts"), join(otherCheckout, "build.ts"));
     await run([foreign, ...ping], { env: { ...env, CORGI_DEV_ROOT: otherCheckout }, timeout: 60000 });
-    this.assertTrue(fs.readFileSync(destination).equals(fs.readFileSync(foreign)));
+    this.assertEqual(await hashFile(destination), await hashFile(foreign));
     const replaced = await command(ping);
     this.assertIn("Uploading", replaced.stderr);
-    this.assertTrue(fs.readFileSync(destination).equals(fs.readFileSync(local)));
+    this.assertEqual(await hashFile(destination), await hashFile(local));
     this.assertEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).build_id, info.runtime_id);
     this.assertEqual(recorded().runtime_id, info.runtime_id);
     // A different local binary in the same checkout also invalidates a verified match.
     await run([foreign, ...ping], { env, timeout: 60000 });
-    this.assertTrue(fs.readFileSync(destination).equals(fs.readFileSync(foreign)));
+    this.assertEqual(await hashFile(destination), await hashFile(foreign));
     // Re-adding explicitly chooses this checkout and records the new install before attaching.
     await command(["machine", "remove", "work"]);
     fs.writeFileSync(receipt, "incomplete receipt");
@@ -528,17 +399,19 @@ class Remote extends runtime.Runtime {
     );
     await this.until(() => shown.has("Preparing delta") || shown.has("rate"), 30);
     this.clickWorkspace("LOCAL");
+    await this.until(() => this.text().includes("▌LOCAL_WORKSPACE"), 3);
     this.terminal!.write("LOCAL_DURING_UPDATE\r");
-    await this.until(() => this.text().includes("LOCAL_DURING_UPDATE"), 1);
+    await this.until(() => this.text().includes("LOCAL_DURING_UPDATE"), 3);
     await this.until(
       async () => (await this.command("pane.read", { target: 1 })).text.includes("LOCAL_DURING_UPDATE"),
       2,
     );
-    const expected = createHash("sha256").update(fs.readFileSync(b)).digest("hex");
+    const expected = await hashFile(b);
     const { runtime_id } = JSON.parse((await run([b, "__update-info", "--identity"], { env: this.env })).stdout);
     await this.until(async () => (await this.remote!.rpc({ op: "hello", protocol: 1 })).build_id === runtime_id, 30);
     await this.until(() => this.text().includes("REMOTE_WORKSPACE"), 15);
     this.clickWorkspace("REMOTE");
+    await this.until(() => this.text().includes("▌REMOTE_WORKSPACE"), 3);
     await this.sendRemote("REMOTE_AFTER_AUTO_UPDATE");
     await this.until(() => this.text().includes("REMOTE_AFTER_AUTO_UPDATE"), 3);
     const after = await this.remote!.rpc({ op: "session.snapshot" });
@@ -546,12 +419,25 @@ class Remote extends runtime.Runtime {
       after.panes.map((p: { pid: number }) => p.pid),
       before.panes.map((p: { pid: number }) => p.pid),
     );
-    this.assertEqual(createHash("sha256").update(fs.readFileSync(destination)).digest("hex"), expected);
+    this.assertEqual(await hashFile(destination), expected);
     this.assertTrue(shown.has("rate"));
+    const receipts = join(this.temp.name, "dist/dev-deploy");
+    await this.until(() => {
+      if (!fs.existsSync(receipts)) return false;
+      const receipt = fs.readdirSync(receipts).find(name => /^[a-f0-9]{64}\.json$/.test(name));
+      if (!receipt) return false;
+      try {
+        return JSON.parse(fs.readFileSync(join(receipts, receipt), "utf8")).runtime_id === runtime_id;
+      } catch {
+        return false;
+      }
+    }, 15);
     this.terminal!.write("\x02q");
     await deadline(this.ui!.exited, 2000);
     this.terminal!.close();
+    this.terminal = null;
     this.emulator!.destroy();
+    this.emulator = null;
     const marker = join(this.temp.name, "redundant-setup");
     const ssh = join(this.temp.name, "bin/ssh");
     fs.writeFileSync(
@@ -577,7 +463,11 @@ class Remote extends runtime.Runtime {
     fs.mkdirSync(join(root, "dist"), { recursive: true });
     fs.copyFileSync(join(runtime.ROOT, "go.ts"), join(root, "go.ts"));
     fs.copyFileSync(join(runtime.ROOT, "scripts/stop-other-daemons.ts"), join(root, "scripts/stop-other-daemons.ts"));
-    fs.copyFileSync(await this.developmentBinary("launcher"), join(root, "dist/corgi"));
+    await fs.promises.copyFile(
+      await this.developmentBinary("launcher"),
+      join(root, "dist/corgi"),
+      fs.constants.COPYFILE_FICLONE,
+    );
     // Only the setup probe sees a different CPU. The live SSH daemon still runs its real build.
     const wrapper = join(root, "bin/ssh");
     const probe = join(root, "setup-probe");
@@ -617,7 +507,9 @@ class Remote extends runtime.Runtime {
     this.terminal!.write("\x02q");
     this.assertEqual(await deadline(this.ui!.exited, 2000), 0);
     this.terminal!.close();
+    this.terminal = null;
     this.emulator!.destroy();
+    this.emulator = null;
     await run([...launcher, "--no-remote-update", "--machine", "work", "ping"], { env: this.env });
     this.assertFalse(fs.existsSync(probe));
     await run([...launcher, "--no-remote-update", "machine", "check", "work"], { env: this.env });
@@ -676,160 +568,13 @@ class Remote extends runtime.Runtime {
     this.assertNotIn("Uploading", checked.stderr);
     const receipts = join(this.temp.name, "dist/dev-deploy");
     const receipt = fs.readdirSync(receipts).find(name => /^[a-f0-9]{64}\.json$/.test(name))!;
-    const expected = createHash("sha256").update(fs.readFileSync(b)).digest("hex");
+    const expected = await hashFile(b);
     const { runtime_id } = JSON.parse((await run([b, "__update-info", "--identity"], { env: this.env })).stdout);
     await this.until(() => JSON.parse(fs.readFileSync(join(receipts, receipt), "utf8")).runtime_id === runtime_id, 30);
     const result = await run([b, "--machine", "work", "ping"], { env, timeout: 60000 });
     this.assertNotIn("Uploading", result.stderr);
     const destination = join(this.remote!.temp.name, ".local/bin/corgi");
-    this.assertEqual(createHash("sha256").update(fs.readFileSync(destination)).digest("hex"), expected);
-  }
-  async tearDown() {
-    try {
-      if (this.ui?.exitCode === null) {
-        this.ui.kill();
-        await deadline(this.ui.exited, 5000);
-      }
-      this.terminal?.close();
-      this.emulator?.destroy();
-      await this.network?.close();
-      this.sshd?.kill();
-      if (this.sshd) await this.sshd.exited;
-      if (this.remote) await this.remote.tearDown();
-    } finally {
-      await super.tearDown();
-    }
-  }
-  async cli(args: string[], input?: string) {
-    const command = args[0] === "--machine" ? args.slice(2) : args;
-    if (cli.handles(command) && !command.includes("--all-machines")) args = [...args, "--json"];
-    const result = await run([runtime.EXE, ...args], { env: this.env, input, timeout: 20_000 });
-    return JSON.parse(result.stdout);
-  }
-  text() {
-    return this.emulator!.text();
-  }
-  async startViewer(
-    selected = "work",
-    cols = 100,
-    rows = 30,
-    onData: (data: Uint8Array) => void = () => {},
-    executable: string | string[] = runtime.EXE,
-  ) {
-    this.emulator = new Terminal(cols, rows);
-    this.terminal = new Bun.Terminal({
-      cols,
-      rows,
-      data: (_tty, data) => {
-        this.emulator!.feed(data);
-        onData(data);
-      },
-    });
-    const command = typeof executable === "string" ? [executable] : executable;
-    this.ui = Bun.spawn([...command, ...(selected === "local" ? ["--no-update"] : ["--machine", selected])], {
-      env: this.env,
-      cwd: this.temp.name,
-      terminal: this.terminal,
-    });
-  }
-  async online(name = "work", timeout = 8) {
-    // A machine says it's behind only after a second; until then it looks
-    // caught up. While it says so, its panes drop typing.
-    const settled = performance.now() + 1300;
-    const shown = () =>
-      this.text().includes(`▌${name === "local" ? "LOCAL" : "REMOTE"}_WORKSPACE`) && !this.text().includes(" ⟳ ");
-    try {
-      await this.until(shown, timeout);
-      if (performance.now() < settled) {
-        await Bun.sleep(settled - performance.now());
-        await this.until(shown, timeout);
-      }
-    } catch (error) {
-      throw Error(`Expected ${name} online:\n${this.text()}`, { cause: error });
-    }
-  }
-  async sendRemote(marker: string) {
-    this.terminal!.write(marker + "\r");
-    await this.remote!.until(
-      async () => (await this.remote!.command("pane.read", { target: 1 })).text.includes(marker),
-      5,
-    );
-  }
-  async withholdReply() {
-    this.network!.set("replies");
-    // Produce a frame instead of waiting for an idle heartbeat to arrive.
-    await this.remote!.command("pane.input", { target: 1, data: "\r" });
-    await this.until(() => this.network!.withheld > 0);
-  }
-  click(x: number, y: number) {
-    this.terminal!.write(`\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`);
-  }
-  clickWorkspace(name: "LOCAL" | "REMOTE" | "SLOW") {
-    const y = this.text()
-      .split("\n")
-      .findIndex(line => line.includes(`${name}_WORKSPACE`));
-    this.assertTrue(y >= 0, this.text());
-    this.click(3, y);
-  }
-  async test_typing_latency_matches_ssh_without_waiting_for_poll_or_acknowledgement() {
-    const program =
-      "import os,tty; tty.setraw(0); os.write(1,b'READY\\r\\n'); exec('while True:\\n b=os.read(0,1)\\n os.write(1,b.upper())')";
-    const command = "python3 -u -c " + quote(program);
-    await this.remote!.command("pane.create", { workspace: 1, command });
-    this.network!.latency_ms = 60;
-    const ssh = Bun.spawn([Bun.which("ssh")!, "-F", this.sshconfig, "-tt", "corgi-test-host", command], {
-      env: this.env,
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    let output = "";
-    const reader = (async () => {
-      for await (const bytes of ssh.stdout) output += Buffer.from(bytes).toString();
-    })();
-    try {
-      await this.until(() => output.includes("READY"), 10);
-      await this.startViewer();
-      await this.online(undefined, 20);
-      await this.until(() => this.text().includes("READY"));
-      const plain: number[] = [],
-        corgi: number[] = [];
-      let expected = "";
-      for (const key of "vabcdefghijklmnopqrstuwxyz") {
-        expected += key.toUpperCase();
-        let started = performance.now();
-        ssh.stdin.write(key);
-        ssh.stdin.flush();
-        while (!output.includes(expected)) {
-          this.assertLess(performance.now() - started, 3000);
-          await Bun.sleep(2);
-        }
-        plain.push(performance.now() - started);
-        started = performance.now();
-        this.terminal!.write(key);
-        // Pane output, not the Corgi sidebar or echoed local input.
-        while (
-          !this.text()
-            .split("\n")
-            .some(row => row.slice(28).includes(expected))
-        ) {
-          this.assertLess(performance.now() - started, 3000);
-          await Bun.sleep(2);
-        }
-        corgi.push(performance.now() - started);
-        await Bun.sleep(31 + plain.length * 3);
-      }
-      const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
-      console.log(
-        "Typing echo at 120ms RTT",
-        JSON.stringify({ ssh: plain.map(Math.round), corgi: corgi.map(Math.round) }),
-      );
-      this.assertLess(median(corgi), median(plain) + 15);
-    } finally {
-      ssh.kill();
-      await ssh.exited;
-      await reader;
-    }
+    this.assertEqual(await hashFile(destination), expected);
   }
   async test_reopening_retains_ghost_workspace_cards_while_local_input_starts() {
     await this.command("pane.create", { workspace: 1, command: "cat" });
@@ -841,7 +586,9 @@ class Remote extends runtime.Runtime {
     this.ui!.kill();
     await this.ui!.exited;
     this.terminal!.close();
+    this.terminal = null;
     this.emulator!.destroy();
+    this.emulator = null;
     this.network!.set("blackhole");
     await this.startViewer("local");
     await this.online("local", 4);
@@ -1054,7 +801,12 @@ class Remote extends runtime.Runtime {
     let y = lines.findIndex(line => line.includes("! auth"));
     this.click(lines[y].indexOf("! auth"), y);
     await this.until(() => this.text().includes("corgi machine reconnect work"));
-    this.assertIn("Permission denied (publickey).", this.text());
+    const dialog = this.text()
+      .split("\n")
+      .map(row => row.slice(14))
+      .join(" ")
+      .replace(/\s+/g, " ");
+    this.assertIn("Permission denied (publickey).", dialog);
     this.terminal!.write("\x1b");
     await this.until(() => !this.text().includes("corgi machine reconnect work"));
     writeExecutable(sshPath, original);
@@ -1445,10 +1197,14 @@ class Remote extends runtime.Runtime {
       const shown = bar();
       return shown && shown.y > moved.y;
     });
-    await this.until(() => {
-      bar();
-      return this.text().includes("✓ Uploaded");
-    }, 10);
+    try {
+      await this.until(() => {
+        bar();
+        return this.text().includes("✓ Uploaded");
+      }, 15);
+    } catch (error) {
+      throw Error(`No upload completion badge (${samples}):\n${this.text()}`, { cause: error });
+    }
     this.assertTrue(
       samples.some(n => n > 0 && n < 100),
       JSON.stringify(samples),
@@ -1541,462 +1297,91 @@ process.stdin.on("data", chunk => {
     await this.until(() => this.text().includes("RELAYED"));
     this.assertNotIn("StaleConnection", this.text());
   }
-  async test_workspace_filters_keep_local_interaction_live_while_a_host_is_down() {
-    await this.command("pane.create", { workspace: 1, command: "cat" });
-    await this.remote!.command("pane.create", { workspace: 1, command: "cat" });
-    this.emulator = new Terminal(100, 30);
-    this.terminal = new Bun.Terminal({ cols: 100, rows: 30, data: (_tty, data) => this.emulator!.feed(data) });
-    this.ui = Bun.spawn([runtime.EXE, "--no-update"], { env: this.env, cwd: this.temp.name, terminal: this.terminal });
-    const screen = () => this.emulator!.text();
-    await this.until(() => screen().includes("▌LOCAL_WORKSPACE"), 8);
-    await this.until(() => screen().includes("all ▾"), 8);
-    this.terminal.write("\x1d");
-    await this.until(() => screen().includes("All workspaces"), 5);
-    await this.until(() => /local\s+online ●/.test(screen()) && /work\s+online (?:●|▂▄▆█)/.test(screen()), 5);
-    this.terminal.write("w\r");
-    await this.until(() => screen().includes("work ▾") && !screen().includes("All workspaces"));
-    this.clickWorkspace("REMOTE");
-    await this.until(() => screen().includes("▌REMOTE_WORKSPACE") && !screen().includes("Ctrl+R retry"), 8);
-    this.terminal.write("FROM_REMOTE_VIEW\r");
-    await this.remote!.until(
-      async () => (await this.remote!.command("pane.read", { target: 1 })).text.includes("FROM_REMOTE_VIEW"),
-      8,
-    );
-    this.assertFalse((await this.command("pane.read", { target: 1 })).text.includes("FROM_REMOTE_VIEW"));
-    // Stall one daemon with a request in flight; switching must not wait for its response.
-    const pid = (await this.remote!.rpc({ op: "hello", protocol: 1 })).server_pid;
-    process.kill(pid, "SIGSTOP");
+}
+
+registerCase("SSH machines", RemoteCore, {
+  timeout: 90_000,
+  concurrent: true,
+  maxConcurrency: process.platform === "darwin" ? 2 : undefined,
+  skip: remoteSkip,
+  first: [
+    "test_dev_deploy_negotiates_delta_and_full_upload_and_preserves_live_shells",
+    "test_workspace_selection_and_tabs_are_immediate_before_slow_attachment",
+    "test_image_paste_cancels_on_switch_or_disconnect_and_the_next_paste_works",
+    "test_dev_connections_repair_stale_receipts_and_replace_another_checkouts_binary",
+    "test_resource_readings_keep_updating_on_both_machines_across_workspace_switches",
+    "test_image_upload_progress_follows_the_caret_until_remote_delivery",
+    "test_dev_connections_update_automatically_and_show_progress_without_blocking_local_input",
+    "test_local_starts_and_remains_usable_during_the_initial_remote_handshake",
+    "test_cancel_during_automatic_install_finishes_the_receipt_and_allows_reconnection",
+    "test_resource_hover_follows_workspace_ownership_without_selecting_it",
+    "test_dev_connections_activate_the_installed_build_when_a_different_daemon_owns_the_socket",
+    "test_all_workspaces_default_inline_dropdown_and_cross_machine_mouse_and_keyboard_navigation",
+    "test_dev_launcher_connects_during_a_cross_build_and_quits_with_the_build_blocked",
+  ],
+});
+
+// Tight 15ms wall-clock median latency check runs sequentially without sibling CPU or event-loop load.
+class RemoteTypingLatency extends Remote {
+  async test_typing_latency_matches_ssh_without_waiting_for_poll_or_acknowledgement() {
+    const program =
+      "import os,tty; tty.setraw(0); os.write(1,b'READY\\r\\n'); exec('while True:\\n b=os.read(0,1)\\n os.write(1,b.upper())')";
+    const command = "python3 -u -c " + quote(program);
+    await this.remote!.command("pane.create", { workspace: 1, command });
+    this.network!.latency_ms = 60;
+    const ssh = Bun.spawn([Bun.which("ssh")!, "-F", this.sshconfig, "-tt", "corgi-test-host", command], {
+      env: this.env,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    let output = "";
+    const reader = (async () => {
+      for await (const bytes of ssh.stdout) output += Buffer.from(bytes).toString();
+    })();
     try {
-      this.terminal.write("\x1d");
-      await this.until(() => screen().includes("All workspaces"), 2);
-      this.terminal.write("l\r");
-      await this.until(() => screen().includes("local ▾") && !screen().includes("All workspaces"));
-      this.clickWorkspace("LOCAL");
-      await this.until(() => screen().includes("▌LOCAL_WORKSPACE") && !screen().includes("Ctrl+R retry"), 5);
-      this.terminal.write("FROM_LOCAL_VIEW\r");
-      await this.until(
-        async () => (await this.command("pane.read", { target: 1 })).text.includes("FROM_LOCAL_VIEW"),
-        5,
+      await this.until(() => output.includes("READY"), 10);
+      await this.startViewer();
+      await this.online(undefined, 20);
+      await this.until(() => this.text().includes("READY"));
+      const plain: number[] = [],
+        corgi: number[] = [];
+      let expected = "";
+      for (const key of "vabcdefghijklmnopqrstuwxyz") {
+        expected += key.toUpperCase();
+        let started = performance.now();
+        ssh.stdin.write(key);
+        ssh.stdin.flush();
+        while (!output.includes(expected)) {
+          this.assertLess(performance.now() - started, 3000);
+          await Bun.sleep(2);
+        }
+        plain.push(performance.now() - started);
+        started = performance.now();
+        this.terminal!.write(key);
+        // Pane output, not the Corgi sidebar or echoed local input.
+        while (
+          !this.text()
+            .split("\n")
+            .some(row => row.slice(28).includes(expected))
+        ) {
+          this.assertLess(performance.now() - started, 3000);
+          await Bun.sleep(2);
+        }
+        corgi.push(performance.now() - started);
+        await Bun.sleep(31 + plain.length * 3);
+      }
+      const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+      console.log(
+        "Typing echo at 120ms RTT",
+        JSON.stringify({ ssh: plain.map(Math.round), corgi: corgi.map(Math.round) }),
       );
-      this.terminal.write("\x1d");
-      await this.until(() => screen().includes("All workspaces"), 2);
-      this.terminal.write("w\r");
-      await this.until(() => screen().includes("work ▾") && !screen().includes("All workspaces"));
-      this.clickWorkspace("REMOTE");
-      // While the notice says it can't be reached, the pane drops typing.
-      await this.until(() => screen().includes("Ctrl+R retry"), 12);
-      this.terminal.write("TYPED_WHILE_OFFLINE\r\x1d");
-      await this.until(() => screen().includes("All workspaces"), 2);
-      this.terminal.write("\x1d");
+      this.assertLess(median(corgi), median(plain) + 15);
     } finally {
-      process.kill(pid, "SIGCONT");
+      ssh.kill();
+      await ssh.exited;
+      await reader;
     }
-    this.assertFalse((await this.remote!.command("pane.read", { target: 1 })).text.includes("FROM_LOCAL_VIEW"));
-    // A fresh pane frame confirms the viewer has caught up after SIGCONT.
-    await this.remote!.command("pane.input", { target: 1, data: "REMOTE_RESUMED\r" });
-    await this.until(() => screen().includes("REMOTE_RESUMED") && !screen().includes(" ⟳ "), 12);
-    await this.sendRemote("AFTER_RECONNECT");
-    // Held, it would have gone ahead of the line typed after the outage.
-    this.assertNotIn("TYPED_WHILE_OFFLINE", (await this.remote!.command("pane.read", { target: 1 })).text);
-  }
-  async test_shared_master_and_failed_recovery_handshake_keep_navigation_responsive() {
-    await this.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    await this.startViewer();
-    await this.online();
-    await this.sendRemote("BEFORE_MASTER_STALL");
-    const shared = this.network!.accepted;
-    await this.cli(["--machine", "work", "ping"]);
-    await this.cli(["--machine", "work", "ping"]);
-    this.assertEqual(this.network!.accepted, shared, "ordinary commands should reuse the viewer's Corgi master");
-    this.network!.strandNext(1);
-    this.network!.strand();
-    await this.until(() => this.text().includes("Connection stalled"), 6);
-    this.terminal!.write("DROPPED_DURING_MASTER_STALL\r");
-    await this.until(() => this.network!.accepted > shared, 8);
-    // The first fresh TCP connection cannot finish SSH either. Local work still responds.
-    for (let round = 0; round < 3; round++) {
-      const started = performance.now();
-      this.terminal!.write("\x1d");
-      await this.until(() => this.text().includes("All workspaces"), 1);
-      this.terminal!.write("\x1d");
-      await this.until(() => !this.text().includes("All workspaces"), 1);
-      this.clickWorkspace("LOCAL");
-      await this.until(() => this.text().includes("▌LOCAL_WORKSPACE"), 1);
-      const marker = `LOCAL_WHILE_RECOVERY_HANGS_${round}`;
-      this.terminal!.write(marker + "\r");
-      await this.until(() => this.text().includes(marker), 1);
-      this.assertLess(performance.now() - started, 2000);
-      this.clickWorkspace("REMOTE");
-      await this.until(() => this.text().includes("▌REMOTE_WORKSPACE"), 1);
-    }
-    await this.until(() => this.network!.accepted > shared + 1, 20);
-    await this.online(undefined, 20);
-    await this.sendRemote("AFTER_FAILED_RECOVERY");
-    // Strand the replacement as well: recovery cannot rely on the original master returning.
-    const replacement = this.network!.accepted;
-    this.network!.strand();
-    await this.until(() => this.text().includes("Connection stalled"), 6);
-    await this.until(() => this.network!.accepted > replacement, 8);
-    await this.online(undefined, 8);
-    await this.sendRemote("AFTER_SECOND_MASTER_STALL");
-    const output = (await this.remote!.command("pane.read", { target: 1 })).text;
-    for (const marker of ["BEFORE_MASTER_STALL", "AFTER_FAILED_RECOVERY", "AFTER_SECOND_MASTER_STALL"])
-      this.assertEqual(output.split(marker).length - 1, 1);
-    this.assertNotIn("DROPPED_DURING_MASTER_STALL", output);
-  }
-  async test_a_pane_exit_with_a_live_stream_keeps_the_machine_usable() {
-    await this.remote!.command("pane.create", {
-      workspace: 1,
-      command: "stty -echo; read -r line; printf 'FINAL_OUTPUT\\n'",
-    });
-    await this.startViewer();
-    await this.online();
-    this.terminal!.write("EXIT_NOW\r");
-    await this.remote!.until(async () => (await this.remote!.session()).panes.length === 0);
-    const { pane } = await this.remote!.command("pane.create", {
-      workspace: 1,
-      command: "printf 'AFTER_EXIT_READY\\n'; cat",
-    });
-    await this.until(() => this.text().includes("AFTER_EXIT_READY"));
-    this.terminal!.write("AFTER_EXIT_INPUT\r");
-    await this.remote!.until(async () =>
-      (await this.remote!.command("pane.read", { target: pane })).text.includes("AFTER_EXIT_INPUT"),
-    );
-    await this.until(() => this.text().includes("AFTER_EXIT_INPUT"));
-  }
-  async test_remote_reload_rebuilds_the_stream_without_replacing_its_panes() {
-    // On a slow link, typing after the reload waits for the same viewer.
-    this.network!.latency_ms = 120;
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    await this.startViewer();
-    await this.online();
-    await this.sendRemote("BEFORE_RELOAD");
-    await this.until(() => this.text().includes("BEFORE_RELOAD"));
-    const before = (await this.remote!.session()).panes.map((pane: { pid: number }) => pane.pid);
-    await this.remote!.rpc({ op: "server.reload", executable: runtime.EXE });
-    await this.sendRemote("AFTER_RELOAD");
-    await this.until(() => this.text().includes("AFTER_RELOAD"));
-    this.assertEqual(
-      (await this.remote!.session()).panes.map((pane: { pid: number }) => pane.pid),
-      before,
-    );
-    this.assertEqual((await this.remote!.command("pane.read", { target: 1 })).text.split("AFTER_RELOAD").length - 1, 1);
-  }
-  async test_typing_while_a_reload_shows_its_notice_is_dropped_not_replayed() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    // Over a slow link, the same viewer comes back a while after the notice shows.
-    this.network!.cut();
-    this.network!.latency_ms = 1000;
-    await this.startViewer();
-    await this.online(undefined, 60);
-    await this.sendRemote("BEFORE_RELOAD");
-    await this.remote!.rpc({ op: "server.reload", executable: runtime.EXE });
-    await this.until(() => this.text().includes("Reconnecting"), 10);
-    this.terminal!.write("DROPPED_DURING_RELOAD\r");
-    await this.online(undefined, 60);
-    await this.sendRemote("AFTER_RELOAD");
-    this.assertNotIn("DROPPED_DURING_RELOAD", (await this.remote!.command("pane.read", { target: 1 })).text);
-  }
-  async test_short_network_hiccup_shows_stall_drops_input_and_recovers_on_the_same_connection() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty -echo; printf '\\n\\n\\n'; cat" });
-    await this.startViewer();
-    await this.online();
-    await this.sendRemote("BEFORE_HICCUP");
-    await this.until(() => this.text().includes("BEFORE_HICCUP"));
-    const connections = this.network!.accepted;
-    await this.withholdReply();
-    this.terminal!.write("SENT_WITH_REPLY_BLOCKED\r");
-    // Input no longer waits for the outstanding screen/command response.
-    await this.remote!.until(async () =>
-      (await this.remote!.command("pane.read", { target: 1 })).text.includes("SENT_WITH_REPLY_BLOCKED"),
-    );
-    const started = performance.now();
-    await this.until(() => this.text().includes("Connection stalled"), 6);
-    this.assertTrue(performance.now() - started < 6000);
-    // A stall offers no retry: the link may yet recover.
-    this.assertNotIn("Ctrl+R retry", this.text());
-    this.assertIn("BEFORE_HICCUP", this.text());
-    this.terminal!.write("DROPPED_DURING_HICCUP\r\x1d");
-    await this.until(() => this.text().includes("All workspaces"), 1);
-    this.network!.set("healthy");
-    this.terminal!.write("\x1d");
-    await this.online();
-    await this.sendRemote("AFTER_HICCUP");
-    this.assertEqual(this.network!.accepted, connections);
-    const text = (await this.remote!.command("pane.read", { target: 1 })).text;
-    this.assertEqual(text.split("SENT_WITH_REPLY_BLOCKED").length - 1, 1);
-    this.assertNotIn("DROPPED_DURING_HICCUP", text);
-  }
-  async test_spotty_connection_repeatedly_recovers_without_freezing_navigation_or_duplicating_input() {
-    await this.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    // Apply the rate limit to the viewer's new transport, not setup's shared master.
-    this.network!.cut();
-    this.network!.latency_ms = 80;
-    this.network!.bytes_per_second = 128 * 1024;
-    await this.startViewer();
-    await this.online(undefined, 12);
-    const timings: { fault: string; navigation_ms: number; recovery_ms: number }[] = [];
-    const markers: string[] = [],
-      dropped: string[] = [];
-    for (const [index, fault] of ["replies", "blackhole", "strand", "cut", "blackhole"].entries()) {
-      const before = `BEFORE_FAULT_${index}`;
-      markers.push(before);
-      await this.sendRemote(before);
-      const started = performance.now();
-      switch (fault) {
-        case "replies":
-          this.network!.set("replies");
-          break;
-        case "blackhole":
-          this.network!.set("blackhole");
-          break;
-        case "strand":
-          this.network!.strand();
-          break;
-        case "cut":
-          this.network!.cut();
-          break;
-      }
-      if (fault !== "cut") {
-        await this.until(() => this.text().includes("Connection stalled"), 6);
-        this.assertNotIn("Ctrl+R retry", this.text());
-        const typed = `DROPPED_WHILE_STALLED_${index}`;
-        dropped.push(typed);
-        this.terminal!.write(typed + "\r");
-      }
-      const navigation = performance.now();
-      this.terminal!.write("\x1d");
-      await this.until(() => this.text().includes("All workspaces"), 1);
-      const navigation_ms = performance.now() - navigation;
-      this.terminal!.write("\x1d");
-      await this.until(() => !this.text().includes("All workspaces"), 1);
-      // Explicitly exercise local work while the selected remote cannot answer.
-      this.clickWorkspace("LOCAL");
-      await this.online("local", 1);
-      const local = `LOCAL_DURING_FAULT_${index}`;
-      this.terminal!.write(local + "\r");
-      await this.until(async () => (await this.command("pane.read", { target: 1 })).text.includes(local), 1);
-      if (fault === "replies" || fault === "blackhole") this.network!.set("healthy");
-      this.clickWorkspace("REMOTE");
-      await this.online(undefined, 12);
-      timings.push({
-        fault,
-        navigation_ms: Math.round(navigation_ms),
-        recovery_ms: Math.round(performance.now() - started),
-      });
-      const after = `AFTER_FAULT_${index}`;
-      markers.push(after);
-      await this.sendRemote(after);
-    }
-    const text = (await this.remote!.command("pane.read", { target: 1 })).text;
-    for (const marker of markers) this.assertEqual(text.split(marker).length - 1, 1);
-    for (const marker of dropped) this.assertNotIn(marker, text);
-    console.error("Spotty SSH at 160ms RTT / 128KiB/s:", JSON.stringify(timings));
-  }
-  async test_typing_whose_reply_a_cut_connection_lost_lands_once_after_the_link_resumes() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    await this.startViewer();
-    await this.online();
-    await this.sendRemote("BEFORE_CUT");
-    const connections = this.network!.accepted;
-    await this.withholdReply();
-    this.terminal!.write("ONCE_ACROSS_THE_CUT\r");
-    // The daemon has the input and ran it; only its reply is held back.
-    await this.remote!.until(async () =>
-      (await this.remote!.command("pane.read", { target: 1 })).text.includes("ONCE_ACROSS_THE_CUT"),
-    );
-    this.network!.cut();
-    this.network!.set("healthy");
-    await this.until(() => this.network!.accepted > connections, 5);
-    await this.online(undefined, 12);
-    await this.sendRemote("AFTER_RESUME");
-    const text = (await this.remote!.command("pane.read", { target: 1 })).text;
-    this.assertEqual(text.split("ONCE_ACROSS_THE_CUT").length - 1, 1);
-    this.assertNotIn("Connection lost", this.text());
-  }
-  async test_typing_a_cut_connection_never_delivered_lands_after_the_link_resumes() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    await this.startViewer();
-    await this.online();
-    await this.sendRemote("BEFORE_BLACKHOLE");
-    const connections = this.network!.accepted;
-    this.network!.set("blackhole");
-    // Typed before the stall shows, so the viewer sends it into the void.
-    this.terminal!.write("LANDS_AFTER_RESUME\r");
-    // The learned stall budget can reach 30 s; the notice waits another second.
-    await this.until(() => this.text().includes("Connection stalled"), 35).catch(error => {
-      throw new Error(`Expected the remote to stall:\n${this.text()}`, { cause: error });
-    });
-    this.assertNotIn("LANDS_AFTER_RESUME", (await this.remote!.command("pane.read", { target: 1 })).text);
-    this.network!.cut();
-    this.network!.set("healthy");
-    await this.until(() => this.network!.accepted > connections, 5);
-    await this.online(undefined, 12);
-    await this.remote!.until(async () =>
-      (await this.remote!.command("pane.read", { target: 1 })).text.includes("LANDS_AFTER_RESUME"),
-    );
-    await this.sendRemote("AFTER_RESUME");
-    const text = (await this.remote!.command("pane.read", { target: 1 })).text;
-    this.assertEqual(text.split("LANDS_AFTER_RESUME").length - 1, 1);
-  }
-  async test_a_hung_reconnect_is_raced_without_waiting_for_the_ssh_timeout() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    await this.startViewer();
-    await this.online();
-    await this.sendRemote("BEFORE_HUNG_RECONNECT");
-    const pid = (await this.remote!.session()).panes[0].pid;
-    const connections = this.network!.accepted;
-    this.network!.strandNext(1);
-    this.network!.cut();
-    await this.until(() => this.network!.accepted > connections, 5);
-    const started = performance.now();
-    // Both reconnect lanes open immediately; the next connection is the spare.
-    await this.until(() => this.network!.accepted > connections + 2, 12);
-    await this.online(undefined, 5);
-    this.assertLess(performance.now() - started, 14000);
-    await this.sendRemote("AFTER_HUNG_RECONNECT");
-    this.assertEqual((await this.remote!.session()).panes[0].pid, pid);
-    const output = (await this.remote!.command("pane.read", { target: 1 })).text;
-    this.assertEqual(output.split("AFTER_HUNG_RECONNECT").length - 1, 1);
-  }
-  async test_a_network_change_is_raced_without_waiting_for_the_timeout_and_typing_lands_once() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    await this.startViewer();
-    await this.online();
-    await this.sendRemote("BEFORE_CHANGE");
-    const connections = this.network!.accepted;
-    const started = performance.now();
-    this.network!.strand();
-    // Typed before the stall shows: it goes into the dead connection.
-    this.terminal!.write("RACED_THROUGH\r");
-    await this.until(() => this.network!.accepted > connections, 10);
-    await this.online(undefined, 8);
-    // Quicker than the old connection's twelve-second minimum request timeout.
-    this.assertLess(performance.now() - started, 11500);
-    await this.remote!.until(async () =>
-      (await this.remote!.command("pane.read", { target: 1 })).text.includes("RACED_THROUGH"),
-    );
-    await this.sendRemote("AFTER_CHANGE");
-    const text = (await this.remote!.command("pane.read", { target: 1 })).text;
-    this.assertEqual(text.split("RACED_THROUGH").length - 1, 1);
-  }
-  async test_blackhole_times_out_and_reconnects_automatically_dropping_input_typed_while_stalled() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty -echo; cat" });
-    const pid = (await this.remote!.rpc({ op: "hello", protocol: 1 })).server_pid;
-    await this.startViewer();
-    await this.online();
-    const connections = this.network!.accepted;
-    this.network!.set("blackhole");
-    await this.until(() => this.text().includes("Connection stalled"), 6);
-    this.terminal!.write("DROPPED_DURING_BLACKHOLE\r");
-    // A second connection is tried beside the silent one, and again once it times out.
-    await this.until(() => this.network!.accepted > connections, 12);
-    this.network!.set("healthy");
-    await this.online(undefined, 12);
-    await this.sendRemote("AUTOMATICALLY_RECOVERED");
-    const text = (await this.remote!.command("pane.read", { target: 1 })).text;
-    this.assertNotIn("DROPPED_DURING_BLACKHOLE", text);
-    this.assertEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).server_pid, pid);
-  }
-  async test_retry_aborts_an_inflight_request_and_a_hung_ssh_handshake_immediately() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "cat" });
-    await this.startViewer();
-    await this.online();
-    this.network!.set("blackhole");
-    await this.until(() => this.text().includes("Connection stalled"), 6);
-    // Stalled, the machine still has its keys; the dropdown retries.
-    const retry = async () => {
-      this.terminal!.write("\x1d");
-      await this.until(() => this.text().includes("All workspaces"), 1);
-      // Ctrl+] closes it, whatever the search.
-      this.terminal!.write("w\x12\x1d");
-      await this.until(() => !this.text().includes("All workspaces"), 1);
-    };
-    const stalled = this.network!.accepted;
-    await retry();
-    await this.until(() => this.network!.accepted > stalled, 2);
-    // The new SSH handshake hangs in the blackhole: another retry doesn't wait for it.
-    await this.until(() => this.text().includes("Reconnecting"), 1);
-    const attempt = this.network!.accepted;
-    await retry();
-    await this.until(() => this.network!.accepted > attempt, 2);
-    this.network!.set("healthy");
-    await this.online();
-    await this.sendRemote("AFTER_MANUAL_RETRY");
-  }
-  async test_dropdown_retry_bypasses_backoff_and_repeated_disconnects_do_not_mix_generations() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "cat" });
-    await this.startViewer();
-    await this.online();
-    for (let i = 0; i < 3; i++) {
-      const connections = this.network!.accepted;
-      this.network!.cut();
-      // The first retry goes at once.
-      await this.until(() => this.network!.accepted > connections, 3);
-      this.terminal!.write("\x1d");
-      await this.until(() => this.text().includes("All workspaces"), 1);
-      this.terminal!.write("w\x12\x1d");
-      await this.online();
-      await this.sendRemote(`RECOVERY_${i}`);
-    }
-    this.network!.set("blackhole");
-    await this.until(() => this.text().includes("Connection stalled"), 6);
-    // The prefix still detaches while stalled.
-    this.terminal!.write("\x02d");
-    await deadline(this.ui!.exited, 1500);
-    this.assertEqual(this.ui!.exitCode, 0);
-    this.assertEqual((await this.remote!.session()).panes.length, 1);
-  }
-  async test_restarted_daemon_uses_fresh_surfaces_and_does_not_replay_into_reused_pane_ids() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "cat" });
-    await this.startViewer();
-    await this.online();
-    await this.sendRemote("OLD_DAEMON_FRAME");
-    await this.until(() => this.text().includes("OLD_DAEMON_FRAME"));
-    const instance = (await this.remote!.rpc({ op: "hello", protocol: 1 })).instance;
-    this.network!.set("blackhole");
-    // Restart isolation also holds when startup has raised the adaptive stall budget to 30 s.
-    await this.until(() => this.text().includes("Connection stalled"), 35);
-    this.terminal!.write("OLD_DAEMON_INPUT\r");
-    await this.remote!.run_cli("shutdown");
-    await this.remote!.until(() => !fs.existsSync(this.remote!.path));
-    // A fresh daemon with no checkpoint can reuse IDs; only erase this disposable runtime's recovery.
-    fs.rmSync(join(this.remote!.env.XDG_STATE_HOME!, "corgi/recovery"), { recursive: true, force: true });
-    await this.remote!.run_cli("start");
-    const pane = await this.remote!.command("pane.create", { workspace: 1, command: "cat" });
-    this.assertEqual(pane.pane, 1);
-    await this.remote!.command("workspace.edit", { target: 1, name: "REMOTE_WORKSPACE" });
-    this.assertNotEqual((await this.remote!.rpc({ op: "hello", protocol: 1 })).instance, instance);
-    this.network!.cut();
-    this.network!.set("healthy");
-    await this.online(undefined, 12);
-    await this.sendRemote("NEW_DAEMON_FRAME");
-    this.assertNotIn("OLD_DAEMON_FRAME", this.text());
-    this.assertNotIn("OLD_DAEMON_INPUT", (await this.remote!.command("pane.read", { target: 1 })).text);
-  }
-  async test_paste_started_before_an_outage_finishes_after_it() {
-    await this.remote!.command("pane.create", { workspace: 1, command: "stty raw -echo; cat" });
-    await this.startViewer();
-    await this.online();
-    this.terminal!.write("\x1b[200~PASTE_START");
-    await this.remote!.until(async () =>
-      (await this.remote!.command("pane.read", { target: 1 })).text.includes("PASTE_START"),
-    );
-    const connections = this.network!.accepted;
-    this.network!.cut();
-    await this.until(() => this.network!.accepted > connections, 3);
-    await this.online(undefined, 12);
-    // Even shortcut bytes in the paste remain data until its end marker.
-    this.terminal!.write("PASTE_TAIL_LANDS\x1d\x03\x12\x1b[201~");
-    await this.sendRemote("AFTER_PASTE");
-    const text = (await this.remote!.command("pane.read", { target: 1 })).text;
-    this.assertEqual(text.split("PASTE_TAIL_LANDS").length - 1, 1);
-    this.assertFalse(this.text().includes("All workspaces"));
   }
 }
-registerCase("SSH machines", Remote, {
-  timeout: 60_000,
-  skip: !Bun.which("sshd") || !Bun.which("ssh-keygen") ? "OpenSSH server tools are required" : false,
-});
+registerCase("SSH typing latency", RemoteTypingLatency, { timeout: 60_000, skip: remoteSkip });

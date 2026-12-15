@@ -299,5 +299,5 @@ class HeadlessUsage extends Runtime {
     this.assertEqual((await actor()).usage.tokens.output, 25);
   }
 }
-registerCase("Children", Children, { inherited: false });
-registerCase("HeadlessUsage", HeadlessUsage, { inherited: false });
+registerCase("Children", Children, { inherited: false, concurrent: true });
+registerCase("HeadlessUsage", HeadlessUsage, { inherited: false, concurrent: true });

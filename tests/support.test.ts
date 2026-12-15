@@ -1,7 +1,9 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
-import { Lines, Pty, TestCase, deadline, registerCase, run, tempDir } from "./support";
+import { Lines, Pty, TestCase, deadline, registerCase, run, slotLimit, tempDir } from "./support";
+import { TcpFault } from "./tcp_fault";
 
 test("line reader keeps fragmented, coalesced and queued replies in order", async () => {
   const lines = new Lines();
@@ -62,8 +64,22 @@ for (let i = 0; i < 8; i++)
     },
   });
 registerCase("overlap", Overlap, { concurrent: true });
-test("concurrent cases run two at a time without the runner's limit", () => {
-  expect(mostOverlapping).toBe(2);
+let capped = 0,
+  mostCapped = 0;
+class CappedOverlap extends TestCase {}
+for (let i = 0; i < 4; i++)
+  Object.assign(CappedOverlap.prototype, {
+    async [`test_${i}`]() {
+      mostCapped = Math.max(mostCapped, ++capped);
+      for (let j = 0; j < 10; j++) await Promise.resolve();
+      capped--;
+    },
+  });
+registerCase("capped overlap", CappedOverlap, { concurrent: true, maxConcurrency: 1 });
+test("concurrent cases respect the slot limit and default to two without the runner", () => {
+  expect(slotLimit({})).toBe(2);
+  expect(mostOverlapping).toBe(Math.min(8, slotLimit()));
+  expect(mostCapped).toBe(1);
 });
 test("PTY settings capture control characters beyond Bun flag words", async () => {
   const pty = new Pty();
@@ -105,3 +121,34 @@ for (const reply of ["", "\x1b]10;rgb:11/22/33\x1b\\", "\x1b]10;a\x1b\\\x1b]11;b
     }
   }, 10_000);
 }
+test("TcpFault preserves strict byte order under rate limiting and latency", async () => {
+  const payload = Buffer.alloc(64 * 1024);
+  for (let i = 0; i < payload.length; i += 4) payload.writeUInt32BE(i, i);
+  const received: Buffer[] = [];
+  let got = 0;
+  const done = Promise.withResolvers<Buffer>();
+  const upstream = createServer(socket => {
+    socket.on("data", chunk => {
+      received.push(chunk);
+      got += chunk.length;
+      if (got >= payload.length) done.resolve(Buffer.concat(received));
+    });
+  });
+  await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  const address = upstream.address();
+  if (!address || typeof address === "string") throw Error("NoUpstreamAddress");
+  const fault = new TcpFault(address.port);
+  fault.bytes_per_second = 512 * 1024;
+  fault.latency_ms = 5;
+  await fault.start();
+  const client = createConnection({ host: "127.0.0.1", port: fault.port });
+  try {
+    await new Promise<void>((resolve, reject) => client.once("connect", resolve).once("error", reject));
+    for (let offset = 0; offset < payload.length; offset += 257) client.write(payload.subarray(offset, offset + 257));
+    expect((await deadline(done.promise, 5000)).equals(payload)).toBe(true);
+  } finally {
+    client.destroy();
+    await fault.close();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});

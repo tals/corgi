@@ -1,9 +1,10 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { Control } from "./control";
+import { Client } from "./account";
 import { Quit } from "../../subprocess";
 function fixture(mode: string) {
   const root = mkdtempSync(join(tmpdir(), "corgi-control-review-")),
@@ -69,5 +70,50 @@ test("control observes shared stopping while a request waits", async () => {
     await expect(request).rejects.toThrow("Cancelled");
   } finally {
     await f.close();
+  }
+});
+test("control ready does not spawn a child when already cancelled", async () => {
+  const f = fixture("waiting"),
+    quit = new Quit();
+  quit.signal();
+  try {
+    await expect(f.c.ready({ quit })).rejects.toThrow("Cancelled");
+    expect(f.c.child).toBeNull();
+  } finally {
+    await f.close();
+  }
+});
+test("Claude account read does not start a second control child when cancelled during startup", async () => {
+  const root = mkdtempSync(join(tmpdir(), "corgi-claude-cancel-")),
+    exe = join(root, "claude"),
+    starts = join(root, "starts.log");
+  writeFileSync(
+    exe,
+    `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "auth" && args[1] === "status") {
+  console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "claude@example.com", orgId: "org", subscriptionType: "max" }));
+  process.exit(0);
+}
+appendFileSync(${JSON.stringify(starts)}, "start\\n");
+await Bun.sleep(60000);
+`,
+    { mode: 0o700 },
+  );
+  const client = new Client({ ...process.env, CLAUDE_CONFIG_DIR: root, XDG_CACHE_HOME: root }, [exe]);
+  const quit = new Quit();
+  try {
+    const pending = client.read(quit, quit, 0, root);
+    const deadline = Date.now() + 3000;
+    while (!existsSync(starts) && Date.now() < deadline) await Bun.sleep(10);
+    expect(existsSync(starts)).toBe(true);
+    quit.signal();
+    await expect(pending).rejects.toThrow("Cancelled");
+    await Bun.sleep(50);
+    expect(readFileSync(starts, "utf8").trim().split("\n")).toEqual(["start"]);
+  } finally {
+    client.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });
