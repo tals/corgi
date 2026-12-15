@@ -83,34 +83,63 @@ export function prepareRollback(readable: readonly string[] = [previousViewer], 
     // A config restored from dotfiles may be the only file present.
     if (!hasSidebar(config) && history.ancestors.indexOf(from) >= history.ancestors.indexOf(target)) return null;
     const output = downgrade({ viewer: viewer ?? {}, config }, target);
-    const changes: { path: string; before: string | null; after: string }[] = [];
+    const changes: { key: keyof Files; before: string | null; after: string }[] = [];
     for (const key of ["viewer", "config"] as const) {
       const value = output[key];
       if (value === null || same(value, disk[key])) continue;
       const path = where[key];
       changes.push({
-        path,
+        key,
         before: disk[key] === null ? null : readFileSync(path, "utf8"),
         after: serialize(path, value),
       });
     }
     if (!changes.length) return null;
     const written: typeof changes = [];
-    function undo() {
-      // A viewer may already have saved another edit while the candidate started.
-      for (const { path, before, after } of written) {
-        if (!existsSync(path) || readFileSync(path, "utf8") !== after) continue;
-        if (before === null) rmSync(os.linkTarget(path), { force: true });
-        else atomicWrite(path, before);
+    function restore() {
+      // Restore config.json before removing the older viewer's sidebar choices.
+      for (const { key, before } of written.toReversed()) {
+        if (before === null) rmSync(os.linkTarget(where[key]), { force: true });
+        else atomicWrite(where[key], before);
       }
+    }
+    function undo() {
+      // A viewer may have saved during startup. Check both files, even if only
+      // one needed writing. A new sidebar choice wins over the whole export.
+      for (const key of ["viewer", "config"] as const) {
+        let current;
+        try {
+          current = readRaw(where[key]);
+        } catch {
+          return;
+        }
+        if (same(current, output[key])) continue;
+        if (!current) return;
+        const original = disk[key] ?? {},
+          exported = output[key] ?? {};
+        const fields = new Set(
+          key === "viewer" ? ["format", "agents", "agent_sort"] : ["sidebar_render", "sidebar_sort", "sidebar_sorts"],
+        );
+        for (const field of [...Object.keys(original), ...Object.keys(exported)])
+          if (!same(original[field], exported[field])) fields.add(field);
+        for (const field of fields) {
+          if (!same(current[field], exported[field])) return;
+          if (Object.hasOwn(original, field)) current[field] = original[field];
+          else delete current[field];
+        }
+        // Preserve unrelated changes such as a new theme or scroll position.
+        const change = written.find(change => change.key === key);
+        if (change) change.before = serialize(where[key], current);
+      }
+      restore();
     }
     try {
       for (const change of changes) {
-        atomicWrite(change.path, change.after);
+        atomicWrite(where[change.key], change.after);
         written.push(change);
       }
     } catch (error) {
-      undo();
+      restore();
       throw error;
     }
     return () => locked(where, undo);

@@ -538,6 +538,51 @@ test("a failed switch restores the preference files, including a config with no 
     await rm(root, { recursive: true, force: true });
   }
 });
+test.each(["theme", "scroll", "sidebar"])(
+  "a failed switch keeps a late %s edit and the sidebar choices",
+  async edit => {
+    const { root, where } = await scratch("viewer-undo-edit");
+    try {
+      const sorts = { unified_all: "manual", dual_workspace: "activity" } as const;
+      const scroll = { workspace: null, offset: 7 };
+      update({ sidebar_render: "unified_all", sidebar_sorts: sorts, theme: "animal_style" }, where);
+      const undo = preferenceFiles.prepareRollback(undefined, where)!;
+      if (edit === "theme") update({ theme: "corgi" }, where);
+      else if (edit === "scroll") update({ agent_scroll: scroll }, where);
+      else update({ sidebar_render: "dual_workspace", sidebar_sorts: { dual_workspace: "manual" } }, where);
+      undo();
+      function check() {
+        const prefs = read(where);
+        expect(prefs.theme).toBe(edit === "theme" ? "corgi" : "animal_style");
+        expect(prefs.agent_scroll).toEqual(edit === "scroll" ? scroll : null);
+        expect(prefs.agentListMode()).toEqual({
+          render: edit === "sidebar" ? "dual_workspace" : "unified_all",
+          sort: "manual",
+        });
+        if (edit !== "sidebar") expect(prefs.sidebar_sorts).toEqual(sorts);
+      }
+      check();
+      migrate(where);
+      check();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+test("a failed switch respects sidebar edits even when only config.json needed exporting", async () => {
+  const { root, where } = await scratch("viewer-undo-config");
+  try {
+    await put(where.viewer, { format: preferenceFiles.previousViewer, agents: "all", agent_sort: "manual" });
+    await put(where.config, { sidebar_render: "unified_all", sidebar_sorts: { unified_all: "manual" } });
+    const undo = preferenceFiles.prepareRollback(undefined, where)!;
+    update({ sidebar_render: "dual_workspace", sidebar_sorts: { dual_workspace: "activity" } }, where);
+    undo();
+    migrate(where);
+    expect(read(where).agentListMode()).toEqual({ render: "dual_workspace", sort: "activity" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 test("rollback restamps an unconfigured sidebar and leaves unreadable or future files alone", async () => {
   const { root, where } = await scratch("viewer-stamp");
   try {
