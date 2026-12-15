@@ -21,6 +21,7 @@ import * as accounts from "./accounts";
 import * as accountLock from "./account_lock";
 import * as profiles from "./agent_profiles";
 import * as accountService from "./account_service";
+import * as signin from "./signin";
 import * as accountCommand from "./account_command";
 import * as launcherData from "./launcher_data";
 import * as launchLabel from "./launch/label";
@@ -222,9 +223,11 @@ test("split rollback imports only the absolute directory and label the older bui
   accounts.reset();
   expect(files.read(true).rows).toHaveLength(1);
   expect(JSON.parse(readFileSync(files.path(), "utf8"))).toEqual(split);
-  accounts.configure("codex", "", "", { flags: "--changed", env: [] });
-  expect(JSON.parse(readFileSync(files.path(), "utf8")).format).toBeUndefined();
+  expect(() => accounts.configure("codex", "", "", { flags: "--changed", env: [] })).toThrow("UpdateInProgress");
+  expect(JSON.parse(readFileSync(files.path(), "utf8"))).toEqual(split);
   expect(existsSync(files.statePath())).toBe(true);
+  projected.flags = "--changed";
+  writeFileSync(files.path(), JSON.stringify(split));
   files.activate();
   expect(existsSync(files.statePath())).toBe(false);
   using moved = scopedEnv({ CODEX_HOME: join(root, "elsewhere") });
@@ -484,7 +487,7 @@ test("edits on both sides of rollback preserve the current account and independe
   expect(existsSync(profiles.path())).toBe(false);
   expect(existsSync(files.statePath())).toBe(false);
 });
-test("a new CLI keeps the older account format until the daemon takes over", () => {
+test("account edits wait for activation and leave the older release's files alone", () => {
   install({ deep: { label: "deep", model: "first" } });
   accounts.renameDefault("claude", "original");
   files.prepareRollback();
@@ -493,15 +496,32 @@ test("a new CLI keeps the older account format until the daemon takes over", () 
   legacy.defaults.claude = "edited";
   writeFileSync(accounts.path(), JSON.stringify(legacy));
   expect(accounts.defaultName("claude")).toBe("edited");
-  accounts.renameDefault("codex", "newer");
-  expect(JSON.parse(readFileSync(accounts.path(), "utf8")).accounts).toEqual(legacy.accounts);
+  const presets = readFileSync(profiles.path(), "utf8");
+  expect(() => accounts.renameDefault("codex", "newer")).toThrow("UpdateInProgress");
+  expect(readFileSync(accounts.path(), "utf8")).toBe(JSON.stringify(legacy));
+  expect(readFileSync(profiles.path(), "utf8")).toBe(presets);
   files.activate();
+  accounts.renameDefault("codex", "newer");
   const doc = JSON.parse(readFileSync(accounts.path(), "utf8"));
   expect(doc.accounts.private.launches.deep).toMatchObject({ label: "deep", model: "first" });
   expect(doc.accounts.private.command).toBeUndefined();
   expect(doc.accounts.other).toMatchObject({ provider: "claude", dir: join(root, "other") });
   expect(accounts.defaultName("claude")).toBe("edited");
   expect(accounts.defaultName("codex")).toBe("newer");
+});
+test("a pending migration blocks removal before sign-out or deletion", async () => {
+  const owned = await accounts.adopt(accounts.stage("claude"), "work");
+  files.prepareRollback();
+  using r = new Runtime();
+  const signout = spyOn(signin, "signOut").mockResolvedValue();
+  try {
+    await expect(accountService.remove(r, "claude", owned.dir)).rejects.toThrow("UpdateInProgress");
+    expect(signout).not.toHaveBeenCalled();
+    expect(existsSync(owned.dir)).toBe(true);
+    expect(accounts.named("work")).toEqual(owned);
+  } finally {
+    signout.mockRestore();
+  }
 });
 test.each(["Personal", null, "Research"])("a default account keeps a rollback-era rename or reset (%s)", newName => {
   const home = process.env.CODEX_HOME!;

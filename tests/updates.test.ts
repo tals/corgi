@@ -122,6 +122,10 @@ const server = Bun.serve({
 
 const serverUrl = `http://127.0.0.1:${server.port}`;
 const fixture = (v: string) => join(base, "releases", v, "corgi");
+async function usesLegacyAccounts(c: Context) {
+  const probe = await c.exec([fixture("1.0.0"), "__handoff-info"], c.env, false);
+  return probe.code !== 0 || !JSON.parse(probe.out).account_formats;
+}
 const waitFor = (fn: () => Promise<boolean>) => waitUntil(fn, 15, "Timed out");
 
 async function execRaw(argv: string[], extraEnv: Record<string, string | undefined>, ok = true) {
@@ -543,6 +547,9 @@ for (const stopped of [false, true]) {
         launch: [{ provider: "claude", account: dir, options }],
       };
       await writeFile(file, JSON.stringify(legacy));
+      // Without a previous binary the launcher already uses the current format.
+      if (!(await usesLegacyAccounts(c))) await c.cli(["account", "refresh"]);
+      const original = await readFile(file, "utf8");
       const target = join(c.root, "releases/1.0.1/corgi");
       // Pause after the incoming daemon answers but before the updater switches the launcher.
       const lock = openSync(join(c.root, "activation.lock"), "a", 0o600);
@@ -551,7 +558,7 @@ for (const stopped of [false, true]) {
         if (stopped) await c.exec([target, "__update-start", "--http"]);
         else await c.cli(["reload", target]);
         expect(await readFile(join(c.root, "current"), "utf8")).toBe("1.0.0");
-        expect(JSON.parse(await readFile(file, "utf8"))).toEqual(legacy);
+        expect(await readFile(file, "utf8")).toBe(original);
         await c.cli(["account", "rename", "codex/default", "personal"]);
       } finally {
         closeSync(lock);
@@ -581,8 +588,7 @@ updateTest("a first account saved while the launcher is switching also migrates"
   expect(JSON.parse(await readFile(file, "utf8")).accounts["codex/default"].label).toBe("personal");
 });
 
-updateTest("account migration waits for a command already running from the previous release", async c => {
-  await c.cli(["update", "--download-only"]);
+async function slowLogout(c: Context) {
   const folder = join(c.env.XDG_STATE_HOME, "corgi", "accounts", "claude", "1"),
     file = join(c.env.XDG_STATE_HOME, "corgi", "accounts.json"),
     logout = join(c.home, "claude"),
@@ -602,7 +608,6 @@ updateTest("account migration waits for a command already running from the previ
     ],
   };
   await writeFile(file, JSON.stringify(legacy));
-  // Pause the installed launcher after it reads current, then the CLI during logout.
   async function pause(script: string, setup: string, ready: string, resume: string) {
     await writeFile(
       script,
@@ -616,31 +621,70 @@ while [ ! -f ${quote(resume)} ]; do sleep 0.05; done
   }
   await pause(join(c.home, "cat"), '/bin/cat "$@"', selected, run);
   await pause(logout, '[ "$1 $2" = "auth logout" ] || exit 0', started, finish);
+  return { dir, work, file, legacy, logout, selected, run, started, finish };
+}
+
+updateTest("account migration waits for a command already running from the previous release", async c => {
+  await c.cli(["update", "--download-only"]);
+  const oldWriter = await usesLegacyAccounts(c);
+  const { dir, work, file, legacy, logout, selected, run, started, finish } = await slowLogout(c);
+  // Pause the installed launcher after it reads current, then the CLI during logout.
   const alias = join(c.home, "corgi-link");
   await symlink(c.bin, alias);
-  const removing = c.exec([alias, "--machine", "local", "account", "remove", "slow"], {
-    ...c.env,
-    PATH: c.home + ":" + c.env.PATH,
-    CORGI_CLAUDE_BIN: logout,
-  });
+  const removing = c.exec(
+    [alias, "--machine", "local", "account", "remove", "slow"],
+    { ...c.env, PATH: c.home + ":" + c.env.PATH, CORGI_CLAUDE_BIN: logout },
+    false,
+  );
   async function stillReadable() {
     expect((await c.cli(["account", "refresh"], false)).err).toContain("finish using accounts.json");
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual(legacy);
   }
+  let result;
   try {
     await waitFor(() => Bun.file(selected).exists());
     await c.cli(["update"]);
     await stillReadable();
     await writeFile(run, "go");
-    await waitFor(() => Bun.file(started).exists());
-    await stillReadable();
+    if (oldWriter) {
+      await waitFor(() => Bun.file(started).exists());
+      await stillReadable();
+    }
   } finally {
     await writeFile(run, "go");
     await writeFile(finish, "go");
-    await removing;
+    result = await removing;
+  }
+  if (oldWriter) expect(result.code).toBe(0);
+  else {
+    // A newer CLI whose release is no longer current must stop before logout.
+    expect(result.err).toContain("finish using accounts.json");
+    expect(await Bun.file(started).exists()).toBe(false);
+    expect(existsSync(dir)).toBe(true);
   }
   await waitFor(async () => !!JSON.parse(await readFile(file, "utf8")).format);
-  expect(JSON.parse(await readFile(file, "utf8")).accounts).toEqual({ work: { provider: "claude", dir: work } });
+  expect(JSON.parse(await readFile(file, "utf8")).accounts).toEqual({
+    work: { provider: "claude", dir: work },
+    ...(!oldWriter && { slow: { provider: "claude", dir } }),
+  });
+});
+
+updateTest("rollback waits for a standalone account removal to finish", async c => {
+  await c.cli(["update"]);
+  const { dir, file, logout, started, finish } = await slowLogout(c);
+  const removing = c.exec([c.bin, "account", "remove", "slow"], { ...c.env, CORGI_CLAUDE_BIN: logout });
+  const lock = openSync(join(c.root, "activation.lock"), "a", 0o600);
+  try {
+    await waitFor(() => Bun.file(started).exists());
+    expect(flock(lock)).toBe(false);
+  } finally {
+    closeSync(lock);
+    await writeFile(finish, "go");
+    await removing;
+  }
+  await c.cli(["update", "rollback"]);
+  expect(existsSync(dir)).toBe(false);
+  expect(await readFile(file, "utf8")).not.toContain("slow");
 });
 
 updateTest("offline refresh leaves a stopped rollback's account export alone", async c => {
@@ -651,13 +695,23 @@ updateTest("offline refresh leaves a stopped rollback's account export alone", a
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, legacy);
   const lock = openSync(join(c.root, "activation.lock"), "a", 0o600);
+  let rename;
   try {
     expect(flock(lock)).toBe(true);
+    rename = c.cli(["account", "rename", "codex/default", "new"], false);
+    await waitFor(() => Bun.file(join(dirname(file), "accounts.lock")).exists());
     expect((await c.cli(["account", "refresh"], false)).err).toContain("finish using accounts.json");
     expect(await readFile(file, "utf8")).toBe(legacy);
+    // The previous CLI gets the last edit before the switch completes.
+    await writeFile(file, JSON.stringify({ accounts: [], defaults: { codex: "personal", claude: "work" } }));
   } finally {
     closeSync(lock);
   }
+  expect((await rename).code).toBe(0);
+  expect(JSON.parse(await readFile(file, "utf8")).accounts).toEqual({
+    "codex/default": { provider: "codex", dir: "", label: "new" },
+    "claude/default": { provider: "claude", dir: "", label: "work" },
+  });
 });
 
 updateTest("rolling back with the daemon stopped keeps the inventory readable to the selected release", async c => {
@@ -671,10 +725,10 @@ updateTest("rolling back with the daemon stopped keeps the inventory readable to
   await c.cli(["shutdown"]);
   await waitFor(async () => !running(active.server_pid));
   await c.cli(["update", "rollback"]);
-  const probe = await c.exec([fixture("1.0.0"), "__handoff-info"], c.env, false);
-  const keyed = !probe.code && JSON.parse(probe.out).account_formats;
   const restored = JSON.parse(await readFile(file, "utf8"));
-  expect(restored.accounts).toEqual(keyed ? doc.accounts : [{ provider: "codex", dir, name: "work", managed: false }]);
+  expect(restored.accounts).toEqual(
+    (await usesLegacyAccounts(c)) ? [{ provider: "codex", dir, name: "work", managed: false }] : doc.accounts,
+  );
 });
 
 for (const stopped of [false, true]) {

@@ -388,6 +388,7 @@ test("a replacement directory and an old record without creation identity are on
   writeFileSync(accounts.path(), JSON.stringify({ accounts: [owned] }));
   accounts.reset();
   expect(accounts.named("work")?.managed).toBe(false);
+  accountFiles.activate();
   expect(await accounts.remove(owned)).toBe(false);
   expect(readFileSync(join(owned.dir, "keep"), "utf8")).toBe("replacement");
 });
@@ -574,7 +575,7 @@ test("default launch options stay with their provider across renames and reset",
   expect(accounts.launchOptions("codex", "")).toEqual({ flags: "", env: [] });
 });
 
-test("invalid account edits are atomic, and account files upgrade on first use", () => {
+test("invalid account edits are atomic, and legacy accounts are editable after activation", () => {
   accounts.renameDefault("claude", "home");
   const before = readFileSync(accounts.path(), "utf8");
   expect(() => accounts.configure("claude", "", "new", { flags: "'unfinished", env: [] })).toThrow(
@@ -590,6 +591,7 @@ test("invalid account edits are atomic, and account files upgrade on first use",
   accounts.reset();
   expect(accounts.defaultName("claude")).toBe("legacy");
   expect(accounts.launchOptions("claude", "")).toEqual({ flags: "", env: [] });
+  accountFiles.activate();
   accounts.configure("claude", "", "legacy", { flags: "--verbose", env: [] });
   expect(accounts.launchOptions("claude", "").flags).toBe("--verbose");
 });

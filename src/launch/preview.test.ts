@@ -812,21 +812,20 @@ test("taking a row out closes its launcher at once, with nothing asking for a pr
   }
 });
 
+function savePi() {
+  return profiles.save({ provider: "pi", account: "", name: "Pi fast", options: { flags: "", env: [] }, yolo: false });
+}
 test("deleting the saved agent that kept a removed row read closes its launcher on the daemon's schedule", async () => {
   const worker = new Worker(),
     closed: Provider[] = [];
   worker.launcher = async provider => ({ ...stub(async () => reading(84)), close: () => void closed.push(provider) });
-  mkdirSync(dirname(profiles.path()), { recursive: true });
-  writeFileSync(
-    profiles.path(),
-    JSON.stringify([{ id: "pi-fast", provider: "pi", account: "", name: "Pi fast", options: { flags: "", env: [] } }]),
-  );
+  const saved = savePi();
   try {
     setSystemTime(new Date(1_000_000_000));
     worker.follow({ ...worker.removed, agent_hidden: byProvider(p => p === "pi") });
     await worker.pump();
     worker.launchers.set("pi\0", worker.launcher("pi"));
-    profiles.remove("pi-fast");
+    profiles.remove(saved.id);
     worker.sample(idle_every);
     await worker.pump();
     await until(() => closed.length > 0);
@@ -1162,17 +1161,12 @@ test("a removed agent isn't read, shows only who signed in, and is read again on
     expect(reads).not.toContain("pi");
     expect(worker.preview("/project").options.pi.limits).toBe("none");
     // A saved agent that runs in it keeps it read.
-    writeFileSync(
-      profiles.path(),
-      JSON.stringify([
-        { id: "pi-fast", provider: "pi", account: "", name: "Pi fast", options: { flags: "", env: [] } },
-      ]),
-    );
+    const saved = savePi();
     worker.preview("/project", true);
     await worker.pump();
     expect(reads).toContain("pi");
     expect(worker.preview("/project").options.pi.limits).toMatchObject({ windows: [null, { used: 84 }] });
-    profiles.remove("pi-fast");
+    profiles.remove(saved.id);
     reads.length = 0;
     worker.preview("/project", true);
     await worker.pump();

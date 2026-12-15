@@ -1,5 +1,6 @@
 //! Account mutations belong to the daemon that owns their files and processes.
 import * as accountLock from "./account_lock";
+import * as accountFiles from "./account_files";
 import * as accounts from "./accounts";
 import * as inventory from "./account_inventory";
 import * as profiles from "./agent_profiles";
@@ -57,7 +58,7 @@ export function restore(r: Runtime, provider: Provider, account: string): accoun
 export async function remove(r: Runtime, provider: Provider, account: string): Promise<boolean> {
   const release = accountLock.take(provider, account);
   try {
-    if (inventory.readonlyOwner()) throw Error("InventoryReadOnly");
+    accountFiles.assertWritable();
     const known = accounts.find(provider, account);
     if (!known) throw Error("AccountNotFound");
     profiles.assertAccountUnused(provider, account);

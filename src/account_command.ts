@@ -6,6 +6,7 @@ import { isatty } from "node:tty";
 import { Provider, adapter } from "./providers";
 import * as agentName from "./agent_name";
 import * as accounts from "./accounts";
+import * as accountFiles from "./account_files";
 import * as inventory from "./account_inventory";
 import * as os from "./os";
 import { Client } from "./rpc_http";
@@ -164,6 +165,19 @@ function parseRefresh(rest: string[]): { file: string | null; readonly: string |
     throw Error("Usage");
   return { file, readonly: readonly ? readonly.trim() : null };
 }
+/** Standalone writers can arrive while the previous release still owns the file.
+ * Wait before starting the command, so an edit or sign-out runs only once. */
+async function waitForAccounts() {
+  const until = performance.now() + 3000;
+  for (;;) {
+    try {
+      return accountFiles.activate();
+    } catch (error) {
+      if (!errors.is(error, "UpdateInProgress") || performance.now() >= until) throw error;
+      await Bun.sleep(100);
+    }
+  }
+}
 async function run(args: string[]): Promise<number> {
   if (args[0] === "refresh") {
     const { file, readonly } = parseRefresh(args.slice(1)),
@@ -200,6 +214,7 @@ async function run(args: string[]): Promise<number> {
       const provider = rest[0] === undefined ? null : Provider.parse(rest[0]);
       if (rest[0] !== undefined && !provider) throw Error("Usage");
       if (provider && !adapter(provider).accounts.signin) throw Error("AccountManagementUnsupported");
+      await waitForAccounts();
       if (dir === null) {
         if (inventory.readonlyOwner()) throw Error("InventoryReadOnly");
         if (provider && rest[1] !== undefined) accounts.unused(provider, rest[1]);
@@ -220,6 +235,7 @@ async function run(args: string[]): Promise<number> {
     }
     case "rename": {
       if (rest.length !== 2) throw Error("Usage");
+      await waitForAccounts();
       const provider = defaultOf(rest[0]),
         account = accounts.named(rest[0]);
       if (provider && account) throw Error("AmbiguousAccount");
@@ -239,8 +255,10 @@ async function run(args: string[]): Promise<number> {
     }
     case "remove": {
       if (rest.length !== 1) throw Error("Usage");
-      if (inventory.readonlyOwner()) throw Error("InventoryReadOnly");
+      await waitForAccounts();
       const account = found(rest[0]);
+      using guard = account.managed ? await accountFiles.holdActivation() : undefined;
+      accountFiles.assertWritable();
       agentProfiles.assertAccountUnused(account.provider, account.dir);
       if (accounts.owns(account)) await signin.signOut(account);
       const removed = await accounts.remove(account);

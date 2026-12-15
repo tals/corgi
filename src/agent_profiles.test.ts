@@ -107,7 +107,7 @@ test("one account inventory imports and preserves preset changes made on rollbac
   expect(JSON.parse(readFileSync(profiles.path(), "utf8"))).toEqual([prior, second]);
   const third = { ...second, name: "Added", id: "old-release-added" };
   writeFileSync(profiles.path(), JSON.stringify([{ ...prior, name: "Renamed" }, third]));
-  accounts.renameDefault("codex", "Personal");
+  expect(() => accounts.renameDefault("codex", "Personal")).toThrow("UpdateInProgress");
   expect(JSON.parse(readFileSync(profiles.path(), "utf8"))).toEqual([{ ...prior, name: "Renamed" }, third]);
   files.activate();
   expect(profiles.projection(files.read())).toEqual([{ ...prior, name: "Renamed" }, third]);

@@ -384,7 +384,7 @@ export function prepareRollback(readable: readonly string[] = []): (() => void) 
   const target = formats.accounts.ancestors.find(id => readable.includes(id)) ?? null;
   if (target === formats.accounts.current || (!stamp(path()) && !stamp(statePath()))) return null;
   return withLock(() => {
-    const files = readDisk(false);
+    const files = readDisk();
     if (files.format === target) return null;
     const original = [path(), statePath(), profiles.path()].map(file => {
       const before = stamp(file);
@@ -413,14 +413,14 @@ export function prepareRollback(readable: readonly string[] = []): (() => void) 
   });
 }
 
+type Write = "activate" | "replace" | "edit";
 /** An old command can still create the first account or finish an edit without
  * taking our lock. Retry from disk if it saved while we checked. */
-function readForWrite(mode: "activate" | "replace" | "edit") {
+function readForWrite(mode: Write) {
   const first = !stamp(path());
-  // A normal edit keeps the existing format.
-  if (!first && mode === "edit") return readDisk(false);
+  if (!first && mode === "edit") return readDisk(mode);
   const before = version(),
-    files = readDisk(mode === "replace");
+    files = readDisk(mode);
   if (
     (first || files.format !== formats.accounts.current) &&
     (!updates.canMigrateAccounts(build_id.self()) || version() !== before)
@@ -428,7 +428,7 @@ function readForWrite(mode: "activate" | "replace" | "edit") {
     throw Error("UpdateInProgress");
   return files;
 }
-/** Only the daemon taking over or an explicit refresh upgrades the files. */
+/** Migrate before the daemon or a standalone account command starts writing. */
 export function activate(): void {
   withLock(() => {
     const files = readForWrite("activate");
@@ -439,7 +439,15 @@ export function activate(): void {
       rmSync(join(base(), name), { force: true });
   });
 }
-function readDisk(replace: boolean): Snapshot & { format: string | null } {
+/** The daemon already holds off reload during removal. A standalone CLI must
+ * keep the updater out from sign-out through the inventory write. */
+export async function holdActivation() {
+  const exe = build_id.self(),
+    root = updates.managed(updates.release(exe), exe);
+  if (root) return { [Symbol.dispose]: await updates.setupLock(root, 3000) };
+}
+function readDisk(mode: Write | "read" = "read"): Snapshot & { format: string | null } {
+  const replace = mode === "replace";
   let raw;
   try {
     raw = json(path());
@@ -449,8 +457,13 @@ function readDisk(replace: boolean): Snapshot & { format: string | null } {
   if (raw?.format !== undefined && raw.format !== formats.accounts.current) throw Error("UnsupportedAccountState");
   let files: Files;
   let format: string | null = formats.accounts.current;
-  if (stamp(statePath()) && raw?.format !== formats.accounts.current) {
-    if (!locked) return withLock(() => readDisk(replace));
+  const split = stamp(statePath()) && raw?.format !== formats.accounts.current;
+  const legacy = isLegacy(raw) || (raw === undefined && stamp(profiles.path()));
+  if (split || legacy) {
+    if (mode === "edit") throw Error("UpdateInProgress");
+    if (!locked) return withLock(() => readDisk(mode));
+  }
+  if (split) {
     const meta = json(statePath());
     if (!meta || !formats.accounts.ancestors.slice(1).includes(meta.format)) throw Error("UnsupportedAccountState");
     if (meta.pending?.before === stamp(path())) raw = meta.pending.inventory;
@@ -458,14 +471,13 @@ function readDisk(replace: boolean): Snapshot & { format: string | null } {
     files = replace
       ? { inventory: { accounts: {} }, state: localState(meta) }
       : fromSplit(raw ?? { accounts: {} }, meta);
-  } else if (isLegacy(raw) || (raw === undefined && stamp(profiles.path()))) {
-    if (!locked) return withLock(() => readDisk(replace));
+  } else if (legacy) {
     format = null;
     files = fromLegacy(raw ?? { accounts: [] });
   } else {
     // A committed single file wins over a stale sidecar after an interrupted migration.
     if (stamp(statePath())) {
-      if (!locked) return withLock(() => readDisk(replace));
+      if (!locked) return withLock(() => readDisk(mode));
       rmSync(statePath(), { force: true });
     }
     if (raw === null && !replace) throw Error("Invalid account inventory: document");
@@ -474,7 +486,7 @@ function readDisk(replace: boolean): Snapshot & { format: string | null } {
   }
   const importPresets = !files.state.readonly && !files.state.presets_imported && !!stamp(profiles.path());
   if (importPresets) {
-    if (!locked) return withLock(() => readDisk(replace));
+    if (!locked) return withLock(() => readDisk(mode));
     const legacy = legacyProfiles();
     for (const p of legacy) {
       if (!p.account && !implicitDefaults(files).has(p.provider))
@@ -492,7 +504,7 @@ function readDisk(replace: boolean): Snapshot & { format: string | null } {
   }
   const changed = track(value.state, value.rows);
   if (format === formats.accounts.current && (importPresets || (changed && !files.state.readonly))) {
-    if (!locked) return withLock(() => readDisk(replace));
+    if (!locked) return withLock(() => readDisk(mode));
     commit(value);
     if (importPresets) rmSync(profiles.path(), { force: true });
   }
@@ -502,7 +514,7 @@ export function read(strict = false): Snapshot {
   try {
     const key = version();
     if (!strict && cache?.key === key) return cache.value;
-    const value = readDisk(false);
+    const value = readDisk();
     cache = { key, value };
     return value;
   } catch (error) {
@@ -514,7 +526,7 @@ export function readonlyOwner(): string | null {
   return read().state.readonly ?? null;
 }
 export function assertWritable(): void {
-  if (readonlyOwner()) throw Error("InventoryReadOnly");
+  if (withLock(() => readForWrite("edit")).state.readonly) throw Error("InventoryReadOnly");
 }
 export function unlock(): boolean {
   return update(pair => {
@@ -534,11 +546,8 @@ export function update<T>(edit: (files: Files) => T, replace = false): T {
     if (!replace && before.state.readonly && (publicChange || (stateChange && files.state.readonly)))
       throw Error("InventoryReadOnly");
     if (publicChange || stateChange) {
-      if (replace || before.format === formats.accounts.current) {
-        commit(files);
-        if (files.state.presets_imported) rmSync(profiles.path(), { force: true });
-      } else if (before.format === null) exportLegacy(files);
-      else exportSplit(files, before.format);
+      commit(files);
+      if (files.state.presets_imported) rmSync(profiles.path(), { force: true });
     }
     return result;
   });
