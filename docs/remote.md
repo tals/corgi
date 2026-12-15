@@ -365,12 +365,20 @@ open connections or why the last one failed. As with the resource card, hovering
 a port selects it, and clicking one or pressing an arrow over the card holds it
 open for the keyboard.
 
+Click **+ Forward port** (or press `+`, `a`, or `f` over the card, or right-click the
+machine's header and choose **Forward port**) to forward a remote port manually. Type the
+remote port and press `Enter`: by default Corgi uses the same local port (or the next free
+one if it is already in use) and shows it beside `▸ localhost:…`. Click `▸ localhost:…` or
+press `Tab`, `→`, or `:` to expand and edit the local port; typing a remote port that is
+already forwarded with a new local port moves it there.
+
 | Key | Does |
 | --- | --- |
+| `+` | Forward a port manually (`Tab` / `→` / `:` edits the local port) |
 | `↑` `↓` | Select a port |
 | `Enter` | Open its link again: the one it was made for, or the last one opened through Corgi |
 | `x` | Stop forwarding it |
-| `Esc` | Close the card |
+| `Esc` | Close the card (or cancel adding) |
 
 ## Image uploads
 

@@ -1575,9 +1575,10 @@ export function frame(
   // Hidden under an overlay, it takes no keys.
   if (u.connection_card) u.connection_card.shown = noOverlay(u);
   if (u.connection_card && noOverlay(u)) {
-    connectivityCard.draw(w, u.connection_card);
+    const card_cursor = connectivityCard.draw(w, u.connection_card);
     cover(u.connection_card.rect);
-    pane_cursor = null;
+    pane_cursor = card_cursor;
+    if (card_cursor) cursor_style = "default";
   }
   if (u.pictures && u.images && u.cell_pixels) {
     const { pictures, images, cell_pixels } = u;
@@ -1650,32 +1651,38 @@ export function frame(
     !covered.some(b => b.contains(u.pointer!.x, u.pointer!.y))
       ? file_pane_hover_shape
       : null;
+  const machine_card_shape =
+    u.connection_card && noOverlay(u) && u.pointer && u.connection_card.rect.contains(u.pointer.x, u.pointer.y)
+      ? connectivityCard.pointerShape(u.connection_card, u.pointer.x, u.pointer.y)
+      : null;
   const shape =
     manager_shape !== null
       ? pointerName(manager_shape)
-      : dragging
-        ? u.iterm2_pointer
-          ? "fleur"
-          : "grabbing"
-        : file_pane_drag_shape !== null
-          ? pointerName(file_pane_drag_shape)
-          : over_grip
-            ? u.iterm2_pointer
-              ? "fleur"
-              : "grab"
-            : axis !== null
-              ? axis === "horizontal"
-                ? u.iterm2_pointer
-                  ? "sb_h_double_arrow"
-                  : "ew-resize"
-                : u.iterm2_pointer
-                  ? "sb_v_double_arrow"
-                  : "ns-resize"
-              : link_pointer || hovered_uri !== null
-                ? handShape(u.iterm2_pointer)
-                : hover_file_shape !== null
-                  ? pointerName(hover_file_shape)
-                  : "default";
+      : machine_card_shape !== null
+        ? pointerName(machine_card_shape)
+        : dragging
+          ? u.iterm2_pointer
+            ? "fleur"
+            : "grabbing"
+          : file_pane_drag_shape !== null
+            ? pointerName(file_pane_drag_shape)
+            : over_grip
+              ? u.iterm2_pointer
+                ? "fleur"
+                : "grab"
+              : axis !== null
+                ? axis === "horizontal"
+                  ? u.iterm2_pointer
+                    ? "sb_h_double_arrow"
+                    : "ew-resize"
+                  : u.iterm2_pointer
+                    ? "sb_v_double_arrow"
+                    : "ns-resize"
+                : link_pointer || hovered_uri !== null
+                  ? handShape(u.iterm2_pointer)
+                  : hover_file_shape !== null
+                    ? pointerName(hover_file_shape)
+                    : "default";
   w.write(`\x1b]22;${shape}\x1b\\`);
   w.write("\x1b[?2026l");
   if (retained) for (const rect of covered) retained.cover(rect);

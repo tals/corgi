@@ -521,6 +521,7 @@ export class Controller {
   machine_adds: machineAdd.Adds | null = null;
   /** Removes a machine from this viewer and the saved ones, in a viewer that shows several. */
   onRemoveMachine: ((machine: Machine) => void) | null = null;
+  onForwardPort: ((machine: Machine, anchor: { x: number; y: number }) => void) | null = null;
   onConnectivity: (() => void) | null = null;
   paste_target: Paste | null = null;
   paste_progress: pasteProgress.State | null = null;
@@ -3383,6 +3384,7 @@ export class Controller {
     this.tab_menu = new TabMenu({
       tab: machine.id,
       machine: true,
+      forward_port: machine.forwards !== null && this.onForwardPort !== null,
       folded: machine.collapsed,
       anchor_x: x,
       anchor_y: y,
@@ -3459,6 +3461,8 @@ export class Controller {
     if (context.machine) {
       const machine = this.machines_by_id.get(context.tab);
       if (machine && item === "fold") this.toggleMachine(machine);
+      else if (machine && item === "forward-port")
+        this.onForwardPort?.(machine, { x: context.anchor_x, y: context.anchor_y });
       else if (machine && item === "remove") this.onRemoveMachine?.(machine);
       return;
     }

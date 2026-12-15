@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test";
-import { Hover, draw, portAt, buttonAt, type Card } from "./connectivity_card";
+import {
+  Hover,
+  AddPort,
+  draw,
+  portAt,
+  buttonAt,
+  addHit,
+  pointerShape,
+  probe_debounce_ms,
+  type Card,
+} from "./connectivity_card";
 import type { Forward } from "./port_forwards";
 import { aim_ms } from "./menu_aim";
 import { Stats } from "./connection_stats";
@@ -120,7 +130,8 @@ test("an SSH machine's card lists its forwarded ports, or says how one comes", (
   hover.move({ machine: "atlas", rect: new Rect(2, 2, 34, 1) }, 20, 2, 0);
   const empty = hover.update(atlas, 120, 40, 1000, [])!;
   expect(screen(empty)).toContain("Forwarded ports");
-  expect(screen(empty)).toContain("Opening a localhost link from this machine forwards its port");
+  expect(screen(empty)).toContain("+ Forward port");
+  expect(screen(empty)).toContain("Open a localhost link from this machine, or forward a port");
   hover.clear();
   hover.move({ machine: "atlas", rect: new Rect(2, 2, 34, 1) }, 20, 2, 0);
   const refused = { ...forward(3000, 49152), failure: "refused" as const };
@@ -166,7 +177,7 @@ test("the machine card holds open as the resource card does: hover selects, a cl
     text = screen(card);
   expect(text).toContain("http://localhost:8080/");
   expect(text).toContain("↵ open   x stop");
-  expect(text).toContain("↑↓ select  ↵ open  x stop  esc close");
+  expect(text).toContain("↑↓ select  ↵ open  x stop  + forward  esc close");
   expect(buttonAt(card, card.rect.x + card.rect.w - 4, bar)).toBe("stop");
   expect(buttonAt(card, card.rect.x + card.rect.w - 11, bar)).toBe("open");
   // A stopped port leaves its row empty: the card keeps its size and place.
@@ -178,7 +189,7 @@ test("the machine card holds open as the resource card does: hover selects, a cl
   card = hover.update(atlas, 120, 40, 1500, [])!;
   expect(card.rect).toEqual(rect);
   expect(hover.pinned).toBe(false);
-  expect(screen(card)).toContain("Opening a localhost link");
+  expect(screen(card)).toContain("Open a localhost link");
 });
 
 test("more ports than the card has room for scroll with the selection", () => {
@@ -228,8 +239,152 @@ test("a detail line that comes while the card is open keeps its box, the details
   expect(after.rect).toEqual(before.rect);
   expect(screen(after)).toContain("Update failed · disk full");
   expect(screen(after)).toContain("Forwarded ports");
-  // A first port takes its rows from the details, too.
-  const ported = hover.update(atlas, 120, 40, 2600, [{ forward: forward(5173), name: "vite" }])!;
+  // A first port fits in the reserved empty row without shrinking details above,
+  // and additional ports added while open stay visible together inside the same box.
+  const first = forward(5173),
+    second = forward(4321, 8080);
+  const ported = hover.update(atlas, 120, 40, 2600, [{ forward: first, name: "vite" }])!;
   expect(ported.rect).toEqual(before.rect);
   expect(screen(ported)).toMatch(/5173 {2}vite/);
+  const two = hover.update(atlas, 120, 40, 2700, [
+    { forward: first, name: "vite" },
+    { forward: second, name: "" },
+  ])!;
+  expect(two.rect).toEqual(before.rect);
+  expect(two.ports!.room).toBe(2);
+  expect(screen(two)).toContain("5173");
+  expect(screen(two)).toContain("4321");
+});
+
+test("manual port forward button opens an inline form with default local port preview and editable override", () => {
+  const hover = new Hover(),
+    atlas = connection("atlas"),
+    header = { machine: "atlas", rect: new Rect(1, 2, 30, 1) };
+  hover.move(header, 20, 2, 0);
+  const before = hover.update(atlas, 120, 40, 1000, [])!;
+  const headingY = before.rect.y + before.rect.h - 5;
+  const btnX = before.rect.x + before.rect.w - 4;
+  expect(buttonAt(before, btnX, headingY)).toBe("add");
+  expect(pointerShape(before, btnX, headingY)).toBe("pointer");
+
+  // Opening the inline form pins the card and keeps its exact box.
+  expect(hover.beginAdd()).toBe(true);
+  let card = hover.update(atlas, 120, 40, 1010, [])!;
+  expect(card.rect).toEqual(before.rect);
+  expect(card.ports!.pinned).toBe(true);
+  expect(screen(card)).toContain("▸ localhost:…");
+  expect(buttonAt(card, btnX, headingY)).toBeNull();
+
+  // Typing one port shows it as the default local port right away and schedules a debounced probe.
+  const adding = hover.adding!;
+  for (const digit of "4321") adding.key(null, digit, 1020);
+  expect(adding.due()).toBe(1020 + probe_debounce_ms);
+  expect(adding.takeProbe(1020 + probe_debounce_ms - 1)).toBeNull();
+  expect(adding.takeProbe(1020 + probe_debounce_ms)).toEqual({ key: "4321:", port: 4321, local: null });
+  card = hover.update(atlas, 120, 40, 1050, [])!;
+  expect(screen(card)).toContain("▸ localhost:4321");
+
+  // When the probe finds 4321 taken locally, the preview updates to the port we will actually use.
+  expect(
+    adding.applySuggestion("4321:", {
+      port: 4321,
+      local: 4322,
+      state: "busy",
+      exists: false,
+      existing_local: null,
+    }),
+  ).toBe(true);
+  card = hover.update(atlas, 120, 40, 1130, [])!;
+  const busyText = screen(card);
+  expect(busyText).toContain("▸ localhost:4322");
+  expect(busyText).toContain("(4321 in use)");
+  expect(adding.validate()).toEqual({ port: 4321, local: null, preferred: 4322 });
+
+  // Tab opens the local port field prefilled and selected so typing immediately replaces it.
+  adding.key("tab", "", 1140);
+  expect(adding.local_open).toBe(true);
+  expect(adding.focus).toBe("local");
+  expect(adding.local).toBe("4322");
+  expect(adding.local_selected).toBe(true);
+  expect(adding.custom).toBe(false);
+  card = hover.update(atlas, 120, 40, 1150, [])!;
+  expect(screen(card)).toContain("▾ localhost:[4322");
+
+  // Typing a custom local port replaces the selected default and marks it custom.
+  for (const digit of "8080") adding.key(null, digit, 1160);
+  expect(adding.local).toBe("8080");
+  expect(adding.custom).toBe(true);
+  expect(adding.validate()).toEqual({ port: 4321, local: 8080, preferred: null });
+
+  // A conflict on an explicit custom local port surfaces "in use" and disables submit button styling.
+  expect(adding.takeProbe(1160 + probe_debounce_ms)).toEqual({ key: "4321:8080", port: 4321, local: 8080 });
+  adding.applySuggestion("4321:8080", {
+    port: 4321,
+    local: null,
+    state: "conflict",
+    exists: false,
+    existing_local: null,
+  });
+  expect(adding.canSubmit()).toBe(false);
+  card = hover.update(atlas, 120, 40, 1270, [])!;
+  expect(screen(card)).toContain("in use");
+
+  // Clearing the custom local port reverts to automatic default, and Shift+Tab collapses back.
+  adding.key("clear", "", 1280);
+  expect(adding.custom).toBe(false);
+  adding.key("backtab", "", 1290);
+  expect(adding.focus).toBe("remote");
+  expect(adding.local_open).toBe(false);
+
+  // Cursor placement and mouse hit-testing on the add bar.
+  card = hover.update(atlas, 120, 40, 1300, [])!;
+  const w = new Writer();
+  const cursor = draw(w, card);
+  expect(cursor).not.toBeNull();
+  const bar = card.rect.y + card.rect.h - 3;
+  expect(cursor!.y).toBe(bar);
+  expect(addHit(card, cursor!.x, bar)?.kind).toBe("remote");
+  expect(pointerShape(card, cursor!.x, bar)).toBe("text");
+  expect(addHit(card, card.rect.x + card.rect.w - 4, bar)?.kind).toBe("submit");
+  expect(pointerShape(card, card.rect.x + card.rect.w - 4, bar)).toBe("pointer");
+});
+
+test("AddPort supports colon jump, paste formats, validation errors, and immediate openForAdd", () => {
+  const adding = new AddPort();
+  expect(adding.validate()).toBeNull();
+  expect(adding.error).toContain("1–65535");
+
+  // Typing remote:local jumps straight to the local field on ":".
+  for (const ch of "3000:9000") adding.key(null, ch, 10);
+  expect(adding.remote).toBe("3000");
+  expect(adding.local).toBe("9000");
+  expect(adding.local_open).toBe(true);
+  expect(adding.custom).toBe(true);
+  expect(adding.validate()).toEqual({ port: 3000, local: 9000, preferred: null });
+
+  // Out-of-range port produces a validation error.
+  const bad = new AddPort();
+  for (const ch of "99999") bad.key(null, ch, 10);
+  expect(bad.validate()).toBeNull();
+  expect(bad.error).toContain("65535");
+
+  // Pasting pairs and URLs fills the form cleanly.
+  const pair = new AddPort();
+  pair.paste("5173:8081", 20);
+  expect([pair.remote, pair.local, pair.custom]).toEqual(["5173", "8081", true]);
+
+  const fromUrl = new AddPort();
+  fromUrl.paste("http://localhost:4317/dashboard", 30);
+  expect([fromUrl.remote, fromUrl.custom]).toEqual(["4317", false]);
+
+  // openForAdd skips the 1-second hover delay and opens pinned in add mode.
+  const hover = new Hover(),
+    atlas = connection("atlas");
+  hover.openForAdd({ machine: "atlas", rect: new Rect(1, 2, 30, 1) }, 500);
+  const card = hover.update(atlas, 120, 40, 500, [])!;
+  expect(card.ports?.pinned).toBe(true);
+  expect(card.ports?.adding).not.toBeNull();
+  // Cancelling with pointer outside closes the card when empty.
+  hover.cancelAdd();
+  expect(hover.card).toBeNull();
 });

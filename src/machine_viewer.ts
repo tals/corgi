@@ -34,6 +34,7 @@ import { Controller, type Effect } from "./controller";
 import type { Focus } from "./machine";
 import type { State as SyncNotice } from "./sync_notice";
 import { directoryLabel } from "./text";
+import { Rect } from "./layout";
 import * as i18n from "./i18n";
 
 /** A gap between frames this long means the computer slept. */
@@ -214,8 +215,59 @@ export async function run(
     connection_hover.clear();
     view.connection_card = null;
   };
+  /** Submits the inline add-port form on the machine card. */
+  const submitAdd = () => {
+    const adding = connection_hover.adding;
+    if (!adding || adding.submitting) return;
+    const req = adding.validate();
+    if (!req) return;
+    const endpoint = endpoints.find(e => e.name === connection_hover.machine),
+      forwards = endpoint?.machine.forwards;
+    if (!endpoint || !forwards) {
+      adding.error = "Port forwarding unavailable";
+      return;
+    }
+    adding.submitting = true;
+    adding.error = "";
+    const scheme = serverScheme(endpoint.machine.runtime.ports, req.port);
+    void forwards
+      .add(req.port, { local: req.local, preferred: req.preferred, scheme })
+      .then(
+        result => {
+          if (connection_hover.adding !== adding) return;
+          const { forward, existed, moved_from } = result;
+          const notice = existed
+            ? `Already forwarding ${endpoint.name}:${forward.port} → localhost:${forward.local}`
+            : moved_from !== null
+              ? `Moved ${endpoint.name}:${forward.port} → localhost:${forward.local}`
+              : `Forwarded ${endpoint.name}:${forward.port} → localhost:${forward.local}`;
+          connection_hover.finishAdd(forward, notice);
+        },
+        error => {
+          if (connection_hover.adding !== adding) return;
+          adding.submitting = false;
+          if (errors.is(error, "PortUnavailable") && req.local !== null) {
+            adding.openLocal();
+            adding.error = `localhost:${req.local} is unavailable — pick another local port`;
+          } else if (errors.is(error, "InvalidPort")) {
+            adding.error = "Port must be between 1 and 65535";
+          } else {
+            adding.error = forwardError(error);
+          }
+        },
+      )
+      .finally(notify);
+  };
   /** The held machine card's buttons, by key or click, on its selected port. */
   const cardAct = (button: connectivityCard.Button) => {
+    if (button === "add") {
+      connection_hover.beginAdd();
+      return;
+    }
+    if (button === "submit") {
+      submitAdd();
+      return;
+    }
     const endpoint = endpoints.find(e => e.name === connection_hover.machine),
       forward = connection_hover.selected;
     const forwards = endpoint?.machine.forwards;
@@ -233,14 +285,38 @@ export async function run(
     }
   };
   /** The key `value`, decoded as `key` with control letters as `cp`, by the names `keys.ts` gives them. */
-  const keyName = (value: string, key: keyboard.Key | null, cp: number | null): string | null => {
+  const keyName = (value: string, key: keyboard.Key | null, cp: number | null, textChar: string): string | null => {
     const legacy = keys.parse(value);
-    if (legacy) return legacy;
-    for (const name of ["up", "down", "delete", "enter", "esc"])
+    if (legacy) {
+      if (legacy === "shift_tab") return "backtab";
+      if (legacy === "super_a") return "select_all";
+      if (legacy === "super_left") return "home";
+      if (legacy === "super_right") return "end";
+      return legacy;
+    }
+    if (key?.codepoint === 9) return key.mods.shift ? "backtab" : "tab";
+    for (const name of ["up", "down", "left", "right", "home", "end", "delete", "backspace", "enter", "esc"])
       if (key?.codepoint === keys.logicalKey(name).codepoint) return name;
-    return cp === 13 ? "enter" : cp === 27 ? "esc" : cp === 16 ? "up" : cp === 14 ? "down" : value === "x" ? "x" : null;
+    if (cp === 13) return "enter";
+    if (cp === 27) return "esc";
+    if (cp === 9) return "tab";
+    if (cp === 8 || cp === 127) return "backspace";
+    if (cp === 1) return "home";
+    if (cp === 5) return "end";
+    if (cp === 3 || cp === 21 || cp === 23) return "clear";
+    if (cp === 16) return "up";
+    if (cp === 14) return "down";
+    if (textChar === "x") return "x";
+    if (textChar === "+" || textChar === "a" || textChar === "f") return "add";
+    return null;
   };
-  const cardKey = (name: string | null) => {
+  const cardKey = (name: string | null, textChar: string) => {
+    if (connection_hover.adding) {
+      const outcome = connection_hover.adding.key(name, textChar, performance.now());
+      if (outcome === "submit") submitAdd();
+      else if (outcome === "cancel") connection_hover.cancelAdd();
+      return;
+    }
     switch (name) {
       case "esc":
         return closeCard();
@@ -252,6 +328,8 @@ export async function run(
       case "x":
       case "delete":
         return cardAct("stop");
+      case "add":
+        return cardAct("add");
     }
   };
   const remoteFiles = (machine: number) => {
@@ -465,6 +543,16 @@ export async function run(
     const endpoint = endpoints.find(e => e.machine === machine);
     if (endpoint) void removeMachine(endpoint);
   };
+  view.onForwardPort = (machine, anchor) => {
+    const endpoint = endpoints.find(e => e.machine === machine);
+    if (!endpoint?.machine.forwards) return;
+    const header = sidebar.machineHeaderAt(side, anchor.x, anchor.y) ?? {
+      machine: endpoint.name,
+      rect: new Rect(1, anchor.y, Math.max(1, side.width - 2), 1),
+    };
+    connection_hover.openForAdd(header, performance.now());
+    notify();
+  };
   const accept = (input: Input) => {
     const value = Buffer.from(input.bytes).toString();
     const key = input.kind === "key" ? input.key : null;
@@ -472,7 +560,24 @@ export async function run(
     const paste = terminalInput.pasting(input);
     const codepoint = key?.codepoint ?? (input.bytes.length === 1 ? input.bytes[0] : null);
     const cp = key?.mods.ctrl && codepoint !== null && codepoint >= 64 && codepoint < 128 ? codepoint & 31 : codepoint;
+    const textChar =
+      input.kind === "text"
+        ? value
+        : !key?.mods.ctrl &&
+            !key?.mods.alt &&
+            !key?.mods.super &&
+            codepoint !== null &&
+            codepoint >= 32 &&
+            codepoint < 127
+          ? String.fromCharCode(codepoint)
+          : "";
     if (paste) {
+      // A port or URL pasted into the machine card's inline forward form.
+      if (connection_hover.adding && !paste_owner) {
+        if (input.kind === "paste" && !diagnostic.open && !connectivity.open)
+          connection_hover.adding.paste(Buffer.from(input.bytes).toString(), performance.now());
+        return;
+      }
       // A host pasted into the machine dropdown's search, unless a card covers it.
       if (workspaces.open && !paste_owner) {
         if (input.kind === "paste" && !diagnostic.open && !connectivity.open)
@@ -481,7 +586,7 @@ export async function run(
       }
       if (input.kind === "paste_start")
         paste_owner =
-          !workspaces.open && !diagnostic.open && !connectivity.open
+          !workspaces.open && !diagnostic.open && !connectivity.open && !connection_hover.adding
             ? { endpoint: active!, epoch: active!.input_epoch, dropped: drops() }
             : null;
       if (paste_owner) {
@@ -506,26 +611,37 @@ export async function run(
     // The machine card, held open, takes the keyboard and its own presses;
     // a press elsewhere lets it go, and goes on.
     const card = connection_hover.card,
-      name = mouse ? null : keyName(value, key, cp);
+      name = mouse ? null : keyName(value, key, cp, textChar);
     // A focus report is the terminal's, not a key: the view takes it.
     const focus = name === "focus_in" || name === "focus_out";
     if (connection_hover.pinned && card && card.shown !== false && !focus) {
       if (!mouse) {
-        cardKey(name);
+        cardKey(name, textChar);
         return;
       }
       const { x, y, button } = mouse,
         pressed = !mouse.release;
       if (card.rect.contains(x, y)) {
+        connection_hover.move(null, x, y, performance.now());
         const forward = connectivityCard.portAt(card, x, y);
-        if (button === 35 && forward) {
+        if (button === 35 && forward && !connection_hover.adding) {
           if (forward !== connection_hover.selected) connection_hover.notice = "";
           connection_hover.selected = forward;
-        } else if (pressed && (button === 64 || button === 65)) connection_hover.step(button === 64 ? -1 : 1);
+        } else if (pressed && (button === 64 || button === 65) && !connection_hover.adding)
+          connection_hover.step(button === 64 ? -1 : 1);
         else if (pressed && button === 0) {
-          const act = connectivityCard.buttonAt(card, x, y);
-          if (act) cardAct(act);
-          else if (forward) connection_hover.pin(forward);
+          if (connection_hover.adding) {
+            const hit = connectivityCard.addHit(card, x, y);
+            if (hit?.kind === "remote") connection_hover.adding.focusRemote(hit.column);
+            else if (hit?.kind === "local") connection_hover.adding.openLocal(hit.column);
+            else if (hit?.kind === "local_toggle") connection_hover.adding.toggleLocal();
+            else if (hit?.kind === "submit") submitAdd();
+            else if (forward) connection_hover.pin(forward);
+          } else {
+            const act = connectivityCard.buttonAt(card, x, y);
+            if (act) cardAct(act);
+            else if (forward) connection_hover.pin(forward);
+          }
           navigation_mouse = true;
         } else if (!pressed) navigation_mouse = false;
         view.pointer = { x, y };
@@ -533,12 +649,16 @@ export async function run(
         return;
       }
       if (pressed && (button === 0 || button === 2)) closeCard();
-    } else if (!mouse && card?.shown && card.ports?.list.length) {
+    } else if (!mouse && card?.shown && card.ports) {
+      if (name === "add") {
+        connection_hover.beginAdd();
+        return;
+      }
       // An arrow or Enter over the card holds it; with a port hovered, the key acts on it too.
-      if (name === "up" || name === "down" || name === "enter") {
+      if (card.ports.list.length && (name === "up" || name === "down" || name === "enter")) {
         const hovered = connection_hover.chosen();
         connection_hover.pin();
-        if (hovered) cardKey(name);
+        if (hovered) cardKey(name, textChar);
         return;
       }
     }
@@ -570,9 +690,13 @@ export async function run(
       // A card an overlay hides takes no presses either.
       const inside = (connection_hover.card?.shown !== false && connection_hover.card?.rect.contains(x, y)) ?? false;
       if (inside && hover_mouse.button === 0 && !hover_mouse.release) {
-        // A click on a port holds the card open with it selected.
-        const forward = connectivityCard.portAt(connection_hover.card!, x, y);
-        if (forward) connection_hover.pin(forward);
+        // Clicking + Forward port opens the inline form; clicking a port holds the card open on it.
+        const act = connectivityCard.buttonAt(connection_hover.card!, x, y);
+        if (act === "add") connection_hover.beginAdd();
+        else {
+          const forward = connectivityCard.portAt(connection_hover.card!, x, y);
+          if (forward) connection_hover.pin(forward);
+        }
         navigation_mouse = true;
         return;
       }
@@ -823,7 +947,13 @@ export async function run(
         view.width = cols;
         view.height = height;
         side = view.renderedSidebarView();
-        if (workspaces.open || connectivity.open || view.overlayOpen() || view.copy_mode || view.ui_mouse_down)
+        if (
+          workspaces.open ||
+          connectivity.open ||
+          view.overlayOpen() ||
+          view.copy_mode ||
+          (!connection_hover.pinned && view.ui_mouse_down)
+        )
           connection_hover.clear();
         if (connection_hover.expire(performance.now())) view.connection_card = null;
         if (connection_hover.machine && view.pointer)
@@ -834,6 +964,19 @@ export async function run(
             performance.now(),
           );
         const card_endpoint = endpoints.find(endpoint => endpoint.name === connection_hover.machine) ?? null;
+        if (card_endpoint?.machine.forwards && connection_hover.adding) {
+          const probe = connection_hover.adding.takeProbe(performance.now());
+          if (probe) {
+            const machine_name = card_endpoint.name;
+            void card_endpoint.machine.forwards.suggest(probe.port, probe.local).then(suggestion => {
+              if (
+                connection_hover.machine === machine_name &&
+                connection_hover.adding?.applySuggestion(probe.key, suggestion)
+              )
+                notify();
+            });
+          }
+        }
         view.connection_card = connection_hover.update(
           card_endpoint,
           cols,
@@ -928,6 +1071,16 @@ function serverName(
     for (const endpoint of work.endpoints ?? [])
       if (endpoint.port === port) return endpoint.label || endpoint.name || "";
   return "";
+}
+/** The web scheme of `port` on the machine, when its port tracker knows it. */
+function serverScheme(
+  snapshot: { workspaces?: { endpoints?: { port: number; scheme?: string }[] }[] },
+  port: number,
+): "http" | "https" | undefined {
+  for (const work of snapshot.workspaces ?? [])
+    for (const endpoint of work.endpoints ?? [])
+      if (endpoint.port === port && (endpoint.scheme === "http" || endpoint.scheme === "https")) return endpoint.scheme;
+  return undefined;
 }
 function forwardError(error: unknown): string {
   switch (errors.name(error)) {

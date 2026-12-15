@@ -423,3 +423,132 @@ test("closing gives up on a way to the machine still being readied", async () =>
   expect(signal!.aborted).toBe(true);
   expect(await request).toBeInstanceOf(Error);
 });
+
+test("manual port forwarding binds the same local port by default, or falls back and honors custom ports", async () => {
+  const there = await freePort(),
+    custom = await freePort(),
+    served = serve("manual");
+  const { link } = fakeLink(new Map([[there, served]]));
+  const forwards = new portForwards.Forwards(link);
+  const realized: number[] = [];
+  forwards.onRealized = f => realized.push(f.port);
+  try {
+    expect(portForwards.validPort(0)).toBe(false);
+    expect(portForwards.validPort(1)).toBe(true);
+    expect(portForwards.validPort(65535)).toBe(true);
+    expect(portForwards.validPort(65536)).toBe(false);
+    expect(portForwards.validPort(1.5)).toBe(false);
+
+    // Free locally: suggests the same port and binds it on add.
+    expect(await forwards.suggest(there)).toEqual({
+      port: there,
+      local: there,
+      state: "same",
+      exists: false,
+      existing_local: null,
+    });
+    const added = await forwards.add(there);
+    expect(added.existed).toBe(false);
+    expect(added.moved_from).toBeNull();
+    expect(added.forward.port).toBe(there);
+    expect(added.forward.local).toBe(there);
+    expect(added.forward.realized).toBe(true);
+    expect(realized).toEqual([there]);
+    expect(await (await fetch(`http://127.0.0.1:${there}/hi`, close)).text()).toBe("manual /hi");
+
+    // Adding the same remote port again without a custom local port reuses the existing forward.
+    expect(await forwards.suggest(there)).toEqual({
+      port: there,
+      local: there,
+      state: "existing",
+      exists: true,
+      existing_local: there,
+    });
+    const again = await forwards.add(there);
+    expect(again.existed).toBe(true);
+    expect(again.forward).toBe(added.forward);
+
+    // Moving an existing forward to a free custom local port rebinds cleanly and frees the old port.
+    expect(await forwards.suggest(there, custom)).toEqual({
+      port: there,
+      local: custom,
+      state: "same",
+      exists: true,
+      existing_local: there,
+    });
+    const moved = await forwards.add(there, { local: custom });
+    expect(moved.existed).toBe(false);
+    expect(moved.moved_from).toBe(there);
+    expect(moved.forward.local).toBe(custom);
+    expect(moved.forward.url).toBe(`http://localhost:${custom}/`);
+    expect(await (await fetch(`http://127.0.0.1:${custom}/moved`, close)).text()).toBe("manual /moved");
+    await expect(fetch(`http://127.0.0.1:${there}/`, close)).rejects.toThrow();
+
+    // Moving to a busy explicit local port fails without disturbing the existing forward.
+    const busy = serve("busy");
+    expect(await forwards.suggest(there, busy)).toEqual({
+      port: there,
+      local: null,
+      state: "conflict",
+      exists: true,
+      existing_local: custom,
+    });
+    await expect(forwards.add(there, { local: busy })).rejects.toThrow("PortUnavailable");
+    expect(await (await fetch(`http://127.0.0.1:${custom}/still-alive`, close)).text()).toBe("manual /still-alive");
+
+    // Invalid ports are rejected cleanly.
+    await expect(forwards.add(0)).rejects.toThrow("InvalidPort");
+    await expect(forwards.add(70000)).rejects.toThrow("InvalidPort");
+    await expect(forwards.add(there, { local: 0 })).rejects.toThrow("InvalidPort");
+  } finally {
+    forwards.close();
+  }
+});
+
+test("suggest predicts fallback when the default local port is taken and honors preferred on add", async () => {
+  const taken = serve("local-docs"),
+    remoteServed = serve("remote-docs");
+  const { link } = fakeLink(new Map([[taken, remoteServed]]));
+  const forwards = new portForwards.Forwards(link);
+  try {
+    const suggestion = await forwards.suggest(taken);
+    expect(suggestion.state).toBe("busy");
+    expect(suggestion.local).not.toBeNull();
+    expect(suggestion.local).not.toBe(taken);
+    const added = await forwards.add(taken, { preferred: suggestion.local });
+    expect(added.forward.local).toBe(suggestion.local!);
+    expect(await (await fetch(`http://127.0.0.1:${added.forward.local}/doc`, close)).text()).toBe("remote-docs /doc");
+  } finally {
+    forwards.close();
+  }
+});
+
+test("suggest treats an unrealized hover reservation as free, and manual add replaces it cleanly", async () => {
+  const there = await freePort(),
+    custom = await freePort(),
+    served = serve("app");
+  const { link } = fakeLink(new Map([[there, served]]));
+  const forwards = new portForwards.Forwards(link);
+  try {
+    const url = `http://localhost:${there}/preview`;
+    forwards.reserve(url);
+    await until(() => forwards.local(url) === url);
+    expect(forwards.list).toEqual([]);
+    // Unrealized reservation does not appear busy to manual forwarding.
+    expect(await forwards.suggest(there)).toEqual({
+      port: there,
+      local: there,
+      state: "same",
+      exists: false,
+      existing_local: null,
+    });
+    // Adding with an explicit different local port replaces the reservation and frees its old port.
+    const added = await forwards.add(there, { local: custom });
+    expect(added.forward.local).toBe(custom);
+    expect(forwards.list.length).toBe(1);
+    expect(await (await fetch(`http://127.0.0.1:${custom}/ok`, close)).text()).toBe("app /ok");
+    await expect(fetch(`http://127.0.0.1:${there}/`, close)).rejects.toThrow();
+  } finally {
+    forwards.close();
+  }
+});
