@@ -265,6 +265,7 @@ const messages: Record<string, string> = {
   InvalidReadonlyOwner: "invalid --readonly manager name",
   ReadOnlyUnsupported: "the running daemon doesn't support --readonly yet; run `corgi reload` and try again",
   AccountInUse: "an account change is already in progress; try again",
+  UpdateInProgress: "waiting for the previous Corgi release to finish using accounts.json. Try again shortly",
   AccountHasProfiles: "delete this account’s cloned configurations first",
   get InvalidAccountName() {
     return agentName.accountMessage();

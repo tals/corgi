@@ -582,6 +582,8 @@ updateTest("account migration waits for a command already running from the previ
   const folder = join(c.env.XDG_STATE_HOME, "corgi", "accounts", "claude", "1"),
     file = join(c.env.XDG_STATE_HOME, "corgi", "accounts.json"),
     logout = join(c.home, "claude"),
+    selected = join(c.home, "selected"),
+    run = join(c.home, "run"),
     started = join(c.home, "started"),
     finish = join(c.home, "finish");
   await mkdir(folder, { recursive: true });
@@ -596,25 +598,40 @@ updateTest("account migration waits for a command already running from the previ
     ],
   };
   await writeFile(file, JSON.stringify(legacy));
-  await writeFile(
-    logout,
-    `#!/bin/sh
-[ "$1 $2" = "auth logout" ] || exit 0
-touch ${quote(started)}
-while [ ! -f ${quote(finish)} ]; do sleep 0.05; done
+  // Pause the installed launcher after it reads current, then the CLI during logout.
+  async function pause(script: string, setup: string, ready: string, resume: string) {
+    await writeFile(
+      script,
+      `#!/bin/sh
+${setup}
+touch ${quote(ready)}
+while [ ! -f ${quote(resume)} ]; do sleep 0.05; done
 `,
-    { mode: 0o755 },
-  );
-  const removing = c.exec([c.bin, "--machine", "local", "account", "remove", "slow"], {
+      { mode: 0o755 },
+    );
+  }
+  await pause(join(c.home, "cat"), '/bin/cat "$@"', selected, run);
+  await pause(logout, '[ "$1 $2" = "auth logout" ] || exit 0', started, finish);
+  const alias = join(c.home, "corgi-link");
+  await symlink(c.bin, alias);
+  const removing = c.exec([alias, "--machine", "local", "account", "remove", "slow"], {
     ...c.env,
+    PATH: c.home + ":" + c.env.PATH,
     CORGI_CLAUDE_BIN: logout,
   });
-  try {
-    await waitFor(() => Bun.file(started).exists());
-    await c.cli(["update"]);
-    expect((await c.cli(["account", "refresh"], false)).err).toContain("UpdateInProgress");
+  async function stillReadable() {
+    expect((await c.cli(["account", "refresh"], false)).err).toContain("finish using accounts.json");
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual(legacy);
+  }
+  try {
+    await waitFor(() => Bun.file(selected).exists());
+    await c.cli(["update"]);
+    await stillReadable();
+    await writeFile(run, "go");
+    await waitFor(() => Bun.file(started).exists());
+    await stillReadable();
   } finally {
+    await writeFile(run, "go");
     await writeFile(finish, "go");
     await removing;
   }
@@ -632,7 +649,7 @@ updateTest("offline refresh leaves a stopped rollback's account export alone", a
   const lock = openSync(join(c.root, "activation.lock"), "a", 0o600);
   try {
     expect(flock(lock)).toBe(true);
-    expect((await c.cli(["account", "refresh"], false)).err).toContain("UpdateInProgress");
+    expect((await c.cli(["account", "refresh"], false)).err).toContain("finish using accounts.json");
     expect(await readFile(file, "utf8")).toBe(legacy);
   } finally {
     closeSync(lock);

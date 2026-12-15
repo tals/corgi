@@ -13,12 +13,13 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
-import { atomicWrite, processArgs, processPath, socketPath } from "./os";
+import { atomicWrite, max_path_bytes, processArgs, processCwd, processPath, socketPath } from "./os";
 import * as resource_os from "./trackers/resource_os";
 import * as start_lock from "./start_lock";
 import { flock } from "./native_bridge";
@@ -148,6 +149,21 @@ export function currentOf(exe: string): (() => string | null) | null {
   const root = managed(release(exe), exe);
   return root === null ? null : () => pointer(root, "current");
 }
+function fileIdentity(path: string) {
+  try {
+    const { dev, ino } = statSync(path, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch {
+    return null;
+  }
+}
+function launcherScript(pid: number) {
+  const script = processArgs(pid)?.argv[1];
+  if (!script || script.startsWith("-")) return null;
+  if (isAbsolute(script)) return fileIdentity(script);
+  const cwd = processCwd(pid);
+  return cwd && fileIdentity(join(cwd, script));
+}
 /** The old launcher starts account commands that rewrite accounts.json directly.
  * Check only when changing its format, after the launcher has switched. */
 export function canMigrateAccounts(exe: string): boolean {
@@ -157,11 +173,23 @@ export function canMigrateAccounts(exe: string): boolean {
   // A stopped rollback exports the file while this release is still current.
   if (pointer(root, "current") !== rel.version || activating(exe)) return false;
   const releases = join(root, "releases"),
+    launchers = [launcherOf(root), join(root, "bin", "corgi")].map(fileIdentity),
+    shell = realpathSync("/bin/sh"),
+    buffer = Buffer.alloc(max_path_bytes),
     processes = resource_os.inventory();
   if (processes.truncated) return false;
   for (const { pid, name } of processes.items) {
-    if (name !== "corgi" || pid === process.pid) continue;
-    const other = processPath(pid);
+    if (pid === process.pid) continue;
+    // On Linux a script's process name can be any symlink to the launcher.
+    if (process.platform === "darwin" && name !== "corgi" && name !== "sh" && name !== "bash") continue;
+    let other = processPath(pid, buffer);
+    if (other === shell || name === "sh" || name === "bash") {
+      // A launcher can have read current without reaching exec yet.
+      const script = launcherScript(pid);
+      if (script && launchers.includes(script)) return false;
+      // If it exec'd while we read its arguments, check the binary below.
+      other = processPath(pid, buffer);
+    }
     if (!other || other === exe || dirname(dirname(other)) !== releases) continue;
     const args = processArgs(pid)?.argv;
     if (!args) return false;
