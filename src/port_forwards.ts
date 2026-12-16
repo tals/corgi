@@ -328,9 +328,13 @@ export class Forwards {
     const wanted = target(url);
     if (wanted) void this.ensure(wanted, url, false).catch(() => {});
   }
-  /** A click on `url`: its port forwarded and realized, and `url` pointing
-   * here. Null for a link with nothing to forward. */
-  async open(url: string, exact = false): Promise<string | null> {
+  /** Prepares a browser link. Its callback, if given, must keep its port.
+   * Returns the rewritten outer link, or null if that link opens as written. */
+  async open(url: string, callback?: string): Promise<string | null> {
+    if (callback !== undefined) await this.openPort(callback, true);
+    return this.openPort(url, false);
+  }
+  private async openPort(url: string, exact: boolean): Promise<string | null> {
     const wanted = target(url);
     if (!wanted) return null;
     const entry = await this.ensure(wanted, url, exact);

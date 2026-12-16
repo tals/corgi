@@ -151,16 +151,43 @@ test("opening an OAuth callback requires its exact port", async () => {
   const there = await freePort(),
     occupied = serve("local"),
     { link, dialed } = fakeLink(new Map([[there, serve("Claude Code")]])),
+    auth = "https://claude.ai/oauth/authorize",
     callback = `http://127.0.0.1:${there}/callback`;
   const forwards = new portForwards.Forwards(link);
   try {
-    await expect(forwards.open(`http://localhost:${occupied}/callback`, true)).rejects.toThrow("PortTaken");
+    await expect(forwards.open(auth, `http://localhost:${occupied}/callback`)).rejects.toThrow("PortTaken");
     expect(forwards.list).toEqual([]);
-    expect(await forwards.open(callback, true)).toBe(callback);
+    expect(await forwards.open(auth, callback)).toBeNull();
     expect(forwards.list.map(f => f.local)).toEqual([there]);
     expect(dialed).toEqual([]);
     expect(await (await fetch(callback + "?code=test", close)).text()).toBe("Claude Code /callback");
     expect(dialed).toEqual([`localhost:${there}`]);
+  } finally {
+    forwards.close();
+  }
+});
+
+test("a loopback sign-in page is forwarded after its exact callback", async () => {
+  const signInPort = serve("sign-in"),
+    callbackPort = await freePort(),
+    { link } = fakeLink(
+      new Map([
+        [signInPort, signInPort],
+        [callbackPort, serve("callback")],
+      ]),
+    ),
+    callback = `http://127.0.0.1:${callbackPort}/complete`,
+    path = `/login?return_to=${encodeURIComponent(callback)}`;
+  const forwards = new portForwards.Forwards(link);
+  try {
+    const opened = await forwards.open(`http://127.0.0.1:${signInPort}${path}`, callback);
+    expect(forwards.list.map(f => f.port)).toEqual([callbackPort, signInPort]);
+    const [callbackForward, signInForward] = forwards.list;
+    expect(callbackForward.local).toBe(callbackPort);
+    expect(signInForward.local).not.toBe(signInPort);
+    expect(opened).toBe(`http://127.0.0.1:${signInForward.local}${path}`);
+    expect(await (await fetch(opened!, close)).text()).toBe("sign-in /login");
+    expect(await (await fetch(callback, close)).text()).toBe("callback /complete");
   } finally {
     forwards.close();
   }

@@ -180,7 +180,7 @@ export async function run(
     // Over SSH itself, the viewer has no browser to open.
     if (sshViewer()) return;
     const forwards = from?.machine.forwards ?? null;
-    const there = portForwards.target(callback ?? url);
+    const there = (callback && portForwards.target(callback)) || portForwards.target(url);
     if (from?.remote && there && (!forwards || !host.opens_desktop)) {
       view.notice(` No browser here to forward ${from.name}:${there.port} to`);
       return notify();
@@ -192,12 +192,11 @@ export async function run(
       return;
     }
     void forwards
-      .open(callback ?? url, callback !== undefined)
+      .open(url, callback)
       .then(
         opened => {
-          if (!opened) return;
           try {
-            openers.open(callback ? url : opened);
+            openers.open(opened ?? url);
           } catch (error) {
             view.notice(` Couldn't open the link: ${forwardError(error)}`);
           }
