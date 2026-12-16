@@ -238,12 +238,17 @@ export async function run(
       }
     });
   };
-  /** Submits the inline add-port form on the machine card. */
+  /** Submits the inline add/edit port form on the machine card. */
   const submitAdd = () => {
     const adding = connection_hover.adding;
     if (!adding || adding.submitting) return;
     const req = adding.validate();
     if (!req) return;
+    const editing = adding.editing;
+    if (editing && !adding.dirty) {
+      connection_hover.finishAdd(editing, "");
+      return;
+    }
     const endpoint = endpoints.find(e => e.name === connection_hover.machine),
       forwards = endpoint?.machine.forwards;
     if (!endpoint || !forwards) {
@@ -252,33 +257,51 @@ export async function run(
     }
     adding.submitting = true;
     adding.error = "";
-    const scheme = serverInfo(endpoint.machine.runtime, req.port).scheme;
-    void forwards
-      .add(req.port, { local: req.local, preferred: req.preferred, scheme })
+    const hostName = editing?.host ?? "localhost";
+    const oldPort = editing?.port ?? null;
+    const scheme = serverInfo(endpoint.machine.runtime, req.port, hostName).scheme;
+    const work = editing
+      ? forwards.edit(editing, req.port, { local: req.local, preferred: req.preferred, scheme })
+      : forwards.add(req.port, { local: req.local, preferred: req.preferred, scheme });
+    void work
       .then(
         result => {
           const profile = profiles.get(endpoint);
-          if (profile) {
+          if (profile && result.forward.host === "localhost") {
             const spec: machines.Forward =
               req.local !== null ? { port: result.forward.port, local: req.local } : { port: result.forward.port };
-            const keepExisting = req.local === null && result.existed;
-            persistForward(endpoint.name, "save", () =>
-              machines.saveForward(endpoint.name, spec, profile, keepExisting),
-            );
+            if (oldPort !== null && oldPort !== result.forward.port) {
+              persistForward(endpoint.name, "save", () =>
+                machines.replaceForward(endpoint.name, oldPort, spec, profile),
+              );
+            } else {
+              const keepExisting = !editing && req.local === null && result.existed;
+              persistForward(endpoint.name, "save", () =>
+                machines.saveForward(endpoint.name, spec, profile, keepExisting),
+              );
+            }
           }
           if (connection_hover.adding !== adding) return;
           const { forward, existed, moved_from } = result;
-          const notice = existed
-            ? `Already forwarding ${endpoint.name}:${forward.port} → localhost:${forward.local}`
-            : moved_from !== null
-              ? `Moved ${endpoint.name}:${forward.port} → localhost:${forward.local}`
-              : `Forwarded ${endpoint.name}:${forward.port} → localhost:${forward.local}`;
+          const notice = editing
+            ? oldPort !== forward.port || moved_from !== null
+              ? `Updated ${endpoint.name}:${forward.port} → localhost:${forward.local}`
+              : `Saved ${endpoint.name}:${forward.port} → localhost:${forward.local}`
+            : existed
+              ? `Already forwarding ${endpoint.name}:${forward.port} → localhost:${forward.local}`
+              : moved_from !== null
+                ? `Moved ${endpoint.name}:${forward.port} → localhost:${forward.local}`
+                : `Forwarded ${endpoint.name}:${forward.port} → localhost:${forward.local}`;
           connection_hover.finishAdd(forward, notice);
         },
         error => {
           if (connection_hover.adding !== adding) return;
           adding.submitting = false;
-          if (errors.is(error, "PortUnavailable") && req.local !== null) {
+          if (errors.is(error, "PortAlreadyForwarded")) {
+            adding.focusRemote();
+            adding.invalidateProbe(performance.now());
+            adding.error = `${endpoint.name}:${req.port} is already forwarded`;
+          } else if (errors.is(error, "PortUnavailable") && req.local !== null) {
             adding.openLocal();
             adding.invalidateProbe(performance.now());
             adding.error = `localhost:${req.local} is unavailable — pick another local port`;
@@ -295,6 +318,10 @@ export async function run(
   const cardAct = (button: connectivityCard.Button) => {
     if (button === "add") {
       connection_hover.beginAdd();
+      return;
+    }
+    if (button === "edit") {
+      connection_hover.beginEdit(connection_hover.selected, performance.now());
       return;
     }
     if (button === "submit") {
@@ -399,6 +426,7 @@ export async function run(
         return cardAct("stop");
       default:
         if (textChar === "x") return cardAct("stop");
+        if (textChar === "e") return cardAct("edit");
         if (textChar === "+" || textChar === "a" || textChar === "f") return cardAct("add");
         if (textChar === "g") return cardAct("go");
         if (textChar === "k" || textChar === "j") return connection_hover.step(textChar === "k" ? -1 : 1);
@@ -1045,13 +1073,15 @@ export async function run(
           const probe = connection_hover.adding.takeProbe(performance.now());
           if (probe) {
             const machine_name = card_endpoint.name;
-            void card_endpoint.machine.forwards.suggest(probe.port, probe.local).then(suggestion => {
-              if (
-                connection_hover.machine === machine_name &&
-                connection_hover.adding?.applySuggestion(probe.key, suggestion)
-              )
-                notify();
-            });
+            void card_endpoint.machine.forwards
+              .suggest(probe.port, probe.local, connection_hover.adding.editing)
+              .then(suggestion => {
+                if (
+                  connection_hover.machine === machine_name &&
+                  connection_hover.adding?.applySuggestion(probe.key, suggestion)
+                )
+                  notify();
+              });
           }
         }
         view.connection_card = connection_hover.update(

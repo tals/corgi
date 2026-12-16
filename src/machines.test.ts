@@ -213,11 +213,32 @@ test("manual port forwards persist on each machine profile and validate strictly
     expect(await machines.saveForward("work", { port: 5432, local: 25432 }, upgraded, false, file)).toBe(true);
     expect(machines.read(file)[0].forwards).toEqual([{ port: 3000 }, { port: 5432, local: 25432 }, { port: 4321 }]);
 
+    // replaceForward swaps an edited remote port in place, preserves order, and deduplicates.
+    expect(await machines.replaceForward("work", 5432, { port: 6432, local: 16432 }, upgraded, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([{ port: 3000 }, { port: 6432, local: 16432 }, { port: 4321 }]);
+    expect(await machines.replaceForward("work", 9999, { port: 7000 }, work, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([
+      { port: 3000 },
+      { port: 6432, local: 16432 },
+      { port: 4321 },
+      { port: 7000 },
+    ]);
+    expect(await machines.replaceForward("work", 7000, { port: 3000, local: 13000 }, work, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([
+      { port: 6432, local: 16432 },
+      { port: 4321 },
+      { port: 3000, local: 13000 },
+    ]);
+    expect(await machines.replaceForward("work", 6432, { port: 5432, local: 25432 }, work, file)).toBe(true);
+    expect(await machines.replaceForward("work", 3000, { port: 3000 }, work, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([{ port: 5432, local: 25432 }, { port: 4321 }, { port: 3000 }]);
+
     // A replaced profile pointing at another host refuses stale forward mutations.
     const wrongHost = { ...work, target: "t@different" };
     expect(await machines.saveForward("work", { port: 9000 }, wrongHost, false, file)).toBe(false);
+    expect(await machines.replaceForward("work", 3000, { port: 9000 }, wrongHost, file)).toBe(false);
     expect(await machines.removeForward("work", 3000, wrongHost, file)).toBe(false);
-    expect(machines.read(file)[0].forwards).toEqual([{ port: 3000 }, { port: 5432, local: 25432 }, { port: 4321 }]);
+    expect(machines.read(file)[0].forwards).toEqual([{ port: 5432, local: 25432 }, { port: 4321 }, { port: 3000 }]);
 
     // Removing forwards cleans up and omits the forwards key once empty.
     expect(await machines.removeForward("work", 9999, work, file)).toBe(false);

@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { connect, createServer, type AddressInfo, type Server } from "node:net";
+import { PassThrough } from "node:stream";
 import * as portForwards from "./port_forwards";
 
 const servers: { stop(): void }[] = [];
@@ -609,6 +610,141 @@ test("concurrent manual adds and moves serialize cleanly, and setScheme updates 
     const clicked = forwards.list.find(f => f.port === clickedPort)!;
     forwards.setScheme(clicked, "https");
     expect(clicked.url).toBe(opened!);
+  } finally {
+    forwards.close();
+  }
+});
+
+test("editing a forward updates remote and/or local ports in place, rejects conflicts, and preserves listeners on failure", async () => {
+  const remoteA = await freePort(),
+    remoteB = await freePort(),
+    remoteC = await freePort(),
+    localCustom = await freePort(),
+    servedA = serve("svc-a"),
+    servedB = serve("svc-b"),
+    servedC = serve("svc-c");
+  const { link } = fakeLink(
+    new Map([
+      [remoteA, servedA],
+      [remoteB, servedB],
+      [remoteC, servedC],
+    ]),
+  );
+  const forwards = new portForwards.Forwards(link);
+  try {
+    const first = (await forwards.add(remoteA)).forward;
+    const second = (await forwards.add(remoteC)).forward;
+    expect(first.local).toBe(remoteA);
+    expect(second.local).toBe(remoteC);
+
+    // Suggest while editing treats the edited forward's own local port as free,
+    // and flags another existing forward's remote port as a conflict.
+    expect(await forwards.suggest(remoteA, remoteA, first)).toEqual({
+      port: remoteA,
+      local: remoteA,
+      state: "same",
+      exists: false,
+      existing_local: null,
+    });
+    expect(await forwards.suggest(remoteB, remoteA, first)).toEqual({
+      port: remoteB,
+      local: remoteA,
+      state: "same",
+      exists: false,
+      existing_local: null,
+    });
+    expect(await forwards.suggest(remoteC, null, first)).toEqual({
+      port: remoteC,
+      local: null,
+      state: "conflict",
+      exists: true,
+      existing_local: remoteC,
+    });
+
+    // Editing only the remote port while keeping the same local port reuses the listener cleanly.
+    const retargeted = await forwards.edit(first, remoteB, { local: remoteA });
+    expect(retargeted.forward).toBe(first);
+    expect(retargeted.existed).toBe(false);
+    expect(retargeted.moved_from).toBeNull();
+    expect(first.port).toBe(remoteB);
+    expect(first.local).toBe(remoteA);
+    expect(await (await fetch(`http://127.0.0.1:${remoteA}/check`, close)).text()).toBe("svc-b /check");
+
+    // Editing to a new custom local port rebinds cleanly and frees the old port.
+    const moved = await forwards.edit(first, remoteB, { local: localCustom });
+    expect(moved.forward).toBe(first);
+    expect(moved.moved_from).toBe(remoteA);
+    expect(first.local).toBe(localCustom);
+    expect(await (await fetch(`http://127.0.0.1:${localCustom}/moved`, close)).text()).toBe("svc-b /moved");
+    await expect(fetch(`http://127.0.0.1:${remoteA}/`, close)).rejects.toThrow();
+
+    // Reverting to auto (local: null) binds the remote port itself when free.
+    const auto = await forwards.edit(first, remoteB, { local: null });
+    expect(auto.moved_from).toBe(localCustom);
+    expect(first.local).toBe(remoteB);
+    expect(await (await fetch(`http://127.0.0.1:${remoteB}/auto`, close)).text()).toBe("svc-b /auto");
+
+    // Colliding with another existing forward fails with PortAlreadyForwarded without changing either.
+    await expect(forwards.edit(first, remoteC, { local: localCustom })).rejects.toThrow("PortAlreadyForwarded");
+    expect(first.port).toBe(remoteB);
+    expect(first.local).toBe(remoteB);
+    expect(second.port).toBe(remoteC);
+    expect(second.local).toBe(remoteC);
+
+    // Binding an unavailable local port fails with PortUnavailable without dropping the existing forward.
+    const busy = serve("busy-local");
+    await expect(forwards.edit(first, remoteA, { local: busy })).rejects.toThrow("PortUnavailable");
+    expect(first.port).toBe(remoteB);
+    expect(first.local).toBe(remoteB);
+    expect(await (await fetch(`http://127.0.0.1:${remoteB}/still-up`, close)).text()).toBe("svc-b /still-up");
+  } finally {
+    forwards.close();
+  }
+});
+
+test("retargeting a forward ignores late failures from pre-edit channels", async () => {
+  const remoteOld = await freePort(),
+    remoteNew = await freePort(),
+    servedNew = serve("new-svc");
+  const { link: base } = fakeLink(new Map([[remoteNew, servedNew]]));
+  let resolveOldDone!: (failure: portForwards.Failure | null) => void;
+  let dialedOld = false;
+  const forwards = new portForwards.Forwards({
+    prepare: base.prepare,
+    dial(host, port) {
+      if (port === remoteOld) {
+        dialedOld = true;
+        const done = new Promise<portForwards.Failure | null>(resolve => {
+          resolveOldDone = resolve;
+        });
+        const input = new PassThrough(),
+          output = new PassThrough();
+        return {
+          input,
+          output,
+          done,
+          close() {
+            input.destroy();
+            output.destroy();
+          },
+        };
+      }
+      return base.dial(host, port);
+    },
+  });
+  try {
+    const fwd = (await forwards.add(remoteOld)).forward;
+    const inflight = fetch(`http://127.0.0.1:${remoteOld}/old`, close).catch(() => {});
+    await until(() => dialedOld);
+    await forwards.edit(fwd, remoteNew, { local: remoteOld });
+    expect(fwd.port).toBe(remoteNew);
+    expect(fwd.failure).toBeNull();
+    // Old channel settling with an error after retarget must not taint the retargeted forward.
+    resolveOldDone("refused");
+    await inflight;
+    await Bun.sleep(10);
+    expect(fwd.failure).toBeNull();
+    expect(await (await fetch(`http://127.0.0.1:${remoteOld}/fresh`, close)).text()).toBe("new-svc /fresh");
   } finally {
     forwards.close();
   }

@@ -380,8 +380,9 @@ one with `x` removes it. Auto-forwarded links remain for the viewer session only
 | `↑` `↓` | Select a port (`j` / `k` when held open) |
 | `Enter` | Open its link again (or jump to the pane serving it when there is no local browser) |
 | `g` | Jump to the remote pane serving the port, when known |
+| `e` | Edit the selected forward's local or remote port |
 | `x` | Stop forwarding it |
-| `Esc` | Close the card (or cancel adding) |
+| `Esc` | Close the card (or cancel adding/editing) |
 
 ## Image uploads
 

@@ -213,6 +213,37 @@ export async function saveForward(
   }, file);
   return saved;
 }
+/** Replaces saved forward `oldPort` with `forward` on machine `machineName` in
+ * a single atomic catalog write; inserts `forward` if `oldPort` wasn't saved. */
+export async function replaceForward(
+  machineName: string,
+  oldPort: number,
+  forward: Forward,
+  expected: Profile | null = null,
+  file = catalogPath(),
+): Promise<boolean> {
+  if (!validPort(forward.port) || (forward.local !== undefined && !validPort(forward.local)))
+    throw Error("InvalidPort");
+  const entry: Forward =
+    forward.local === undefined ? { port: forward.port } : { port: forward.port, local: forward.local };
+  let saved = false;
+  await edit(profiles => {
+    const machine = profiles.find(p => p.name === machineName);
+    if (!machine || (expected && !sameMachine(machine, expected))) return profiles;
+    saved = true;
+    const list = machine.forwards ?? [];
+    const oldIndex = list.findIndex(item => item.port === oldPort);
+    const filtered = list.filter(item => item.port !== oldPort && item.port !== entry.port);
+    if (oldIndex >= 0) {
+      const insertAt = list.slice(0, oldIndex).filter(item => item.port !== entry.port).length;
+      filtered.splice(insertAt, 0, entry);
+    } else {
+      filtered.push(entry);
+    }
+    return profiles.map(p => (p === machine ? { ...p, forwards: filtered } : p));
+  }, file);
+  return saved;
+}
 /** Forgets a saved manual port forward on machine `machineName`; false when it wasn't saved. */
 export async function removeForward(
   machineName: string,

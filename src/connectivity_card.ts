@@ -68,12 +68,16 @@ function resetField(field: PortField, value = "", selected = false): void {
   field.selected = selected;
 }
 
-/** Inline form for manually forwarding a remote port, with an expandable local port. */
+/** Inline form for manually forwarding or editing a remote port, with an expandable local port. */
 export class AddPort {
   private readonly fields: Record<AddField, PortField> = {
     remote: { value: "", caret: 0, selected: false },
     local: { value: "", caret: 0, selected: false },
   };
+  /** The existing forward being edited, or null when adding a new one. */
+  readonly editing: Forward | null;
+  /** Whether the user has changed any field since opening the form. */
+  dirty = false;
   /** Whether the user has expanded the local port input. */
   local_open = false;
   /** Whether the user has explicitly edited the local port (false = follows default). */
@@ -87,6 +91,17 @@ export class AddPort {
   submitting = false;
   private probe_at = Infinity;
   private probed_key = "";
+
+  constructor(editing: Forward | null = null, now = 0) {
+    this.editing = editing;
+    if (!editing) return;
+    resetField(this.fields.remote, String(editing.port));
+    resetField(this.fields.local, String(editing.local), true);
+    this.local_open = true;
+    this.custom = editing.local !== editing.port;
+    this.focus = "local";
+    this.scheduleProbe(now);
+  }
 
   get remote(): string {
     return this.fields.remote.value;
@@ -150,9 +165,11 @@ export class AddPort {
     if (key !== this.queryKey()) return false;
     this.suggestion_key = key;
     this.suggestion = suggestion;
-    // Keep an unedited open local box aligned with the resolved default.
-    if (this.local_open && !this.custom && suggestion.local !== null)
-      resetField(this.fields.local, String(suggestion.local), this.focus === "local");
+    // Keep an unedited pre-filled open local box aligned with the resolved default.
+    if (this.local_open && !this.custom && this.fields.local.selected && suggestion.local !== null) {
+      const next = String(suggestion.local);
+      if (this.fields.local.value !== next) resetField(this.fields.local, next, this.focus === "local");
+    }
     return true;
   }
   private scheduleProbe(now: number): void {
@@ -166,6 +183,7 @@ export class AddPort {
     if (key !== this.probed_key) this.probe_at = now + probe_debounce_ms;
   }
   private syncCustom(now: number): void {
+    this.dirty = true;
     if (this.focus === "local") this.custom = this.fields.local.value.length > 0;
     this.scheduleProbe(now);
   }
@@ -201,6 +219,7 @@ export class AddPort {
   }
   toggleLocal(now = 0): void {
     if (!this.local_open || this.focus === "remote") return this.openLocal();
+    if (this.custom) this.dirty = true;
     this.custom = false;
     this.focusRemote();
     this.scheduleProbe(now);
@@ -257,24 +276,33 @@ export class AddPort {
         f.caret = f.value.length;
         return "none";
       case "clear":
-        resetField(f);
-        this.syncCustom(now);
+        if (f.value.length > 0) {
+          resetField(f);
+          this.syncCustom(now);
+        }
         return "none";
       case "backspace":
-        if (f.selected) resetField(f);
-        else if (f.caret > 0) {
+        if (f.selected) {
+          resetField(f);
+          this.syncCustom(now);
+        } else if (f.caret > 0) {
           f.value = f.value.slice(0, f.caret - 1) + f.value.slice(f.caret);
           f.caret--;
+          this.syncCustom(now);
         } else if (this.focus === "local" && !f.value.length) {
           this.custom = false;
           this.focusRemote(this.fields.remote.value.length);
+          this.scheduleProbe(now);
         }
-        this.syncCustom(now);
         return "none";
       case "delete":
-        if (f.selected) resetField(f);
-        else if (f.caret < f.value.length) f.value = f.value.slice(0, f.caret) + f.value.slice(f.caret + 1);
-        this.syncCustom(now);
+        if (f.selected) {
+          resetField(f);
+          this.syncCustom(now);
+        } else if (f.caret < f.value.length) {
+          f.value = f.value.slice(0, f.caret) + f.value.slice(f.caret + 1);
+          this.syncCustom(now);
+        }
         return "none";
       default:
         for (const ch of char) {
@@ -292,6 +320,7 @@ export class AddPort {
     if (pair) {
       resetField(this.fields.remote, pair[1]);
       resetField(this.fields.local, pair[2]);
+      this.dirty = true;
       this.local_open = true;
       this.custom = true;
       this.focus = "local";
@@ -340,14 +369,13 @@ export class AddPort {
   canSubmit(): boolean {
     if (this.submitting) return false;
     if (this.remotePort() === null) return false;
-    if (this.custom) {
-      if (this.localPort() === null) return false;
-      if (this.currentSuggestion()?.state === "conflict") return false;
-    }
+    if (this.custom && this.localPort() === null) return false;
+    if (this.currentSuggestion()?.state === "conflict") return false;
     return true;
   }
   /** Action label on the right of the add bar. */
   actionLabel(): string {
+    if (this.editing) return "save";
     const s = this.currentSuggestion();
     if (this.custom && s?.exists && s.existing_local !== this.localPort()) return "move";
     return "forward";
@@ -378,7 +406,7 @@ export interface Card {
   /** For a machine whose ports can be forwarded here. */
   ports?: Ports | null;
 }
-export type Button = "open" | "go" | "stop" | "add" | "submit";
+export type Button = "open" | "go" | "edit" | "stop" | "add" | "submit";
 export type AddHit =
   | { kind: "remote"; column: number }
   | { kind: "local"; column: number }
@@ -398,6 +426,7 @@ function maxPortRoom(h: number): number {
 
 let row: string,
   row_faint: string,
+  row_chevron: string,
   bar: string,
   bar_faint: string,
   bar_key: string,
@@ -416,6 +445,7 @@ let row: string,
 palette.derived(() => {
   row = new palette.Style({ fg: "text", bg: "selected" }).sgr();
   row_faint = new palette.Style({ fg: "muted", bg: "selected" }).sgr();
+  row_chevron = new palette.Style({ fg: "accent", bg: "selected", bold: true }).sgr();
   // The held card's bar: what its keys act on, and the keys.
   bar = new palette.Style({ fg: "text", bg: "bg" }).sgr();
   bar_faint = new palette.Style({ fg: "muted", bg: "bg" }).sgr();
@@ -574,20 +604,22 @@ function buttonSpans(
   rect: Rect,
   can_open = true,
   has_pane = false,
-): { button: "open" | "go" | "stop"; key: string; label: string; x: number; width: number }[] {
+): { button: "open" | "go" | "edit" | "stop"; key: string; label: string; x: number; width: number }[] {
   let x = rect.x + rect.w - 2;
-  const items: { button: "open" | "go" | "stop"; key: string; label: string }[] = [
+  const items: { button: "open" | "go" | "edit" | "stop"; key: string; label: string }[] = [
     { button: "stop", key: "x", label: "stop" },
+    { button: "edit", key: "e", label: "edit" },
     ...(has_pane
       ? [{ button: "go" as const, key: can_open ? "g" : "↵", label: can_open ? "pane" : "go to pane" }]
       : []),
     ...(can_open ? [{ button: "open" as const, key: "↵", label: "open" }] : []),
   ];
+  const gap = items.length >= 4 ? 2 : 3;
   return items.map(b => {
     const width = text.displayWidth(`${b.key} ${b.label}`);
     x -= width;
     const span = { ...b, x, width };
-    x -= 3;
+    x -= gap;
     return span;
   });
 }
@@ -700,6 +732,15 @@ export class Hover {
     this.adding = new AddPort();
     return true;
   }
+  /** Opens the inline edit form for `forward` (defaults to the selected forward). */
+  beginEdit(forward: Forward | null = this.selected, now = 0): boolean {
+    if (!this.card?.ports || !forward) return false;
+    this.pinned = true;
+    this.selected = forward;
+    this.notice = "";
+    this.adding = new AddPort(forward, now);
+    return true;
+  }
   /** Opens the card immediately for `header` in add-port mode (e.g. from the header menu). */
   openForAdd(header: Header, now: number): void {
     this.clear();
@@ -715,13 +756,14 @@ export class Hover {
     this.selected = forward;
     this.notice = notice;
   }
-  /** Cancels the inline add-port form, keeping the card open when it has ports or the pointer is on it. */
+  /** Cancels the inline add/edit form, keeping the card open when it has ports or the pointer is on it. */
   cancelAdd(): void {
+    const edited = this.adding?.editing ?? null;
     this.adding = null;
     const list = this.card?.ports?.list ?? [];
     if (list.length) {
       this.pinned = true;
-      this.selected = list[0].forward;
+      this.selected = edited && list.some(p => p.forward === edited) ? edited : list[0].forward;
       this.notice = "";
       return;
     }
@@ -930,17 +972,17 @@ function drawPortInput(
 function addStatus(adding: AddPort): { text: string; style: string } | null {
   const remote = adding.remotePort();
   if (adding.remote.length > 0 && remote === null) return { text: "1–65535", style: bar_warm };
+  const s = adding.currentSuggestion();
+  if (adding.editing && s?.state === "conflict" && s.exists) return { text: "already forwarded", style: bar_hot };
   if (adding.custom) {
     const local = adding.localPort();
     if (local === null) return { text: "1–65535", style: bar_warm };
-    const s = adding.currentSuggestion();
     if (s?.state === "conflict") return { text: "in use", style: bar_hot };
     if (s?.state === "existing") return { text: "already forwarded", style: bar_faint };
     if (s?.exists && s.existing_local !== null && s.existing_local !== local)
       return { text: `replaces :${s.existing_local}`, style: bar_warm };
     return null;
   }
-  const s = adding.currentSuggestion();
   if (!s) return null;
   if (s.state === "busy") return { text: `(${remote} in use)`, style: bar_warm };
   if (s.state === "existing") return { text: "already forwarded", style: bar_faint };
@@ -1024,10 +1066,11 @@ function drawAddBar(w: text.Writer, rect: Rect, ports: Ports, adding: AddPort): 
   }
 
   if (adding.error) at(w, x, y + 1, hot, adding.error, width);
-  else if (adding.submitting) at(w, x, y + 1, muted, "Forwarding…", width);
+  else if (adding.submitting) at(w, x, y + 1, muted, adding.editing ? "Saving…" : "Forwarding…", width);
   else {
+    const verb = adding.editing ? "save" : "forward";
     const hint =
-      adding.focus === "remote" ? "↵ forward   tab edit local   esc cancel" : "↵ forward   tab remote   esc cancel";
+      adding.focus === "remote" ? `↵ ${verb}   tab edit local   esc cancel` : `↵ ${verb}   tab remote   esc cancel`;
     at(w, x, y + 1, faint, hint, width);
   }
 
@@ -1080,23 +1123,24 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
 
   // Existing port rows (kept visible above the add bar too).
   if (ports.list.length) {
-    // Columns: the machine's port, what serves it, where it is here, and how it's doing.
-    const here_width = 18,
-      state_width = Math.min(17, Math.max(0, width - 7 - here_width - 1)),
-      name_width = Math.max(0, width - 7 - here_width - state_width - 2);
+    // Columns: selection chevron, the machine's port, what serves it, where it is here, and how it's doing.
+    const here_width = Math.min(18, Math.max(0, width - 10)),
+      state_width = Math.min(17, Math.max(0, width - 9 - here_width - 1)),
+      name_width = Math.max(0, width - 9 - here_width - state_width - 2);
     ports.list.slice(ports.offset, ports.offset + ports.room).forEach((port, i) => {
       const y = first + i,
-        chosen = !ports.adding && port.forward === ports.selected,
+        chosen = ports.adding ? ports.adding.editing === port.forward : port.forward === ports.selected,
         { label, color } = status(port.forward),
         text_style = chosen ? row : plain,
         dim = chosen ? row_faint : muted;
       if (chosen) {
         w.write(w.cup(y + 1, rect.x + 2) + row);
         w.splat(" ", rect.w - 2);
+        at(w, x, y, row_chevron, "›", 1);
       }
-      at(w, x, y, text_style, String(port.forward.port).padStart(5), 5);
-      at(w, x + 7, y, dim, port.name, name_width);
-      at(w, x + 7 + name_width + 1, y, text_style, `→ localhost:${port.forward.local}`, here_width);
+      at(w, x + 2, y, text_style, String(port.forward.port).padStart(5), 5);
+      at(w, x + 9, y, dim, port.name, name_width);
+      at(w, x + 9 + name_width + 1, y, text_style, `→ localhost:${port.forward.local}`, here_width);
       const state = new palette.Style({ fg: color, bg: chosen ? "selected" : "surface" }).sgr();
       at(w, x + width - Math.min(state_width, text.displayWidth(label)), y, state, label, state_width);
     });
@@ -1155,11 +1199,11 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
   }
   const hint = can_open
     ? has_pane
-      ? "↑↓ select   ↵ open   g pane   x stop   f forward   esc close"
-      : "↑↓ select   ↵ open   x stop   f forward   esc close"
+      ? "↑↓ select  ↵ open  g pane  e edit  x stop  f forward  esc close"
+      : "↑↓ select   ↵ open   e edit   x stop   f forward   esc close"
     : has_pane
-      ? "↑↓ select   ↵ pane   x stop   f forward   esc close"
-      : "↑↓ select   x stop   f forward   esc close";
+      ? "↑↓ select   ↵ pane   e edit   x stop   f forward   esc close"
+      : "↑↓ select   e edit   x stop   f forward   esc close";
   at(w, x, y + 1, faint, hint, width);
   return null;
 }

@@ -176,11 +176,14 @@ test("the machine card holds open as the resource card does: hover selects, a cl
   const bar = card.rect.y + card.rect.h - 3,
     text = screen(card);
   expect(text).toContain("http://localhost:8080/");
-  expect(text).toContain("↵ open   x stop");
-  expect(text).toContain("↑↓ select   ↵ open   x stop   f forward   esc close");
+  expect(text).toContain("›  8080");
+  expect(text).not.toContain("›  5173");
+  expect(text).toContain("↵ open   e edit   x stop");
+  expect(text).toContain("↑↓ select   ↵ open   e edit   x stop   f forward   esc close");
   expect(text).toContain(" f   + Forward port ");
   expect(buttonAt(card, card.rect.x + card.rect.w - 4, bar)).toBe("stop");
-  expect(buttonAt(card, card.rect.x + card.rect.w - 11, bar)).toBe("open");
+  expect(buttonAt(card, card.rect.x + card.rect.w - 13, bar)).toBe("edit");
+  expect(buttonAt(card, card.rect.x + card.rect.w - 22, bar)).toBe("open");
   // Clicking the `f` keycap beside `+ Forward port` also hits "add".
   const headingY = card.rect.y + card.rect.h - 7 - card.ports!.room + 1;
   expect(buttonAt(card, card.rect.x + card.rect.w - 21, headingY)).toBe("add");
@@ -441,11 +444,13 @@ test("card still exposes manual port forwarding without a desktop browser and om
   const pinned = hover.update(atlas, 120, 40, 1020, ports, false)!;
   const pinnedText = screen(pinned);
   expect(pinnedText).toContain("localhost:5173");
-  expect(pinnedText).toContain("x stop");
+  expect(pinnedText).toContain("›  5173");
+  expect(pinnedText).toContain("e edit   x stop");
   expect(pinnedText).not.toContain("↵ open");
   const bar = pinned.rect.y + pinned.rect.h - 3;
   expect(buttonAt(pinned, pinned.rect.x + pinned.rect.w - 4, bar)).toBe("stop");
-  expect(buttonAt(pinned, pinned.rect.x + pinned.rect.w - 11, bar)).toBeNull();
+  expect(buttonAt(pinned, pinned.rect.x + pinned.rect.w - 13, bar)).toBe("edit");
+  expect(buttonAt(pinned, pinned.rect.x + pinned.rect.w - 22, bar)).toBeNull();
 });
 
 test("card shows jump-to-pane when a forwarded port belongs to a live pane and separates status bar with an underline", () => {
@@ -469,27 +474,30 @@ test("card shows jump-to-pane when a forwarded port belongs to a live pane and s
   expect(raw).toContain("\x1b[4m");
 
   const withPaneText = screen(withPane);
-  expect(withPaneText).toContain("http://localhost:5173/ · webapp › dev server");
-  expect(withPaneText).toContain("↵ open   g pane   x stop");
-  expect(withPaneText).toContain("↑↓ select   ↵ open   g pane   x stop   f forward   esc close");
+  expect(withPaneText).toContain("›  5173");
+  expect(withPaneText).toContain("http://localhost:5173/ · webapp › dev");
+  expect(withPaneText).toContain("↵ open  g pane  e edit  x stop");
+  expect(withPaneText).toContain("↑↓ select  ↵ open  g pane  e edit  x stop  f forward  esc close");
   expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 4, bar)).toBe("stop");
-  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 13, bar)).toBe("go");
-  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 22, bar)).toBe("open");
+  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 12, bar)).toBe("edit");
+  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 20, bar)).toBe("go");
+  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 28, bar)).toBe("open");
 
   // Without a desktop browser, Enter promotes directly to go to pane.
   const headless = hover.update(atlas, 120, 40, 1020, ports, false)!;
   const headlessText = screen(headless);
   expect(headlessText).toContain("localhost:5173 · webapp › dev server");
-  expect(headlessText).toContain("↵ go to pane   x stop");
-  expect(headlessText).toContain("↑↓ select   ↵ pane   x stop   f forward   esc close");
-  expect(buttonAt(headless, headless.rect.x + headless.rect.w - 15, bar)).toBe("go");
+  expect(headlessText).toContain("↵ go to pane   e edit   x stop");
+  expect(headlessText).toContain("↑↓ select   ↵ pane   e edit   x stop   f forward   esc close");
+  expect(buttonAt(headless, headless.rect.x + headless.rect.w - 13, bar)).toBe("edit");
+  expect(buttonAt(headless, headless.rect.x + headless.rect.w - 24, bar)).toBe("go");
 
   // Stepping to a port without a pane hides the jump-to-pane action.
   hover.step(1);
   const withoutPane = hover.update(atlas, 120, 40, 1030, ports, true)!;
   const withoutPaneText = screen(withoutPane);
   expect(withoutPaneText).not.toContain("g pane");
-  expect(withoutPaneText).toContain("↵ open   x stop");
+  expect(withoutPaneText).toContain("↵ open   e edit   x stop");
 });
 
 test("AddPort toggleLocal collapses custom overrides and paste handles queries and portless URLs", () => {
@@ -519,4 +527,87 @@ test("AddPort toggleLocal collapses custom overrides and paste handles queries a
   const e = new AddPort();
   e.paste("http://[::1]:5173/app", 0);
   expect(e.remote).toBe("5173");
+});
+
+test("editing a forwarded port prefills local and remote, keeps the row highlighted, and validates conflicts", () => {
+  const hover = new Hover(),
+    atlas = connection("atlas"),
+    header = { machine: "atlas", rect: new Rect(1, 2, 30, 1) };
+  const ports = [
+    { forward: forward(5173, 5173), name: "vite" },
+    { forward: forward(4321, 8080), name: "docs" },
+  ];
+  hover.move(header, 10, 2, 0);
+  hover.update(atlas, 120, 40, 1000, ports);
+  hover.pin(ports[1].forward);
+
+  // Opening edit prefills remote and selects local, keeping the edited row marked with ›.
+  expect(hover.beginEdit(hover.selected, 1010)).toBe(true);
+  const editing = hover.adding!;
+  expect(editing.editing).toBe(ports[1].forward);
+  expect(editing.dirty).toBe(false);
+  expect(editing.remote).toBe("4321");
+  expect(editing.local).toBe("8080");
+  expect(editing.local_open).toBe(true);
+  expect(editing.local_selected).toBe(true);
+  expect(editing.custom).toBe(true);
+  expect(editing.focus).toBe("local");
+  expect(editing.actionLabel()).toBe("save");
+
+  let card = hover.update(atlas, 120, 40, 1020, ports)!;
+  let rendered = screen(card);
+  expect(rendered).toContain("›  4321");
+  expect(rendered).not.toContain("›  5173");
+  expect(rendered).toContain("▾ localhost:[8080");
+  expect(rendered).toContain("↵ save");
+
+  // Clearing local reverts to auto and stays empty even when a suggestion returns.
+  editing.key("backspace", "", 1030);
+  expect(editing.dirty).toBe(true);
+  expect(editing.local).toBe("");
+  expect(editing.custom).toBe(false);
+  expect(editing.takeProbe(1030 + probe_debounce_ms)).toEqual({ key: "4321:", port: 4321, local: null });
+  editing.applySuggestion("4321:", { port: 4321, local: 4321, state: "same", exists: false, existing_local: null });
+  expect(editing.local).toBe("");
+  expect(editing.validate()).toEqual({ port: 4321, local: null, preferred: 4321 });
+
+  // Switching to remote and colliding with another existing forward disables submit with "already forwarded".
+  editing.key("tab", "", 1150);
+  expect(editing.focus).toBe("remote");
+  editing.key("clear", "", 1160);
+  for (const ch of "5173") editing.key(null, ch, 1170);
+  expect(editing.takeProbe(1170 + probe_debounce_ms)).toEqual({ key: "5173:", port: 5173, local: null });
+  editing.applySuggestion("5173:", { port: 5173, local: null, state: "conflict", exists: true, existing_local: 5173 });
+  expect(editing.canSubmit()).toBe(false);
+  card = hover.update(atlas, 120, 40, 1250, ports)!;
+  rendered = screen(card);
+  expect(rendered).toContain("already forwarded");
+
+  // Cancelling edit keeps the edited port selected in pinned mode.
+  hover.cancelAdd();
+  expect(hover.adding).toBeNull();
+  expect(hover.pinned).toBe(true);
+  expect(hover.selected).toBe(ports[1].forward);
+
+  // Editing an auto (same-port) forward: deselecting + no-op Delete/Backspace stays clean,
+  // and a late probe reply does not clobber the user's deselected caret.
+  hover.pin(ports[0].forward);
+  expect(hover.beginEdit(hover.selected, 2000)).toBe(true);
+  const autoEdit = hover.adding!;
+  expect(autoEdit.custom).toBe(false);
+  expect(autoEdit.dirty).toBe(false);
+  autoEdit.key("right", "", 2010);
+  expect(autoEdit.local_selected).toBe(false);
+  expect(autoEdit.local_caret).toBe(4);
+  autoEdit.key("delete", "", 2020);
+  expect(autoEdit.dirty).toBe(false);
+  expect(autoEdit.custom).toBe(false);
+  autoEdit.key("home", "", 2025);
+  autoEdit.key("backspace", "", 2030);
+  expect(autoEdit.dirty).toBe(false);
+  expect(autoEdit.custom).toBe(false);
+  expect(autoEdit.takeProbe(2030 + probe_debounce_ms)).toEqual({ key: "5173:", port: 5173, local: null });
+  autoEdit.applySuggestion("5173:", { port: 5173, local: 5173, state: "same", exists: false, existing_local: null });
+  expect(autoEdit.local_selected).toBe(false);
+  expect(autoEdit.local_caret).toBe(0);
 });
