@@ -215,6 +215,14 @@ export async function run(
     connection_hover.clear();
     view.connection_card = null;
   };
+  let forward_saves: Promise<void> = Promise.resolve();
+  const persistForward = (work: () => Promise<unknown>) => {
+    forward_saves = forward_saves.then(async () => {
+      try {
+        await work();
+      } catch {}
+    });
+  };
   /** Submits the inline add-port form on the machine card. */
   const submitAdd = () => {
     const adding = connection_hover.adding;
@@ -234,6 +242,13 @@ export async function run(
       .add(req.port, { local: req.local, preferred: req.preferred, scheme })
       .then(
         result => {
+          const profile = profiles.get(endpoint);
+          if (profile) {
+            const spec: machines.Forward =
+              req.local !== null ? { port: result.forward.port, local: req.local } : { port: result.forward.port };
+            const keepExisting = req.local === null && result.existed;
+            persistForward(() => machines.saveForward(endpoint.name, spec, profile, keepExisting));
+          }
           if (connection_hover.adding !== adding) return;
           const { forward, existed, moved_from } = result;
           const notice = existed
@@ -274,6 +289,9 @@ export async function run(
     if (!forwards || !forward) return;
     if (button === "stop") {
       forwards.stop(forward);
+      const profile = endpoint && profiles.get(endpoint);
+      if (profile && forward.host === "localhost")
+        persistForward(() => machines.removeForward(endpoint.name, forward.port, profile));
       connection_hover.notice = `Stopped forwarding ${endpoint!.name}:${forward.port}`;
       return;
     }
@@ -499,6 +517,9 @@ export async function run(
     };
   };
   for (const endpoint of endpoints) wire(endpoint);
+  void restoreForwards(
+    endpoints.map(endpoint => ({ forwards: endpoint.machine.forwards, saved: profiles.get(endpoint)?.forwards })),
+  ).finally(notify);
   // An added machine joins the others; the lists' highlights keep to their rows.
   adds.changed = notify;
   adds.added = profile => {
@@ -508,6 +529,8 @@ export async function run(
     view.adopt(endpoint.machine);
     endpoint.controller = view;
     wire(endpoint);
+    if (profile.forwards?.length)
+      void restoreForwards([{ forwards: endpoint.machine.forwards, saved: profile.forwards }]).finally(notify);
     view.dirty = true;
   };
   /** Forgets a remote machine, as `corgi machine remove` does, and drops its
@@ -1057,11 +1080,29 @@ export async function run(
     while (probe.pacer.unanswered() && !stdin.ended && Date.now() < until) await wake.wait(until - Date.now());
     stdin.close();
     adds.close();
-    await Promise.all(endpoints.map(endpoint => endpoint.close()));
+    await Promise.all([forward_saves, ...endpoints.map(endpoint => endpoint.close())]);
     viewer.writeAll(host.images.close());
     viewer.close(view);
     differ?.destroy();
     if (probe.badge.uploaded) viewer.writeAll(corgiBadge.remove);
+  }
+}
+/** Restores saved manual port forwards on startup. Pinned local ports bind before
+ * auto ones so an auto fallback never steals an explicit port; a busy pinned port
+ * is skipped without deleting its saved entry. */
+export async function restoreForwards(
+  items: { forwards: portForwards.Forwards | null; saved: readonly machines.Forward[] | undefined }[],
+): Promise<void> {
+  const pinned: { forwards: portForwards.Forwards; spec: machines.Forward }[] = [];
+  const auto: { forwards: portForwards.Forwards; spec: machines.Forward }[] = [];
+  for (const { forwards, saved } of items) {
+    if (!forwards || !saved?.length) continue;
+    for (const spec of saved) (spec.local !== undefined ? pinned : auto).push({ forwards, spec });
+  }
+  for (const { forwards, spec } of [...pinned, ...auto]) {
+    try {
+      await forwards.add(spec.port, { local: spec.local ?? null, silent: true });
+    } catch {}
   }
 }
 /** What serves `port` on the machine, as its port tracker names it. */

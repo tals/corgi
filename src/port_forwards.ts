@@ -59,6 +59,8 @@ export interface AddOptions {
   preferred?: number | null;
   /** Scheme for a newly created forward's URL; defaults to "https" for 443, else "http". */
   scheme?: "http" | "https";
+  /** Suppresses `onRealized` notifications (used when restoring saved forwards at startup). */
+  silent?: boolean;
 }
 export interface Added {
   forward: Forward;
@@ -400,11 +402,11 @@ export class Forwards {
         explicit === existing.forward.local)
     ) {
       existing.forward.url = `${scheme}://localhost:${existing.forward.local}/`;
-      this.realize(existing);
+      this.realize(existing, options.silent);
       return { forward: existing.forward, existed: false, moved_from: null };
     }
     const baseUrl = `${scheme}://localhost:${port}/`;
-    const creating = this.createManual(wanted, baseUrl, explicit, options.preferred ?? null, existing);
+    const creating = this.createManual(wanted, baseUrl, explicit, options.preferred ?? null, existing, options.silent);
     this.pending.set(entryKey, creating);
     void creating
       .catch(() => {})
@@ -420,6 +422,7 @@ export class Forwards {
     explicit: number | null,
     preferred: number | null,
     replace: Entry | null,
+    silent = false,
   ): Promise<Entry> {
     let made: Entry | null = null;
     const accept: Accept = socket => (made ? this.carry(made, socket) : socket.destroy());
@@ -443,7 +446,7 @@ export class Forwards {
     made = entry;
     this.entries.push(entry);
     held.set(local, { forwards: this, entry });
-    this.realize(entry);
+    this.realize(entry, silent);
     return entry;
   }
   private find(wanted: Target): Entry | null {
@@ -497,10 +500,10 @@ export class Forwards {
     this.onChange();
     return entry;
   }
-  private realize(entry: Entry): void {
+  private realize(entry: Entry, silent = false): void {
     if (entry.forward.realized) return;
     entry.forward.realized = true;
-    this.onRealized(entry.forward);
+    if (!silent) this.onRealized(entry.forward);
     this.onChange();
   }
   /** The way to the machine, readied before a burst of connections; one

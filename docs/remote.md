@@ -370,7 +370,9 @@ machine's header and choose **Forward port**) to forward a remote port manually.
 remote port and press `Enter`: by default Corgi uses the same local port (or the next free
 one if it is already in use) and shows it beside `▸ localhost:…`. Click `▸ localhost:…` or
 press `Tab`, `→`, or `:` to expand and edit the local port; typing a remote port that is
-already forwarded with a new local port moves it there.
+already forwarded with a new local port moves it there. Manual forwards are saved on the
+machine's profile in `remote/machines.json` and restored when the viewer restarts; stopping
+one with `x` removes it. Auto-forwarded links remain for the viewer session only.
 
 | Key | Does |
 | --- | --- |

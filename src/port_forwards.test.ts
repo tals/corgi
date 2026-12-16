@@ -552,3 +552,23 @@ test("suggest treats an unrealized hover reservation as free, and manual add rep
     forwards.close();
   }
 });
+
+test("manual add with silent omits onRealized while still realizing and notifying onChange", async () => {
+  const there = await freePort(),
+    served = serve("silent");
+  const { link } = fakeLink(new Map([[there, served]]));
+  const forwards = new portForwards.Forwards(link);
+  let realized = 0,
+    changes = 0;
+  forwards.onRealized = () => realized++;
+  forwards.onChange = () => changes++;
+  try {
+    const added = await forwards.add(there, { silent: true });
+    expect(added.forward.realized).toBe(true);
+    expect(forwards.list.length).toBe(1);
+    expect(realized).toBe(0);
+    expect(changes).toBeGreaterThan(0);
+  } finally {
+    forwards.close();
+  }
+});

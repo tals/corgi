@@ -14,7 +14,12 @@ import * as errors from "./errors";
 import { flock } from "./native_bridge";
 import { Connection } from "./rpc";
 import * as imageUpload from "./image_upload";
+import { validPort } from "./port_forwards";
 
+export interface Forward {
+  port: number;
+  local?: number;
+}
 export interface Profile {
   name: string;
   target: string;
@@ -22,6 +27,7 @@ export interface Profile {
   socket: string;
   home: string;
   bridge?: string;
+  forwards?: Forward[];
 }
 export interface Info {
   remote_protocol: number;
@@ -68,6 +74,23 @@ export function info(value: unknown, expectedSocket = ""): Info {
     ...(v.bridge === undefined ? {} : { bridge: path(v.bridge) }),
   };
 }
+function parseForwards(value: unknown): Forward[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw Error("InvalidMachineCatalog");
+  const seen = new Set<number>();
+  const out: Forward[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw Error("InvalidMachineCatalog");
+    const row = item as Record<string, unknown>;
+    if (typeof row.port !== "number" || !validPort(row.port) || seen.has(row.port))
+      throw Error("InvalidMachineCatalog");
+    seen.add(row.port);
+    if (row.local !== undefined && (typeof row.local !== "number" || !validPort(row.local)))
+      throw Error("InvalidMachineCatalog");
+    out.push(row.local === undefined ? { port: row.port } : { port: row.port, local: row.local });
+  }
+  return out.length ? out : undefined;
+}
 export function read(file = catalogPath()): Profile[] {
   if (!existsSync(file)) return [];
   const v: unknown = json.parse(readFileSync(file, "utf8"));
@@ -85,13 +108,15 @@ export function read(file = catalogPath()): Profile[] {
     if (!row || typeof row !== "object") throw Error("InvalidMachineCatalog");
     const p = row as Record<string, unknown>;
     if (typeof p.name !== "string" || typeof p.target !== "string") throw Error("InvalidMachineCatalog");
-    const profile = {
+    const forwards = parseForwards(p.forwards);
+    const profile: Profile = {
       name: name(p.name),
       target: target(p.target),
       executable: path(p.executable),
       socket: path(p.socket),
       home: path(p.home),
       ...(p.bridge === undefined ? {} : { bridge: path(p.bridge) }),
+      ...(forwards === undefined ? {} : { forwards }),
     };
     if (names.has(profile.name) || profile.socket.includes(":")) throw Error("InvalidMachineCatalog");
     names.add(profile.name);
@@ -135,7 +160,9 @@ export async function edit(change: (profiles: Profile[]) => Profile[], file = ca
       if (Date.now() >= until) throw Error("MachineCatalogBusy");
       await Bun.sleep(20);
     }
-    os.atomicWrite(file, json.stringify({ version: 1, machines: change(read(file)) }) + "\n");
+    const current = read(file);
+    const next = change(current);
+    if (next !== current) os.atomicWrite(file, json.stringify({ version: 1, machines: next }) + "\n");
   } finally {
     flock(fd, false);
     closeSync(fd);
@@ -150,6 +177,62 @@ export async function remove(name: string, expected: Profile | null = null, file
     const saved = profiles.find(p => p.name === name);
     removed = !!saved && (!expected || sameMachine(saved, expected));
     return removed ? profiles.filter(p => p !== saved) : profiles;
+  }, file);
+  return removed;
+}
+/** Saves a manual port forward on machine `machineName`; false when the machine
+ * isn't saved or changed since `expected`. With `keepExisting`, an existing
+ * entry for the same port stays untouched so re-submitting doesn't unpin it. */
+export async function saveForward(
+  machineName: string,
+  forward: Forward,
+  expected: Profile | null = null,
+  keepExisting = false,
+  file = catalogPath(),
+): Promise<boolean> {
+  if (!validPort(forward.port) || (forward.local !== undefined && !validPort(forward.local)))
+    throw Error("InvalidPort");
+  const entry: Forward =
+    forward.local === undefined ? { port: forward.port } : { port: forward.port, local: forward.local };
+  let saved = false;
+  await edit(profiles => {
+    const machine = profiles.find(p => p.name === machineName);
+    if (!machine || (expected && !sameMachine(machine, expected))) return profiles;
+    saved = true;
+    const list = machine.forwards ?? [];
+    const index = list.findIndex(item => item.port === entry.port);
+    if (index >= 0) {
+      if (keepExisting) return profiles;
+      const existing = list[index];
+      if (existing.local === entry.local) return profiles;
+      const next = [...list];
+      next[index] = entry;
+      return profiles.map(p => (p === machine ? { ...p, forwards: next } : p));
+    }
+    return profiles.map(p => (p === machine ? { ...p, forwards: [...list, entry] } : p));
+  }, file);
+  return saved;
+}
+/** Forgets a saved manual port forward on machine `machineName`; false when it wasn't saved. */
+export async function removeForward(
+  machineName: string,
+  port: number,
+  expected: Profile | null = null,
+  file = catalogPath(),
+): Promise<boolean> {
+  let removed = false;
+  await edit(profiles => {
+    const machine = profiles.find(p => p.name === machineName);
+    if (!machine || (expected && !sameMachine(machine, expected))) return profiles;
+    const list = machine.forwards;
+    if (!list?.some(item => item.port === port)) return profiles;
+    removed = true;
+    const next = list.filter(item => item.port !== port);
+    return profiles.map(p => {
+      if (p !== machine) return p;
+      const { forwards: _drop, ...rest } = p;
+      return next.length ? { ...rest, forwards: next } : rest;
+    });
   }, file);
   return removed;
 }
