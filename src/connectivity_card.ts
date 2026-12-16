@@ -165,10 +165,15 @@ export class AddPort {
     if (key !== this.queryKey()) return false;
     this.suggestion_key = key;
     this.suggestion = suggestion;
-    // Keep an unedited pre-filled open local box aligned with the resolved default.
-    if (this.local_open && !this.custom && this.fields.local.selected && suggestion.local !== null) {
-      const next = String(suggestion.local);
-      if (this.fields.local.value !== next) resetField(this.fields.local, next, this.focus === "local");
+    // Keep an unedited pre-filled open local box aligned with the resolved default,
+    // without clobbering the caret or deselection when the port itself didn't change.
+    if (this.local_open && !this.custom && this.fields.local.value.length > 0 && suggestion.local !== null) {
+      const f = this.fields.local,
+        next = String(suggestion.local);
+      if (f.value !== next) {
+        f.value = next;
+        f.caret = f.selected ? next.length : Math.min(f.caret, next.length);
+      }
     }
     return true;
   }
@@ -605,14 +610,25 @@ function buttonSpans(
   can_open = true,
   has_pane = false,
 ): { button: "open" | "go" | "edit" | "stop"; key: string; label: string; x: number; width: number }[] {
-  let x = rect.x + rect.w - 2;
+  const max_width = Math.max(0, rect.w - 4);
   const items: { button: "open" | "go" | "edit" | "stop"; key: string; label: string }[] = [
     { button: "stop", key: "x", label: "stop" },
     ...(has_pane ? [{ button: "go" as const, key: "g", label: "pane" }] : []),
     ...(can_open ? [{ button: "open" as const, key: "o", label: "open" }] : []),
     { button: "edit", key: "↵", label: "edit" },
   ];
-  const gap = items.length >= 4 ? 2 : 3;
+  // Drop lower-priority buttons on very narrow cards so nothing draws past the left border.
+  const drop_order: ("go" | "open" | "stop" | "edit")[] = ["go", "open", "stop", "edit"];
+  const totalWidth = (gap: number) =>
+    items.reduce((sum, b) => sum + text.displayWidth(`${b.key} ${b.label}`), 0) + Math.max(0, items.length - 1) * gap;
+  let gap = items.length >= 4 ? 2 : 3;
+  for (const drop of drop_order) {
+    if (totalWidth(gap) <= max_width) break;
+    const i = items.findIndex(b => b.button === drop);
+    if (i >= 0) items.splice(i, 1);
+    gap = items.length >= 4 ? 2 : 3;
+  }
+  let x = rect.x + rect.w - 2;
   return items.map(b => {
     const width = text.displayWidth(`${b.key} ${b.label}`);
     x -= width;
@@ -1179,7 +1195,7 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
   const chosen = selectedPort(ports),
     has_pane = chosen?.pane != null,
     spans = buttonSpans(rect, can_open, has_pane),
-    left = spans.at(-1)!.x - 2 - x;
+    left = spans.length ? spans.at(-1)!.x - 2 - x : width;
   if (ports.notice) {
     at(w, x, y, bar, ports.notice, left);
   } else if (chosen) {

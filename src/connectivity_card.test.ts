@@ -610,4 +610,45 @@ test("editing a forwarded port prefills local and remote, keeps the row highligh
   autoEdit.applySuggestion("5173:", { port: 5173, local: 5173, state: "same", exists: false, existing_local: null });
   expect(autoEdit.local_selected).toBe(false);
   expect(autoEdit.local_caret).toBe(0);
+
+  // If the probe resolves to a different fallback port while deselected, the displayed local
+  // value updates to stay in sync with validate() while keeping the user's deselected caret.
+  const busyAdd = new AddPort();
+  for (const ch of "4321") busyAdd.key(null, ch, 10);
+  busyAdd.key("tab", "", 20);
+  busyAdd.key("right", "", 30);
+  expect(busyAdd.local).toBe("4321");
+  expect(busyAdd.local_selected).toBe(false);
+  expect(busyAdd.local_caret).toBe(4);
+  busyAdd.applySuggestion("4321:", { port: 4321, local: 4322, state: "busy", exists: false, existing_local: null });
+  expect(busyAdd.local).toBe("4322");
+  expect(busyAdd.local_selected).toBe(false);
+  expect(busyAdd.local_caret).toBe(4);
+  expect(busyAdd.validate()).toEqual({ port: 4321, local: null, preferred: 4322 });
+});
+
+test("pinned card buttons and rows stay strictly inside the border on minimum 32-column screens", () => {
+  const hover = new Hover(),
+    atlas = connection("atlas"),
+    ports = [{ forward: forward(15432, 25432), name: "postgres", pane: 7, place: "db › server" }];
+  hover.move({ machine: "atlas", rect: new Rect(1, 2, 16, 1) }, 5, 2, 0);
+  hover.update(atlas, 32, 24, 1000, ports, true);
+  hover.pin();
+  const card = hover.update(atlas, 32, 24, 1010, ports, true)!;
+  expect(card.rect.w).toBe(30);
+  const rows = screen(card, 32, 24).split("\n");
+  // Nothing draws outside the card's left or right border on any row.
+  for (let y = card.rect.y; y < card.rect.y + card.rect.h; y++) {
+    expect(rows[y].slice(0, card.rect.x).trim()).toBe("");
+    expect(rows[y].slice(card.rect.x + card.rect.w).trim()).toBe("");
+    if (y > card.rect.y && y < card.rect.y + card.rect.h - 1 && !rows[y].includes("├")) {
+      expect(rows[y][card.rect.x]).toBe("│");
+      expect(rows[y][card.rect.x + card.rect.w - 1]).toBe("│");
+    }
+  }
+  const bar = card.rect.y + card.rect.h - 3;
+  // Every cell outside the card's rect returns null for buttonAt.
+  expect(buttonAt(card, card.rect.x - 1, bar)).toBeNull();
+  expect(buttonAt(card, card.rect.x, bar)).toBeNull();
+  expect(buttonAt(card, card.rect.x + card.rect.w - 4, bar)).toBe("stop");
 });
