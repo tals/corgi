@@ -365,8 +365,8 @@ open connections or why the last one failed. As with the resource card, hovering
 a port selects it, and clicking one or pressing an arrow over the card holds it
 open for the keyboard.
 
-Click **+ Forward port** (press `f` or `+` once held open, arrow up onto **+ Forward port**
-and press `Enter`, or right-click the machine's header and choose **Forward port**) to forward a remote port manually. Type the
+Click **+ Forward port** (or press `f` or `+` while the machine card is open, or right-click
+the machine's header and choose **Forward port**) to forward a remote port manually. Type the
 remote port and press `Enter`: by default Corgi uses the same local port (or the next free
 one if it is already in use) and shows it beside `▸ localhost:…`. Click `▸ localhost:…` or
 press `Tab`, `→`, or `:` to expand and edit the local port; typing a remote port that is
@@ -377,8 +377,8 @@ one with `x` removes it. Auto-forwarded links remain for the viewer session only
 | Key | Does |
 | --- | --- |
 | `f` / `+` | Forward a port manually (`Tab` / `→` / `:` edits the local port) |
-| `↑` `↓` | Select a port or move up onto **+ Forward port** (`j` / `k` when held open) |
-| `Enter` | Open its link again, forward when **+ Forward port** is selected, or jump to the pane when headless |
+| `↑` `↓` | Select a port (`j` / `k` when held open) |
+| `Enter` | Open its link again (or jump to the pane serving it when there is no local browser) |
 | `g` | Jump to the remote pane serving the port, when known |
 | `x` | Stop forwarding it |
 | `Esc` | Close the card (or cancel adding) |

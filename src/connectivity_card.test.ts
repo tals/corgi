@@ -178,37 +178,22 @@ test("the machine card holds open as the resource card does: hover selects, a cl
   expect(text).toContain("http://localhost:8080/");
   expect(text).toContain("↵ open   x stop");
   expect(text).toContain("↑↓ select   ↵ open   x stop   f forward   esc close");
+  expect(text).toContain(" f   + Forward port ");
   expect(buttonAt(card, card.rect.x + card.rect.w - 4, bar)).toBe("stop");
   expect(buttonAt(card, card.rect.x + card.rect.w - 11, bar)).toBe("open");
-  // Stepping up from the first port focuses + Forward port, and stepping down returns to port 0.
-  hover.step(-1);
-  hover.step(-1);
-  expect(hover.selected).toBe(ports[0].forward);
-  hover.step(-1);
-  expect(hover.add_focused).toBe(true);
-  expect(hover.selected).toBeNull();
-  card = hover.update(atlas, 120, 40, 1350, ports)!;
-  expect(card.ports!.add_focused).toBe(true);
-  expect(screen(card)).toContain("Forward a remote port to localhost");
-  expect(screen(card)).toContain("↵ forward");
-  expect(buttonAt(card, card.rect.x + card.rect.w - 4, bar)).toBe("add");
-  hover.step(1);
-  expect(hover.add_focused).toBe(false);
-  expect(hover.selected).toBe(ports[0].forward);
+  // Clicking the `f` keycap beside `+ Forward port` also hits "add".
+  const headingY = card.rect.y + card.rect.h - 7 - card.ports!.room + 1;
+  expect(buttonAt(card, card.rect.x + card.rect.w - 21, headingY)).toBe("add");
   // A stopped port leaves its row empty: the card keeps its size and place.
   const rect = card.rect;
-  hover.step(1);
-  hover.step(1);
   card = hover.update(atlas, 120, 40, 1400, ports.slice(0, 2))!;
   expect(card.rect).toEqual(rect);
   expect(hover.selected).toBe(ports[0].forward);
-  // The last one stopped keeps the card open with + Forward port focused, in the same box.
+  // The last one stopped lets it go, in the same box.
   card = hover.update(atlas, 120, 40, 1500, [])!;
   expect(card.rect).toEqual(rect);
-  expect(hover.pinned).toBe(true);
-  expect(hover.add_focused).toBe(true);
+  expect(hover.pinned).toBe(false);
   expect(screen(card)).toContain("Open a localhost link");
-  expect(screen(card)).toContain("↵ forward");
 });
 
 test("more ports than the card has room for scroll with the selection", () => {
