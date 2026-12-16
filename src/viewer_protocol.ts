@@ -370,10 +370,7 @@ export function acknowledge(s: Server, cl: Client, q: Request<"pane.acknowledge"
     agent = p.agent();
   if (agent.attention !== "none" || agent.observation.unread()) {
     if (p.attachment.actor) p.attachment.actor.acknowledge(q.through, q.attention_at);
-    else {
-      if (q.attention_at === BigInt(agent.changed_at)) agent.attention = "none";
-      agent.readThrough(q.through);
-    }
+    else agent.seen(q.through, q.attention_at);
     s.runtime.changed();
     s.dirty = true;
   }

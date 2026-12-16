@@ -7,7 +7,7 @@ import { Worker as SummaryWorker } from "./activity/worker";
 import { Text as SummaryText } from "./activity/summary";
 import { clip } from "./activity/tools";
 import { Provider, adapter } from "./providers";
-import { Path } from "./agents";
+import { Path, type Agent } from "./agents";
 import { ResumeHint } from "./resume_hint";
 import { Counts } from "./usage/tokens";
 import * as setup from "./inference/setup";
@@ -153,8 +153,9 @@ function running(server: Server, pane: Pane) {
   pane.recovery_command = null;
   changed(server);
 }
-function attention(server: Server, ding: boolean, state: string) {
-  server.attention(ding, state);
+/** Rings for what was just seen of `agent`, which holds whether it already rang for input. */
+function attention(server: Server, ding: boolean, agent: Agent, watched = false) {
+  server.attention(agent.ring(ding, watched), agent.state);
 }
 
 /** Keep delayed results on the pane and attachment the observer actually read. */
@@ -389,7 +390,7 @@ function detect(server: Server, pane: Pane, observedJob?: detection.Job | null) 
   }
   if (!claim) pane.resume_hint.observe(pane.agent());
   if (generation !== pane.attachment.generation || !Bun.deepEquals(before, pane.agent().comparison())) changed(server);
-  attention(server, ding, pane.agent().state);
+  attention(server, ding, pane.agent(), watched);
 }
 /** The live pane that shows `provider`'s `session`, if one does. */
 function showing(runtime: Runtime, provider: Provider, session: string) {
@@ -475,10 +476,12 @@ function apply(server: Server, actor: Actor, held: Held, now: number) {
     workers = start(server);
   if (held.pid > 0) actor.pid = held.pid;
   const prompted = held.event.kind === "prompt" && !held.event.continuation && held.seq > actor.state.last_seq;
+  const watched = actorWatched(server, actor.id);
   attention(
     server,
-    runtime.conversations.observeHook(actor, held.event, held.seq, actorWatched(server, actor.id), now, held.presence),
-    actor.state.state,
+    runtime.conversations.observeHook(actor, held.event, held.seq, watched, now, held.presence),
+    actor.state,
+    watched,
   );
   if (held.event.model) {
     const pane = runtime.panes.find(p => p.attachment.actor === actor);
@@ -624,10 +627,12 @@ export async function tick(server: Server) {
           previous_turn = actor.state.turnId(),
           previous_seq = actor.state.last_seq,
           binding = previous_seq === 0n;
+        const watched = actorWatched(server, actor.id);
         attention(
           server,
-          actor.observeSnapshot(snapshot, actorWatched(server, actor.id), clock.microTimestamp(), retry_at > 0),
-          actor.state.state,
+          actor.observeSnapshot(snapshot, watched, clock.microTimestamp(), retry_at > 0),
+          actor.state,
+          watched,
         );
         if (snapshot.model && inventory.observeModels(provider, account, [{ id: snapshot.model }]))
           server.inventoryChanged();
@@ -710,7 +715,7 @@ export async function tick(server: Server) {
         actor.confirmStop(result.seq, result.outcome, clock.microTimestamp()) &&
           !actor.state.paused &&
           !actorWatched(server, actor.id),
-        actor.state.state,
+        actor.state,
       );
       changed(server);
     }
@@ -726,7 +731,7 @@ export async function tick(server: Server) {
     const seq = session.next_seq,
       ding = session.poll(runtime.conversations);
     // The prompt's viewer sounds its own, only while its card is put away.
-    attention(server, ding && !session.corgi, session.status());
+    server.attention(ding && !session.corgi, session.status());
     const workspace = runtime.workspaces.get(session.workspace_id);
     if (workspace && !workspaceWatched(server, session.workspace_id))
       workspace.away.record(workspace.away.since, session.usage_pending);
