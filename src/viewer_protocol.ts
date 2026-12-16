@@ -458,7 +458,12 @@ export function action(s: Server, cl: Client, q: Request<"action">, reply = new 
     // A pane's program falls back on its own browser; `corgi action` names no pane, and goes as any action does.
     target = q.viewer == null && q.pane != null ? linkViewer(s, q.pane) : targetViewer(s, q.viewer);
   } else target = targetViewer(s, q.viewer);
-  send(s, reply, target, { kind: "action", name: q.name, value: q.value ?? "" });
+  send(s, reply, target, {
+    kind: "action",
+    name: q.name,
+    value: q.value ?? "",
+    ...(act.name === "open-url" && q.pane !== null && { id: q.pane }),
+  });
 }
 export function focus(s: Server, cl: Client, q: Request<"focus">, reply = new Reply(cl)) {
   const target = targetViewer(s, q.viewer);

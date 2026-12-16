@@ -7,7 +7,10 @@ import { open, readFile, readdir, readlink, stat } from "node:fs/promises";
 import { constants, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { identify } from "../detection";
-import { processTree } from "../os";
+import { browserCallbackProvider, Provider } from "../providers";
+import { processArgs, processPath, processTree } from "../os";
+import type { Request } from "../protocol";
+import { callbackRedirect } from "../web_links";
 import type { Runtime } from "../runtime";
 import type { Terminal } from "../pane/terminal";
 export type Kind = "loopback" | "tailscale" | "vpn" | "network";
@@ -54,9 +57,6 @@ export class Snapshot {
       JSON.stringify(other, (_k, v) => (_k === "probed_at" ? undefined : v))
     );
   }
-}
-export function sshViewer(env: NodeJS.ProcessEnv = process.env) {
-  return ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].some(k => !!env[k]);
 }
 export function loopback(address: string) {
   return address.startsWith("127.") || address === "::1";
@@ -184,7 +184,13 @@ export function interfaces(): Interface[] {
 export function matching(address: string, ipv6: boolean, all: Interface[]) {
   return all.filter(i => i.ipv6 === ipv6 && (wildcard(address) || address === i.address));
 }
-export function sockets(text: string, list: Process[], roots: Root[], all?: Interface[]): Endpoint[] {
+export function sockets(
+  text: string,
+  list: Process[],
+  roots: Root[],
+  all?: Interface[],
+  include = workload,
+): Endpoint[] {
   const out: Endpoint[] = [];
   let pid = 0,
     name = "",
@@ -196,7 +202,7 @@ export function sockets(text: string, list: Process[], roots: Root[], all?: Inte
     if (!address || !(transport === "udp" || (transport === "tcp" && listening))) return;
     const root = owner(pid, list, roots),
       p = list.find(p => p.pid === pid);
-    if (!root || !p || !workload(p, root)) return;
+    if (!root || !p || !include(p, root)) return;
     const local = address.split("->")[0],
       colon = local.lastIndexOf(":");
     if (colon < 0) return;
@@ -263,11 +269,11 @@ export function sockets(text: string, list: Process[], roots: Root[], all?: Inte
 /** What `lsof -FpcftPnT` reports for the processes under `roots`, read from
  * /proc. lsof walks every descriptor on the host, which takes seconds on a
  * busy Linux machine. */
-export async function procInventory(list: Process[], roots: Root[]): Promise<string> {
+export async function procInventory(list: Process[], roots: Root[], include = workload): Promise<string> {
   const held: { process: Process; fds: [string, string][] }[] = [];
   for (const p of list) {
     const root = owner(p.pid, list, roots);
-    if (!root || !workload(p, root)) continue;
+    if (!root || !include(p, root)) continue;
     const dir = `/proc/${p.pid}/fd`;
     let entries: string[];
     try {
@@ -404,6 +410,10 @@ async function command(argv: string[], allowPartial = false, signal?: AbortSigna
     // A selected PID may exit before lsof reaches it; other records remain valid.
     return allowPartial && (e as any).code === 1 && typeof (e as any).stdout === "string" ? (e as any).stdout : null;
   }
+}
+async function psProcesses(signal: AbortSignal): Promise<Process[] | null> {
+  const ps = await command(["ps", "-axo", "pid=,ppid=,pgid=,comm="], false, signal);
+  return ps === null ? null : processes(ps);
 }
 /** What a server's output or command line says about one of its ports. A URL
  * names the scheme; an address, "port N" or a --port flag does not. */
@@ -633,6 +643,71 @@ export class Tracker {
         announced: a.announced,
       });
   }
+  /** Resolves the listener on demand from its socket and owning process. */
+  async browserCallback(
+    runtime: Runtime,
+    { pane, url, source }: Request<"pane.browser_callback">,
+    signal: AbortSignal = this.abort.signal,
+  ): Promise<string | null> {
+    if (!this.enabled || signal.aborted) return null;
+    const link = URL.parse(url);
+    if (!link) return null;
+    const provider = browserCallbackProvider(link),
+      redirect = callbackRedirect(link);
+    if (redirect === "ambiguous") return null;
+    if (!redirect && (!provider || source !== "click" || link.searchParams.has("redirect_uri"))) return null;
+    const port = redirect ? Number(redirect.port || "80") : null;
+    const host = redirect?.hostname.replace(/^\[|\]$/g, "");
+    // A recognized provider's automatic open can come from a detached worker.
+    const scoped = source === "click" || !provider;
+    const p = scoped ? runtime.pane(pane) : null;
+    if (scoped && (!p || p.terminal.exited)) return null;
+    const roots: Root[] = [];
+    if (p) {
+      roots.push({ pid: p.terminal.pid, pane, workspace: 0, agent_pid: 0 });
+      const actor = p.attachment.actor;
+      if (actor?.provider() === provider && actor.pid > 1)
+        roots.push({ pid: actor.pid, pane, workspace: 0, agent_pid: 0 });
+    }
+    const targeted =
+      process.platform !== "linux" && port !== null
+        ? await command(["lsof", "-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-FpcftPnT"], true, signal)
+        : null;
+    const owners = targeted === null ? null : new Set([...targeted.matchAll(/^p(\d+)$/gm)].map(m => Number(m[1])));
+    const list = (scoped && process.platform === "linux" ? paneProcesses(roots) : null) ?? (await psProcesses(signal));
+    if (!list || signal.aborted) return null;
+    const candidates = list.filter(
+      ({ pid, name }) =>
+        (!owners || owners.has(pid)) &&
+        (!scoped || owner(pid, list, roots)) &&
+        (!provider ||
+          (identify([name]) ?? Provider.owning(processPath(pid) ?? "") ?? identify(processArgs(pid)?.argv ?? [])) ===
+            provider),
+    );
+    if (!candidates.length) return null;
+    if (!scoped) for (const { pid } of candidates) roots.push({ pid, pane, workspace: 0, agent_pid: 0 });
+    const pids = new Set(candidates.map(p => p.pid));
+    const include = (process: Process) => pids.has(process.pid);
+    const files =
+      targeted ??
+      (process.platform === "linux"
+        ? await procInventory(list, roots, include).catch(() => null)
+        : await command(socketCommand(list, roots), true, signal));
+    if (signal.aborted || !files || !this.enabled || (p && (p.terminal.exited || runtime.pane(pane) !== p)))
+      return null;
+    const listeners = sockets(files, list, roots, [], include).filter(
+      e =>
+        e.transport === "tcp" &&
+        loopback(e.bind_address) &&
+        (port === null || e.port === port) &&
+        (!host || (host === "localhost" ? ["127.0.0.1", "::1"].includes(e.bind_address) : e.bind_address === host)),
+    );
+    // Shortened authorization links don't encode a callback address.
+    const [listener] = listeners;
+    if (!listener || listeners.some(e => e.pid !== listener.pid || e.port !== listener.port)) return null;
+    const address = listener.ipv6 ? `[${listener.bind_address}]` : listener.bind_address;
+    return `http://${address}:${listener.port}${redirect?.pathname ?? "/callback"}`;
+  }
   tick(runtime: Runtime) {
     let changed = false;
     if (this.thread) {
@@ -762,12 +837,9 @@ export class Tracker {
       const panes = new Set(this.roots.map(r => r.pane));
       for (const [key, a] of this.announcements) if (!panes.has(a.pane)) this.announcements.delete(key);
       if (!this.roots.length) return;
-      let list = process.platform === "linux" ? paneProcesses(this.roots) : null;
-      if (!list) {
-        const ps = await command(["ps", "-axo", "pid=,ppid=,pgid=,comm="], false, this.abort.signal);
-        if (ps === null) return;
-        list = processes(ps);
-      }
+      const list =
+        (process.platform === "linux" ? paneProcesses(this.roots) : null) ?? (await psProcesses(this.abort.signal));
+      if (!list) return;
       const files =
           process.platform === "linux"
             ? await procInventory(list, this.roots).catch(() => null)

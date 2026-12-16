@@ -326,14 +326,14 @@ export class Forwards {
   /** Reserves the port of a link the pointer rests on. */
   reserve(url: string): void {
     const wanted = target(url);
-    if (wanted) void this.ensure(wanted, url).catch(() => {});
+    if (wanted) void this.ensure(wanted, url, false).catch(() => {});
   }
   /** A click on `url`: its port forwarded and realized, and `url` pointing
    * here. Null for a link with nothing to forward. */
-  async open(url: string): Promise<string | null> {
+  async open(url: string, exact = false): Promise<string | null> {
     const wanted = target(url);
     if (!wanted) return null;
-    const entry = await this.ensure(wanted, url);
+    const entry = await this.ensure(wanted, url, exact);
     entry.forward.url = rewrite(url, entry.forward.local, entry.ipv6);
     entry.custom_url = true;
     this.realize(entry);
@@ -614,7 +614,7 @@ export class Forwards {
   private find(wanted: Target): Entry | null {
     return this.entries.find(e => e.forward.host === wanted.host && e.forward.port === wanted.port) ?? null;
   }
-  private async ensure(wanted: Target, url: string): Promise<Entry> {
+  private async ensure(wanted: Target, url: string, exact: boolean): Promise<Entry> {
     const key = `${wanted.host}:${wanted.port}`;
     // Another forward can take the port while this one waits for it: once.
     for (let attempt = 0; ; attempt++) {
@@ -623,7 +623,7 @@ export class Forwards {
       if (!entry) {
         let pending = this.pending.get(key);
         if (!pending) {
-          pending = this.create(wanted, url);
+          pending = this.create(wanted, url, exact);
           this.pending.set(key, pending);
           void pending
             .catch(() => {})
@@ -637,16 +637,19 @@ export class Forwards {
         if (attempt) throw Error("PortTaken");
         continue;
       }
+      if (exact && entry.forward.local !== wanted.port) throw Error("PortTaken");
       entry.until = Math.max(entry.until, this.clock() + reserved_ms);
       this.arm();
       return entry;
     }
   }
-  private async create(wanted: Target, url: string): Promise<Entry> {
+  private async create(wanted: Target, url: string, exact: boolean): Promise<Entry> {
     // A connection before the entry is made, such as another forward's probe, has nowhere to go.
     let made: Entry | null = null;
-    const servers = await bind(wanted.port, socket => (made ? this.carry(made, socket) : socket.destroy())),
-      local = (servers[0].address() as AddressInfo).port,
+    const accept: Accept = socket => (made ? this.carry(made, socket) : socket.destroy());
+    const servers = await (exact ? claim(wanted.port, accept) : bind(wanted.port, accept));
+    if (!servers) throw Error("PortTaken");
+    const local = (servers[0].address() as AddressInfo).port,
       ipv6 = servers.length > 1;
     if (this.closed) {
       for (const server of servers) server.close();

@@ -6151,6 +6151,29 @@ test("a link in an SSH machine's pane names the machine, whose loopback it may p
   }
 });
 
+test("an SSH pane's Claude Code OAuth link asks for its callback only on click", async () => {
+  const { s, url, mouse, click, done } = linking(
+    "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A5173%2Fcallback",
+    true,
+  );
+  const hovered: (string | null)[] = [];
+  s.machine.forwards = {
+    hover: (uri: string | null) => hovered.push(uri),
+    local: () => null,
+  };
+  try {
+    await mouse(35);
+    expect(hovered).toEqual([url]);
+    expect(s.effects).toEqual([]);
+    await click(16);
+    expect(s.effects).toEqual([
+      { open_url: url, machine: s.machine.id, browser_callback: { pane: 1, url, source: "click" } },
+    ]);
+  } finally {
+    done();
+  }
+});
+
 test("a plain click on a pane link opens it once the double-click window has passed, unless its pane loses focus or closes", async () => {
   const { s, url, mouse, click, opened, done } = linking();
   try {

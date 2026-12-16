@@ -70,6 +70,9 @@ export function adapter(p: Provider): Adapter {
   if (!found) throw Error("UnknownProvider");
   return found.adapter;
 }
+export function browserCallbackProvider(url: URL): Provider | null {
+  return all.find(provider => adapter(provider).browserCallback?.(url)) ?? null;
+}
 /** A record with a value for every provider. */
 export function byProvider<T>(value: (p: Provider) => T): ByProvider<T> {
   return Object.fromEntries(all.map(p => [p, value(p)])) as ByProvider<T>;

@@ -152,6 +152,7 @@ export const operations = [
   "conversation.grep",
   "conversation.grep.cancel",
   "pane.surface",
+  "pane.browser_callback",
   "server.reload",
   "recovery.save",
   "inference.configure",
@@ -285,6 +286,7 @@ export function once(op: Op): boolean {
  * than established-path round-trip latency. */
 const non_rtt_ops: ReadonlySet<string> = new Set<Op>([
   "hello",
+  "pane.browser_callback",
   "server.reload",
   "review.read",
   "review.diffs",
@@ -928,6 +930,7 @@ const requests = {
   /** Ends this connection's search under `key`, whether or not one runs. */
   "conversation.grep.cancel": { key: "string" },
   "pane.surface": { pane: "u32" },
+  "pane.browser_callback": { pane: "u32", url: "string", source: "click|browser" },
   "server.reload": { executable: ["string", ""] },
   "inference.configure": {
     choice: ["?auto|provider|off", null],
@@ -1160,6 +1163,7 @@ export interface ReplyPayloads {
     revision: bigint;
     surface: SurfaceView["surface"];
   };
+  "pane.browser_callback": Ok & { callback: string | null };
   "conversation.list": Ok & { conversations: SessionSnapshot["conversations"] };
   /** With `stream`, `matches` holds only what no `GrepMore` carried. */
   "conversation.grep": Ok & { matches: GrepLine[]; summary: GrepSummary };

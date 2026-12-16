@@ -106,7 +106,7 @@ import { section, type Section, type Target as OrderTarget } from "./agent_order
 import * as worktrees from "./worktrees";
 import * as worktreeRemoval from "./worktree_removal";
 import * as rpc from "./rpc";
-import type { CommandInput, Op, PickResult, PickUnit } from "./protocol";
+import type { CommandInput, Op, PickResult, PickUnit, Request } from "./protocol";
 import * as launcherWorktree from "./launcher_worktree";
 import * as preferences from "./preferences";
 import type { Preferences } from "./preferences";
@@ -131,7 +131,7 @@ import * as signin from "./signin";
 import * as signinClient from "./signin_client";
 import * as signinExit from "./signin_exit";
 import { Terminal as NativeTerminal } from "./pane/terminal";
-import { Provider, adapter } from "./providers";
+import { Provider, adapter, browserCallbackProvider } from "./providers";
 import {
   sat,
   byteLength,
@@ -173,7 +173,7 @@ import type * as machineAdd from "./machine_add";
  * from this computer has none. */
 export type Effect =
   | { write_terminal: string }
-  | { open_url: string; machine?: number }
+  | { open_url: string; machine?: number; browser_callback?: Request<"pane.browser_callback"> }
   | { open_image: string; machine?: number }
   | { open_file: string; machine: number }
   | { download_file: string; machine: number };
@@ -5287,17 +5287,34 @@ export class Controller {
     this.effects.push(effect);
   }
   /** A link a pane's program on `machine` asked to open, through its BROWSER. */
-  openRequested(url: string, machine = this.machine): void {
+  openRequested(url: string, machine = this.machine, pane: number | null = null): void {
     if (!webLinks.openable(url)) throw Error("InvalidURL");
-    this.openLink(url, machine);
+    this.openLink(url, machine, null, pane, "browser");
   }
   /** Opens a pane file, a remote desktop file, or a URL on its machine. */
-  private openLink(url: string, machine = this.machine, file: OpenFile | null = null): void {
+  private openLink(
+    url: string,
+    machine = this.machine,
+    file: OpenFile | null = null,
+    pane: number | null = null,
+    source: Request<"pane.browser_callback">["source"] = "click",
+  ): void {
     if (file?.desktop === "image")
       this.queueEffect(machine.remote ? { open_image: file.path, machine: machine.id } : { open_image: file.path });
     else if (file?.desktop === "file") this.queueEffect({ open_file: file.path, machine: machine.id });
     else if (file) void this.openFile(file.path, file.line, file.column, file.end_line);
-    else this.queueEffect(machine.remote ? { open_url: url, machine: machine.id } : { open_url: url });
+    else if (machine.remote) {
+      let browser_callback: Request<"pane.browser_callback"> | undefined;
+      if (pane !== null && machine.forwards && machine.link_forwards && machine.runtime.smart_links) {
+        const link = URL.parse(url);
+        if (link) {
+          const redirect = webLinks.callbackRedirect(link);
+          if (redirect !== "ambiguous" && (redirect || (source === "click" && browserCallbackProvider(link))))
+            browser_callback = { pane, url, source };
+        }
+      }
+      this.queueEffect({ open_url: url, machine: machine.id, ...(browser_callback && { browser_callback }) });
+    } else this.queueEffect({ open_url: url });
   }
   /** Whether a pending open's pane still has focus, on the machine shown. */
   private showsPane(open: PendingOpen): boolean {
@@ -9509,7 +9526,7 @@ export class Controller {
       const open = this.pending_open;
       this.pending_open = null;
       if (open && !this.pressesLink(open, x, y) && this.showsPane(open))
-        this.openLink(open.url, open.machine, open.file);
+        this.openLink(open.url, open.machine, open.file, open.pane);
     }
     if (!release && (button & 32) === 0) this.endSigninExit();
     // A double-click needs two left presses in a row on one sidebar row's
@@ -9769,7 +9786,7 @@ export class Controller {
               };
               this.closeMenu();
             } else {
-              this.openLink(click.url, click.machine ?? this.machine, click.file);
+              this.openLink(click.url, click.machine ?? this.machine, click.file, click.pane);
               this.closeMenu();
             }
           }
@@ -10625,14 +10642,28 @@ export class Controller {
         return this.startGesture(p.id, term, p.rect, unit, x - p.rect.x, y - p.rect.y);
       }
       // Links open on release in the pressed cell, so a drag that ends
-      // on a link never opens it. Plain clicks only claim links when
-      // they would otherwise start a selection; mouse-aware apps keep
-      // them. Cmd-click stays with the host's OSC 8 handler. SGR mouse
+      // on a link never opens it. Mouse-aware apps keep plain clicks
+      // except on their own remote browser callback links. Cmd-click stays
+      // with the host's OSC 8 handler. SGR mouse
       // events expose Ctrl, but do not encode the Command modifier.
       const plain_link = button === 0 && !term.mouseEvents();
-      if (!release && (button === 16 || plain_link) && !this.copy_mode) {
+      const provider =
+        button === 0 &&
+        !release &&
+        !plain_link &&
+        this.machine.forwards &&
+        this.machine.link_forwards &&
+        this.runtime.smart_links
+          ? this.pane(p.id)?.agent.provider
+          : null;
+      const browser_callback = provider && adapter(provider).browserCallback;
+      if (!release && (button === 16 || plain_link || (button === 0 && browser_callback)) && !this.copy_mode) {
         for (const link of term.hyperlinks()) {
           if (link.row !== y - p.rect.y || x - p.rect.x < link.start || x - p.rect.x >= link.end) continue;
+          if (button === 0 && !plain_link) {
+            const url = URL.parse(link.uri);
+            if (!url || !browser_callback || !browser_callback(url)) continue;
+          }
           // A file's name opens it in a pane of its own; a remote binary file
           // downloads and opens on this desktop; a local image shows in its card.
           const web = webLinks.openable(link.uri),
@@ -10953,7 +10984,7 @@ export class Controller {
     if (open && milliTimestamp() >= open.due) {
       this.pending_open = null;
       // Dropped once its pane closed or lost focus.
-      if (this.showsPane(open)) this.openLink(open.url, open.machine, open.file);
+      if (this.showsPane(open)) this.openLink(open.url, open.machine, open.file, open.pane);
     }
     if (this.signin_exit) {
       if (this.signin_exit.tick(milliTimestamp())) this.dirty = true;

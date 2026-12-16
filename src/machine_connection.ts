@@ -23,7 +23,7 @@ import * as viewer_data from "./viewer_data";
 import * as protocol from "./protocol";
 import * as rpc_http from "./rpc_http";
 import * as i18n from "./i18n";
-import { sshViewer } from "./trackers/ports";
+import * as webLinks from "./web_links";
 import { Forwards, type Link } from "./port_forwards";
 
 /** A request that must run once, waiting for its reply. It gets its number
@@ -240,7 +240,7 @@ export class Endpoint {
     this.machine.order_scope = JSON.stringify(identity);
     // Links point at the daemon's machine: another one, or this one when the
     // viewer itself runs over SSH.
-    this.machine.remote_links = remote || sshViewer();
+    this.machine.remote_links = remote || webLinks.sshViewer();
     this.machine.latency = () => (remote ? this.stats.latencyMs : 0);
     this.machine.presence = () => {
       const { status, quiet } = this.display();
@@ -1113,7 +1113,7 @@ export class Endpoint {
         this.current(generation);
         this.onboarding = false;
       }
-      machine.remote_links = this.remote || sshViewer();
+      machine.remote_links = this.remote || webLinks.sshViewer();
       const previews = view.launch_previews;
       let data = this.connection!;
       if (this.separate && this.link) {

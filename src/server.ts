@@ -1330,6 +1330,12 @@ export class Server {
         reply.ok({ smart_links: request.payload.enabled });
         return;
       }
+      case "pane.browser_callback": {
+        this.defer(cl, reply, null, async signal => ({
+          callback: await this.runtime.ports.browserCallback(this.runtime, request.payload, signal),
+        }));
+        return;
+      }
       case "git.push": {
         const git = await import("./trackers/git_push");
         await git.start(this.runtime, request.payload.workspace, request.payload.ref);

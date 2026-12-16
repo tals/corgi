@@ -131,6 +131,11 @@
   "pane.surface": {
     "pane": 1
   },
+  "pane.browser_callback": {
+    "pane": 1,
+    "url": "https://example.com/authorize",
+    "source": "click"
+  },
   "server.reload": {
     "executable": "/usr/local/bin/corgi"
   },

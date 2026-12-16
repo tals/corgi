@@ -26,11 +26,13 @@ import { attach } from "./host";
 import { Openers } from "./url_opener";
 import * as imageCopy from "./image_copy";
 import * as portForwards from "./port_forwards";
-import { sshViewer, wildcard } from "./trackers/ports";
+import { wildcard } from "./trackers/ports";
+import { sshViewer } from "./web_links";
 import { Wake } from "./wake";
 import type { Probe } from "./terminal_info";
 import type { Differ } from "./frame_diff";
 import { Controller, type Effect } from "./controller";
+import { call } from "./mirror";
 import type { Focus } from "./machine";
 import type { State as SyncNotice } from "./sync_notice";
 import { directoryLabel } from "./text";
@@ -174,12 +176,11 @@ export async function run(
   const copies = new imageCopy.Copies();
   /** Opens a link in this computer's browser. One to another machine's own
    * loopback opens through a forward of its port. */
-  const openLink = (url: string, from: Endpoint | null) => {
+  const openLink = (url: string, from: Endpoint | null, callback?: string) => {
     // Over SSH itself, the viewer has no browser to open.
     if (sshViewer()) return;
     const forwards = from?.machine.forwards ?? null;
-    // Another machine's localhost isn't this computer's: with no browser here, it stays shut.
-    const there = portForwards.target(url);
+    const there = portForwards.target(callback ?? url);
     if (from?.remote && there && (!forwards || !host.opens_desktop)) {
       view.notice(` No browser here to forward ${from.name}:${there.port} to`);
       return notify();
@@ -191,12 +192,12 @@ export async function run(
       return;
     }
     void forwards
-      .open(url)
+      .open(callback ?? url, callback !== undefined)
       .then(
         opened => {
           if (!opened) return;
           try {
-            openers.open(opened);
+            openers.open(callback ? url : opened);
           } catch (error) {
             view.notice(` Couldn't open the link: ${forwardError(error)}`);
           }
@@ -438,7 +439,20 @@ export async function run(
   };
   const openDesktop = (effect: Exclude<Effect, { write_terminal: string }>) => {
     if ("open_url" in effect) {
-      openLink(effect.open_url, endpoints.find(e => e.machine.id === effect.machine) ?? null);
+      const from = endpoints.find(e => e.machine.id === effect.machine) ?? null;
+      if (from && effect.browser_callback) {
+        void call(from.machine.connection, "pane.browser_callback", effect.browser_callback).then(
+          reply => openLink(effect.open_url, from, reply.callback ?? undefined),
+          error => {
+            // XXX: Remove for next protocol bump. Older daemons only open the link.
+            if (errors.is(error, "UnknownOperation")) openLink(effect.open_url, from);
+            else {
+              view.notice(` Couldn't find the browser callback on ${from.name}: ${forwardError(error)}`);
+              notify();
+            }
+          },
+        );
+      } else openLink(effect.open_url, from);
       return;
     }
     if ("download_file" in effect) {
@@ -1228,6 +1242,8 @@ function forwardError(error: unknown): string {
   switch (errors.name(error)) {
     case "TooManyOpenRequests":
       return "too many links opening";
+    case "PortTaken":
+      return "the required local port is in use";
     default:
       return (error as Error).message || "error";
   }

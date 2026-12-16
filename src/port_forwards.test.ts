@@ -147,6 +147,25 @@ test("a port probe or a browser's preconnect realizes nothing", async () => {
   }
 });
 
+test("opening an OAuth callback requires its exact port", async () => {
+  const there = await freePort(),
+    occupied = serve("local"),
+    { link, dialed } = fakeLink(new Map([[there, serve("Claude Code")]])),
+    callback = `http://127.0.0.1:${there}/callback`;
+  const forwards = new portForwards.Forwards(link);
+  try {
+    await expect(forwards.open(`http://localhost:${occupied}/callback`, true)).rejects.toThrow("PortTaken");
+    expect(forwards.list).toEqual([]);
+    expect(await forwards.open(callback, true)).toBe(callback);
+    expect(forwards.list.map(f => f.local)).toEqual([there]);
+    expect(dialed).toEqual([]);
+    expect(await (await fetch(callback + "?code=test", close)).text()).toBe("Claude Code /callback");
+    expect(dialed).toEqual([`localhost:${there}`]);
+  } finally {
+    forwards.close();
+  }
+});
+
 test("a connection closed without a word is let go, and keeps no reservation", async () => {
   const there = await freePort();
   const { link, dialed } = fakeLink(new Map([[there, serve("x")]]));
