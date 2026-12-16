@@ -5896,6 +5896,27 @@ test("the pointer on a link to an SSH machine's loopback reserves its port, and 
   }
 });
 
+test("when link_forwards is off (headless/SSH viewer), manual forwards do not reserve or rewrite pane links", async () => {
+  const { s, url, mouse, done } = linking("http://localhost:5173/app", true);
+  const local = "http://localhost:49999/app",
+    reserved: string[] = [];
+  s.machine.link_forwards = false;
+  s.machine.forwards = {
+    hover: (uri: string | null) => uri !== null && reserved.push(uri),
+    local: (uri: string) => (uri === url ? local : null),
+  };
+  try {
+    await mouse(35);
+    expect(reserved).toEqual([]);
+    const frame = s.frame();
+    expect(frame).not.toContain(`;${local}\x1b\\`);
+    expect(frame).toContain(`;${url}\x1b\\`);
+    expect(s.workspaceRows()[0].link_forwards).toBeNull();
+  } finally {
+    done();
+  }
+});
+
 test("the link under a pointer at rest is noticed, and a machine switched away from lets its link go", async () => {
   const { s, url, done } = linking("http://localhost:5173/app", true);
   const hovered: (string | null)[] = [];

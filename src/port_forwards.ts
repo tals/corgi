@@ -50,6 +50,45 @@ export interface Forward extends Target {
   /** A request or a click made it real: it's listed, and kept. */
   realized: boolean;
 }
+export interface AddOptions {
+  /** Host on the remote machine; defaults to "localhost". */
+  host?: string;
+  /** Explicit local port requested by the user: fails with "PortUnavailable" if it can't be bound. */
+  local?: number | null;
+  /** Suggested local port to try first when `local` isn't explicit; falls back to auto if taken meanwhile. */
+  preferred?: number | null;
+  /** Scheme for a newly created forward's URL; defaults to "https" for 443, else "http". */
+  scheme?: "http" | "https";
+  /** Suppresses `onRealized` notifications (used when restoring saved forwards at startup). */
+  silent?: boolean;
+}
+export interface Added {
+  forward: Forward;
+  /** True when the remote port was already forwarded to the same local port. */
+  existed: boolean;
+  /** Previous local port when an existing forward was moved to a new local port. */
+  moved_from: number | null;
+}
+export interface Suggestion {
+  /** The remote port this suggestion is for. */
+  port: number;
+  /** The local port we will use, or null when an explicit custom local port isn't free. */
+  local: number | null;
+  /** Why this local port was chosen:
+   * - "same": matches the requested port (or custom local port) and is free
+   * - "busy": the default local port is taken, so `local` is the fallback we'll use
+   * - "existing": `port` is already forwarded on this machine to `local`
+   * - "conflict": the user's explicit custom local port is unavailable */
+  state: "same" | "busy" | "existing" | "conflict";
+  /** Whether `port` is already forwarded on this machine. */
+  exists: boolean;
+  /** Existing local port when `exists` is true. */
+  existing_local: number | null;
+}
+/** Whether `port` is a valid TCP port number (1–65535). */
+export function validPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
 /** A browser opens a handful at a time; past this, something is looping. */
 const channel_limit = 64;
 /** A port on this computer that takes connections is in use, whoever bound it. */
@@ -144,6 +183,35 @@ async function optional(host: string, port: number, accept: Accept): Promise<Ser
     return [];
   }
 }
+function closeServer(server: Server): Promise<void> {
+  return new Promise(resolve => server.close(() => resolve()));
+}
+/** Whether `port` on this computer's loopback can be claimed without disturbing
+ * any realized forward (other than `ignore`) or another process. */
+async function portFree(port: number, ignore: Entry | null = null): Promise<boolean> {
+  if (!validPort(port)) return false;
+  const holder = held.get(port);
+  if (holder) return !holder.entry.forward.realized || holder.entry === ignore;
+  for (const address of ["127.0.0.1", "::1"]) if (await answers(address, port)) return false;
+  try {
+    const server = await listen("127.0.0.1", port, socket => socket.destroy());
+    await closeServer(server);
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** Picks a free ephemeral port on this computer's loopback without keeping it bound. */
+async function ephemeralPort(): Promise<number | null> {
+  try {
+    const server = await listen("127.0.0.1", 0, socket => socket.destroy());
+    const port = (server.address() as AddressInfo).port;
+    await closeServer(server);
+    return port;
+  } catch {
+    return null;
+  }
+}
 /** Listeners on both loopbacks on `port`, unless something here answers
  * there or a realized forward holds it. A port an unrealized reservation
  * holds is up for grabs. IPv6 is best effort. */
@@ -158,11 +226,16 @@ async function claim(port: number, accept: Accept): Promise<Server[] | null> {
     return null;
   }
 }
-/** Listeners for the machine's port here when it's free, else the next one
- * up, else one the system picks. */
-async function bind(wanted: number, accept: Accept): Promise<Server[]> {
+/** Listeners for `preferred` (when given), else the machine's port here when
+ * it's free, else the next one up, else one the system picks. */
+async function bind(wanted: number, accept: Accept, preferred: number | null = null): Promise<Server[]> {
+  const candidates: number[] = [];
+  if (preferred !== null && validPort(preferred)) candidates.push(preferred);
   for (const port of [wanted, wanted + 1]) {
     if (port > 65535 || (port !== wanted && restricted.has(port))) continue;
+    if (!candidates.includes(port)) candidates.push(port);
+  }
+  for (const port of candidates) {
     const servers = await claim(port, accept);
     if (servers) return servers;
   }
@@ -174,10 +247,14 @@ interface Entry {
   forward: Forward;
   servers: Server[];
   ipv6: boolean;
+  /** True once an explicit link click supplied a concrete URL for this forward. */
+  custom_url: boolean;
   /** When it expires, unrealized. */
   until: number;
   sockets: Set<Socket>;
   channels: Set<Channel>;
+  /** Incremented whenever this entry is retargeted to a new remote port. */
+  epoch: number;
 }
 const key = (entry: Entry) => `${entry.forward.host}:${entry.forward.port}`;
 /** The local ports this viewer's forwards hold, whichever machine's. */
@@ -258,9 +335,281 @@ export class Forwards {
     if (!wanted) return null;
     const entry = await this.ensure(wanted, url);
     entry.forward.url = rewrite(url, entry.forward.local, entry.ipv6);
+    entry.custom_url = true;
     this.realize(entry);
     this.onChange();
     return entry.forward.url;
+  }
+  /** Updates a manual forward's synthesized root URL scheme once the remote
+   * port tracker identifies HTTP vs HTTPS; explicit clicked URLs stay untouched. */
+  setScheme(forward: Forward, scheme: "http" | "https"): void {
+    const entry = this.entries.find(e => e.forward === forward);
+    if (!entry || entry.custom_url) return;
+    const prefix = `${scheme}://`;
+    if (entry.forward.url.startsWith(prefix)) return;
+    entry.forward.url = prefix + entry.forward.url.replace(/^https?:\/\//i, "");
+    this.onChange();
+  }
+  /** Predicts which local port forwarding `port` (or explicit `custom`) will use,
+   * without binding or disturbing any existing forward. When `editing` is given,
+   * its own local port is treated as available and colliding with a *different*
+   * existing forward on `port` reports a conflict. */
+  async suggest(port: number, custom: number | null = null, editing: Forward | null = null): Promise<Suggestion> {
+    if (this.closed || !validPort(port) || (custom !== null && !validPort(custom)))
+      return { port, local: null, state: "conflict", exists: false, existing_local: null };
+    const editingEntry = editing ? (this.entries.find(e => e.forward === editing) ?? null) : null;
+    const host = editingEntry?.forward.host ?? "localhost";
+    const existing = this.find({ host, port });
+    const realized = existing?.forward.realized ? existing : null;
+    const other = realized && realized !== editingEntry ? realized : null;
+    if (editingEntry && other)
+      return { port, local: null, state: "conflict", exists: true, existing_local: other.forward.local };
+    const exists = realized !== null && realized !== editingEntry;
+    const existing_local = exists ? realized!.forward.local : null;
+    const ignore = editingEntry ?? realized;
+    if (custom !== null) {
+      if (!editingEntry && realized && realized.forward.local === custom)
+        return { port, local: custom, state: "existing", exists, existing_local };
+      if (await portFree(custom, ignore)) return { port, local: custom, state: "same", exists, existing_local };
+      return { port, local: null, state: "conflict", exists, existing_local };
+    }
+    if (!editingEntry && realized)
+      return { port, local: realized.forward.local, state: "existing", exists, existing_local };
+    if (await portFree(port, editingEntry)) return { port, local: port, state: "same", exists, existing_local };
+    const next = port + 1;
+    if (next <= 65535 && !restricted.has(next) && (await portFree(next, editingEntry)))
+      return { port, local: next, state: "busy", exists, existing_local };
+    const fallback = await ephemeralPort();
+    return { port, local: fallback, state: fallback !== null ? "busy" : "conflict", exists, existing_local };
+  }
+  /** Manually forwards `port` on the remote machine, using `options.local`
+   * when given or picking the default/next free local port. Moving an existing
+   * forward to a new explicit local port keeps the old one if the new port is busy. */
+  async add(port: number, options: AddOptions = {}): Promise<Added> {
+    if (!validPort(port)) throw Error("InvalidPort");
+    const explicit = options.local ?? null;
+    if (explicit !== null && !validPort(explicit)) throw Error("InvalidPort");
+    if (this.closed) throw Error("ForwardsClosed");
+    const host = options.host ?? "localhost",
+      wanted: Target = { host, port },
+      scheme = options.scheme ?? (port === 443 ? "https" : "http"),
+      entryKey = `${host}:${port}`;
+    // Serialize against any in-flight reservation, creation, or move for the same remote port.
+    while (this.pending.has(entryKey)) {
+      await this.pending.get(entryKey)!.catch(() => {});
+      if (this.closed) throw Error("ForwardsClosed");
+    }
+    const existing = this.find(wanted);
+    if (existing?.forward.realized) {
+      if (explicit === null || explicit === existing.forward.local)
+        return { forward: existing.forward, existed: true, moved_from: null };
+      const moving = this.moveRealized(existing, explicit);
+      const pending = moving.then(() => existing);
+      this.pending.set(entryKey, pending);
+      void pending
+        .catch(() => {})
+        .finally(() => {
+          if (this.pending.get(entryKey) === pending) this.pending.delete(entryKey);
+        });
+      return moving;
+    }
+    if (
+      existing &&
+      ((explicit === null && (options.preferred == null || options.preferred === existing.forward.local)) ||
+        explicit === existing.forward.local)
+    ) {
+      existing.forward.url = `${scheme}://localhost:${existing.forward.local}/`;
+      existing.custom_url = false;
+      this.realize(existing, options.silent);
+      return { forward: existing.forward, existed: false, moved_from: null };
+    }
+    const baseUrl = `${scheme}://localhost:${port}/`;
+    const creating = this.createManual(wanted, baseUrl, explicit, options.preferred ?? null, existing, options.silent);
+    const pending = creating.then(r => r.entry);
+    this.pending.set(entryKey, pending);
+    void pending
+      .catch(() => {})
+      .finally(() => {
+        if (this.pending.get(entryKey) === pending) this.pending.delete(entryKey);
+      });
+    const { entry, existed, moved_from } = await creating;
+    return { forward: entry.forward, existed, moved_from };
+  }
+  /** Edits an existing forward's remote port and/or local port in place,
+   * preserving its listener when the local port doesn't change and keeping the
+   * old forward untouched if the new port cannot be bound. */
+  async edit(forward: Forward, port: number, options: AddOptions = {}): Promise<Added> {
+    if (!validPort(port)) throw Error("InvalidPort");
+    const explicit = options.local ?? null;
+    if (explicit !== null && !validPort(explicit)) throw Error("InvalidPort");
+    if (this.closed) throw Error("ForwardsClosed");
+    const host = forward.host,
+      newKey = `${host}:${port}`,
+      scheme = options.scheme ?? (port === 443 ? "https" : "http");
+    while (this.pending.has(`${host}:${forward.port}`) || this.pending.has(newKey)) {
+      const wait = this.pending.get(`${host}:${forward.port}`) ?? this.pending.get(newKey)!;
+      await wait.catch(() => {});
+      if (this.closed) throw Error("ForwardsClosed");
+    }
+    const oldKey = `${host}:${forward.port}`;
+    const entry = this.entries.find(e => e.forward === forward);
+    if (!entry || !entry.forward.realized) return this.add(port, { ...options, host });
+    const other = this.find({ host, port });
+    if (other && other !== entry && other.forward.realized) throw Error("PortAlreadyForwarded");
+    const task = this.editEntry(
+      entry,
+      port,
+      explicit,
+      options.preferred ?? null,
+      scheme,
+      other !== entry ? other : null,
+    );
+    const pending = task.then(() => entry);
+    this.pending.set(oldKey, pending);
+    this.pending.set(newKey, pending);
+    void pending
+      .catch(() => {})
+      .finally(() => {
+        if (this.pending.get(oldKey) === pending) this.pending.delete(oldKey);
+        if (this.pending.get(newKey) === pending) this.pending.delete(newKey);
+      });
+    return task;
+  }
+  private async editEntry(
+    entry: Entry,
+    port: number,
+    explicit: number | null,
+    preferred: number | null,
+    scheme: "http" | "https",
+    replace: Entry | null,
+  ): Promise<Added> {
+    const sameRemote = port === entry.forward.port;
+    let sameLocal: boolean;
+    if (explicit !== null) sameLocal = explicit === entry.forward.local;
+    else if (preferred !== null) sameLocal = preferred === entry.forward.local;
+    else
+      sameLocal =
+        port === entry.forward.local ||
+        (port + 1 <= 65535 &&
+          !restricted.has(port + 1) &&
+          !(await portFree(port, entry)) &&
+          port + 1 === entry.forward.local);
+    if (this.closed || !this.entries.includes(entry)) throw Error("ForwardsClosed");
+    if (replace && this.entries.includes(replace) && replace.forward.realized) throw Error("PortAlreadyForwarded");
+    if (sameRemote && sameLocal) return { forward: entry.forward, existed: true, moved_from: null };
+    if (sameLocal) {
+      // Keeping the same local listener while changing only the remote port: zero EADDRINUSE risk.
+      if (replace && this.entries.includes(replace) && !replace.forward.realized) this.drop(replace);
+      const oldPort = entry.forward.port;
+      this.retarget(entry, port, scheme);
+      entry.forward.url = rewrite(entry.forward.url, entry.forward.local, entry.ipv6);
+      this.onChange();
+      return { forward: entry.forward, existed: oldPort === port, moved_from: null };
+    }
+    let ready = false;
+    const accept: Accept = socket => (ready ? this.carry(entry, socket) : socket.destroy());
+    const servers = explicit !== null ? await claim(explicit, accept) : await bind(port, accept, preferred);
+    if (!servers) throw Error("PortUnavailable");
+    if (this.closed || !this.entries.includes(entry)) {
+      for (const server of servers) server.close();
+      throw Error("ForwardsClosed");
+    }
+    if (replace && this.entries.includes(replace)) {
+      if (replace.forward.realized) {
+        for (const server of servers) server.close();
+        throw Error("PortAlreadyForwarded");
+      }
+      this.drop(replace);
+    }
+    const local = (servers[0].address() as AddressInfo).port;
+    if (!sameRemote) this.retarget(entry, port, scheme);
+    ready = true;
+    const moved_from = this.rebind(entry, servers, local);
+    return { forward: entry.forward, existed: false, moved_from };
+  }
+  private retarget(entry: Entry, port: number, scheme: "http" | "https"): void {
+    entry.epoch++;
+    for (const socket of entry.sockets) socket.destroy();
+    for (const channel of entry.channels) channel.close();
+    entry.sockets.clear();
+    entry.channels.clear();
+    entry.forward.open = 0;
+    entry.forward.port = port;
+    entry.forward.failure = null;
+    entry.custom_url = false;
+    entry.forward.url = `${scheme}://localhost:${port}/`;
+  }
+  private async moveRealized(existing: Entry, explicit: number): Promise<Added> {
+    let ready = false;
+    const servers = await claim(explicit, socket => (ready ? this.carry(existing, socket) : socket.destroy()));
+    if (!servers) throw Error("PortUnavailable");
+    if (this.closed || !this.entries.includes(existing)) {
+      for (const server of servers) server.close();
+      throw Error("ForwardsClosed");
+    }
+    ready = true;
+    const moved_from = this.rebind(existing, servers, explicit);
+    return { forward: existing.forward, existed: false, moved_from };
+  }
+  private rebind(existing: Entry, servers: Server[], local: number): number {
+    const moved_from = existing.forward.local;
+    if (held.get(moved_from)?.entry === existing) held.delete(moved_from);
+    for (const server of existing.servers) server.close();
+    existing.servers = servers;
+    existing.ipv6 = servers.length > 1;
+    existing.forward.local = local;
+    existing.forward.url = rewrite(existing.forward.url, local, existing.ipv6);
+    existing.forward.failure = null;
+    held.set(local, { forwards: this, entry: existing });
+    this.onChange();
+    return moved_from;
+  }
+  private async createManual(
+    wanted: Target,
+    url: string,
+    explicit: number | null,
+    preferred: number | null,
+    replace: Entry | null,
+    silent = false,
+  ): Promise<{ entry: Entry; existed: boolean; moved_from: number | null }> {
+    let made: Entry | null = null;
+    const accept: Accept = socket => (made ? this.carry(made, socket) : socket.destroy());
+    const servers = explicit !== null ? await claim(explicit, accept) : await bind(wanted.port, accept, preferred);
+    if (!servers) throw Error("PortUnavailable");
+    const local = (servers[0].address() as AddressInfo).port,
+      ipv6 = servers.length > 1;
+    if (this.closed) {
+      for (const server of servers) server.close();
+      throw Error("ForwardsClosed");
+    }
+    // If an unrealized reservation realized mid-flight, preserve its active connections.
+    const current = this.find(wanted);
+    if (current?.forward.realized) {
+      if (explicit === null || explicit === current.forward.local) {
+        for (const server of servers) server.close();
+        return { entry: current, existed: true, moved_from: null };
+      }
+      made = current;
+      const moved_from = this.rebind(current, servers, local);
+      return { entry: current, existed: false, moved_from };
+    }
+    if (replace && this.entries.includes(replace)) this.drop(replace);
+    if (current && current !== replace && this.entries.includes(current)) this.drop(current);
+    const entry: Entry = {
+      forward: { ...wanted, local, url: rewrite(url, local, ipv6), open: 0, failure: null, realized: false },
+      servers,
+      ipv6,
+      custom_url: false,
+      until: 0,
+      sockets: new Set(),
+      channels: new Set(),
+      epoch: 0,
+    };
+    made = entry;
+    this.entries.push(entry);
+    held.set(local, { forwards: this, entry });
+    this.realize(entry, silent);
+    return { entry, existed: false, moved_from: null };
   }
   private find(wanted: Target): Entry | null {
     return this.entries.find(e => e.forward.host === wanted.host && e.forward.port === wanted.port) ?? null;
@@ -276,7 +625,11 @@ export class Forwards {
         if (!pending) {
           pending = this.create(wanted, url);
           this.pending.set(key, pending);
-          void pending.catch(() => {}).finally(() => this.pending.delete(key));
+          void pending
+            .catch(() => {})
+            .finally(() => {
+              if (this.pending.get(key) === pending) this.pending.delete(key);
+            });
         }
         entry = await pending;
       }
@@ -303,9 +656,11 @@ export class Forwards {
       forward: { ...wanted, local, url: rewrite(url, local, ipv6), open: 0, failure: null, realized: false },
       servers,
       ipv6,
+      custom_url: true,
       until: 0,
       sockets: new Set(),
       channels: new Set(),
+      epoch: 0,
     };
     made = entry;
     this.entries.push(entry);
@@ -313,10 +668,10 @@ export class Forwards {
     this.onChange();
     return entry;
   }
-  private realize(entry: Entry): void {
+  private realize(entry: Entry, silent = false): void {
     if (entry.forward.realized) return;
     entry.forward.realized = true;
-    this.onRealized(entry.forward);
+    if (!silent) this.onRealized(entry.forward);
     this.onChange();
   }
   /** The way to the machine, readied before a burst of connections; one
@@ -339,6 +694,7 @@ export class Forwards {
       socket.destroy();
       return;
     }
+    const epoch = entry.epoch;
     entry.sockets.add(socket);
     let channel: Channel | null = null,
       spoke = false,
@@ -348,6 +704,7 @@ export class Forwards {
       ended = true;
       socket.destroy();
       channel?.close();
+      if (entry.epoch !== epoch) return;
       entry.sockets.delete(socket);
       if (channel) entry.channels.delete(channel);
       entry.forward.open = entry.channels.size;
@@ -363,12 +720,13 @@ export class Forwards {
     // Nothing reaches the machine before the client speaks: a port probe or
     // a browser's preconnect realizes nothing.
     socket.once("data", (first: Buffer) => {
+      if (entry.epoch !== epoch) return end();
       spoke = true;
       socket.pause();
       this.realize(entry);
       this.ready().then(
         () => {
-          if (ended) return;
+          if (ended || entry.epoch !== epoch) return end();
           try {
             channel = this.link.dial(entry.forward.host, entry.forward.port);
           } catch {
@@ -383,7 +741,7 @@ export class Forwards {
           ch.output.on("error", end);
           // A reply means the port answered.
           ch.output.once("data", () => {
-            if (entry.forward.failure === null) return;
+            if (entry.epoch !== epoch || entry.forward.failure === null) return;
             entry.forward.failure = null;
             this.onChange();
           });
@@ -393,6 +751,7 @@ export class Forwards {
           socket.pipe(ch.input);
           ch.output.pipe(socket);
           void ch.done.then(failure => {
+            if (entry.epoch !== epoch) return end();
             if (failure) {
               entry.forward.failure = failure;
               socket.destroy();
@@ -403,7 +762,7 @@ export class Forwards {
           });
         },
         () => {
-          entry.forward.failure = "unreachable";
+          if (entry.epoch === epoch) entry.forward.failure = "unreachable";
           end();
         },
       );

@@ -358,6 +358,22 @@ test("a removed machine leaves the sidebar, its filter and the dropdown; its hea
   expect(view.machines).toEqual([local.machine]);
 });
 
+test("a remote machine with forwarding offers Forward port in its header menu", async () => {
+  const {
+    endpoints: [, remote],
+    view,
+  } = world("local", "work");
+  remote.machine.forwards = {} as any;
+  const opened: { name: string; x: number; y: number }[] = [];
+  view.onRemoveMachine = () => {};
+  view.onForwardPort = (machine, anchor) => opened.push({ name: machine.name, x: anchor.x, y: anchor.y });
+  view.openMachineMenu(remote.machine, 5, 6);
+  expect(view.tab_menu!.entries().map(entry => entry.label)).toEqual(["Fold", "Forward port", "Remove machine"]);
+  await Reflect.get(view, "key").call(view, "p".charCodeAt(0));
+  expect(opened).toEqual([{ name: "work", x: 5, y: 6 }]);
+  expect(view.tab_menu).toBeNull();
+});
+
 test("under a divider, the dropdown lists the SSH config's other hosts, searches as typed, and ↵ adds one in place", () => {
   const {
     endpoints: [local, remote],

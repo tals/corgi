@@ -521,6 +521,7 @@ export class Controller {
   machine_adds: machineAdd.Adds | null = null;
   /** Removes a machine from this viewer and the saved ones, in a viewer that shows several. */
   onRemoveMachine: ((machine: Machine) => void) | null = null;
+  onForwardPort: ((machine: Machine, anchor: { x: number; y: number }) => void) | null = null;
   onConnectivity: (() => void) | null = null;
   paste_target: Paste | null = null;
   paste_progress: pasteProgress.State | null = null;
@@ -2480,7 +2481,7 @@ export class Controller {
         entry.ports = runtime.ports;
         entry.resources = sidebar.resourcesFor(runtime.resources, ws.id);
         entry.remote_links = machine.remote_links;
-        entry.link_forwards = machine.remote ? machine.forwards : null;
+        entry.link_forwards = machine.remote && machine.link_forwards ? machine.forwards : null;
         for (const p of runtime.panes) {
           if (p.agent.provider === null || ws.model.tabForPane(p.id) === null) continue;
           sidebar.tally(entry, p.agent.state, p.agent.attention, p.agent.paused);
@@ -3383,6 +3384,7 @@ export class Controller {
     this.tab_menu = new TabMenu({
       tab: machine.id,
       machine: true,
+      forward_port: machine.forwards !== null && this.onForwardPort !== null,
       folded: machine.collapsed,
       anchor_x: x,
       anchor_y: y,
@@ -3459,6 +3461,8 @@ export class Controller {
     if (context.machine) {
       const machine = this.machines_by_id.get(context.tab);
       if (machine && item === "fold") this.toggleMachine(machine);
+      else if (machine && item === "forward-port")
+        this.onForwardPort?.(machine, { x: context.anchor_x, y: context.anchor_y });
       else if (machine && item === "remove") this.onRemoveMachine?.(machine);
       return;
     }
@@ -10937,7 +10941,11 @@ export class Controller {
     }
     if (this.pending_copy && milliTimestamp() >= this.pending_copy.due) this.flushPendingCopy();
     // A link that comes or goes under a pointer at rest.
-    if (this.pointer && this.machines.some(m => m.forwards) && milliTimestamp() >= this.link_recheck_at) {
+    if (
+      this.pointer &&
+      this.machines.some(m => m.link_forwards && m.forwards) &&
+      milliTimestamp() >= this.link_recheck_at
+    ) {
       this.link_recheck_at = milliTimestamp() + link_recheck_ms;
       this.reserveLink(this.pointer.x, this.pointer.y, false);
     }
@@ -12112,13 +12120,13 @@ export class Controller {
   /** A link to another machine's loopback, under the pointer, reserves its
    * port here, so the host terminal's Cmd+click opens it forwarded. */
   private reserveLink(x: number, y: number, moved = true): void {
-    if (!this.machines.some(m => m.forwards)) return;
+    if (!this.machines.some(m => m.link_forwards && m.forwards)) return;
     // The machine card hides the links beneath it.
     const covered = this.corgi_setup !== null || !!this.connection_card?.rect.contains(x, y),
       port = covered ? null : this.portLinkAt(x, y),
       machine = port?.machine ?? this.machine,
       url = port?.url ?? (covered ? null : (this.linkAt(x, y)?.uri ?? null));
-    for (const m of this.machines) m.forwards?.hover(m === machine ? url : null, moved);
+    for (const m of this.machines) if (m.link_forwards) m.forwards?.hover(m === machine ? url : null, moved);
   }
   /** The sidebar link under the pointer, on a row or in its open menu, with the row's machine. */
   private portLinkAt(x: number, y: number): { machine: Machine; url: string } | null {
@@ -12405,7 +12413,7 @@ export class Controller {
         resource_hover: this.link_tooltip.target?.resource ?? null,
         resource_card: (tooltip_ready || this.resource_card.pinned) && detail !== null ? this.resource_card : null,
         connection_card: this.connection_card,
-        link_forwards: this.machine.forwards,
+        link_forwards: this.machine.link_forwards ? this.machine.forwards : null,
         sync_notice: this.sync_notice,
         pane_opening: this.openingFocus() !== null,
         signal_bars_hidden: this.hide_connection_signals,

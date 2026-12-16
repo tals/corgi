@@ -100,8 +100,8 @@ export const world: World = {
       ...table([
         ["Hover", `a localhost link on devbox: it points here (the bottom line says where)`],
         ["Cmd+click", "opens it forwarded; a click or Ctrl+click does too"],
-        ["Header", "hover devbox's header: Forwarded ports; click one to hold the card"],
-        ["  ↑↓ ↵ x", "select, open again, stop forwarding; Esc closes"],
+        ["Header", "hover devbox's header: Forwarded ports; click + Forward port or right-click to add one"],
+        ["  f ↑↓ ↵ x", "add forward (Tab edits local port), select, edit, stop; o opens, g jumps to pane; Esc closes"],
         ["Docs", `devbox's :${ports.docs} is served here too, so it opens on :${ports.docs + 1}`],
         ["$BROWSER", `devbox › shell: $BROWSER http://localhost:${ports.app}/`],
       ]),

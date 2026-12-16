@@ -42,6 +42,7 @@ export type Item =
   | "change-folder"
   | "close"
   | "fold"
+  | "forward-port"
   | "close-all"
   | "archive"
   | "unarchive"
@@ -127,6 +128,8 @@ export class TabMenu {
   headless = false;
   /** A machine header's menu; `tab` is the machine's id, and `folded` whether its group is. */
   machine = false;
+  /** Whether the machine supports port forwarding, offering "Forward port". */
+  forward_port = false;
   /** Whether the agent is starred. */
   starred = false;
   archived = false;
@@ -166,6 +169,7 @@ export class TabMenu {
     if (this.machine)
       return [
         row("fold", "f", this.folded ? i18n.t`Unfold` : i18n.t`Fold`),
+        ...(this.forward_port ? [row("forward-port", "p", i18n.t`Forward port`)] : []),
         row("remove", "x", i18n.t`Remove machine`, { rule: true }),
       ];
     if (this.agent || this.headless)

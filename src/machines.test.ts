@@ -1,6 +1,6 @@
 import * as machine_path from "./machine_path";
 import { test, expect } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import * as ssh from "./ssh";
 import * as machines from "./machines";
@@ -176,4 +176,92 @@ test("remote discovery refuses a mismatched viewer and missing incarnation", () 
       update_abi: "",
     }),
   ).toThrow("IncompatibleRemoteCorgi");
+});
+
+test("manual port forwards persist on each machine profile and validate strictly", async () => {
+  const dir = mkdtempSync("/tmp/corgi-machines-");
+  const file = dir + "/machines.json";
+  const work: machines.Profile = {
+    name: "work",
+    target: "t@work",
+    executable: "/opt/corgi",
+    socket: "/tmp/corgi/control.sock",
+    home: "/home/t",
+  };
+  const other: machines.Profile = { ...work, name: "other", target: "t@other" };
+  try {
+    await machines.edit(() => [work, other], file);
+    expect(JSON.parse(readFileSync(file, "utf8")).machines[0]).not.toHaveProperty("forwards");
+
+    // Save an auto forward and a pinned forward.
+    expect(await machines.saveForward("work", { port: 3000 }, work, false, file)).toBe(true);
+    expect(await machines.saveForward("work", { port: 5432, local: 15432 }, work, false, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([{ port: 3000 }, { port: 5432, local: 15432 }]);
+    expect(JSON.parse(readFileSync(file, "utf8")).machines[0].forwards).toEqual([
+      { port: 3000 },
+      { port: 5432, local: 15432 },
+    ]);
+
+    // keepExisting preserves an existing pinned port, while still adding a new auto port.
+    expect(await machines.saveForward("work", { port: 5432 }, work, true, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([{ port: 3000 }, { port: 5432, local: 15432 }]);
+    expect(await machines.saveForward("work", { port: 4321 }, work, true, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([{ port: 3000 }, { port: 5432, local: 15432 }, { port: 4321 }]);
+
+    // Replacing a port updates it in place (including after an executable upgrade).
+    const upgraded = { ...work, executable: "/opt/corgi-new" };
+    expect(await machines.saveForward("work", { port: 5432, local: 25432 }, upgraded, false, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([{ port: 3000 }, { port: 5432, local: 25432 }, { port: 4321 }]);
+
+    // replaceForward swaps an edited remote port in place, preserves order, and deduplicates.
+    expect(await machines.replaceForward("work", 5432, { port: 6432, local: 16432 }, upgraded, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([{ port: 3000 }, { port: 6432, local: 16432 }, { port: 4321 }]);
+    expect(await machines.replaceForward("work", 9999, { port: 7000 }, work, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([
+      { port: 3000 },
+      { port: 6432, local: 16432 },
+      { port: 4321 },
+      { port: 7000 },
+    ]);
+    expect(await machines.replaceForward("work", 7000, { port: 3000, local: 13000 }, work, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([
+      { port: 6432, local: 16432 },
+      { port: 4321 },
+      { port: 3000, local: 13000 },
+    ]);
+    expect(await machines.replaceForward("work", 6432, { port: 5432, local: 25432 }, work, file)).toBe(true);
+    expect(await machines.replaceForward("work", 3000, { port: 3000 }, work, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toEqual([{ port: 5432, local: 25432 }, { port: 4321 }, { port: 3000 }]);
+
+    // A replaced profile pointing at another host refuses stale forward mutations.
+    const wrongHost = { ...work, target: "t@different" };
+    expect(await machines.saveForward("work", { port: 9000 }, wrongHost, false, file)).toBe(false);
+    expect(await machines.replaceForward("work", 3000, { port: 9000 }, wrongHost, file)).toBe(false);
+    expect(await machines.removeForward("work", 3000, wrongHost, file)).toBe(false);
+    expect(machines.read(file)[0].forwards).toEqual([{ port: 5432, local: 25432 }, { port: 4321 }, { port: 3000 }]);
+
+    // Removing forwards cleans up and omits the forwards key once empty.
+    expect(await machines.removeForward("work", 9999, work, file)).toBe(false);
+    expect(await machines.removeForward("work", 5432, work, file)).toBe(true);
+    expect(await machines.removeForward("work", 3000, work, file)).toBe(true);
+    expect(await machines.removeForward("work", 4321, work, file)).toBe(true);
+    expect(machines.read(file)[0].forwards).toBeUndefined();
+    expect(JSON.parse(readFileSync(file, "utf8")).machines[0]).not.toHaveProperty("forwards");
+
+    // Malformed forward entries are rejected; empty arrays normalize away.
+    writeFileSync(file, JSON.stringify({ version: 1, machines: [{ ...work, forwards: [] }] }));
+    expect(machines.read(file)[0].forwards).toBeUndefined();
+    for (const bad of [
+      "3000",
+      [{ port: 0 }],
+      [{ port: 70000 }],
+      [{ port: 3000, local: 0 }],
+      [{ port: 3000 }, { port: 3000, local: 4000 }],
+    ]) {
+      writeFileSync(file, JSON.stringify({ version: 1, machines: [{ ...work, forwards: bad }] }));
+      expect(() => machines.read(file)).toThrow("InvalidMachineCatalog");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

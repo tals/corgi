@@ -28,6 +28,7 @@ import {
 import { Model, Selection, View, Rect, type Axis } from "./layout";
 import * as palette from "./palette";
 import * as sidebar from "./sidebar";
+import * as connectivityCard from "./connectivity_card";
 import * as docking from "./docking";
 import * as resourceTooltip from "./resource_tooltip";
 import * as corgiBadge from "./corgi_badge";
@@ -135,6 +136,41 @@ test("machine reception shows Kitty pixels from the first frame, falls back to b
   u.pointer = null;
   u.connection_card = null;
   expect(frame(null, [], 120, 40, u)).toContain("█");
+});
+
+test("machine card advertises hand and text pointers and reveals the cursor while adding a port forward", () => {
+  const adding = new connectivityCard.AddPort();
+  adding.key(null, "3", 0);
+  const rect = new Rect(30, 4, 76, 22);
+  const u = ui({ message: "", copy_mode: false, sidebar_open: true });
+  u.connection_card = {
+    rect,
+    lines: [{ text: "atlas · online", color: "strong", heading: true }],
+    ports: {
+      list: [],
+      room: 0,
+      pinned: true,
+      selected: null,
+      offset: 0,
+      notice: "",
+      adding: null,
+      pointer: null,
+    },
+  };
+  // Hovering + Forward port advertises the pointing hand.
+  const headingY = rect.y + rect.h - 7;
+  u.pointer = { x: rect.x + rect.w - 5, y: headingY };
+  expect(frame(null, [], 120, 40, u)).toContain("\x1b]22;pointer\x1b\\");
+  // Opening the inline add form shows the terminal cursor and advertises text cursor inside the input.
+  u.connection_card.ports!.adding = adding;
+  const barY = rect.y + rect.h - 3;
+  u.pointer = { x: rect.x + 8, y: barY };
+  const out = frame(null, [], 120, 40, u);
+  expect(out).toContain("\x1b[?25h");
+  expect(out).toContain("\x1b]22;text\x1b\\");
+  // Hovering a non-interactive cell of the card emits default pointer instead of bleeding underlying shapes.
+  u.pointer = { x: rect.x + 2, y: rect.y + 1 };
+  expect(frame(null, [], 120, 40, u)).toContain("\x1b]22;default\x1b\\");
 });
 
 test("setup clips signal bars at its border and restores them when closed", () => {

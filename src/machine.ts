@@ -99,8 +99,11 @@ export class Machine {
   /** Links point at the daemon's machine: its sidebar's port links are shown,
    * not opened here. A pane's link opens here, forwarded if it's to localhost. */
   remote_links = false;
-  /** Its loopback ports forwarded here, for its links to localhost; none for this computer. */
+  /** Its loopback ports forwarded here; none for this computer. */
   forwards: Forwards | null = null;
+  /** Whether hovering/opening localhost links reserves and rewrites them for a
+   * local desktop browser (false on headless Linux or SSH viewers). */
+  link_forwards = true;
   /** The Corgi the daemon runs, as its hello said: what its panes run Corgi as. */
   executable = "";
   /** Workspace ids whose group is folded in the grouped "All" list. */

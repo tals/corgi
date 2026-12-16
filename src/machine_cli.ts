@@ -107,7 +107,7 @@ export async function manage(args: string[]): Promise<void> {
           if (p.name !== old.name) return p;
           // Removed and added again for another host meanwhile, it isn't the one checked.
           if (p.target !== old.target || p.socket !== old.socket) throw Error("MachineChanged");
-          return refreshed;
+          return { ...p, executable: info.executable, bridge: info.bridge };
         }),
       );
       process.stdout.write(json.stringify({ ok: true, machine: args[1] }) + "\n");
@@ -184,7 +184,7 @@ export async function synchronize(
       profiles.map(p => {
         if (p.name !== old.name) return p;
         if (p.target !== old.target || p.socket !== old.socket) throw Error("MachineChanged");
-        return { ...old, executable: info.executable, bridge: info.bridge };
+        return { ...p, executable: info.executable, bridge: info.bridge };
       }),
     );
     return true;
