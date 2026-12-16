@@ -236,6 +236,7 @@ export class Endpoint {
         prepare: signal => this.ports().prepare(signal),
         dial: (host, port) => this.ports().dial(host, port),
       });
+    this.machine.link_forwards = this.host.opens_desktop;
     this.machine.order_scope = JSON.stringify(identity);
     // Links point at the daemon's machine: another one, or this one when the
     // viewer itself runs over SSH.

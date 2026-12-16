@@ -19,6 +19,24 @@ export interface Port {
   place?: string | null;
 }
 export type AddField = "remote" | "local";
+/** Closed vocabulary of structural keys routed into the machine card. */
+export type CardKey =
+  | "up"
+  | "down"
+  | "left"
+  | "right"
+  | "home"
+  | "end"
+  | "tab"
+  | "backtab"
+  | "backspace"
+  | "delete"
+  | "clear"
+  | "select_all"
+  | "enter"
+  | "esc"
+  | "focus_in"
+  | "focus_out";
 /** What submitting the inline add-port form asks the viewer to forward. */
 export interface AddRequest {
   port: number;
@@ -175,9 +193,17 @@ export class AddPort {
     f.selected = false;
     f.caret = column === undefined ? f.value.length : Math.max(0, Math.min(f.value.length, column));
   }
-  toggleLocal(): void {
+  invalidateProbe(now: number): void {
+    this.suggestion = null;
+    this.suggestion_key = "";
+    this.probed_key = "";
+    this.scheduleProbe(now);
+  }
+  toggleLocal(now = 0): void {
     if (!this.local_open || this.focus === "remote") return this.openLocal();
-    if (!this.custom) this.focusRemote();
+    this.custom = false;
+    this.focusRemote();
+    this.scheduleProbe(now);
   }
   private insertDigits(digits: string, now: number): void {
     if (!digits) return;
@@ -191,7 +217,7 @@ export class AddPort {
     this.syncCustom(now);
   }
   /** Handles a typed character or named key; returns "submit" or "cancel" when the form ends. */
-  key(name: string | null, char: string, now: number): "none" | "submit" | "cancel" {
+  key(name: CardKey | null, char: string, now: number): "none" | "submit" | "cancel" {
     if (this.submitting) return name === "esc" ? "cancel" : "none";
     const f = this.fields[this.focus];
     switch (name) {
@@ -272,12 +298,12 @@ export class AddPort {
       this.scheduleProbe(now);
       return;
     }
-    const url = /^https?:\/\/[^/?#]*:(\d{1,5})(?:[/?#]|$)/i.exec(trimmed);
+    const url = /^(https?):\/\/(?:\[[^\]]*\]|[^:/?#]+)(?::(\d{1,5}))?(?:[/?#]|$)/i.exec(trimmed);
     if (url) {
-      this.insertDigits(url[1], now);
+      this.insertDigits(url[2] ?? (url[1].toLowerCase() === "https" ? "443" : "80"), now);
       return;
     }
-    const hostPort = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)?:(\d{1,5})(?:\/.*)?$/i.exec(trimmed);
+    const hostPort = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)?:(\d{1,5})(?:[/?#].*)?$/i.exec(trimmed);
     if (hostPort) {
       this.insertDigits(hostPort[1], now);
       return;

@@ -168,6 +168,9 @@ test("machine card advertises hand and text pointers and reveals the cursor whil
   const out = frame(null, [], 120, 40, u);
   expect(out).toContain("\x1b[?25h");
   expect(out).toContain("\x1b]22;text\x1b\\");
+  // Hovering a non-interactive cell of the card emits default pointer instead of bleeding underlying shapes.
+  u.pointer = { x: rect.x + 2, y: rect.y + 1 };
+  expect(frame(null, [], 120, 40, u)).toContain("\x1b]22;default\x1b\\");
 });
 
 test("setup clips signal bars at its border and restores them when closed", () => {

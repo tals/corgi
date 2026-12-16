@@ -487,3 +487,32 @@ test("card shows jump-to-pane when a forwarded port belongs to a live pane and s
   expect(withoutPaneText).not.toContain("g pane");
   expect(withoutPaneText).toContain("↵ open   x stop");
 });
+
+test("AddPort toggleLocal collapses custom overrides and paste handles queries and portless URLs", () => {
+  const a = new AddPort();
+  a.paste("3000:8080", 0);
+  expect(a.local_open).toBe(true);
+  expect(a.custom).toBe(true);
+  // Clicking the collapse triangle reverts custom local back to auto and focuses remote.
+  a.toggleLocal(10);
+  expect(a.local_open).toBe(false);
+  expect(a.custom).toBe(false);
+  expect(a.focus).toBe("remote");
+  expect(a.validate()).toEqual({ port: 3000, local: null, preferred: null });
+
+  const b = new AddPort();
+  b.paste("localhost:3000?tab=1", 0);
+  expect(b.remote).toBe("3000");
+
+  const c = new AddPort();
+  c.paste("http://127.0.0.1/", 0);
+  expect(c.remote).toBe("80");
+
+  const d = new AddPort();
+  d.paste("https://[::1]/login", 0);
+  expect(d.remote).toBe("443");
+
+  const e = new AddPort();
+  e.paste("http://[::1]:5173/app", 0);
+  expect(e.remote).toBe("5173");
+});

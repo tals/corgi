@@ -1478,6 +1478,7 @@ test("an SSH endpoint enables port forwarding even when this host has no desktop
   );
   try {
     expect(endpoint.machine.forwards).not.toBeNull();
+    expect(endpoint.machine.link_forwards).toBe(false);
   } finally {
     await endpoint.close();
   }

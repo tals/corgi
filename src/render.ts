@@ -1024,13 +1024,16 @@ export function frame(
     card_rect.contains(u.pointer.x, u.pointer.y) &&
     side.hit(u.pointer.x, u.pointer.y).tag !== "workspace";
   // The machine card hides the links beneath it too.
-  const on_machine_card = u.pointer !== null && !!u.connection_card?.rect.contains(u.pointer.x, u.pointer.y);
+  const on_machine_card =
+    u.pointer !== null && noOverlay(u) && !!u.connection_card?.rect.contains(u.pointer.x, u.pointer.y);
   const link_button =
     on_link_card && u.link_card ? linkTooltip.buttonAt(link_rect!, u.link_card, u.pointer!.x, u.pointer!.y) : null;
   if (u.pointer) {
     const pointer = u.pointer;
     if (on_link_card) {
       link_pointer = link_button !== null;
+    } else if (on_machine_card) {
+      link_pointer = false;
     } else if (on_git) {
       link_pointer = gitTooltip.rowAt(git_rect!, git_ws!, height, pointer.x, pointer.y) !== null;
     } else if (on_card) {
@@ -1652,8 +1655,8 @@ export function frame(
       ? file_pane_hover_shape
       : null;
   const machine_card_shape =
-    u.connection_card && noOverlay(u) && u.pointer && u.connection_card.rect.contains(u.pointer.x, u.pointer.y)
-      ? connectivityCard.pointerShape(u.connection_card, u.pointer.x, u.pointer.y)
+    on_machine_card && u.connection_card
+      ? (connectivityCard.pointerShape(u.connection_card, u.pointer!.x, u.pointer!.y) ?? "default")
       : null;
   const shape =
     manager_shape !== null

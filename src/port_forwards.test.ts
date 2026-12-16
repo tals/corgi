@@ -572,3 +572,44 @@ test("manual add with silent omits onRealized while still realizing and notifyin
     forwards.close();
   }
 });
+
+test("concurrent manual adds and moves serialize cleanly, and setScheme updates only synthesized URLs", async () => {
+  const there = await freePort(),
+    customA = await freePort(),
+    customB = await freePort(),
+    clickedPort = await freePort(),
+    served = serve("race");
+  const { link } = fakeLink(
+    new Map([
+      [there, served],
+      [clickedPort, served],
+    ]),
+  );
+  const forwards = new portForwards.Forwards(link);
+  try {
+    // Concurrent adds for the same remote port produce one forward, not duplicates.
+    const [a, b] = await Promise.all([forwards.add(there), forwards.add(there)]);
+    expect(forwards.list.length).toBe(1);
+    expect(a.forward).toBe(b.forward);
+    expect(a.existed !== b.existed).toBe(true);
+
+    // Concurrent moves serialize without leaking listeners or corrupting local port.
+    await Promise.all([forwards.add(there, { local: customA }), forwards.add(there, { local: customB })]);
+    expect(forwards.list.length).toBe(1);
+    expect([customA, customB]).toContain(forwards.list[0].local);
+
+    // setScheme upgrades a synthesized manual URL (e.g. restored HTTPS server on non-443)
+    // without touching a URL explicitly opened via link click.
+    expect(forwards.list[0].url).toBe(`http://localhost:${forwards.list[0].local}/`);
+    forwards.setScheme(forwards.list[0], "https");
+    expect(forwards.list[0].url).toBe(`https://localhost:${forwards.list[0].local}/`);
+
+    const opened = await forwards.open(`http://localhost:${clickedPort}/app?tab=1`);
+    expect(opened).not.toBeNull();
+    const clicked = forwards.list.find(f => f.port === clickedPort)!;
+    forwards.setScheme(clicked, "https");
+    expect(clicked.url).toBe(opened!);
+  } finally {
+    forwards.close();
+  }
+});

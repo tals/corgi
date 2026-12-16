@@ -78,7 +78,7 @@ test("restoreForwards binds pinned local ports before auto ones, skips busy pinn
   }
 });
 
-test("serverInfo resolves a port's live pane and workspace › tab label, preferring a live pane", () => {
+test("serverInfo matches only TCP listeners reachable at host:port, requires a workspace owner, and reports scheme", () => {
   const runtime = {
     ports: {
       workspaces: [
@@ -86,29 +86,63 @@ test("serverInfo resolves a port's live pane and workspace › tab label, prefer
           id: 1,
           background: 0,
           endpoints: [
-            { port: 5173, pane: 99, label: "dead-vite", name: "node" },
-            { port: 5173, pane: 7, label: "vite", name: "node" },
-            { port: 4321, pane: 0, label: "docs", name: "bun" },
+            // UDP and unrelated bind addresses on the same port must be ignored.
+            { port: 5173, pane: 4, label: "udp-noise", name: "udp", transport: "udp", bind_address: "127.0.0.1" },
+            { port: 5173, pane: 5, label: "lan-only", name: "node", transport: "tcp", bind_address: "10.0.0.5" },
+            { port: 5173, pane: 6, label: "other-lo", name: "node", transport: "tcp", bind_address: "127.0.0.2" },
+            // Dead or ownerless pane falls through to the real live-pane listener.
+            { port: 5173, pane: 88, label: "orphan", name: "node", transport: "tcp", bind_address: "127.0.0.1" },
+            {
+              port: 5173,
+              pane: 7,
+              label: "vite",
+              name: "node",
+              transport: "tcp",
+              bind_address: "127.0.0.1",
+              scheme: "https",
+            },
+            // Background listener: blank-name entry doesn't shadow later named/schemed entry.
+            { port: 4321, pane: 0, label: "", name: "", transport: "tcp", bind_address: "0.0.0.0", scheme: "unknown" },
+            {
+              port: 4321,
+              pane: 0,
+              label: "docs",
+              name: "bun",
+              transport: "tcp",
+              bind_address: "::",
+              scheme: "https",
+            },
           ],
         },
       ],
     },
-    pane: (id: number) => (id === 7 ? { id } : undefined),
+    pane: (id: number) => (id === 4 || id === 5 || id === 6 || id === 7 || id === 88 ? { id } : undefined),
     workspaces: {
       owner: (id: number) =>
-        id === 7
+        id === 4 || id === 5 || id === 6 || id === 7
           ? {
               name: "webapp",
               model: {
                 tabs: [{ title: "dev server" }],
-                tabForPane: (paneId: number) => (paneId === 7 ? 0 : null),
+                tabForPane: (paneId: number) => (paneId === id ? 0 : null),
               },
             }
           : undefined,
     },
   } as unknown as Parameters<typeof serverInfo>[0];
 
-  expect(serverInfo(runtime, 5173)).toEqual({ name: "vite", pane: 7, place: "webapp › dev server" });
-  expect(serverInfo(runtime, 4321)).toEqual({ name: "docs", pane: null, place: null });
-  expect(serverInfo(runtime, 9999)).toEqual({ name: "", pane: null, place: null });
+  expect(serverInfo(runtime, 5173)).toEqual({
+    name: "vite",
+    pane: 7,
+    place: "webapp › dev server",
+    scheme: "https",
+  });
+  expect(serverInfo(runtime, 5173, "127.0.0.2")).toEqual({
+    name: "other-lo",
+    pane: 6,
+    place: "webapp › dev server",
+    scheme: undefined,
+  });
+  expect(serverInfo(runtime, 4321)).toEqual({ name: "docs", pane: null, place: null, scheme: "https" });
+  expect(serverInfo(runtime, 9999)).toEqual({ name: "", pane: null, place: null, scheme: undefined });
 });

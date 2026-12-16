@@ -247,6 +247,8 @@ interface Entry {
   forward: Forward;
   servers: Server[];
   ipv6: boolean;
+  /** True once an explicit link click supplied a concrete URL for this forward. */
+  custom_url: boolean;
   /** When it expires, unrealized. */
   until: number;
   sockets: Set<Socket>;
@@ -331,9 +333,20 @@ export class Forwards {
     if (!wanted) return null;
     const entry = await this.ensure(wanted, url);
     entry.forward.url = rewrite(url, entry.forward.local, entry.ipv6);
+    entry.custom_url = true;
     this.realize(entry);
     this.onChange();
     return entry.forward.url;
+  }
+  /** Updates a manual forward's synthesized root URL scheme once the remote
+   * port tracker identifies HTTP vs HTTPS; explicit clicked URLs stay untouched. */
+  setScheme(forward: Forward, scheme: "http" | "https"): void {
+    const entry = this.entries.find(e => e.forward === forward);
+    if (!entry || entry.custom_url) return;
+    const prefix = `${scheme}://`;
+    if (entry.forward.url.startsWith(prefix)) return;
+    entry.forward.url = prefix + entry.forward.url.replace(/^https?:\/\//i, "");
+    this.onChange();
   }
   /** Predicts which local port forwarding `port` (or explicit `custom`) will use,
    * without binding or disturbing any existing forward. */
@@ -370,31 +383,24 @@ export class Forwards {
       wanted: Target = { host, port },
       scheme = options.scheme ?? (port === 443 ? "https" : "http"),
       entryKey = `${host}:${port}`;
-    // Wait out any in-flight reservation/creation for the same remote port.
-    const inflight = this.pending.get(entryKey);
-    if (inflight) await inflight.catch(() => {});
-    if (this.closed) throw Error("ForwardsClosed");
+    // Serialize against any in-flight reservation, creation, or move for the same remote port.
+    while (this.pending.has(entryKey)) {
+      await this.pending.get(entryKey)!.catch(() => {});
+      if (this.closed) throw Error("ForwardsClosed");
+    }
     const existing = this.find(wanted);
     if (existing?.forward.realized) {
       if (explicit === null || explicit === existing.forward.local)
         return { forward: existing.forward, existed: true, moved_from: null };
-      const servers = await claim(explicit, socket => this.carry(existing, socket));
-      if (!servers) throw Error("PortUnavailable");
-      if (this.closed || !this.entries.includes(existing)) {
-        for (const server of servers) server.close();
-        throw Error("ForwardsClosed");
-      }
-      const moved_from = existing.forward.local;
-      if (held.get(moved_from)?.entry === existing) held.delete(moved_from);
-      for (const server of existing.servers) server.close();
-      existing.servers = servers;
-      existing.ipv6 = servers.length > 1;
-      existing.forward.local = explicit;
-      existing.forward.url = rewrite(existing.forward.url, explicit, existing.ipv6);
-      existing.forward.failure = null;
-      held.set(explicit, { forwards: this, entry: existing });
-      this.onChange();
-      return { forward: existing.forward, existed: false, moved_from };
+      const moving = this.moveRealized(existing, explicit);
+      const pending = moving.then(() => existing);
+      this.pending.set(entryKey, pending);
+      void pending
+        .catch(() => {})
+        .finally(() => {
+          if (this.pending.get(entryKey) === pending) this.pending.delete(entryKey);
+        });
+      return moving;
     }
     if (
       existing &&
@@ -402,19 +408,44 @@ export class Forwards {
         explicit === existing.forward.local)
     ) {
       existing.forward.url = `${scheme}://localhost:${existing.forward.local}/`;
+      existing.custom_url = false;
       this.realize(existing, options.silent);
       return { forward: existing.forward, existed: false, moved_from: null };
     }
     const baseUrl = `${scheme}://localhost:${port}/`;
     const creating = this.createManual(wanted, baseUrl, explicit, options.preferred ?? null, existing, options.silent);
-    this.pending.set(entryKey, creating);
-    void creating
+    const pending = creating.then(r => r.entry);
+    this.pending.set(entryKey, pending);
+    void pending
       .catch(() => {})
       .finally(() => {
-        if (this.pending.get(entryKey) === creating) this.pending.delete(entryKey);
+        if (this.pending.get(entryKey) === pending) this.pending.delete(entryKey);
       });
-    const entry = await creating;
-    return { forward: entry.forward, existed: false, moved_from: null };
+    const { entry, existed, moved_from } = await creating;
+    return { forward: entry.forward, existed, moved_from };
+  }
+  private async moveRealized(existing: Entry, explicit: number): Promise<Added> {
+    const servers = await claim(explicit, socket => this.carry(existing, socket));
+    if (!servers) throw Error("PortUnavailable");
+    if (this.closed || !this.entries.includes(existing)) {
+      for (const server of servers) server.close();
+      throw Error("ForwardsClosed");
+    }
+    const moved_from = this.rebind(existing, servers, explicit);
+    return { forward: existing.forward, existed: false, moved_from };
+  }
+  private rebind(existing: Entry, servers: Server[], local: number): number {
+    const moved_from = existing.forward.local;
+    if (held.get(moved_from)?.entry === existing) held.delete(moved_from);
+    for (const server of existing.servers) server.close();
+    existing.servers = servers;
+    existing.ipv6 = servers.length > 1;
+    existing.forward.local = local;
+    existing.forward.url = rewrite(existing.forward.url, local, existing.ipv6);
+    existing.forward.failure = null;
+    held.set(local, { forwards: this, entry: existing });
+    this.onChange();
+    return moved_from;
   }
   private async createManual(
     wanted: Target,
@@ -423,7 +454,7 @@ export class Forwards {
     preferred: number | null,
     replace: Entry | null,
     silent = false,
-  ): Promise<Entry> {
+  ): Promise<{ entry: Entry; existed: boolean; moved_from: number | null }> {
     let made: Entry | null = null;
     const accept: Accept = socket => (made ? this.carry(made, socket) : socket.destroy());
     const servers = explicit !== null ? await claim(explicit, accept) : await bind(wanted.port, accept, preferred);
@@ -434,11 +465,24 @@ export class Forwards {
       for (const server of servers) server.close();
       throw Error("ForwardsClosed");
     }
+    // If an unrealized reservation realized mid-flight, preserve its active connections.
+    const current = this.find(wanted);
+    if (current?.forward.realized) {
+      if (explicit === null || explicit === current.forward.local) {
+        for (const server of servers) server.close();
+        return { entry: current, existed: true, moved_from: null };
+      }
+      made = current;
+      const moved_from = this.rebind(current, servers, local);
+      return { entry: current, existed: false, moved_from };
+    }
     if (replace && this.entries.includes(replace)) this.drop(replace);
+    if (current && current !== replace && this.entries.includes(current)) this.drop(current);
     const entry: Entry = {
       forward: { ...wanted, local, url: rewrite(url, local, ipv6), open: 0, failure: null, realized: false },
       servers,
       ipv6,
+      custom_url: false,
       until: 0,
       sockets: new Set(),
       channels: new Set(),
@@ -447,7 +491,7 @@ export class Forwards {
     this.entries.push(entry);
     held.set(local, { forwards: this, entry });
     this.realize(entry, silent);
-    return entry;
+    return { entry, existed: false, moved_from: null };
   }
   private find(wanted: Target): Entry | null {
     return this.entries.find(e => e.forward.host === wanted.host && e.forward.port === wanted.port) ?? null;
@@ -463,7 +507,11 @@ export class Forwards {
         if (!pending) {
           pending = this.create(wanted, url);
           this.pending.set(key, pending);
-          void pending.catch(() => {}).finally(() => this.pending.delete(key));
+          void pending
+            .catch(() => {})
+            .finally(() => {
+              if (this.pending.get(key) === pending) this.pending.delete(key);
+            });
         }
         entry = await pending;
       }
@@ -490,6 +538,7 @@ export class Forwards {
       forward: { ...wanted, local, url: rewrite(url, local, ipv6), open: 0, failure: null, realized: false },
       servers,
       ipv6,
+      custom_url: true,
       until: 0,
       sockets: new Set(),
       channels: new Set(),
