@@ -141,6 +141,7 @@ export class Server {
   /** The installation this daemon runs from, once looked up; deleting it uninstalls Corgi. */
   private install: string | null | undefined;
   private installChecked = 0;
+  private accountsPending = false;
   private pluginFallback: string | null = null;
   private deferExit = false;
   private shuttingDown: Promise<void> | null = null;
@@ -339,12 +340,10 @@ export class Server {
     try {
       let selected: number | null = null;
       const handoff = this.imported;
-      let restored = handoff;
       if (!handoff) {
         // Saved state with every workspace closed stays that way.
         let saved = false;
         if (await recovery.load(this.runtime, this.socket, this.executable)) {
-          restored = true;
           saved = true;
           const preferences = new Store();
           try {
@@ -364,11 +363,7 @@ export class Server {
         if (this.default_folder_pending) await this.runtime.workspaces.add("", process.cwd());
         this.preferred_workspace = selected ?? this.runtime.workspaces.items[0]?.id ?? Workspace.Id.none;
       }
-      try {
-        accountFiles.finishRollback(this.socket, restored ? this.runtime : undefined);
-      } catch (error) {
-        log.error("could not restore account inventory after rollback", { err: error });
-      }
+      this.activateAccounts();
       // Setup asks which agents are there, so mise answers for its shims first.
       await discovery.ready();
       // A handoff to a newer Corgi may hook more events than the old one did.
@@ -655,6 +650,16 @@ export class Server {
       telemetry.end("daemon.collect", telemetry_started);
     }
   }
+  /** The updater waits for us to listen before switching the launcher. */
+  private activateAccounts(): void {
+    this.accountsPending = false;
+    try {
+      accountFiles.activate();
+    } catch (error) {
+      if (errors.is(error, "UpdateInProgress")) this.accountsPending = true;
+      else log.error("could not migrate account inventory", { err: error });
+    }
+  }
   private async collectNow(): Promise<void> {
     if (Date.now() - this.installChecked >= 1000) {
       this.installChecked = Date.now();
@@ -668,6 +673,7 @@ export class Server {
         void this.uninstalled(this.install);
         return;
       }
+      if (this.accountsPending) this.activateAccounts();
       if (this.install && this.pluginFallback && !existsSync(join(this.pluginFallback, "manifest.json"))) {
         void this.pluginRemoved(this.install, this.pluginFallback);
         return;

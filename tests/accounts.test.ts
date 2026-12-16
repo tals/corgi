@@ -540,6 +540,7 @@ exec ${quote(this.env.CORGI_CLAUDE_BIN!)} "$@"`,
         ],
       }),
     );
+    await this.rpc({ op: "account.refresh", input: null });
     writeExecutable(
       this.env.CORGI_CLAUDE_BIN!,
       `

@@ -13,12 +13,14 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
-import { atomicWrite, socketPath } from "./os";
+import { atomicWrite, max_path_bytes, processArgs, processCwd, processPath, socketPath } from "./os";
+import * as resource_os from "./trackers/resource_os";
 import * as start_lock from "./start_lock";
 import { flock } from "./native_bridge";
 import * as rpc_http from "./rpc_http";
@@ -28,7 +30,6 @@ import * as errors from "./errors";
 import * as json from "./json";
 import * as release_channel from "./release_channel";
 import * as user_agent from "./user_agent";
-import type { ProjectedYolo } from "./account_files";
 import type { Channel } from "./release_channel";
 import type { Failure } from "./state_report";
 import type { Info as HandoffInfo } from "./persist/transfer";
@@ -147,6 +148,74 @@ export function activating(exe: string): boolean {
 export function currentOf(exe: string): (() => string | null) | null {
   const root = managed(release(exe), exe);
   return root === null ? null : () => pointer(root, "current");
+}
+function fileIdentity(path: string) {
+  try {
+    const { dev, ino } = statSync(path, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch {
+    return null;
+  }
+}
+function launcherScript(pid: number) {
+  const script = processArgs(pid)?.argv[1];
+  if (!script || script.startsWith("-")) return null;
+  if (isAbsolute(script)) return fileIdentity(script);
+  const cwd = processCwd(pid);
+  return cwd && fileIdentity(join(cwd, script));
+}
+/** The daemon postpones reload during sign-in and sign-out. Standalone
+ * commands hold the installation's activation lock until the edit finishes. */
+let accountWriter: string | null = null;
+export async function holdActivation(exe: string) {
+  const root = managed(release(exe), exe);
+  if (!root) return;
+  const unlock = await setupLock(root, 3000);
+  accountWriter = root;
+  return {
+    [Symbol.dispose]() {
+      accountWriter = null;
+      unlock();
+    },
+  };
+}
+/** The old launcher starts account commands that rewrite accounts.json directly.
+ * Check only when changing its format, after the launcher has switched. */
+export function canMigrateAccounts(exe: string): boolean {
+  const rel = release(exe),
+    root = managed(rel, exe);
+  if (!root) return true;
+  // A stopped rollback exports the file while this release is still current.
+  if (pointer(root, "current") !== rel.version) return false;
+  // The command already waited for old writers. Any launcher starting under
+  // its lock can only select this release, even before the first account exists.
+  if (root === accountWriter) return true;
+  if (activating(exe)) return false;
+  const releases = join(root, "releases"),
+    launchers = [launcherOf(root), join(root, "bin", "corgi")].map(fileIdentity),
+    shell = realpathSync("/bin/sh"),
+    buffer = Buffer.alloc(max_path_bytes),
+    processes = resource_os.inventory();
+  if (processes.truncated) return false;
+  for (const { pid, name } of processes.items) {
+    if (pid === process.pid) continue;
+    // On Linux a script's process name can be any symlink to the launcher.
+    if (process.platform === "darwin" && name !== "corgi" && name !== "sh" && name !== "bash") continue;
+    let other = processPath(pid, buffer);
+    if (other === shell || name === "sh" || name === "bash") {
+      // A launcher can have read current without reaching exec yet.
+      const script = launcherScript(pid);
+      if (script && launchers.includes(script)) return false;
+      // If it exec'd while we read its arguments, check the binary below.
+      other = processPath(pid, buffer);
+    }
+    if (!other || other === exe || dirname(dirname(other)) !== releases) continue;
+    const args = processArgs(pid)?.argv;
+    if (!args) return false;
+    const command = args[args[1] === "--machine" ? 3 : 1];
+    if (command === "account" || command === "serve" || command === "__handoff") return false;
+  }
+  return true;
 }
 /** The channel the installation at `root` follows: stable without a choice,
  * or with one a newer release named. */
@@ -668,24 +737,21 @@ async function prepareCold(socket: string, target: string) {
   const recovery = await import("./persist/recovery");
   const transfer = await import("./persist/transfer");
   const hasAccounts = existsSync(accounts.path()) || existsSync(accounts.statePath());
-  const candidate = existsSync(recovery.path(socket)) || hasAccounts ? await transfer.discover(target) : null;
-  let yolo: ProjectedYolo | undefined;
+  const preferenceFiles = await import("./preference_files");
+  const hasPreferences = existsSync(preferenceFiles.path()) || existsSync(preferenceFiles.configPath());
+  const candidate =
+    existsSync(recovery.path(socket)) || hasAccounts || hasPreferences ? await transfer.discover(target) : null;
   const checkpoint =
     candidate &&
     recovery.prepareRollback(
       socket,
       candidate.formats,
       undefined,
-      candidate.account_formats || !hasAccounts
-        ? undefined
-        : runtime => {
-            yolo = accounts.projectYolo(runtime);
-          },
+      candidate.account_formats || !hasAccounts ? undefined : accounts.projectYolo,
     );
   return {
     checkpoint,
     candidate,
-    yolo: checkpoint ? yolo : candidate?.account_formats ? undefined : {},
     [Symbol.dispose]() {
       checkpoint?.[Symbol.dispose]();
     },
@@ -732,7 +798,7 @@ async function activate(
   target: string,
   cold: Awaited<ReturnType<typeof prepareCold>> | null,
 ) {
-  const accounts = await import("./account_files");
+  const handoff_rollback = await import("./persist/handoff_rollback");
   using files = new DisposableStack();
   const pending = await stageSiblings(root, daemon.socket, target, cold?.candidate ?? null, files);
   let switched = false;
@@ -743,7 +809,7 @@ async function activate(
       if (!switched) copy.restore();
     });
   }
-  let exported = false;
+  let rollbackFiles: DisposableStack | null = null;
   try {
     if (!cold) {
       try {
@@ -756,7 +822,7 @@ async function activate(
       {
         using locks = new DisposableStack();
         if (cold.checkpoint) await guardStopped(daemon, locks);
-        exported = accounts.prepareRollback(daemon.socket, cold.candidate?.account_formats, cold.yolo);
+        rollbackFiles = handoff_rollback.prepareFiles(cold.candidate);
         cold.checkpoint?.install();
       }
       // An older release ignores --http; newer releases use it for check-in.
@@ -773,11 +839,11 @@ async function activate(
     if (h.executable !== target) throw Error("UpdateRuntimeChanged");
   } catch (error) {
     // Restore only when the old daemon definitely did not take the socket.
-    if ((exported || cold?.checkpoint) && (await hello(daemon))?.executable !== target) {
+    if ((rollbackFiles || cold?.checkpoint) && (await hello(daemon))?.executable !== target) {
       try {
         cold?.checkpoint?.restore();
       } finally {
-        if (exported) accounts.finishRollback(daemon.socket);
+        rollbackFiles?.dispose();
       }
     }
     throw error;

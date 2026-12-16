@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { clip, source, Store, Worker, type Entry } from "./history";
 import * as accounts from "../accounts";
 import * as profiles from "../agent_profiles";
@@ -146,16 +146,16 @@ test("a removed agent's sessions leave the list, and come back when it's added b
     await w.follow(removed);
     expect(w.snapshot().entries).toEqual([]);
     // A saved agent that runs in it keeps its sessions listed.
-    mkdirSync(dirname(profiles.path()), { recursive: true });
-    writeFileSync(
-      profiles.path(),
-      JSON.stringify([
-        { id: "claude-fast", provider: "claude", account: "", name: "Claude fast", options: { flags: "", env: [] } },
-      ]),
-    );
+    const saved = profiles.save({
+      provider: "claude",
+      account: "",
+      name: "Claude fast",
+      options: { flags: "", env: [] },
+      yolo: false,
+    });
     await w.sync();
     expect(w.snapshot().entries.map(e => e.session)).toEqual([session]);
-    profiles.remove("claude-fast");
+    profiles.remove(saved.id);
     await w.sync();
     expect(w.snapshot().entries).toEqual([]);
     // So does a saved command.

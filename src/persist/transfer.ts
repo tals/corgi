@@ -39,6 +39,7 @@ export async function discover(executable: string): Promise<Info | null> {
     handoff: protocol,
     formats: formats.parse(value.formats),
     ...(value.account_formats === undefined ? {} : { account_formats: formats.lineage(value.account_formats) }),
+    ...(value.viewer_formats === undefined ? {} : { viewer_formats: formats.lineage(value.viewer_formats) }),
   };
 }
 export type Envelope = {

@@ -1,8 +1,22 @@
 import * as errors from "../errors";
+import * as accounts from "../account_files";
+import * as preferenceFiles from "../preference_files";
+import type { Info } from "./handoff_info";
 import * as json from "../json";
 import * as migrations from "./migrations";
 import * as state_formats from "./state_formats";
 import type { captureManifest } from "./handoff";
+
+/** Publish the machine-wide files together after preflight. Only a failed
+ * switch can use the in-memory undo actions. */
+export function prepareFiles(candidate: Info | null) {
+  using pending = new DisposableStack();
+  const undoAccounts = accounts.prepareRollback(candidate?.account_formats);
+  if (undoAccounts) pending.defer(undoAccounts);
+  const undoPreferences = preferenceFiles.prepareRollback(candidate?.viewer_formats);
+  if (undoPreferences) pending.defer(undoPreferences);
+  return undoAccounts || undoPreferences ? pending.move() : null;
+}
 
 // XXX: Remove for next protocol bump. A format-6 build adopts the listener
 // and its clients' connections instead of binding the socket itself. Rolling

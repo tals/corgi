@@ -6,6 +6,9 @@ import { isatty } from "node:tty";
 import { Provider, adapter } from "./providers";
 import * as agentName from "./agent_name";
 import * as accounts from "./accounts";
+import * as accountFiles from "./account_files";
+import * as build_id from "./build_id";
+import * as updates from "./updates";
 import * as inventory from "./account_inventory";
 import * as os from "./os";
 import { Client } from "./rpc_http";
@@ -164,6 +167,19 @@ function parseRefresh(rest: string[]): { file: string | null; readonly: string |
     throw Error("Usage");
   return { file, readonly: readonly ? readonly.trim() : null };
 }
+/** Standalone writers can arrive while the previous release still owns the file.
+ * Wait before starting the command, so an edit or sign-out runs only once. */
+async function waitForAccounts() {
+  const until = performance.now() + 3000;
+  for (;;) {
+    try {
+      return accountFiles.activate();
+    } catch (error) {
+      if (!errors.is(error, "UpdateInProgress") || performance.now() >= until) throw error;
+      await Bun.sleep(100);
+    }
+  }
+}
 async function run(args: string[]): Promise<number> {
   if (args[0] === "refresh") {
     const { file, readonly } = parseRefresh(args.slice(1)),
@@ -200,11 +216,13 @@ async function run(args: string[]): Promise<number> {
       const provider = rest[0] === undefined ? null : Provider.parse(rest[0]);
       if (rest[0] !== undefined && !provider) throw Error("Usage");
       if (provider && !adapter(provider).accounts.signin) throw Error("AccountManagementUnsupported");
+      await waitForAccounts();
       if (dir === null) {
-        if (inventory.readonlyOwner()) throw Error("InventoryReadOnly");
+        using guard = await updates.holdActivation(build_id.self());
+        accountFiles.assertWritable();
         if (provider && rest[1] !== undefined) accounts.unused(provider, rest[1]);
         terminal();
-        return signin.add(provider, rest[1] ?? null);
+        return await signin.add(provider, rest[1] ?? null);
       }
       if (!provider || rest.length < 2) throw Error("Usage");
       const account = accounts.add(provider, rest[1], dir);
@@ -220,6 +238,7 @@ async function run(args: string[]): Promise<number> {
     }
     case "rename": {
       if (rest.length !== 2) throw Error("Usage");
+      await waitForAccounts();
       const provider = defaultOf(rest[0]),
         account = accounts.named(rest[0]);
       if (provider && account) throw Error("AmbiguousAccount");
@@ -239,8 +258,10 @@ async function run(args: string[]): Promise<number> {
     }
     case "remove": {
       if (rest.length !== 1) throw Error("Usage");
-      if (inventory.readonlyOwner()) throw Error("InventoryReadOnly");
+      await waitForAccounts();
       const account = found(rest[0]);
+      using guard = account.managed ? await updates.holdActivation(build_id.self()) : undefined;
+      accountFiles.assertWritable();
       agentProfiles.assertAccountUnused(account.provider, account.dir);
       if (accounts.owns(account)) await signin.signOut(account);
       const removed = await accounts.remove(account);
@@ -265,6 +286,7 @@ const messages: Record<string, string> = {
   InvalidReadonlyOwner: "invalid --readonly manager name",
   ReadOnlyUnsupported: "the running daemon doesn't support --readonly yet; run `corgi reload` and try again",
   AccountInUse: "an account change is already in progress; try again",
+  UpdateInProgress: "waiting for the previous Corgi release to finish using accounts.json. Try again shortly",
   AccountHasProfiles: "delete this account’s cloned configurations first",
   get InvalidAccountName() {
     return agentName.accountMessage();
