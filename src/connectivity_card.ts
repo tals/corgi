@@ -367,6 +367,8 @@ export interface Ports {
   adding: AddPort | null;
   /** Pointer location for subtle hover highlights on interactive controls. */
   pointer: { x: number; y: number } | null;
+  /** Whether keyboard focus is on the `+ Forward port` button instead of a port row. */
+  add_focused?: boolean;
   /** Whether this host can open forwarded URLs in a desktop browser. */
   can_open?: boolean;
 }
@@ -406,6 +408,7 @@ let row: string,
   bar_hot: string,
   bar_hover_bg: palette.Rgb,
   cta_hover: string,
+  cta_focus: string,
   field_bg: string,
   field_strong: string,
   field_muted: string,
@@ -429,6 +432,7 @@ palette.derived(() => {
     palette.bgRgb(palette.mix(palette.colors.surface, palette.colors.accent, 34)) +
     "\x1b[1m" +
     palette.fgRgb(palette.colors.strong);
+  cta_focus = new palette.Style({ fg: "bg", bg: "accent", bold: true }).sgr();
   field_bg = new palette.Style({ fg: "text", bg: "selected" }).sgr();
   field_strong = new palette.Style({ fg: "strong", bg: "selected", bold: true }).sgr();
   field_muted = new palette.Style({ fg: "muted", bg: "selected" }).sgr();
@@ -585,6 +589,12 @@ function buttonSpans(
     return span;
   });
 }
+function addBarButton(rect: Rect): { button: "add"; key: string; label: string; x: number; width: number } {
+  const key = "↵",
+    label = "forward",
+    width = text.displayWidth(`${key} ${label}`);
+  return { button: "add", key, label, x: rect.x + rect.w - 2 - width, width };
+}
 /** The card button under a cell (`+ Forward port`, or the held bar's buttons). */
 export function buttonAt(card: Card, x: number, y: number): Button | null {
   const ports = card.ports;
@@ -597,7 +607,12 @@ export function buttonAt(card: Card, x: number, y: number): Button | null {
       return "submit";
     return null;
   }
-  if (!ports.pinned || !ports.list.length || y !== barY(card.rect)) return null;
+  if (!ports.pinned || y !== barY(card.rect)) return null;
+  if (ports.add_focused) {
+    const b = addBarButton(card.rect);
+    return x >= b.x - 1 && x <= b.x + b.width ? "add" : null;
+  }
+  if (!ports.list.length) return null;
   const has_pane = selectedPort(ports)?.pane != null;
   return (
     buttonSpans(card.rect, ports.can_open !== false, has_pane).find(b => x >= b.x - 1 && x <= b.x + b.width)?.button ??
@@ -647,6 +662,8 @@ export class Hover {
   card: Card | null = null;
   pinned = false;
   selected: Forward | null = null;
+  /** True when keyboard focus rests on the `+ Forward port` button above the list. */
+  add_focused = false;
   offset = 0;
   /** What the last key did, until the next one. */
   notice = "";
@@ -672,24 +689,33 @@ export class Hover {
   release(): void {
     this.pinned = false;
     this.selected = null;
+    this.add_focused = false;
     this.offset = 0;
     this.notice = "";
     this.adding = null;
   }
-  /** Holds the card open with `forward` selected, or the one already is, or the first. */
+  /** Holds the card open with `forward` selected, the first port, or `+ Forward port` when empty. */
   pin(forward: Forward | null = null): void {
-    const list = this.card?.ports?.list ?? [];
-    if (!list.length) return;
+    const ports = this.card?.ports;
+    if (!ports) return;
+    const list = ports.list;
     this.adding = null;
     this.pinned = true;
-    this.selected = forward ?? (list.some(p => p.forward === this.selected) ? this.selected : list[0].forward);
     this.notice = "";
+    if (!list.length) {
+      this.selected = null;
+      this.add_focused = true;
+      return;
+    }
+    this.add_focused = false;
+    this.selected = forward ?? (list.some(p => p.forward === this.selected) ? this.selected : list[0].forward);
   }
   /** Opens the inline add-port form on the currently shown card. */
   beginAdd(): boolean {
     if (!this.card?.ports) return false;
     this.pinned = true;
     this.selected = null;
+    this.add_focused = false;
     this.notice = "";
     this.adding = new AddPort();
     return true;
@@ -706,6 +732,7 @@ export class Hover {
   finishAdd(forward: Forward, notice: string): void {
     this.adding = null;
     this.pinned = true;
+    this.add_focused = false;
     this.selected = forward;
     this.notice = notice;
   }
@@ -715,24 +742,44 @@ export class Hover {
     const list = this.card?.ports?.list ?? [];
     if (list.length) {
       this.pinned = true;
+      this.add_focused = false;
       this.selected = list[0].forward;
       this.notice = "";
       return;
     }
     const over = this.pointer && this.card?.rect.contains(this.pointer.x, this.pointer.y);
-    if (over) this.release();
-    else this.clear();
+    if (over) {
+      this.pinned = true;
+      this.add_focused = true;
+      this.selected = null;
+      this.notice = "";
+    } else this.clear();
   }
-  /** Moves the selection `by` rows. */
+  /** Moves focus `by` steps through `[+ Forward port, ...ports]`, clamped at the ends. */
   step(by: number): void {
-    const list = this.card?.ports?.list ?? [];
-    if (!list.length) return;
-    const i = Math.max(
-      0,
-      list.findIndex(p => p.forward === this.selected),
-    );
-    this.selected = list[Math.max(0, Math.min(list.length - 1, i + by))].forward;
+    const ports = this.card?.ports;
+    if (!ports) return;
+    const list = ports.list;
     this.notice = "";
+    if (!list.length) {
+      this.selected = null;
+      this.add_focused = true;
+      return;
+    }
+    const current = this.add_focused
+      ? 0
+      : Math.max(
+          0,
+          list.findIndex(p => p.forward === this.selected),
+        ) + 1;
+    const next = Math.max(0, Math.min(list.length, current + by));
+    if (next === 0) {
+      this.add_focused = true;
+      this.selected = null;
+    } else {
+      this.add_focused = false;
+      this.selected = list[next - 1].forward;
+    }
   }
   /** Whether a forward the card lists is selected. */
   chosen(): boolean {
@@ -815,10 +862,20 @@ export class Hover {
     }
     const size = this.size;
     if (!ports?.some(p => p.forward === this.selected)) {
-      if (this.adding) this.selected = null;
-      else if (this.pinned && ports?.length) this.selected = ports[0].forward;
-      else if (this.pinned) this.release();
-      else this.selected = null;
+      if (this.adding) {
+        this.selected = null;
+        this.add_focused = false;
+      } else if (this.pinned && this.add_focused) {
+        this.selected = null;
+      } else if (this.pinned && ports?.length) {
+        this.selected = ports[0].forward;
+      } else if (this.pinned) {
+        this.selected = null;
+        this.add_focused = true;
+      } else {
+        this.selected = null;
+        this.add_focused = false;
+      }
     }
     const list = ports ?? [];
     const index = list.findIndex(p => p.forward === this.selected);
@@ -839,6 +896,7 @@ export class Hover {
         room: size.room,
         pinned: this.pinned,
         selected: this.selected,
+        add_focused: this.pinned && this.add_focused && !this.adding,
         offset: this.offset,
         notice: this.notice,
         adding: this.adding,
@@ -1068,7 +1126,8 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
       ports.pointer.y === add.y &&
       ports.pointer.x >= add.x &&
       ports.pointer.x < add.x + add.width;
-    w.write(w.cup(add.y + 1, add.x + 1) + (hovered ? cta_hover : palette.call_to_action) + add.label);
+    const style = ports.add_focused ? cta_focus : hovered ? cta_hover : palette.call_to_action;
+    w.write(w.cup(add.y + 1, add.x + 1) + style + add.label);
   }
 
   // Existing port rows (kept visible above the add bar too).
@@ -1115,18 +1174,24 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
         : "Forward a remote port to localhost on this computer",
       width,
     );
-    drawStatusUnderline(w, rect, y);
-    at(w, x, y + 1, faint, "+ forward port", width);
-    return null;
   }
   if (!ports.pinned) {
     drawStatusUnderline(w, rect, y);
-    at(w, x, y + 1, faint, "↑↓ or click to select · + forward port", width);
+    at(w, x, y + 1, faint, ports.list.length ? "↑↓ or click to select · f forward" : "↑↓ or f to forward", width);
     return null;
   }
   drawStatusUnderline(w, rect, y - 1);
   w.write(w.cup(y + 1, rect.x + 2) + bar);
   w.splat(" ", Math.max(0, rect.w - 2));
+  if (ports.add_focused) {
+    const b = addBarButton(rect),
+      left = b.x - 2 - x;
+    at(w, x, y, bar, ports.notice || "Forward a remote port to localhost", left);
+    at(w, b.x, y, bar_key, b.key, 1);
+    at(w, b.x + 2, y, bar_faint, b.label, text.displayWidth(b.label));
+    at(w, x, y + 1, faint, ports.list.length ? "↑↓ select   ↵ forward   esc close" : "↵ forward   esc close", width);
+    return null;
+  }
   const chosen = selectedPort(ports),
     has_pane = chosen?.pane != null,
     spans = buttonSpans(rect, can_open, has_pane),
@@ -1148,11 +1213,11 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
   }
   const hint = can_open
     ? has_pane
-      ? "↑↓ select   ↵ open   g pane   x stop   + forward   esc close"
-      : "↑↓ select   ↵ open   x stop   + forward   esc close"
+      ? "↑↓ select   ↵ open   g pane   x stop   f forward   esc close"
+      : "↑↓ select   ↵ open   x stop   f forward   esc close"
     : has_pane
-      ? "↑↓ select   ↵ pane   x stop   + forward   esc close"
-      : "↑↓ select   x stop   + forward   esc close";
+      ? "↑↓ select   ↵ pane   x stop   f forward   esc close"
+      : "↑↓ select   x stop   f forward   esc close";
   at(w, x, y + 1, faint, hint, width);
   return null;
 }

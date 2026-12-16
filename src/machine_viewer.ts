@@ -387,6 +387,7 @@ export async function run(
       case "down":
         return connection_hover.step(name === "up" ? -1 : 1);
       case "enter":
+        if (connection_hover.add_focused) return cardAct("add");
         if (host.opens_desktop) return cardAct("open");
         {
           const endpoint = endpoints.find(e => e.name === connection_hover.machine),
@@ -703,6 +704,7 @@ export async function run(
         const forward = connectivityCard.portAt(card, x, y);
         if (button === 35 && forward && !connection_hover.adding) {
           if (forward !== connection_hover.selected) connection_hover.notice = "";
+          connection_hover.add_focused = false;
           connection_hover.selected = forward;
         } else if (pressed && (button === 64 || button === 65) && !connection_hover.adding)
           connection_hover.step(button === 64 ? -1 : 1);
@@ -727,16 +729,24 @@ export async function run(
       }
       if (pressed && (button === 0 || button === 2)) closeCard();
     } else if (!mouse && card?.shown && card.ports) {
-      if (textChar === "+" && view.pointer !== null && card.rect.contains(view.pointer.x, view.pointer.y)) {
+      const overCard = view.pointer !== null && card.rect.contains(view.pointer.x, view.pointer.y);
+      if (overCard && (textChar === "+" || textChar === "f")) {
         connection_hover.beginAdd();
         return;
       }
-      // An arrow or Enter over the card holds it; with a port hovered, the key acts on it too.
-      if (card.ports.list.length && (name === "up" || name === "down" || name === "enter")) {
-        const hovered = connection_hover.chosen();
-        connection_hover.pin();
-        if (hovered) cardKey(name, textChar);
-        return;
+      if (name === "up" || name === "down" || name === "enter") {
+        if (card.ports.list.length) {
+          // An arrow or Enter over the card holds it; with a port hovered, the key acts on it too.
+          const hovered = connection_hover.chosen();
+          connection_hover.pin();
+          if (hovered) cardKey(name, textChar);
+          return;
+        }
+        if (overCard) {
+          if (name === "enter") connection_hover.beginAdd();
+          else connection_hover.pin();
+          return;
+        }
       }
     }
     const hover_mouse = mouse;
