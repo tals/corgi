@@ -178,12 +178,12 @@ test("the machine card holds open as the resource card does: hover selects, a cl
   expect(text).toContain("http://localhost:8080/");
   expect(text).toContain("›  8080");
   expect(text).not.toContain("›  5173");
-  expect(text).toContain("↵ open   e edit   x stop");
-  expect(text).toContain("↑↓ select   ↵ open   e edit   x stop   f forward   esc close");
+  expect(text).toContain("↵ edit   o open   x stop");
+  expect(text).toContain("↑↓ select   ↵ edit   o open   x stop   f forward   esc close");
   expect(text).toContain(" f   + Forward port ");
   expect(buttonAt(card, card.rect.x + card.rect.w - 4, bar)).toBe("stop");
-  expect(buttonAt(card, card.rect.x + card.rect.w - 13, bar)).toBe("edit");
-  expect(buttonAt(card, card.rect.x + card.rect.w - 22, bar)).toBe("open");
+  expect(buttonAt(card, card.rect.x + card.rect.w - 13, bar)).toBe("open");
+  expect(buttonAt(card, card.rect.x + card.rect.w - 22, bar)).toBe("edit");
   // Clicking the `f` keycap beside `+ Forward port` also hits "add".
   const headingY = card.rect.y + card.rect.h - 7 - card.ports!.room + 1;
   expect(buttonAt(card, card.rect.x + card.rect.w - 21, headingY)).toBe("add");
@@ -445,8 +445,8 @@ test("card still exposes manual port forwarding without a desktop browser and om
   const pinnedText = screen(pinned);
   expect(pinnedText).toContain("localhost:5173");
   expect(pinnedText).toContain("›  5173");
-  expect(pinnedText).toContain("e edit   x stop");
-  expect(pinnedText).not.toContain("↵ open");
+  expect(pinnedText).toContain("↵ edit   x stop");
+  expect(pinnedText).not.toContain("o open");
   const bar = pinned.rect.y + pinned.rect.h - 3;
   expect(buttonAt(pinned, pinned.rect.x + pinned.rect.w - 4, bar)).toBe("stop");
   expect(buttonAt(pinned, pinned.rect.x + pinned.rect.w - 13, bar)).toBe("edit");
@@ -476,28 +476,28 @@ test("card shows jump-to-pane when a forwarded port belongs to a live pane and s
   const withPaneText = screen(withPane);
   expect(withPaneText).toContain("›  5173");
   expect(withPaneText).toContain("http://localhost:5173/ · webapp › dev");
-  expect(withPaneText).toContain("↵ open  g pane  e edit  x stop");
-  expect(withPaneText).toContain("↑↓ select  ↵ open  g pane  e edit  x stop  f forward  esc close");
+  expect(withPaneText).toContain("↵ edit  o open  g pane  x stop");
+  expect(withPaneText).toContain("↑↓ select  ↵ edit  o open  g pane  x stop  f forward  esc close");
   expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 4, bar)).toBe("stop");
-  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 12, bar)).toBe("edit");
-  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 20, bar)).toBe("go");
-  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 28, bar)).toBe("open");
+  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 12, bar)).toBe("go");
+  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 20, bar)).toBe("open");
+  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 28, bar)).toBe("edit");
 
-  // Without a desktop browser, Enter promotes directly to go to pane.
+  // Without a desktop browser, Enter still edits and g jumps to the serving pane.
   const headless = hover.update(atlas, 120, 40, 1020, ports, false)!;
   const headlessText = screen(headless);
   expect(headlessText).toContain("localhost:5173 · webapp › dev server");
-  expect(headlessText).toContain("↵ go to pane   e edit   x stop");
-  expect(headlessText).toContain("↑↓ select   ↵ pane   e edit   x stop   f forward   esc close");
-  expect(buttonAt(headless, headless.rect.x + headless.rect.w - 13, bar)).toBe("edit");
-  expect(buttonAt(headless, headless.rect.x + headless.rect.w - 24, bar)).toBe("go");
+  expect(headlessText).toContain("↵ edit   g pane   x stop");
+  expect(headlessText).toContain("↑↓ select   ↵ edit   g pane   x stop   f forward   esc close");
+  expect(buttonAt(headless, headless.rect.x + headless.rect.w - 13, bar)).toBe("go");
+  expect(buttonAt(headless, headless.rect.x + headless.rect.w - 22, bar)).toBe("edit");
 
   // Stepping to a port without a pane hides the jump-to-pane action.
   hover.step(1);
   const withoutPane = hover.update(atlas, 120, 40, 1030, ports, true)!;
   const withoutPaneText = screen(withoutPane);
   expect(withoutPaneText).not.toContain("g pane");
-  expect(withoutPaneText).toContain("↵ open   e edit   x stop");
+  expect(withoutPaneText).toContain("↵ edit   o open   x stop");
 });
 
 test("AddPort toggleLocal collapses custom overrides and paste handles queries and portless URLs", () => {

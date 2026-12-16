@@ -414,19 +414,13 @@ export async function run(
       case "down":
         return connection_hover.step(name === "up" ? -1 : 1);
       case "enter":
-        if (host.opens_desktop) return cardAct("open");
-        {
-          const endpoint = endpoints.find(e => e.name === connection_hover.machine),
-            forward = connection_hover.selected;
-          if (endpoint && forward && serverInfo(endpoint.machine.runtime, forward.port, forward.host).pane !== null)
-            return cardAct("go");
-        }
-        return;
+        return cardAct("edit");
       case "delete":
         return cardAct("stop");
       default:
         if (textChar === "x") return cardAct("stop");
         if (textChar === "e") return cardAct("edit");
+        if (textChar === "o") return cardAct("open");
         if (textChar === "+" || textChar === "a" || textChar === "f") return cardAct("add");
         if (textChar === "g") return cardAct("go");
         if (textChar === "k" || textChar === "j") return connection_hover.step(textChar === "k" ? -1 : 1);

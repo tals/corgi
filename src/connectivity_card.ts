@@ -608,11 +608,9 @@ function buttonSpans(
   let x = rect.x + rect.w - 2;
   const items: { button: "open" | "go" | "edit" | "stop"; key: string; label: string }[] = [
     { button: "stop", key: "x", label: "stop" },
-    { button: "edit", key: "e", label: "edit" },
-    ...(has_pane
-      ? [{ button: "go" as const, key: can_open ? "g" : "↵", label: can_open ? "pane" : "go to pane" }]
-      : []),
-    ...(can_open ? [{ button: "open" as const, key: "↵", label: "open" }] : []),
+    ...(has_pane ? [{ button: "go" as const, key: "g", label: "pane" }] : []),
+    ...(can_open ? [{ button: "open" as const, key: "o", label: "open" }] : []),
+    { button: "edit", key: "↵", label: "edit" },
   ];
   const gap = items.length >= 4 ? 2 : 3;
   return items.map(b => {
@@ -1199,11 +1197,11 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
   }
   const hint = can_open
     ? has_pane
-      ? "↑↓ select  ↵ open  g pane  e edit  x stop  f forward  esc close"
-      : "↑↓ select   ↵ open   e edit   x stop   f forward   esc close"
+      ? "↑↓ select  ↵ edit  o open  g pane  x stop  f forward  esc close"
+      : "↑↓ select   ↵ edit   o open   x stop   f forward   esc close"
     : has_pane
-      ? "↑↓ select   ↵ pane   e edit   x stop   f forward   esc close"
-      : "↑↓ select   e edit   x stop   f forward   esc close";
+      ? "↑↓ select   ↵ edit   g pane   x stop   f forward   esc close"
+      : "↑↓ select   ↵ edit   x stop   f forward   esc close";
   at(w, x, y + 1, faint, hint, width);
   return null;
 }

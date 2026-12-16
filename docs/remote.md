@@ -378,9 +378,9 @@ one with `x` removes it. Auto-forwarded links remain for the viewer session only
 | --- | --- |
 | `f` / `+` | Forward a port manually (`Tab` / `→` / `:` edits the local port) |
 | `↑` `↓` | Select a port (`j` / `k` when held open) |
-| `Enter` | Open its link again (or jump to the pane serving it when there is no local browser) |
+| `Enter` | Edit the selected forward's local or remote port (`e` also works) |
+| `o` | Open its link again in the browser |
 | `g` | Jump to the remote pane serving the port, when known |
-| `e` | Edit the selected forward's local or remote port |
 | `x` | Stop forwarding it |
 | `Esc` | Close the card (or cancel adding/editing) |
 
