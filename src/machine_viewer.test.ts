@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createServer, type AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
-import { restoreForwards, unreachable } from "./machine_viewer";
+import { restoreForwards, serverInfo, unreachable } from "./machine_viewer";
 import * as portForwards from "./port_forwards";
 
 function freePort(): Promise<number> {
@@ -76,4 +76,39 @@ test("restoreForwards binds pinned local ports before auto ones, skips busy pinn
     second.close();
     await release();
   }
+});
+
+test("serverInfo resolves a port's live pane and workspace › tab label, preferring a live pane", () => {
+  const runtime = {
+    ports: {
+      workspaces: [
+        {
+          id: 1,
+          background: 0,
+          endpoints: [
+            { port: 5173, pane: 99, label: "dead-vite", name: "node" },
+            { port: 5173, pane: 7, label: "vite", name: "node" },
+            { port: 4321, pane: 0, label: "docs", name: "bun" },
+          ],
+        },
+      ],
+    },
+    pane: (id: number) => (id === 7 ? { id } : undefined),
+    workspaces: {
+      owner: (id: number) =>
+        id === 7
+          ? {
+              name: "webapp",
+              model: {
+                tabs: [{ title: "dev server" }],
+                tabForPane: (paneId: number) => (paneId === 7 ? 0 : null),
+              },
+            }
+          : undefined,
+    },
+  } as unknown as Parameters<typeof serverInfo>[0];
+
+  expect(serverInfo(runtime, 5173)).toEqual({ name: "vite", pane: 7, place: "webapp › dev server" });
+  expect(serverInfo(runtime, 4321)).toEqual({ name: "docs", pane: null, place: null });
+  expect(serverInfo(runtime, 9999)).toEqual({ name: "", pane: null, place: null });
 });

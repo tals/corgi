@@ -158,7 +158,7 @@ test("machine card advertises hand and text pointers and reveals the cursor whil
     },
   };
   // Hovering + Forward port advertises the pointing hand.
-  const headingY = rect.y + rect.h - 5;
+  const headingY = rect.y + rect.h - 7;
   u.pointer = { x: rect.x + rect.w - 5, y: headingY };
   expect(frame(null, [], 120, 40, u)).toContain("\x1b]22;pointer\x1b\\");
   // Opening the inline add form shows the terminal cursor and advertises text cursor inside the input.

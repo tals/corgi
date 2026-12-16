@@ -13,6 +13,10 @@ export interface Header {
 export interface Port {
   forward: Forward;
   name: string;
+  /** The remote pane serving the port, when the port tracker knows one. */
+  pane?: number | null;
+  /** Where that pane runs (`workspace › tab`), shown in the status bar when known. */
+  place?: string | null;
 }
 export type AddField = "remote" | "local";
 /** What submitting the inline add-port form asks the viewer to forward. */
@@ -348,7 +352,7 @@ export interface Card {
   /** For a machine whose ports can be forwarded here. */
   ports?: Ports | null;
 }
-export type Button = "open" | "stop" | "add" | "submit";
+export type Button = "open" | "go" | "stop" | "add" | "submit";
 export type AddHit =
   | { kind: "remote"; column: number }
   | { kind: "local"; column: number }
@@ -356,10 +360,14 @@ export type AddHit =
   | { kind: "submit" };
 /** At most this many port rows; more scroll. */
 const port_rows = 6;
+/** The ports' rows besides the port list itself: a blank gap below
+ * measurements, a section divider, the heading, a spacer below it, an
+ * underline separator above the bar, the bar/input row, and the footer hint. */
+const ports_chrome = 7;
 /** At most this many port rows fit in a card of height `h` while keeping
- * its border, header line, divider, bar and footer inside the box. */
+ * its border, divider, bar and footer inside the box. */
 function maxPortRoom(h: number): number {
-  return Math.max(1, Math.min(port_rows, h - 8));
+  return Math.max(1, Math.min(port_rows, h - (ports_chrome + 3)));
 }
 
 let row: string,
@@ -377,7 +385,8 @@ let row: string,
   field_muted: string,
   field_focus: string,
   field_idle: string,
-  rule_style: string;
+  rule_style: string,
+  status_underline: string;
 palette.derived(() => {
   row = new palette.Style({ fg: "text", bg: "selected" }).sgr();
   row_faint = new palette.Style({ fg: "muted", bg: "selected" }).sgr();
@@ -400,6 +409,7 @@ palette.derived(() => {
   field_focus = new palette.Style({ fg: "accent", bg: "selected", bold: true }).sgr();
   field_idle = new palette.Style({ fg: "line", bg: "selected" }).sgr();
   rule_style = new palette.Style({ fg: "line", bg: "surface" }).sgr();
+  status_underline = new palette.Style({ fg: "text", bg: "surface" }).sgr() + "\x1b[4m" + palette.underline("line");
 });
 function barStyle(fg: palette.Token, hovered: boolean, bold = false): string {
   return `\x1b[0m${bold ? "\x1b[1m" : ""}${hovered ? palette.bgRgb(bar_hover_bg) : palette.bg("bg")}${palette.fg(fg)}`;
@@ -410,7 +420,7 @@ function barStyle(fg: palette.Token, hovered: boolean, bold = false): string {
  * bar/input row, and the footer hint. Reserving one row when empty keeps
  * the first added forward from clipping the measurements above. */
 function portsHeight(ports: Ports): number {
-  return Math.max(1, ports.list.length ? ports.room : 1) + 5;
+  return Math.max(1, ports.list.length ? ports.room : 1) + ports_chrome;
 }
 function portsTop(rect: Rect, ports: Ports): number {
   return rect.y + rect.h - 1 - portsHeight(ports);
@@ -521,17 +531,24 @@ function addLayout(rect: Rect, adding: AddPort): AddLayout {
 export function portAt(card: Card, x: number, y: number): Forward | null {
   const ports = card.ports;
   if (!ports?.list.length || x <= card.rect.x || x >= card.rect.x + card.rect.w - 1) return null;
-  const first = barY(card.rect) - ports.room,
+  const first = barY(card.rect) - 1 - ports.room,
     i = y - first;
   return i >= 0 && i < ports.room ? (ports.list[ports.offset + i]?.forward ?? null) : null;
+}
+function selectedPort(ports: Ports): Port | null {
+  return ports.selected ? (ports.list.find(p => p.forward === ports.selected) ?? null) : null;
 }
 function buttonSpans(
   rect: Rect,
   can_open = true,
-): { button: "open" | "stop"; key: string; label: string; x: number; width: number }[] {
+  has_pane = false,
+): { button: "open" | "go" | "stop"; key: string; label: string; x: number; width: number }[] {
   let x = rect.x + rect.w - 2;
-  const items: { button: "open" | "stop"; key: string; label: string }[] = [
+  const items: { button: "open" | "go" | "stop"; key: string; label: string }[] = [
     { button: "stop", key: "x", label: "stop" },
+    ...(has_pane
+      ? [{ button: "go" as const, key: can_open ? "g" : "↵", label: can_open ? "pane" : "go to pane" }]
+      : []),
     ...(can_open ? [{ button: "open" as const, key: "↵", label: "open" }] : []),
   ];
   return items.map(b => {
@@ -555,7 +572,11 @@ export function buttonAt(card: Card, x: number, y: number): Button | null {
     return null;
   }
   if (!ports.pinned || !ports.list.length || y !== barY(card.rect)) return null;
-  return buttonSpans(card.rect, ports.can_open !== false).find(b => x >= b.x - 1 && x <= b.x + b.width)?.button ?? null;
+  const has_pane = selectedPort(ports)?.pane != null;
+  return (
+    buttonSpans(card.rect, ports.can_open !== false, has_pane).find(b => x >= b.x - 1 && x <= b.x + b.width)?.button ??
+    null
+  );
 }
 /** What interactive part of the add-port bar is under (`x`, `y`). */
 export function addHit(card: Card, x: number, y: number): AddHit | null {
@@ -759,7 +780,7 @@ export class Hover {
     const count = ports?.length ?? 0;
     if (!this.size || this.size.cols !== cols || this.size.rows !== rows) {
       const wanted = Math.min(port_rows, count),
-        section = ports ? Math.max(1, wanted) + 5 : 0,
+        section = ports ? Math.max(1, wanted) + ports_chrome : 0,
         h = Math.min(rows - 2, lines.length + 2 + section),
         room = Math.min(wanted, maxPortRoom(h));
       this.size = { cols, rows, room, h };
@@ -974,7 +995,7 @@ function drawAddBar(w: text.Writer, rect: Rect, ports: Ports, adding: AddPort): 
   else if (adding.submitting) at(w, x, y + 1, muted, "Forwarding…", width);
   else {
     const hint =
-      adding.focus === "remote" ? "↵ forward  tab edit local  esc cancel" : "↵ forward  tab remote  esc cancel";
+      adding.focus === "remote" ? "↵ forward   tab edit local   esc cancel" : "↵ forward   tab remote   esc cancel";
     at(w, x, y + 1, faint, hint, width);
   }
 
@@ -983,12 +1004,20 @@ function drawAddBar(w: text.Writer, rect: Rect, ports: Ports, adding: AddPort): 
   return { x: layout.remote_x + 1 + Math.min(input_inner - 1, adding.remote_caret), y };
 }
 
+function drawStatusUnderline(w: text.Writer, rect: Rect, y: number): void {
+  if (y <= rect.y || y >= rect.y + rect.h - 1) return;
+  w.write(w.cup(y + 1, rect.x + 2) + status_underline);
+  w.splat(" ", Math.max(0, rect.w - 2));
+  w.write("\x1b[24;59m");
+}
+
 function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: number } | null {
   const x = rect.x + 2,
     width = rect.w - 4,
     top = portsTop(rect, ports),
     rule = top + 1,
     heading = top + 2,
+    first = heading + 2,
     plain = new palette.Style({ fg: "text", bg: "surface" }).sgr(),
     faint = new palette.Style({ fg: "faint", bg: "surface" }).sgr(),
     muted = new palette.Style({ fg: "muted", bg: "surface" }).sgr();
@@ -1023,7 +1052,7 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
       state_width = Math.min(17, Math.max(0, width - 7 - here_width - 1)),
       name_width = Math.max(0, width - 7 - here_width - state_width - 2);
     ports.list.slice(ports.offset, ports.offset + ports.room).forEach((port, i) => {
-      const y = heading + 1 + i,
+      const y = first + i,
         chosen = !ports.adding && port.forward === ports.selected,
         { label, color } = status(port.forward),
         text_style = chosen ? row : plain,
@@ -1039,50 +1068,65 @@ function drawPorts(w: text.Writer, rect: Rect, ports: Ports): { x: number; y: nu
       at(w, x + width - Math.min(state_width, text.displayWidth(label)), y, state, label, state_width);
     });
   } else if (ports.adding) {
-    at(w, x, heading + 1, muted, "Forward a remote port to localhost on this computer", width);
+    at(w, x, first, muted, "Forward a remote port to localhost on this computer", width);
   }
 
-  if (ports.adding) return drawAddBar(w, rect, ports, ports.adding);
+  const y = barY(rect);
+  if (ports.adding) {
+    drawStatusUnderline(w, rect, y - 1);
+    return drawAddBar(w, rect, ports, ports.adding);
+  }
 
   const can_open = ports.can_open !== false;
-  const y = barY(rect);
   if (!ports.list.length) {
     at(
       w,
       x,
-      heading + 1,
+      first,
       muted,
       can_open
         ? "Open a localhost link from this machine, or forward a port"
         : "Forward a remote port to localhost on this computer",
       width,
     );
+    drawStatusUnderline(w, rect, y);
     at(w, x, y + 1, faint, "+ forward port", width);
     return null;
   }
   if (!ports.pinned) {
+    drawStatusUnderline(w, rect, y);
     at(w, x, y + 1, faint, "↑↓ or click to select · + forward port", width);
     return null;
   }
+  drawStatusUnderline(w, rect, y - 1);
   w.write(w.cup(y + 1, rect.x + 2) + bar);
   w.splat(" ", Math.max(0, rect.w - 2));
-  const spans = buttonSpans(rect, can_open),
+  const chosen = selectedPort(ports),
+    has_pane = chosen?.pane != null,
+    spans = buttonSpans(rect, can_open, has_pane),
     left = spans.at(-1)!.x - 2 - x;
-  const summary =
-    ports.notice || (can_open ? ports.selected?.url : ports.selected ? `localhost:${ports.selected.local}` : "") || "";
-  at(w, x, y, bar, summary, left);
+  if (ports.notice) {
+    at(w, x, y, bar, ports.notice, left);
+  } else if (chosen) {
+    const head = can_open ? chosen.forward.url : `localhost:${chosen.forward.local}`;
+    at(w, x, y, bar, head, left);
+    if (chosen.place) {
+      const used = text.displayWidth(head);
+      at(w, x + used, y, bar_faint, ` · ${chosen.place}`, Math.max(0, left - used));
+    }
+  }
   for (const b of spans) {
     const off = ports.selected === null;
     at(w, b.x, y, off ? bar_off : bar_key, b.key, 1);
     at(w, b.x + 2, y, off ? bar_off : bar_faint, b.label, text.displayWidth(b.label));
   }
-  at(
-    w,
-    x,
-    y + 1,
-    faint,
-    can_open ? "↑↓ select  ↵ open  x stop  + forward  esc close" : "↑↓ select  x stop  + forward  esc close",
-    width,
-  );
+  const hint = can_open
+    ? has_pane
+      ? "↑↓ select   ↵ open   g pane   x stop   + forward   esc close"
+      : "↑↓ select   ↵ open   x stop   + forward   esc close"
+    : has_pane
+      ? "↑↓ select   ↵ pane   x stop   + forward   esc close"
+      : "↑↓ select   x stop   + forward   esc close";
+  at(w, x, y + 1, faint, hint, width);
   return null;
 }

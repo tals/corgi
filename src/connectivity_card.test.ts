@@ -155,7 +155,7 @@ test("the machine card holds open as the resource card does: hover selects, a cl
   const ports = [5173, 3000, 8080].map(port => ({ forward: forward(port), name: "" }));
   hover.move(header, 20, 2, 0);
   let card = hover.update(atlas, 120, 40, 1000, ports)!;
-  const rowY = (i: number) => card.rect.y + card.rect.h - 3 - card.ports!.room + i;
+  const rowY = (i: number) => card.rect.y + card.rect.h - 4 - card.ports!.room + i;
   expect(card.ports!.room).toBe(3);
   // Hovering a port selects it, held or not.
   hover.move(null, card.rect.x + 5, rowY(1), 1100);
@@ -177,7 +177,7 @@ test("the machine card holds open as the resource card does: hover selects, a cl
     text = screen(card);
   expect(text).toContain("http://localhost:8080/");
   expect(text).toContain("↵ open   x stop");
-  expect(text).toContain("↑↓ select  ↵ open  x stop  + forward  esc close");
+  expect(text).toContain("↑↓ select   ↵ open   x stop   + forward   esc close");
   expect(buttonAt(card, card.rect.x + card.rect.w - 4, bar)).toBe("stop");
   expect(buttonAt(card, card.rect.x + card.rect.w - 11, bar)).toBe("open");
   // A stopped port leaves its row empty: the card keeps its size and place.
@@ -224,7 +224,7 @@ test("the pointer heading from the header to the card keeps it a moment", () => 
   // Straight down isn't toward it.
   hover.move(header, 10, 2, 2000);
   hover.update(atlas, 120, 40, 3000, []);
-  hover.move(null, 10, 4, 3100);
+  hover.move(null, 10, 5, 3100);
   expect(hover.card).toBeNull();
 });
 
@@ -262,7 +262,7 @@ test("manual port forward button opens an inline form with default local port pr
     header = { machine: "atlas", rect: new Rect(1, 2, 30, 1) };
   hover.move(header, 20, 2, 0);
   const before = hover.update(atlas, 120, 40, 1000, [])!;
-  const headingY = before.rect.y + before.rect.h - 5;
+  const headingY = before.rect.y + before.rect.h - 7;
   const btnX = before.rect.x + before.rect.w - 4;
   expect(buttonAt(before, btnX, headingY)).toBe("add");
   expect(pointerShape(before, btnX, headingY)).toBe("pointer");
@@ -442,4 +442,48 @@ test("card still exposes manual port forwarding without a desktop browser and om
   const bar = pinned.rect.y + pinned.rect.h - 3;
   expect(buttonAt(pinned, pinned.rect.x + pinned.rect.w - 4, bar)).toBe("stop");
   expect(buttonAt(pinned, pinned.rect.x + pinned.rect.w - 11, bar)).toBeNull();
+});
+
+test("card shows jump-to-pane when a forwarded port belongs to a live pane and separates status bar with an underline", () => {
+  const hover = new Hover(),
+    atlas = connection("atlas"),
+    header = { machine: "atlas", rect: new Rect(1, 2, 30, 1) };
+  const ports = [
+    { forward: forward(5173, 5173), name: "vite", pane: 7, place: "webapp › dev server" },
+    { forward: forward(4321, 8080), name: "docs", pane: null, place: null },
+  ];
+  hover.move(header, 10, 2, 0);
+  hover.update(atlas, 120, 40, 1000, ports, true);
+  hover.pin();
+  const withPane = hover.update(atlas, 120, 40, 1010, ports, true)!;
+  const w = new Writer();
+  draw(w, withPane);
+  const raw = w.buffered();
+  const bar = withPane.rect.y + withPane.rect.h - 3;
+  // Status bar gets an underline separator on the spacer row directly above it.
+  expect(raw).toContain(`\x1b[${bar};${withPane.rect.x + 2}H`);
+  expect(raw).toContain("\x1b[4m");
+
+  const withPaneText = screen(withPane);
+  expect(withPaneText).toContain("http://localhost:5173/ · webapp › dev server");
+  expect(withPaneText).toContain("↵ open   g pane   x stop");
+  expect(withPaneText).toContain("↑↓ select   ↵ open   g pane   x stop   + forward   esc close");
+  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 4, bar)).toBe("stop");
+  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 13, bar)).toBe("go");
+  expect(buttonAt(withPane, withPane.rect.x + withPane.rect.w - 22, bar)).toBe("open");
+
+  // Without a desktop browser, Enter promotes directly to go to pane.
+  const headless = hover.update(atlas, 120, 40, 1020, ports, false)!;
+  const headlessText = screen(headless);
+  expect(headlessText).toContain("localhost:5173 · webapp › dev server");
+  expect(headlessText).toContain("↵ go to pane   x stop");
+  expect(headlessText).toContain("↑↓ select   ↵ pane   x stop   + forward   esc close");
+  expect(buttonAt(headless, headless.rect.x + headless.rect.w - 15, bar)).toBe("go");
+
+  // Stepping to a port without a pane hides the jump-to-pane action.
+  hover.step(1);
+  const withoutPane = hover.update(atlas, 120, 40, 1030, ports, true)!;
+  const withoutPaneText = screen(withoutPane);
+  expect(withoutPaneText).not.toContain("g pane");
+  expect(withoutPaneText).toContain("↵ open   x stop");
 });

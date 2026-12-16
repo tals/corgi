@@ -377,8 +377,9 @@ one with `x` removes it. Auto-forwarded links remain for the viewer session only
 | Key | Does |
 | --- | --- |
 | `+` | Forward a port manually (`Tab` / `→` / `:` edits the local port) |
-| `↑` `↓` | Select a port |
-| `Enter` | Open its link again: the one it was made for, or the last one opened through Corgi |
+| `↑` `↓` | Select a port (`j` / `k` when held open) |
+| `Enter` | Open its link again (or jump to the pane serving it when there is no local browser) |
+| `g` | Jump to the remote pane serving the port, when known |
 | `x` | Stop forwarding it |
 | `Esc` | Close the card (or cancel adding) |
 

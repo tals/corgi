@@ -209,7 +209,7 @@ export async function run(
   const cardPorts = (endpoint: Endpoint | null): connectivityCard.Port[] | null =>
     endpoint?.machine.forwards?.list.map(forward => ({
       forward,
-      name: serverName(endpoint.machine.runtime.ports, forward.port),
+      ...serverInfo(endpoint.machine.runtime, forward.port),
     })) ?? null;
   const closeCard = () => {
     connection_hover.clear();
@@ -295,6 +295,18 @@ export async function run(
       connection_hover.notice = `Stopped forwarding ${endpoint!.name}:${forward.port}`;
       return;
     }
+    if (button === "go") {
+      const { pane } = serverInfo(endpoint!.machine.runtime, forward.port);
+      if (pane === null) {
+        connection_hover.notice = "Not running in a pane on this machine";
+        return;
+      }
+      if (endpoint === active) {
+        closeCard();
+        view.focusPane(pane);
+      } else choose(endpoint!, { pane });
+      return;
+    }
     if (!host.opens_desktop) return;
     try {
       openers.open(forward.url);
@@ -343,12 +355,22 @@ export async function run(
       case "down":
         return connection_hover.step(name === "up" ? -1 : 1);
       case "enter":
-        return cardAct("open");
+        if (host.opens_desktop) return cardAct("open");
+        {
+          const endpoint = endpoints.find(e => e.name === connection_hover.machine),
+            forward = connection_hover.selected;
+          if (endpoint && forward && serverInfo(endpoint.machine.runtime, forward.port).pane !== null)
+            return cardAct("go");
+        }
+        return;
       case "x":
       case "delete":
         return cardAct("stop");
       case "add":
         return cardAct("add");
+      default:
+        if (textChar === "g") return cardAct("go");
+        if (textChar === "k" || textChar === "j") return connection_hover.step(textChar === "k" ? -1 : 1);
     }
   };
   const remoteFiles = (machine: number) => {
@@ -1105,15 +1127,27 @@ export async function restoreForwards(
     } catch {}
   }
 }
-/** What serves `port` on the machine, as its port tracker names it. */
-function serverName(
-  snapshot: { workspaces?: { endpoints?: { port: number; label?: string; name?: string }[] }[] },
+/** What serves `port` on the machine, and which live pane holds it when known. */
+export function serverInfo(
+  runtime: Pick<Endpoint["machine"]["runtime"], "ports" | "pane" | "workspaces">,
   port: number,
-): string {
-  for (const work of snapshot.workspaces ?? [])
-    for (const endpoint of work.endpoints ?? [])
-      if (endpoint.port === port) return endpoint.label || endpoint.name || "";
-  return "";
+): { name: string; pane: number | null; place: string | null } {
+  let fallback: { name: string; pane: null; place: null } | null = null;
+  for (const work of runtime.ports.workspaces ?? []) {
+    for (const ep of work.endpoints ?? []) {
+      if (ep.port !== port) continue;
+      const name = ep.label || ep.name || "";
+      const pane = ep.pane && runtime.pane(ep.pane) ? ep.pane : null;
+      if (pane !== null) {
+        const ws = runtime.workspaces.owner(pane);
+        const tab = ws?.model.tabForPane(pane) ?? null;
+        const place = ws && tab !== null ? `${ws.name} › ${ws.model.tabs[tab].title || `tab ${tab + 1}`}` : null;
+        return { name, pane, place };
+      }
+      fallback ??= { name, pane: null, place: null };
+    }
+  }
+  return fallback ?? { name: "", pane: null, place: null };
 }
 /** The web scheme of `port` on the machine, when its port tracker knows it. */
 function serverScheme(
