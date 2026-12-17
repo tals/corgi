@@ -90,6 +90,11 @@ agents inside folded groups, sections, and machines; click a badge to unfold
 them if needed and center the nearest agents it counts without changing focus.
 [Workspace activity and worktrees](workspaces.md) explains its indicators.
 
+In **Dual View** and **Unified View**, focus the agent list with **prefix a**.
+Use **Space** to toggle individual agents or **Shift+↑/↓** to extend a range.
+Press **m** to star, unstar, mark unread, or close the [selected agents](agent-selection.md).
+Switching layouts keeps the selection, including agents hidden in the new view.
+
 You can also switch layouts with `corgi action compact-sidebar`.
 In **Unified View**, click a workspace's bar (outside its Git and worktree controls)
 to fold or unfold it (or select an empty workspace in **By Workspace**), or drag it to reorder workspaces.
@@ -284,6 +289,12 @@ tmux tab numbering starts at zero; other presets start at one.
 | Close workspace |  |  | `prefix D` | `Cmd+Shift+W` |
 | Find agent | `prefix g` | `prefix G` | `prefix f` | `Cmd+Shift+P`, `prefix g` |
 | Choose agent | `prefix a` |  |  | `prefix a` |
+| Agents: toggle selection | `Space` | `Space` | `Space` | `Space` |
+| Agents: select consecutive agents | `v` | `v` | `v` | `v` |
+| Agents: select all shown | `a` | `a` | `a` | `a` |
+| Agents: extend selection up | `Shift+↑` | `Shift+↑` | `Shift+↑` | `Shift+↑` |
+| Agents: extend selection down | `Shift+↓` | `Shift+↓` | `Shift+↓` | `Shift+↓` |
+| Agents: selection actions | `m` | `m` | `m` | `m` |
 | Next agent | `prefix ]` |  |  | `prefix ]` |
 | Previous agent | `prefix [` |  |  | `prefix [` |
 | Last visited agent | `prefix Tab` |  |  | `prefix Tab` |

@@ -36,6 +36,12 @@ $.requests|session.command.command|agent.pin.before?: one of
 $.requests|session.command.command|agent.pin.before?|pane: u32
 $.requests|session.command.command|agent.pin.before?|headless: u32
 $.requests|session.command.command|agent.pin.pinned: bool
+$.requests|session.command.command|agent.pin.expected: optional
+$.requests|session.command.command|agent.pin.expected?.provider: provider
+$.requests|session.command.command|agent.pin.expected?.session: string
+$.requests|session.command.command|agent.pin.expected?.conversation: u32
+$.requests|session.command.command|agent.pin.expected?.binding: optional
+$.requests|session.command.command|agent.pin.expected?.binding?: u64
 $.requests|session.command.command|agent.place.workspace: u32
 $.requests|session.command.command|agent.place.target: one of
 $.requests|session.command.command|agent.place.target|pane: u32
@@ -149,6 +155,12 @@ $.requests|session.command.command|pane.split.command: optional
 $.requests|session.command.command|pane.split.command?: string
 $.requests|session.command.command|pane.split.title: string
 $.requests|session.command.command|pane.close.target: u32
+$.requests|session.command.command|pane.close.expected: optional
+$.requests|session.command.command|pane.close.expected?.provider: provider
+$.requests|session.command.command|pane.close.expected?.session: string
+$.requests|session.command.command|pane.close.expected?.conversation: u32
+$.requests|session.command.command|pane.close.expected?.binding: optional
+$.requests|session.command.command|pane.close.expected?.binding?: u64
 $.requests|session.command.command|tab.close.target: u32
 $.requests|session.command.command|pane.restore.workspace: u32
 $.requests|session.command.command|pane.wake.target: u32

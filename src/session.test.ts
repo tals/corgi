@@ -9,6 +9,8 @@ import * as worktrees from "./worktrees";
 import { parseInventory } from "./trackers/worktrees";
 import { Path } from "./bounded_text";
 import { addPane } from "./fixtures/runtime";
+import { FakeClient } from "./fixtures/headless_client";
+import { Session } from "./headless";
 const ctx = { socket: "/tmp/corgi-test", executable: "/bin/corgi", theme: {} };
 function setup() {
   const r = new Runtime(),
@@ -18,6 +20,66 @@ function setup() {
   return { r, home, away };
 }
 const topology = (r: Runtime) => stringify(r.workspaces.items.map(w => w.model));
+test("delayed bulk actions cannot star, unstar or close a replacement conversation", async () => {
+  const { r, home } = setup();
+  try {
+    const pane = addPane(r, home),
+      target = { pane: pane.id },
+      first = r.conversations.get("codex", "first"),
+      next = r.conversations.get("codex", "next");
+    pane.attachment.select(first);
+    const expected = {
+      provider: first.provider(),
+      session: first.state.sessionId(),
+      conversation: first.id,
+      binding: pane.attachment.generation,
+    };
+    const pin = (pinned: boolean) =>
+      execute(r, ctx, { "agent.pin": { workspace: home.id, target, pinned, before: null, expected } });
+    const close = () => execute(r, ctx, { "pane.close": { target: pane.id, expected } });
+    pane.attachment.select(next);
+    await expect(pin(true)).rejects.toThrow("StaleAgent");
+    expect(home.pinned_agents.has(target)).toBe(false);
+    r.starAgent(home, target, true);
+    await expect(pin(false)).rejects.toThrow("StaleAgent");
+    expect(home.pinned_agents.has(target)).toBe(true);
+    await expect(close()).rejects.toThrow("StaleAgent");
+    expect(r.pane(pane.id)?.attachment.actor).toBe(next);
+    // Even returning to the same session has a new binding.
+    pane.attachment.select(first);
+    await expect(close()).rejects.toThrow("StaleAgent");
+    expect(r.pane(pane.id)?.attachment.actor).toBe(first);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a headless star checks the selected session and conversation before changing pins", async () => {
+  const { r, home } = setup();
+  try {
+    const session = new Session(1, "claude", "/tmp", new FakeClient());
+    session.workspace_id = home.id;
+    session.session = "first";
+    const actor = r.conversations.get(session.provider, session.session);
+    session.attachment.select(actor);
+    r.sessions.push(session);
+    const target = { headless: session.id },
+      expected = { provider: session.provider, session: session.session, conversation: actor.id, binding: null };
+    const pin = () =>
+      execute(r, ctx, protocol.decodeCommand({ "agent.pin": { workspace: home.id, target, expected } }));
+    session.session = "next";
+    await expect(pin()).rejects.toThrow("StaleAgent");
+    session.session = "first";
+    session.attachment.select(r.conversations.get(session.provider, "other"));
+    await expect(pin()).rejects.toThrow("StaleAgent");
+    expect(home.pinned_agents.has(target)).toBe(false);
+    session.attachment.select(actor);
+    await pin();
+    expect(home.pinned_agents.has(target)).toBe(true);
+  } finally {
+    r.destroy();
+  }
+});
 test("moving launcher rows atomically persists order and visibility only in the selected workspace", async () => {
   const { r, home, away } = setup();
   try {
@@ -131,7 +193,7 @@ test("the first snapshot places a reopened conversation without waiting for disc
     worktrees.recordPlacement(actor.state, home.worktrees.common_dir, [
       { target: { pane: id }, path: "/tmp/linked", source: "write", stale: false },
     ]);
-    await execute(r, ctx, { "pane.close": { target: id } });
+    await execute(r, ctx, { "pane.close": { target: id, expected: null } });
     const reopened = await execute(r, ctx, {
       "agent.resume": {
         workspace: home.id,

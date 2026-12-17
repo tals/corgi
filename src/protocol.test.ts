@@ -142,12 +142,24 @@ test("a session command stays strict inside a lenient request", () => {
   expect(
     protocol.decode("session.command", { op: "session.command", newer: 1, command: { "pane.close": { target: 3 } } })
       .command,
-  ).toEqual({ "pane.close": { target: 3 } });
+  ).toEqual({ "pane.close": { target: 3, expected: null } });
   expect(() => protocol.decode("session.command", { command: { "pane.close": { target: 3, newer: 1 } } })).toThrow(
     "UnknownField",
   );
   expect(() => protocol.decode("session.command", { command: { "pane.move": { target: 3 } } })).toThrow("MissingField");
   expect(() => protocol.decode("session.command", {})).toThrow("MissingField");
+});
+test("bulk pin and close require a complete identity when guarded and preserve wide bindings", () => {
+  const expected = { provider: "codex", session: "s", conversation: 7, binding: 0xffffffffffffffffn };
+  for (const [op, payload] of [
+    ["agent.pin", { target: { pane: 3 }, workspace: 1 }],
+    ["pane.close", { target: 3 }],
+  ] as const) {
+    const command = (guard: unknown) => protocol.decodeCommand({ [op]: { ...payload, expected: guard } });
+    expect(command(expected)).toMatchObject({ [op]: { expected } });
+    expect(() => command({ session: "s" })).toThrow("MissingField");
+    expect(() => command({ ...expected, extra: 1 })).toThrow("UnknownField");
+  }
 });
 test("shared arrangement round trip is independent of viewer selection", () => {
   const original = new Model(),
