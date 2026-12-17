@@ -47,13 +47,18 @@ The sidebar defaults to **⊟ Dual View → By Workspace** with **Adaptive** ord
 and the current workspace's agents below grouped by activity.
 Open the dropdown next to **agents** and hover a view or move with ↑/↓ to preview it.
 Click a view or press Enter to keep it, or click a view's inline sort state (`Adaptive ▶ ● ○ ›` / `Manual ›`)
-or press → to slide to **Agent sort options** for that view. Each view remembers its own sticky sort preference (**Adaptive** by default). Esc or ← slides back to the views; Esc dismisses the menu.
+or press → to open that view's options. Each view remembers its own sort preference (**Adaptive** by default).
+Esc or ← slides back to the views. Esc dismisses the menu.
 In **Corgi setup → UI Style**, **Sidebar position** selects Left, Top, or Auto.
-**Sidebar style** offers the same views and per-view **Agent sort options** (**Adaptive** or **Manual**) as the agents dropdown.
+**Sidebar style** offers the same views and options as the agents dropdown.
+
+Open **›** beside either **Unified View** layout and turn on **Show turn status** to see a working
+agent's activity below its name. The line disappears when the agent stops working. This setting
+applies to both Unified layouts and defaults to off (`sidebar_turn_status` in `config.json`).
 
 Under **Unified View**, **By Workspace** shows every workspace and its agents in one tree.
 With **Adaptive** order, each workspace shows starred agents first, followed by working, ready,
-idle, and done agents without section headers. **Unified View → All agents** shows one row per agent across
+idle, and done agents without section headers. **Unified View → All agents** shows one row per agent by default across
 workspaces—grouped by activity sections under **Adaptive** order, or by workspace under **Manual** order.
 As you scroll, the workspace name stays above its agents, with the linked worktree name beneath it
 when applicable. Click a workspace heading to fold or expand it. Ctrl-click to apply the same change

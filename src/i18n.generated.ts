@@ -394,6 +394,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
       `智能体控制（--json 将守护进程的响应以 JSON 输出）：`,
     '["Agent default"]': () => `智能体默认值`,
     '["Agent launch command"]': () => `智能体启动命令`,
+    '["Agent options"]': () => `智能体选项`,
     '["Agent or new terminal"]': () => `智能体或新终端`,
     '["Agent settings are shared; order and visibility belong to each workspace."]': () =>
       `智能体设置全局共享；顺序和可见性则属于各自的工作区。`,
@@ -1011,6 +1012,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Show less"]': () => `收起`,
     '["Show resources"]': () => `显示资源`,
     '["Show startup waits"]': () => `显示启动等待`,
+    '["Show turn status"]': () => `显示回合状态`,
     '["Show worktrees"]': () => `显示工作树`,
     '["Sidebar position"]': () => `侧栏位置`,
     '["Sidebar style"]': () => `侧栏样式`,
@@ -1922,6 +1924,7 @@ ${v1} 使用该账号。
       `エージェント操作（--jsonでデーモンの応答をJSON出力）：`,
     '["Agent default"]': () => `エージェントの既定値`,
     '["Agent launch command"]': () => `エージェントの起動コマンド`,
+    '["Agent options"]': () => `エージェントのオプション`,
     '["Agent or new terminal"]': () => `エージェントか新しい端末`,
     '["Agent settings are shared; order and visibility belong to each workspace."]': () =>
       `エージェント設定は共有され、順序と表示設定はワークスペースごとに保存されます。`,
@@ -2561,6 +2564,7 @@ ${v1} 使用该账号。
     '["Show less"]': () => `折りたたむ`,
     '["Show resources"]': () => `リソースを表示`,
     '["Show startup waits"]': () => `起動待ちを表示`,
+    '["Show turn status"]': () => `ターンの状態を表示`,
     '["Show worktrees"]': () => `ワークツリーを表示`,
     '["Sidebar position"]': () => `サイドバーの位置`,
     '["Sidebar style"]': () => `サイドバーのスタイル`,
@@ -3474,6 +3478,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
       `에이전트 제어(--json은 데몬 응답을 JSON으로 출력):`,
     '["Agent default"]': () => `에이전트 기본값`,
     '["Agent launch command"]': () => `에이전트 실행 명령`,
+    '["Agent options"]': () => `에이전트 옵션`,
     '["Agent or new terminal"]': () => `에이전트 또는 새 터미널`,
     '["Agent settings are shared; order and visibility belong to each workspace."]': () =>
       `에이전트 설정은 공유되며 순서와 표시 여부는 작업 공간별로 관리합니다.`,
@@ -4109,6 +4114,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Show less"]': () => `접기`,
     '["Show resources"]': () => `리소스 표시`,
     '["Show startup waits"]': () => `시작 대기 표시`,
+    '["Show turn status"]': () => `턴 상태 표시`,
     '["Show worktrees"]': () => `작업 트리 표시`,
     '["Sidebar position"]': () => `사이드바 위치`,
     '["Sidebar style"]': () => `사이드바 스타일`,
@@ -5469,6 +5475,7 @@ profile/ID, имя копии или command/N — как в выводе launch
       `Управление агентами (--json выводит ответ сервера в JSON):`,
     '["Agent default"]': () => `По умолчанию у агента`,
     '["Agent launch command"]': () => `Команда запуска агента`,
+    '["Agent options"]': () => `Параметры агента`,
     '["Agent or new terminal"]': () => `Агент или новый терминал`,
     '["Agent settings are shared; order and visibility belong to each workspace."]': () =>
       `Настройки агентов общие; порядок и видимость задаются отдельно для каждого пространства.`,
@@ -6177,6 +6184,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Show less"]': () => `Свернуть`,
     '["Show resources"]': () => `Показать ресурсы`,
     '["Show startup waits"]': () => `Показать ожидающие запуски`,
+    '["Show turn status"]': () => `Показывать статус хода`,
     '["Show worktrees"]': () => `Показать рабочие деревья`,
     '["Sidebar position"]': () => `Положение боковой панели`,
     '["Sidebar style"]': () => `Стиль боковой панели`,

@@ -33,6 +33,21 @@ import * as state_formats from "./persist/state_formats";
 import * as keybindings from "./keybindings";
 import { flock } from "./native_bridge";
 
+test("Unified turn status defaults off and saves only in config.json", async () => {
+  const { root, where } = await scratch("turn-status");
+  try {
+    expect(read(where).sidebar_turn_status).toBe(false);
+    update({ sidebar_turn_status: true }, where);
+    expect(await json(where.config)).toEqual({ sidebar_turn_status: true });
+    expect(read(where).sidebar_turn_status).toBe(true);
+    await put(where.config, { sidebar_turn_status: "yes" });
+    expect(inspectConfig(where).problems[0].text).toContain("sidebar_turn_status");
+    expect(read(where).sidebar_turn_status).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("prefix settings migrate before live reload and reject stale editor writes", async () => {
   const { root, where } = await scratch("preferences-prefix");
   try {

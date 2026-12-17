@@ -1233,7 +1233,7 @@ test("sidebar preview keeps Kitty brand marks on uncovered rows while clipping u
     }),
   );
   const commands = pictures.commands();
-  // Rows below the 5-row Agent sort options menu keep their brand marks, while covered rows above them are cut.
+  // Rows below the 6-row Agent options menu keep their brand marks, while covered rows above them are cut.
   expect(commands).toContain("\x1b[10;5H\x1b_Ga=p");
   expect(commands).not.toContain("\x1b[5;5H\x1b_Ga=p");
 });

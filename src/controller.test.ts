@@ -2059,7 +2059,71 @@ test("compact All agents shares manual order and pins the workspace and worktree
   }
 });
 
-test("the layout menu previews behind a fixed anchor, keeps sticky sort per view, slides into Agent sort options, and saves only on click or Enter", async () => {
+test("Unified turn status expands only working agents and follows the turn in both layouts", async () => {
+  const { s } = recording(pair());
+  s.width = 100;
+  s.height = 30;
+  s.prefs.sidebar_render = "unified_workspace";
+  const agent = s.runtime.pane(1).agent;
+  agent.state = "working";
+  agent.activity = "Reading config";
+  const save = spyOn(preferences, "update").mockImplementation(() => {});
+  const lines = () => screen.lines(s.frame(), s.width, s.height);
+  const heights = () =>
+    (s.agentEntries(true) as sidebar.Entry[]).filter(e => sidebar.isAgent(e.target)).map(sidebar.View.height);
+  try {
+    expect(heights()).toEqual([1, 1, 1]);
+    const view = s.sidebarView(s.agentEntries()) as sidebar.View;
+    const x = view.scopeStart() + 1,
+      y = view.middle() + 1;
+    await s.input(bytes(`\x1b[<0;${x};${y}M\x1b[<0;${x};${y}m\x1b[C`));
+    s.scope_menu.transition.tick(Date.now() + 500);
+    expect(lines().join("\n")).toMatch(/Show turn status +Off/);
+    await s.input(bytes("\x1b[B\x1b[B"));
+    expect(save).not.toHaveBeenCalled();
+    await s.input(bytes("\r"));
+    expect(save).toHaveBeenLastCalledWith({ sidebar_turn_status: true });
+    expect(lines().join("\n")).toMatch(/Show turn status +On/);
+    const b = s.scope_menu.bounds(view, s.width, s.height);
+    await s.input(bytes(`\x1b[<0;${b.x + 6};${b.y + 5}M\x1b[<0;${b.x + 6};${b.y + 5}m`));
+    expect(save).toHaveBeenLastCalledWith({ sidebar_turn_status: false });
+    expect(heights()).toEqual([1, 1, 1]);
+    await s.input(bytes("\x1b[27u\x1b[27u"));
+    s.reloadSettings({
+      prefs: Object.assign(new preferences.Preferences(), {
+        sidebar_render: "unified_workspace",
+        sidebar_turn_status: true,
+      }),
+      problems: [],
+    });
+    const rows = lines();
+    const top = rows.findIndex(line => line.slice(0, view.width).includes("agent 1"));
+    expect(rows[top + 1]).toContain("Reading config");
+    expect(rows[top + 2]).toContain("agent 2");
+    const side = s.sidebarView(s.agentEntries()) as sidebar.View;
+    expect(side.hit(5, top + 1)).toEqual(side.hit(5, top));
+    expect(side.hit(5, top + 2)).not.toEqual(side.hit(5, top));
+    for (const render of ["unified_workspace", "unified_all"]) {
+      s.prefs.sidebar_render = render;
+      for (const sort of ["manual", "activity"]) {
+        s.prefs.sidebar_sorts = { [render]: sort };
+        agent.state = "working";
+        expect(heights()).toEqual([2, 1, 1]);
+        for (const state of ["idle", "blocked", "done", "initializing"]) {
+          agent.state = state;
+          expect(heights()).toEqual([1, 1, 1]);
+        }
+      }
+    }
+    s.prefs.sidebar_render = "dual_workspace";
+    expect(heights()).toEqual([2, 2]);
+  } finally {
+    save.mockRestore();
+    viewer.close(s);
+  }
+});
+
+test("the layout menu previews behind a fixed anchor, keeps sticky sort per view, slides into Agent options, and saves only on click or Enter", async () => {
   const { s } = recording(pair());
   s.prefs.sidebar_render = "unified_workspace";
   s.prefs.sidebar_sorts = { unified_workspace: "activity" };
@@ -2087,14 +2151,14 @@ test("the layout menu previews behind a fixed anchor, keeps sticky sort per view
     await move(80, 1);
     expect(lines()[compact.middle()]).toContain("Unified");
     expect(save).not.toHaveBeenCalled();
-    // Arrow down moves to the next view, → slides into Agent sort options for that view, ← slides back, Esc closes.
+    // Arrow down moves to the next view, → slides into Agent options for that view, ← slides back, Esc closes.
     await s.input(bytes("\x1b[B"));
     expect(s.scope_menu.hovered).toBe("unified_all");
     await s.input(bytes("\x1b[C"));
     expect(s.scope_menu.editing).toBe("unified_all");
     expect(s.scope_menu.transition.active).toBe(true);
     settleSlide();
-    expect(lines()[bounds.y]).toContain("← back ─ Agent sort options");
+    expect(lines()[bounds.y]).toContain("← back ─ Agent options");
     expect(lines()[bounds.y + 1]).toContain("Unified View · All agents");
     await s.input(bytes("\x1b[B"));
     expect(s.scope_menu.edit_hovered).toBe("manual");
@@ -2106,7 +2170,7 @@ test("the layout menu previews behind a fixed anchor, keeps sticky sort per view
     expect(s.scope_menu).toBeNull();
     expect(lines()[compact.middle()]).toContain("Unified");
     expect(save).not.toHaveBeenCalled();
-    // Clicking Unified · By Workspace's inline sort/chevron slides to Agent sort options and picking Manual saves it for that view only.
+    // Clicking Unified · By Workspace's inline sort/chevron slides to Agent options and picking Manual saves it for that view only.
     await click(compact.scopeStart(), compact.middle());
     lines();
     await click(bounds.x + bounds.w - 3, bounds.y + 2);
