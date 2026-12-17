@@ -141,6 +141,9 @@ $.requests|session.command.command|agent.fork.target: u32
 $.requests|session.command.command|agent.fork.name: optional
 $.requests|session.command.command|agent.fork.name?: string
 $.requests|session.command.command|agent.fork.check: bool
+$.requests|session.command.command|agent.resume_as.target: u32
+$.requests|session.command.command|agent.resume_as.row: string
+$.requests|session.command.command|agent.resume_as.check: bool
 $.requests|session.command.command|pane.create.workspace: u32
 $.requests|session.command.command|pane.create.from: optional
 $.requests|session.command.command|pane.create.from?: u32
@@ -1058,6 +1061,12 @@ $.replies.session.command.result.delivery: optional
 $.replies.session.command.result.delivery?: enum message typed
 $.replies.session.command.result.queued: optional
 $.replies.session.command.result.queued?: bool
+$.replies.session.command.result.entries: optional
+$.replies.session.command.result.entries?[].row: string
+$.replies.session.command.result.entries?[].name: string
+$.replies.session.command.result.entries?[].account: string
+$.replies.session.command.result.entries?[].model: string
+$.replies.session.command.result.entries?[].yolo: bool
 $.replies.session.locate.result.pane: u32
 $.replies.session.locate.result.tab: u32
 $.replies.session.locate.result.workspace: u32

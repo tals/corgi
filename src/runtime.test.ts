@@ -11,6 +11,18 @@ import { ResumeHint } from "./resume_hint";
 import type { Session } from "./headless";
 import * as session from "./session";
 import { addPane } from "./fixtures/runtime";
+import { scopedEnv } from "./fixtures/env";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as accounts from "./accounts";
+import * as profiles from "./agent_profiles";
+import * as integration from "./integration";
+import * as accountLock from "./account_lock";
+import * as cp from "./persist/checkpoint";
+import * as json from "./json";
+import { Path } from "./bounded_text";
+import { Row } from "./launch/row";
 function setup() {
   const r = new Runtime(),
     w = new Workspace(1, "/tmp");
@@ -874,5 +886,283 @@ test("closing the pane that holds a prompt session stops it; others stay", () =>
     expect(r.sessions).toEqual([card]);
   } finally {
     r.destroy();
+  }
+});
+
+/** Two Claude accounts that both hold one conversation, a "sonnet" clone of
+ * the default that runs with YOLO, and an idle agent in a pane started from
+ * the default's row that last reported Opus. Agents it wakes run `sleep`. */
+function switching() {
+  const state = realpathSync(mkdtempSync(join(tmpdir(), "corgi-resume-as-"))),
+    session = "0f315d2b-dd8d-4ce2-93db-6831458ca975",
+    second = join(state, "second"),
+    executable = join(state, "agent.sh");
+  for (const dir of [join(state, "default"), second]) {
+    mkdirSync(join(dir, "projects", "-tmp"), { recursive: true });
+    writeFileSync(join(dir, "projects", "-tmp", `${session}.jsonl`), "{}\n");
+  }
+  writeFileSync(executable, "#!/bin/sh\nexec sleep 30\n");
+  chmodSync(executable, 0o755);
+  const env = scopedEnv({ CORGI_ENV_BASE: state, CLAUDE_CONFIG_DIR: join(state, "default") });
+  accounts.reset();
+  const spies = [
+    spyOn(accounts, "known").mockReturnValue([{ provider: "claude", dir: second, name: "Second", managed: false }]),
+    spyOn(profiles, "list").mockReturnValue([
+      {
+        id: "sonnet",
+        provider: "claude",
+        account: "",
+        name: "Sonnet",
+        options: { flags: "", env: [], model: "sonnet" },
+        yolo: true,
+      },
+      {
+        id: "tuned",
+        provider: "claude",
+        account: "",
+        name: "Tuned",
+        options: { flags: "--verbose", env: [["TUNED", "1"]], model: "haiku", effort: "high" },
+        yolo: true,
+      },
+    ]),
+    spyOn(integration, "prepare").mockResolvedValue(undefined),
+  ];
+  const { r, w } = setup(),
+    p = addPane(r, w),
+    actor = r.conversations.get("claude", session);
+  r.workspaces.next_id = 2;
+  actor.state.state = "idle";
+  actor.state.model = new Text("opus");
+  actor.state.permissions = "default";
+  p.attachment.select(actor);
+  p.launch = Launch.in("claude", "", false);
+  p.resume_hint.observe(actor.state);
+  return {
+    r,
+    w,
+    p,
+    session,
+    second,
+    state,
+    opts: { socket: "/tmp/unused-wake.sock", executable, theme: {} },
+    /** The conversation's state as the registry holds it now. */
+    agent: () => r.conversations.find("claude", session)!.state,
+    /** Lets the woken agent count as idle, as once it has drawn. */
+    settle() {
+      p.dropGhost();
+      r.conversations.find("claude", session)!.state.state = "idle";
+    },
+    [Symbol.dispose]() {
+      r.destroy();
+      for (const spy of spies) spy.mockRestore();
+      env[Symbol.dispose]();
+      accounts.reset();
+      rmSync(state, { recursive: true, force: true });
+    },
+  };
+}
+test("resuming as another entry continues the same conversation in the same pane under its settings", async () => {
+  using t = switching();
+  const { r, w, p, session, second, opts } = t,
+    tab = w.model.tabForPane(p.id);
+  p.recovery_command = "claude --resume old";
+  p.manual_command = "make";
+  expect(p.restoring()).toBe("");
+  await r.resumeAs(p.id, Row.of("claude", second), opts);
+  expect(r.pane(p.id)).toBe(p);
+  expect(r.panes).toHaveLength(1);
+  expect(w.model.tabForPane(p.id)).toBe(tab);
+  expect(p.dormant).toBe(false);
+  expect(p.terminal.pid).toBeGreaterThan(0);
+  expect(p.agent().sessionId()).toBe(session);
+  expect(p.launch?.agent).toEqual(Launch.in("claude", second, false).agent);
+  expect(p.account()).toBe(second);
+  expect([p.resume_hint.account, p.resume_hint.session.text()]).toEqual([second, session]);
+  expect([p.resume_hint.model.text(), p.resume_hint.permissions]).toEqual(["", null]);
+  expect([t.agent().model.text(), t.agent().permissions]).toEqual(["", null]);
+  expect(p.recovery_command).toBeNull();
+  expect(p.manual_command).toBeNull();
+  expect(p.manual_resume).toBe(false);
+  // Auto: no model of the old agent's, and no YOLO.
+  expect(p.restoring()).toBe(`claude --resume ${session}`);
+  // Asleep before the new agent reports anything, it comes back the same way.
+  r.hibernate([p.id]);
+  expect(p.restoring()).toBe(`claude --resume ${session}`);
+  await r.wake(p.id, opts, false);
+  expect(p.resume_hint.account).toBe(second);
+  expect(p.restoring()).toBe(`claude --resume ${session}`);
+  // Back to the default account, as its clone with a model and YOLO.
+  t.settle();
+  await r.resumeAs(p.id, "profile:sonnet", opts);
+  expect(r.pane(p.id)).toBe(p);
+  expect(p.account()).toBe("");
+  expect(p.resume_hint.account).toBe("");
+  expect(p.restoring()).toBe(`claude --dangerously-skip-permissions --model sonnet --resume ${session}`);
+});
+test("an entry's settings survive a checkpoint and carry into a fork", async () => {
+  using t = switching();
+  const { r, w, p, session, second, opts } = t;
+  await r.resumeAs(p.id, Row.of("claude", second), opts);
+  r.hibernate([p.id]);
+  for (const live of [true, false]) {
+    using next = new Runtime();
+    await cp.restore(next, json.parse(json.stringify(cp.capture(r, live))), live, opts.socket, opts.executable);
+    const restored = next.panes[0];
+    expect(restored.resumeLaunch()?.account()).toBe(second);
+    expect([restored.resume_hint.model.text(), restored.resume_hint.permissions]).toEqual(["", null]);
+    expect(restored.restoring()).toBe(`claude --resume ${session}`);
+  }
+  await r.wake(p.id, opts, false);
+  t.settle();
+  t.agent().transcript = new Path(join(second, "projects", "-tmp", `${session}.jsonl`));
+  let forked: { command?: string | null; env?: [string, string][] } = {};
+  const create = spyOn(r, "create").mockImplementation(async o => {
+    forked = o;
+    return addPane(r, w).id;
+  });
+  try {
+    const id = await r.forkAgent({ ...opts, workspace: w.id, cwd: "/tmp", cols: 20, rows: 4 }, p.id, null);
+    expect(r.pane(id)!.launch).toBe(p.launch);
+    expect(forked.env).toContainEqual(["CLAUDE_CONFIG_DIR", second]);
+    expect(forked.command).toContain(`--resume ${session} --fork-session`);
+    expect(forked.command).not.toContain("--model");
+  } finally {
+    create.mockRestore();
+  }
+});
+test("the new agent takes every setting of the chosen entry, which a checkpoint and a fork keep", async () => {
+  using t = switching();
+  const { r, w, p, session, opts } = t,
+    tuned = `claude --dangerously-skip-permissions --model haiku --verbose --effort high --resume ${session}`;
+  await r.resumeAs(p.id, "profile:tuned", opts);
+  expect(p.launch?.agent).toMatchObject({ yolo: true, model: "haiku", effort: "high" });
+  expect(p.launch?.agent?.args).toContain("--verbose");
+  expect(p.launch?.agent?.env).toContainEqual(["TUNED", "1"]);
+  expect(p.restoring()).toBe(tuned);
+  r.hibernate([p.id]);
+  for (const live of [true, false]) {
+    using next = new Runtime();
+    await cp.restore(next, json.parse(json.stringify(cp.capture(r, live))), live, opts.socket, opts.executable);
+    expect(next.panes[0].restoring()).toBe(tuned);
+    expect(next.panes[0].resumeLaunch()?.agent?.env).toContainEqual(["TUNED", "1"]);
+  }
+  await r.wake(p.id, opts, false);
+  t.settle();
+  t.agent().transcript = new Path(join(t.state, "default", "projects", "-tmp", `${session}.jsonl`));
+  let forked: { command?: string | null; env?: [string, string][] } = {};
+  const create = spyOn(r, "create").mockImplementation(async o => {
+    forked = o;
+    return addPane(r, w).id;
+  });
+  try {
+    await r.forkAgent({ ...opts, workspace: w.id, cwd: "/tmp", cols: 20, rows: 4 }, p.id, null);
+    expect(forked.env).toContainEqual(["TUNED", "1"]);
+    expect(forked.command).toContain("claude --dangerously-skip-permissions --model haiku --verbose --effort high");
+    expect(forked.command).toContain(`--resume ${session} --fork-session`);
+  } finally {
+    create.mockRestore();
+  }
+});
+test("a pane kept after its agent failed switches without stopping anything", async () => {
+  using t = switching();
+  const { r, p, session, opts } = t;
+  p.terminal.exited = true;
+  p.terminal.runs_command = true;
+  p.terminal.exit_status = 1 << 8;
+  p.attachment.detach();
+  p.detection.pid = 4242;
+  expect(p.failed()).toBe(true);
+  await r.resumeAs(p.id, "profile:sonnet", opts);
+  expect(p.dormant).toBe(false);
+  // The failed process's tracker goes, as hibernating drops it.
+  expect(p.detection.pid).toBe(0);
+  expect(p.agent().sessionId()).toBe(session);
+  expect(p.restoring()).toBe(`claude --dangerously-skip-permissions --model sonnet --resume ${session}`);
+  // Hibernated before the new agent says anything, it keeps the entry's model and YOLO.
+  r.hibernate([p.id]);
+  expect([p.resume_hint.model.text(), p.resume_hint.permissions]).toEqual(["sonnet", null]);
+  expect(p.restoring()).toBe(`claude --dangerously-skip-permissions --model sonnet --resume ${session}`);
+});
+test("a switch that can't go ahead leaves the agent running as it was", async () => {
+  using t = switching();
+  const { r, p, second, session, opts } = t,
+    terminal = p.terminal;
+  t.agent().state = "working";
+  await expect(r.resumeAs(p.id, Row.of("claude", second), opts)).rejects.toThrow("AgentBusy");
+  t.agent().state = "idle";
+  const release = accountLock.take("claude", second);
+  await expect(r.resumeAs(p.id, Row.of("claude", second), opts)).rejects.toThrow("AccountInUse");
+  release();
+  rmSync(join(second, "projects", "-tmp", `${session}.jsonl`));
+  await expect(r.resumeAs(p.id, Row.of("claude", second), opts)).rejects.toThrow("ConversationNotFound");
+  await expect(r.resumeAs(p.id, "profile:missing", opts)).rejects.toThrow("EntryGone");
+  expect([p.dormant, p.terminal]).toEqual([false, terminal]);
+  expect(p.account()).toBe("");
+});
+/** A process outside the pane's group, standing in for an agent a wrapper started. */
+function agentProcess() {
+  return Bun.spawn(["/bin/sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+}
+test("the switch waits for the agent itself, which a wrapper may have started", async () => {
+  using t = switching();
+  const { r, p, second, opts } = t,
+    agent = agentProcess();
+  p.detection.pid = agent.pid;
+  try {
+    let done = false;
+    const run = r.resumeAs(p.id, Row.of("claude", second), opts).then(() => (done = true));
+    await Bun.sleep(100);
+    expect(done).toBe(false);
+    // The ending agent's hooks are answered meanwhile.
+    expect(r.stopping).toBe(1);
+    agent.kill();
+    await run;
+    expect(r.stopping).toBe(0);
+    expect(p.dormant).toBe(false);
+    expect(p.account()).toBe(second);
+  } finally {
+    agent.kill();
+    await agent.exited;
+  }
+});
+test("an agent that doesn't stop leaves its pane hibernated with its old settings", async () => {
+  using t = switching();
+  const { r, p, second, opts } = t,
+    agent = agentProcess(),
+    bound = Runtime.resume_as_stop_ms;
+  p.detection.pid = agent.pid;
+  p.terminal.feed("last answer");
+  Runtime.resume_as_stop_ms = 50;
+  try {
+    await expect(r.resumeAs(p.id, Row.of("claude", second), opts)).rejects.toThrow("AgentDidNotStop");
+    expect(r.stopping).toBe(0);
+    expect(r.pane(p.id)).toBe(p);
+    expect(p.dormant).toBe(true);
+    expect(p.terminal.text()).toContain("last answer");
+    expect(p.launch?.agent).toEqual(Launch.in("claude", "", false).agent);
+    expect([p.resume_hint.account, p.resume_hint.model.text()]).toEqual([null, "opus"]);
+  } finally {
+    Runtime.resume_as_stop_ms = bound;
+    agent.kill();
+    await agent.exited;
+  }
+});
+test("a pane woken by someone else while the agent stops is left to them", async () => {
+  using t = switching();
+  const { r, p, second, opts } = t,
+    agent = agentProcess();
+  p.detection.pid = agent.pid;
+  try {
+    const run = r.resumeAs(p.id, Row.of("claude", second), opts);
+    await Bun.sleep(50);
+    expect(p.dormant).toBe(true);
+    await r.wake(p.id, opts, false);
+    agent.kill();
+    await expect(run).rejects.toThrow("AgentBusy");
+    expect(p.dormant).toBe(false);
+    expect(p.account()).toBe("");
+  } finally {
+    agent.kill();
+    await agent.exited;
   }
 });

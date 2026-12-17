@@ -119,7 +119,31 @@ export type Result = {
   /** How `agent.message` reached its agent. */
   delivery?: Delivery;
   queued?: boolean;
+  /** Launcher entries `agent.resume_as` can continue the pane's conversation in. */
+  entries?: ResumeEntry[];
 };
+/** A launcher entry that can continue the pane's own conversation. */
+export interface ResumeEntry {
+  /** The launcher row, sent back to switch. */
+  row: string;
+  name: string;
+  /** The account's name, for display. */
+  account: string;
+  /** The model's name or id; "" for Auto. */
+  model: string;
+  yolo: boolean;
+}
+/** A reply's `entries`, normalized; anything malformed is left out. */
+export function resumeEntries(value: unknown): ResumeEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(item => {
+    if (item === null || typeof item !== "object") return [];
+    const { row, name, account, model, yolo } = item as Record<string, unknown>;
+    if (typeof row !== "string" || !row) return [];
+    const text = (field: unknown) => (typeof field === "string" ? field : "");
+    return [{ row, name: text(name), account: text(account), model: text(model), yolo: yolo === true }];
+  });
+}
 export const emptyResult = (): Result => ({ pane: 0, tab: 0, workspace: 0, text: null, closed_panes: [] });
 export const operations = [
   "hello",
@@ -328,7 +352,7 @@ const non_rtt_ops: ReadonlySet<string> = new Set<Op>([
   "recovery.save",
 ]);
 /** Deferred session commands whose reply waits on provider work rather than RTT. */
-const non_rtt_commands: ReadonlySet<string> = new Set<CommandName>(["agent.message", "agent.fork"]);
+const non_rtt_commands: ReadonlySet<string> = new Set<CommandName>(["agent.message", "agent.fork", "agent.resume_as"]);
 /** Whether `message`'s reply duration represents path round-trip latency. */
 export function learnsLatency(message: { op?: unknown; command?: unknown }): boolean {
   if (typeof message.op !== "string") return true;
@@ -454,6 +478,7 @@ const commands = {
   },
   "agent.rename": { target: "u32", name: ["?string", null] },
   "agent.fork": { target: "u32", name: ["?string", null], check: ["bool", false] },
+  "agent.resume_as": { target: "u32", row: ["string", ""], check: ["bool", false] },
   "pane.create": {
     workspace: "u32",
     from: ["?u32", null],
