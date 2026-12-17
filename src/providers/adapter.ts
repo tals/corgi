@@ -546,6 +546,9 @@ export interface Adapter extends Info {
     /** Arguments, after the ones it started with, that fork `from` in `cwd`; null
      * while there is nothing to fork yet. */
     fork(from: { session: string; transcript: string; cwd: string }, name: string | null): Fork | null;
+    /** Whether a launcher entry's extra arguments `args` make a resume
+     * continue a copy of the conversation rather than the conversation itself. */
+    forks?(args: string[]): boolean;
     /** What a resume or fork keeps of a command line someone typed: the
      * account, MCP servers and feature flags it chose. Not its session,
      * prompt, model or permission checks, which the agent reports as they
@@ -585,6 +588,8 @@ export interface Adapter extends Info {
   /** What the launcher shows about `account`, "" for the default. */
   launcher?(account: string, command?: string[]): Promise<Launcher>;
   history?(account: string): Promise<SessionHistory>;
+  /** Where `session`'s transcript is under `account` ("" for the default); "" when that account cannot find it. */
+  locate?(session: string, account: string): string;
   transcript?: Transcript;
   /** Its past conversations, as corgi grep reads them; loaded on use. */
   search?(): Promise<Search>;

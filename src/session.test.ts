@@ -11,6 +11,15 @@ import { Path } from "./bounded_text";
 import { addPane } from "./fixtures/runtime";
 import { FakeClient } from "./fixtures/headless_client";
 import { Session } from "./headless";
+import { scopedEnv } from "./fixtures/env";
+import * as accounts from "./accounts";
+import * as profiles from "./agent_profiles";
+import * as integration from "./integration";
+import { Row } from "./launch/row";
+import { Launch } from "./runtime";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 const ctx = { socket: "/tmp/corgi-test", executable: "/bin/corgi", theme: {} };
 function setup() {
   const r = new Runtime(),
@@ -172,6 +181,56 @@ test("forking uses the conversation's listed worktree, preserving a folder withi
     expect(directories).toEqual(["/tmp/linked", "/tmp/linked/src", "/tmp/agent", "/tmp/shell"]);
   } finally {
     r.destroy();
+  }
+});
+test("resume-as checks list the entries that hold the conversation, and a run switches that pane", async () => {
+  const state = realpathSync(mkdtempSync(join(tmpdir(), "corgi-resume-as-"))),
+    session = "0f315d2b-dd8d-4ce2-93db-6831458ca975",
+    second = join(state, "second");
+  for (const dir of [join(state, "default"), second]) {
+    mkdirSync(join(dir, "projects", "-tmp"), { recursive: true });
+    writeFileSync(join(dir, "projects", "-tmp", `${session}.jsonl`), "{}\n");
+  }
+  using _env = scopedEnv({ CORGI_ENV_BASE: state, CLAUDE_CONFIG_DIR: join(state, "default") });
+  accounts.reset();
+  const known = spyOn(accounts, "known").mockReturnValue([
+      { provider: "claude", dir: second, name: "Second", managed: false },
+    ]),
+    saved = spyOn(profiles, "list").mockReturnValue([]),
+    prepared = spyOn(integration, "prepare").mockResolvedValue(undefined);
+  const { r, home } = setup();
+  try {
+    const p = addPane(r, home),
+      actor = r.conversations.get("claude", session);
+    actor.state.state = "idle";
+    p.attachment.select(actor);
+    p.launch = Launch.in("claude", "", false);
+    const wake = spyOn(r, "wake").mockImplementation(async id => {
+      r.pane(id)!.dormant = false;
+    });
+    const checked = await execute(r, ctx, { "agent.resume_as": { target: p.id, row: "", check: true } });
+    expect(checked.pane).toBe(p.id);
+    expect(checked.entries?.map(e => e.row)).toEqual([Row.of("claude", second)]);
+    await expect(
+      execute(r, ctx, { "agent.resume_as": { target: p.id, row: "profile:missing", check: false } }),
+    ).rejects.toThrow("EntryGone");
+    expect(p.dormant).toBe(false);
+    expect(wake).not.toHaveBeenCalled();
+    const ran = await execute(r, ctx, {
+      "agent.resume_as": { target: p.id, row: Row.of("claude", second), check: false },
+    });
+    expect(ran.pane).toBe(p.id);
+    expect(ran.entries).toBeUndefined();
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(prepared).toHaveBeenCalledWith("claude", second);
+    expect(r.pane(p.id)!.launch?.account()).toBe(second);
+  } finally {
+    known.mockRestore();
+    saved.mockRestore();
+    prepared.mockRestore();
+    r.destroy();
+    accounts.reset();
+    rmSync(state, { recursive: true, force: true });
   }
 });
 test("the first snapshot places a reopened conversation without waiting for discovery", async () => {

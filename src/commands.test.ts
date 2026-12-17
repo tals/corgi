@@ -43,6 +43,7 @@ test("menu keys pick the rows each menu shows", () => {
   const agent = new TabMenu({ tab: 1, anchor_x: 0, agent: true });
   expect(agent.itemFor(c("r"))).toBe("rename");
   expect(agent.itemFor(c("f"))).toBe("fork");
+  expect(agent.itemFor(c("a"))).toBe("resume-as");
   expect(agent.itemFor(c("c"))).toBe("copy-details");
   expect(agent.itemFor(c("u"))).toBe("mark-unread");
   expect(agent.itemFor(c("s"))).toBe("star");
@@ -153,7 +154,7 @@ test("crossed-out rows take no key, click or highlight", () => {
     tab: 1,
     anchor_x: 0,
     agent: true,
-    off: new Set(["rename", "fork", "copy-details", "mark-unread", "star", "review"]),
+    off: new Set(["rename", "fork", "resume-as", "copy-details", "mark-unread", "star", "review"]),
   });
   expect(menu.itemFor(c("r"))).toBeNull();
   expect(menu.itemFor(c("f"))).toBeNull();
@@ -164,13 +165,13 @@ test("crossed-out rows take no key, click or highlight", () => {
   menu.highlightFirst();
   expect(menu.highlightedItem()).toBeNull();
   expect(menu.hit(80, 24, 5, 6)).toBeNull();
-  expect(menu.hit(80, 24, 5, 9)).toBeNull();
-  expect(menu.hit(80, 24, 5, 10)).toBe(6);
+  expect(menu.hit(80, 24, 5, 10)).toBeNull();
+  expect(menu.hit(80, 24, 5, 11)).toBe(7);
   menu.move(true);
   expect(menu.highlightedItem()).toBe("close");
   menu.move(true);
   expect(menu.highlightedItem()).toBe("close");
-  menu.off = new Set(["fork", "copy-details", "mark-unread", "star", "review"]);
+  menu.off = new Set(["fork", "resume-as", "copy-details", "mark-unread", "star", "review"]);
   menu.move(false);
   expect(menu.highlightedItem()).toBe("rename");
   menu.move(false);
@@ -186,6 +187,27 @@ test("crossed-out rows take no key, click or highlight", () => {
   expect(w.s).toContain(keycap + " r ");
   expect(w.s).toContain(new Style({ fg: "faint", bg: "surface" }).sgr() + " f ");
   expect(w.s).toContain("╭" + "─".repeat(22) + "╮");
+});
+
+test("Resume as… follows Fork on an agent's menu and is skipped while crossed out", () => {
+  const items = (menu: TabMenu) => menu.entries().map(entry => (entry.rule ? `— ${entry.item}` : entry.item));
+  const menu = new TabMenu({ tab: 1, anchor_x: 0, agent: true });
+  expect(items(menu).slice(-3)).toEqual(["fork", "resume-as", "— close"]);
+  expect(menu.entries().find(entry => entry.item === "resume-as")!.label).toBe("Resume as…");
+  expect(menu.itemFor(97)).toBe("resume-as");
+  expect(menu.itemFor(c("A"))).toBe("resume-as");
+  menu.off.add("resume-as");
+  expect(menu.itemFor(97)).toBeNull();
+  const fork = menu.entries().findIndex(entry => entry.item === "fork");
+  menu.highlighted = fork;
+  menu.move(true);
+  expect(menu.highlightedItem()).toBe("close");
+  menu.move(false);
+  expect(menu.highlightedItem()).toBe("fork");
+  // A headless agent's menu offers only Star.
+  const headless = new TabMenu({ tab: 1, anchor_x: 0, headless: true });
+  expect(items(headless)).toEqual(["star"]);
+  expect(headless.itemFor(97)).toBeNull();
 });
 
 test("a row with a detail takes two lines, both of them its own", () => {
@@ -265,4 +287,24 @@ test("the selection menu uses plain action labels without counts", () => {
   const confirm = new TabMenu({ tab: 0, anchor_x: 0, selection: { confirm: true } });
   expect(confirm.entries().map(entry => entry.label)).toEqual(["Cancel", "Close"]);
   expect(confirm.entries().map(entry => entry.rule)).toEqual([false, true]);
+});
+
+test("a pane's menu offers Resume as… before Close only once it has entries", () => {
+  const menu = new TabMenu({ tab: 1, anchor_x: 0, pane: true });
+  expect(menu.entries().map(entry => entry.item)).not.toContain("resume-as");
+  expect(menu.itemFor(c("a"))).toBeNull();
+  // The entries arrive while Close pane is highlighted: it stays so.
+  menu.highlighted = menu.entries().findIndex(entry => entry.item === "close");
+  menu.offer([{ row: "claude", name: "Claude", account: "Claude", model: "", yolo: false }]);
+  expect(
+    menu
+      .entries()
+      .map(entry => entry.item)
+      .slice(-2),
+  ).toEqual(["resume-as", "close"]);
+  expect(menu.highlightedItem()).toBe("close");
+  expect(menu.itemFor(c("a"))).toBe("resume-as");
+  menu.offer([]);
+  expect(menu.entries().map(entry => entry.item)).not.toContain("resume-as");
+  expect(menu.highlightedItem()).toBe("close");
 });

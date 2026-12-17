@@ -335,6 +335,34 @@ test("one client's or pane's error must not end the daemon loop", async () => {
     dispose();
   }
 });
+test("hooks skip the job queue while Resume as… waits for an agent to end", async () => {
+  const { server, dispose } = fixture(),
+    held = Promise.withResolvers<void>(),
+    answers: string[] = [];
+  const hook = (name: string) =>
+    server
+      .addClient(null, true, () => answers.push(name))
+      .request({ op: "hook", ...protocol.versions("hook"), provider: "claude", event: {} });
+  (server as any).enqueue(() => held.promise);
+  try {
+    hook("queued");
+    await Bun.sleep(10);
+    expect(answers).toEqual([]);
+    server.runtime.stopping = 1;
+    hook("ending agent's");
+    // Anything else still waits its turn.
+    server.addClient(null, true, () => answers.push("ping")).request(protocol.envelope("ping"));
+    await Bun.sleep(10);
+    expect(answers).toEqual(["ending agent's"]);
+    server.runtime.stopping = 0;
+    held.resolve();
+    await (server as any).jobs;
+    expect(answers).toEqual(["ending agent's", "queued", "ping"]);
+  } finally {
+    held.resolve();
+    dispose();
+  }
+});
 test("a cancelled branch read cannot release a later request when it finishes", async () => {
   const { server, dispose } = fixture(),
     client = server.addClient(null, false),

@@ -2295,8 +2295,8 @@ export class Prompt {
   }
   /** Where `session`'s transcript is, if Corgi knows: Pi and omp remember
    * theirs, Claude's sits in a project folder, and the daemon knows the
-   * others' from their hooks. No adapter hook locates a transcript, so this
-   * is the one place that asks. */
+   * others' from their hooks. Only Claude's adapter locates a transcript,
+   * for "Resume as…", so this asks each provider's own module. */
   private transcript(provider: Provider, session: string, account: string): string {
     const located =
       provider === "pi"
