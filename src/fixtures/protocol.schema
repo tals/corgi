@@ -299,9 +299,6 @@ $.requests|conversation.acknowledge.through: u64
 $.requests|conversation.acknowledge.attention_at: optional
 $.requests|conversation.acknowledge.attention_at?: i64
 $.requests|pane.surface.pane: u32
-$.requests|pane.browser_callback.pane: u32
-$.requests|pane.browser_callback.url: string
-$.requests|pane.browser_callback.source: enum click browser
 $.requests|server.reload.executable: string
 $.requests|recovery.save: {}
 $.requests|inference.configure.choice: optional
@@ -1088,8 +1085,6 @@ $.replies.viewer.search.match?.y: u16
 $.replies.viewer.search.match?.end_x: u16
 $.replies.viewer.search.match?.end_y: u16
 $.replies.pane.paste.pasted: bool
-$.replies.pane.browser_callback.callback: optional
-$.replies.pane.browser_callback.callback?: string
 $.replies.pane.idle.panes[].pane: u32
 $.replies.pane.idle.panes[].tab: u32
 $.replies.pane.idle.panes[].workspace: u32

@@ -15,6 +15,7 @@ import * as terminal_info from "./terminal_info";
 import { Differ } from "./frame_diff";
 import * as framePacing from "./frame_pacing";
 import * as sound from "./sound";
+import { sshViewer } from "./trackers/ports";
 import * as webLinks from "./web_links";
 import type { Reply, RequestInput } from "./protocol";
 import * as protocol from "./protocol";
@@ -37,7 +38,7 @@ export async function openMode(
   const machine = view.machine,
     navigation = machine.navigation;
   view.start_folder = cwd;
-  view.remote_links = !!view.connection.remote || webLinks.sshViewer();
+  view.remote_links = !!view.connection.remote || sshViewer();
   view.offerOnboarding();
   if (view.connection.remote && view.onboarding) {
     view.onboarding.close();
@@ -301,7 +302,7 @@ export async function receive(
           view.executable = String(act.value);
           return false;
         }
-        if (act.name === "open-url") view.openRequested(String(act.value), machine, control.id ?? null);
+        if (act.name === "open-url") view.openRequested(String(act.value), machine);
         else await view.invoke(act, machine);
       }
     } catch (error) {

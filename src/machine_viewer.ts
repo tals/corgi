@@ -26,13 +26,12 @@ import { attach } from "./host";
 import { Openers } from "./url_opener";
 import * as imageCopy from "./image_copy";
 import * as portForwards from "./port_forwards";
-import { wildcard } from "./trackers/ports";
-import { sshViewer } from "./web_links";
+import { sshViewer, wildcard } from "./trackers/ports";
+import { callbackRedirect } from "./web_links";
 import { Wake } from "./wake";
 import type { Probe } from "./terminal_info";
 import type { Differ } from "./frame_diff";
 import { Controller, type Effect } from "./controller";
-import { call } from "./mirror";
 import type { Focus } from "./machine";
 import type { State as SyncNotice } from "./sync_notice";
 import { directoryLabel } from "./text";
@@ -174,13 +173,17 @@ export async function run(
   let paste_owner: { endpoint: Endpoint; epoch: number; dropped: boolean } | null = null;
   const openers = new Openers();
   const copies = new imageCopy.Copies();
-  /** Opens a link in this computer's browser. One to another machine's own
-   * loopback opens through a forward of its port. */
-  const openLink = (url: string, from: Endpoint | null, callback?: string) => {
+  /** Opens a link in this computer's browser, forwarding any remote loopback
+   * port the link opens or names as a callback. */
+  const openLink = (url: string, from: Endpoint | null) => {
     // Over SSH itself, the viewer has no browser to open.
     if (sshViewer()) return;
     const forwards = from?.machine.forwards ?? null;
-    const there = (callback && portForwards.target(callback)) || portForwards.target(url);
+    const callback =
+      from?.remote && forwards && from.machine.link_forwards && from.machine.runtime.smart_links
+        ? callbackRedirect(url)?.href
+        : undefined;
+    const there = portForwards.target(callback ?? url);
     if (from?.remote && there && (!forwards || !host.opens_desktop)) {
       view.notice(` No browser here to forward ${from.name}:${there.port} to`);
       return notify();
@@ -438,20 +441,7 @@ export async function run(
   };
   const openDesktop = (effect: Exclude<Effect, { write_terminal: string }>) => {
     if ("open_url" in effect) {
-      const from = endpoints.find(e => e.machine.id === effect.machine) ?? null;
-      if (from && effect.browser_callback) {
-        void call(from.machine.connection, "pane.browser_callback", effect.browser_callback).then(
-          reply => openLink(effect.open_url, from, reply.callback ?? undefined),
-          error => {
-            // XXX: Remove for next protocol bump. Older daemons only open the link.
-            if (errors.is(error, "UnknownOperation")) openLink(effect.open_url, from);
-            else {
-              view.notice(` Couldn't find the browser callback on ${from.name}: ${forwardError(error)}`);
-              notify();
-            }
-          },
-        );
-      } else openLink(effect.open_url, from);
+      openLink(effect.open_url, endpoints.find(e => e.machine.id === effect.machine) ?? null);
       return;
     }
     if ("download_file" in effect) {

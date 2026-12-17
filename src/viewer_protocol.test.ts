@@ -301,7 +301,7 @@ test("a pane's link goes to the viewer showing it, else the one used last, when 
   over_ssh.active_seq = 20;
   action(s, source, protocol.decode("action", { name: "open-url", value: "http://localhost:3000/", pane: 1 }));
   expect(result).toHaveBeenLastCalledWith({ ok: true, viewer: 1, queued: true });
-  expect(shows.controls[0]).toMatchObject({ kind: "action", name: "open-url", value: "http://localhost:3000/", id: 1 });
+  expect(shows.controls[0]).toMatchObject({ kind: "action", name: "open-url", value: "http://localhost:3000/" });
   // A pane no viewer shows: the one used last, unless it can't open links,
   // when the pane's program opens the link itself rather than on another computer.
   expect(() =>

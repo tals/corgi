@@ -8,8 +8,6 @@ import { constants, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { identify } from "../detection";
 import { processTree } from "../os";
-import type { Request } from "../protocol";
-import { callbackRedirect } from "../web_links";
 import type { Runtime } from "../runtime";
 import type { Terminal } from "../pane/terminal";
 export type Kind = "loopback" | "tailscale" | "vpn" | "network";
@@ -56,6 +54,9 @@ export class Snapshot {
       JSON.stringify(other, (_k, v) => (_k === "probed_at" ? undefined : v))
     );
   }
+}
+export function sshViewer(env: NodeJS.ProcessEnv = process.env) {
+  return ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].some(k => !!env[k]);
 }
 export function loopback(address: string) {
   return address.startsWith("127.") || address === "::1";
@@ -183,13 +184,7 @@ export function interfaces(): Interface[] {
 export function matching(address: string, ipv6: boolean, all: Interface[]) {
   return all.filter(i => i.ipv6 === ipv6 && (wildcard(address) || address === i.address));
 }
-export function sockets(
-  text: string,
-  list: Process[],
-  roots: Root[],
-  all?: Interface[],
-  include = workload,
-): Endpoint[] {
+export function sockets(text: string, list: Process[], roots: Root[], all?: Interface[]): Endpoint[] {
   const out: Endpoint[] = [];
   let pid = 0,
     name = "",
@@ -201,7 +196,7 @@ export function sockets(
     if (!address || !(transport === "udp" || (transport === "tcp" && listening))) return;
     const root = owner(pid, list, roots),
       p = list.find(p => p.pid === pid);
-    if (!root || !p || !include(p, root)) return;
+    if (!root || !p || !workload(p, root)) return;
     const local = address.split("->")[0],
       colon = local.lastIndexOf(":");
     if (colon < 0) return;
@@ -268,11 +263,11 @@ export function sockets(
 /** What `lsof -FpcftPnT` reports for the processes under `roots`, read from
  * /proc. lsof walks every descriptor on the host, which takes seconds on a
  * busy Linux machine. */
-export async function procInventory(list: Process[], roots: Root[], include = workload): Promise<string> {
+export async function procInventory(list: Process[], roots: Root[]): Promise<string> {
   const held: { process: Process; fds: [string, string][] }[] = [];
   for (const p of list) {
     const root = owner(p.pid, list, roots);
-    if (!root || !include(p, root)) continue;
+    if (!root || !workload(p, root)) continue;
     const dir = `/proc/${p.pid}/fd`;
     let entries: string[];
     try {
@@ -294,7 +289,21 @@ export async function procInventory(list: Process[], roots: Root[], include = wo
   }
   // The host's socket tables are read only when a pane's process has a socket.
   if (!held.length) return "";
-  const table = await procSocketTable();
+  const table = new Map<string, Socket>();
+  for (const [name, socket] of [
+    ["/proc/net/tcp", { transport: "TCP", ipv6: false }],
+    ["/proc/net/tcp6", { transport: "TCP", ipv6: true }],
+    ["/proc/net/udp", { transport: "UDP", ipv6: false }],
+    ["/proc/net/udp6", { transport: "UDP", ipv6: true }],
+  ] as const) {
+    let text: string;
+    try {
+      text = await readFile(name, "latin1");
+    } catch {
+      continue;
+    }
+    procSockets(text, { ...socket, address: "", listening: false }, table);
+  }
   let out = "";
   for (const { process: p, fds } of held) {
     let named = false;
@@ -308,20 +317,6 @@ export async function procInventory(list: Process[], roots: Root[], include = wo
     }
   }
   return out;
-}
-async function procSocketTable(tcpOnly = false): Promise<Map<string, Socket>> {
-  const table = new Map<string, Socket>();
-  for (const [name, transport, ipv6] of [
-    ["/proc/net/tcp", "TCP", false],
-    ["/proc/net/tcp6", "TCP", true],
-    ["/proc/net/udp", "UDP", false],
-    ["/proc/net/udp6", "UDP", true],
-  ] as const) {
-    if (tcpOnly && transport !== "TCP") continue;
-    const text = await readFile(name, "latin1").catch(() => "");
-    procSockets(text, { transport, ipv6, address: "", listening: false }, table);
-  }
-  return table;
 }
 export interface Socket {
   transport: "TCP" | "UDP";
@@ -409,10 +404,6 @@ async function command(argv: string[], allowPartial = false, signal?: AbortSigna
     // A selected PID may exit before lsof reaches it; other records remain valid.
     return allowPartial && (e as any).code === 1 && typeof (e as any).stdout === "string" ? (e as any).stdout : null;
   }
-}
-async function psProcesses(signal: AbortSignal): Promise<Process[] | null> {
-  const ps = await command(["ps", "-axo", "pid=,ppid=,pgid=,comm="], false, signal);
-  return ps === null ? null : processes(ps);
 }
 /** What a server's output or command line says about one of its ports. A URL
  * names the scheme; an address, "port N" or a --port flag does not. */
@@ -642,58 +633,6 @@ export class Tracker {
         announced: a.announced,
       });
   }
-  /** Verifies an explicit loopback callback on demand. A clicked link is scoped to its pane. */
-  async browserCallback(
-    runtime: Runtime,
-    { pane, url, source }: Request<"pane.browser_callback">,
-    signal: AbortSignal = this.abort.signal,
-  ): Promise<string | null> {
-    if (!this.enabled || signal.aborted) return null;
-    const link = URL.parse(url);
-    if (!link) return null;
-    const redirect = callbackRedirect(link);
-    if (!redirect) return null;
-    const port = Number(redirect.port || "80");
-    const hosts = redirect.hostname === "localhost" ? ["127.0.0.1", "[::1]"] : [redirect.hostname];
-    const scoped = source === "click";
-    // BROWSER names the exact port even if the listener is outside the pane's process tree.
-    if (!scoped && process.platform === "linux") {
-      const table = await procSocketTable(true);
-      if (signal.aborted || !this.enabled) return null;
-      const addresses = hosts.map(host => `${host}:${port}`);
-      const listener = table.values().find(socket => socket.listening && addresses.includes(socket.address));
-      return listener ? `http://${listener.address}${redirect.pathname}` : null;
-    }
-    const p = scoped ? runtime.pane(pane) : null;
-    if (scoped && (!p || p.terminal.exited)) return null;
-    const roots: Root[] = p ? [{ pid: p.terminal.pid, pane, workspace: 0, agent_pid: 0 }] : [];
-    const targeted =
-      process.platform !== "linux"
-        ? await command(["lsof", "-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-FpcftPnT"], true, signal)
-        : null;
-    const owners = targeted === null ? null : new Set([...targeted.matchAll(/^p(\d+)$/gm)].map(m => Number(m[1])));
-    const list = (scoped && process.platform === "linux" ? paneProcesses(roots) : null) ?? (await psProcesses(signal));
-    if (!list || signal.aborted) return null;
-    const candidates = list.filter(({ pid }) => (!owners || owners.has(pid)) && (!scoped || owner(pid, list, roots)));
-    if (!candidates.length) return null;
-    if (!scoped) for (const { pid } of candidates) roots.push({ pid, pane, workspace: 0, agent_pid: 0 });
-    const pids = new Set(candidates.map(p => p.pid));
-    const include = (process: Process) => pids.has(process.pid);
-    const files =
-      targeted ??
-      (process.platform === "linux"
-        ? await procInventory(list, roots, include).catch(() => null)
-        : await command(socketCommand(list, roots), true, signal));
-    if (signal.aborted || !files || !this.enabled || (p && (p.terminal.exited || runtime.pane(pane) !== p)))
-      return null;
-    const listeners = sockets(files, list, roots, [], include).filter(
-      e => e.transport === "tcp" && e.port === port && hosts.includes(e.ipv6 ? `[${e.bind_address}]` : e.bind_address),
-    );
-    const [listener] = listeners;
-    if (!listener || listeners.some(e => e.pid !== listener.pid)) return null;
-    const address = listener.ipv6 ? `[${listener.bind_address}]` : listener.bind_address;
-    return `http://${address}:${port}${redirect.pathname}`;
-  }
   tick(runtime: Runtime) {
     let changed = false;
     if (this.thread) {
@@ -823,9 +762,12 @@ export class Tracker {
       const panes = new Set(this.roots.map(r => r.pane));
       for (const [key, a] of this.announcements) if (!panes.has(a.pane)) this.announcements.delete(key);
       if (!this.roots.length) return;
-      const list =
-        (process.platform === "linux" ? paneProcesses(this.roots) : null) ?? (await psProcesses(this.abort.signal));
-      if (!list) return;
+      let list = process.platform === "linux" ? paneProcesses(this.roots) : null;
+      if (!list) {
+        const ps = await command(["ps", "-axo", "pid=,ppid=,pgid=,comm="], false, this.abort.signal);
+        if (ps === null) return;
+        list = processes(ps);
+      }
       const files =
           process.platform === "linux"
             ? await procInventory(list, this.roots).catch(() => null)
