@@ -9,6 +9,23 @@ import { byteLength } from "./text";
 export function openable(uri: string): boolean {
   return /^https?:\/\//i.test(uri) && !/[\x00-\x1f\x7f]/.test(uri) && byteLength(uri) <= 4096;
 }
+/** A query value can name the callback regardless of the parameter's name. */
+export function callbackRedirect(uri: string): URL | null {
+  if (!openable(uri)) return null;
+  const url = URL.parse(uri);
+  if (!url) return null;
+  let found: URL | null = null;
+  for (const value of url.searchParams.values()) {
+    if (!/^http:\/\//i.test(value)) continue;
+    const redirect = URL.parse(value);
+    if (!redirect || redirect.username || redirect.password || redirect.port === "0") continue;
+    const host = redirect.hostname;
+    if (host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]") continue;
+    if (found && found.origin !== redirect.origin) return null;
+    found ??= redirect;
+  }
+  return found;
+}
 /** Whether this viewer has a browser to open links in: not over SSH, and on
  * Linux with a display, as WSL's has, rather than a console's or a container's. */
 export function opensLinks(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): boolean {

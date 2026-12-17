@@ -147,6 +147,217 @@ test("a port probe or a browser's preconnect realizes nothing", async () => {
   }
 });
 
+test("opening an OAuth callback requires its exact port", async () => {
+  const there = await freePort(),
+    occupied = serve("local"),
+    { link, dialed } = fakeLink(new Map([[there, serve("Claude Code")]])),
+    auth = "https://claude.ai/oauth/authorize",
+    callback = `http://127.0.0.1:${there}/callback`;
+  const forwards = new portForwards.Forwards(link);
+  try {
+    expect(await forwards.open(auth, `http://localhost:${occupied}/callback`)).toBeNull();
+    expect(forwards.list).toEqual([]);
+    expect(await forwards.open(auth, callback)).toBeNull();
+    expect(forwards.list.map(f => f.local)).toEqual([there]);
+    expect(dialed).toEqual([]);
+    expect(await (await fetch(callback + "?code=test", close)).text()).toBe("Claude Code /callback");
+    expect(dialed).toEqual([`localhost:${there}`]);
+  } finally {
+    forwards.close();
+  }
+});
+
+test("a busy callback port skips forwarding the sign-in page too", async () => {
+  const occupied = serve("local"),
+    signIn = await freePort(),
+    callback = `http://localhost:${occupied}/callback`,
+    url = `http://127.0.0.1:${signIn}/login?return_to=${encodeURIComponent(callback)}`;
+  const { link, dialed } = fakeLink(new Map());
+  const forwards = new portForwards.Forwards(link);
+  try {
+    expect(await forwards.open(url, callback)).toBeNull();
+    expect(forwards.list).toEqual([]);
+    expect(forwards.local(url)).toBeNull();
+    expect(dialed).toEqual([]);
+  } finally {
+    forwards.close();
+  }
+});
+
+test("a loopback sign-in page is forwarded after its exact callback", async () => {
+  const signInPort = serve("sign-in"),
+    callbackPort = await freePort(),
+    { link } = fakeLink(
+      new Map([
+        [signInPort, signInPort],
+        [callbackPort, serve("callback")],
+      ]),
+    ),
+    callback = `http://127.0.0.1:${callbackPort}/complete`,
+    path = `/login?return_to=${encodeURIComponent(callback)}`;
+  const forwards = new portForwards.Forwards(link);
+  try {
+    const opened = await forwards.open(`http://127.0.0.1:${signInPort}${path}`, callback);
+    expect(forwards.list.map(f => f.port)).toEqual([callbackPort, signInPort]);
+    const [callbackForward, signInForward] = forwards.list;
+    expect(callbackForward.local).toBe(callbackPort);
+    expect(signInForward.local).not.toBe(signInPort);
+    expect(opened).toBe(`http://127.0.0.1:${signInForward.local}${path}`);
+    expect(await (await fetch(opened!, close)).text()).toBe("sign-in /login");
+    expect(await (await fetch(callback, close)).text()).toBe("callback /complete");
+  } finally {
+    forwards.close();
+  }
+});
+
+test("a callback forward with no traffic expires five minutes after sign-in was last opened", async () => {
+  let now = 1000;
+  const port = await freePort(),
+    callback = `http://127.0.0.1:${port}/complete`,
+    auth = "https://auth.example.com/sign-in",
+    forwards = new portForwards.Forwards(fakeLink(new Map()).link, () => now);
+  try {
+    await forwards.open(auth, callback);
+    const socket = connect({ host: "127.0.0.1", port });
+    await new Promise<void>(resolve =>
+      socket.once("connect", () => {
+        socket.end();
+        socket.once("close", () => resolve());
+      }),
+    );
+    now += 4 * 60_000;
+    forwards.expire();
+    expect(forwards.list).toHaveLength(1);
+    await forwards.open(auth, callback);
+    now += 5 * 60_000 - 1;
+    forwards.expire();
+    expect(forwards.list.map(f => f.local)).toEqual([port]);
+    now++;
+    forwards.expire();
+    expect(forwards.list).toEqual([]);
+    await expect(fetch(callback, close)).rejects.toThrow();
+  } finally {
+    forwards.close();
+  }
+});
+
+test("a used callback expires one minute after the last connection closes", async () => {
+  let now = 1000,
+    held = false;
+  const finish = Promise.withResolvers<void>();
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      if (new URL(request.url).pathname === "/hold") {
+        held = true;
+        await finish.promise;
+      }
+      return new Response("ok");
+    },
+  });
+  servers.push({ stop: () => server.stop(true) });
+  const port = await freePort(),
+    callback = `http://127.0.0.1:${port}`,
+    auth = "https://auth.example.com/sign-in",
+    forwards = new portForwards.Forwards(fakeLink(new Map([[port, server.port!]])).link, () => now);
+  try {
+    await forwards.open(auth, callback);
+    const last = fetch(`${callback}/hold`, close);
+    void last.catch(() => {});
+    await until(() => held);
+    expect(await (await fetch(`${callback}/complete`, close)).text()).toBe("ok");
+    await until(() => forwards.list[0]?.open === 1);
+    now += 60_000;
+    forwards.expire();
+    expect(forwards.list[0]?.open).toBe(1);
+
+    finish.resolve();
+    expect(await (await last).text()).toBe("ok");
+    await until(() => forwards.list[0]?.open === 0);
+    now += 60_000 - 1;
+    forwards.expire();
+    expect(forwards.list).toHaveLength(1);
+    now++;
+    forwards.expire();
+    expect(forwards.list).toEqual([]);
+    await expect(fetch(callback, close)).rejects.toThrow();
+  } finally {
+    finish.resolve();
+    forwards.close();
+  }
+});
+
+test("callback traffic in either direction resets the timeout, and an idle connection expires", async () => {
+  let now = 1000;
+  const port = await freePort();
+  const input = new PassThrough(),
+    output = new PassThrough();
+  let request = "",
+    response = "";
+  input.on("data", chunk => (request += chunk.toString()));
+  const forwards = new portForwards.Forwards(
+    {
+      prepare: async () => {},
+      dial: () => ({
+        input,
+        output,
+        done: new Promise(() => {}),
+        close() {
+          input.destroy();
+          output.destroy();
+        },
+      }),
+    },
+    () => now,
+  );
+  try {
+    await forwards.open("https://auth.example.com/sign-in", `http://127.0.0.1:${port}/complete`);
+    const socket = connect({ host: "127.0.0.1", port });
+    const closed = new Promise(resolve => socket.once("close", resolve));
+    socket.on("data", chunk => (response += chunk.toString()));
+    socket.write("first");
+    await until(() => request === "first");
+    now += 4 * 60_000;
+    socket.write(" second");
+    await until(() => request === "first second");
+    now += 4 * 60_000;
+    forwards.expire();
+    expect(forwards.list).toHaveLength(1);
+    output.write("reply");
+    await until(() => response === "reply");
+    now += 5 * 60_000 - 1;
+    forwards.expire();
+    expect(forwards.list).toHaveLength(1);
+    now++;
+    forwards.expire();
+    expect(forwards.list).toEqual([]);
+    await closed;
+  } finally {
+    forwards.close();
+  }
+});
+
+test("a manual forward used for a callback stays open, including when saved after sign-in starts", async () => {
+  let now = 1000;
+  const first = await freePort(),
+    second = await freePort(),
+    auth = "https://auth.example.com/sign-in",
+    callback = (port: number) => `http://localhost:${port}/complete`,
+    forwards = new portForwards.Forwards(fakeLink(new Map()).link, () => now);
+  try {
+    await forwards.add(first);
+    await forwards.open(auth, callback(first));
+    await forwards.open(auth, callback(second));
+    await forwards.add(second);
+    now += 6 * 60_000;
+    forwards.expire();
+    expect(forwards.list.map(f => f.local)).toEqual([first, second]);
+  } finally {
+    forwards.close();
+  }
+});
+
 test("a connection closed without a word is let go, and keeps no reservation", async () => {
   const there = await freePort();
   const { link, dialed } = fakeLink(new Map([[there, serve("x")]]));

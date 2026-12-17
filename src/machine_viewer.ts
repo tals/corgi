@@ -27,6 +27,7 @@ import { Openers } from "./url_opener";
 import * as imageCopy from "./image_copy";
 import * as portForwards from "./port_forwards";
 import { sshViewer, wildcard } from "./trackers/ports";
+import { callbackRedirect } from "./web_links";
 import { Wake } from "./wake";
 import type { Probe } from "./terminal_info";
 import type { Differ } from "./frame_diff";
@@ -172,14 +173,17 @@ export async function run(
   let paste_owner: { endpoint: Endpoint; epoch: number; dropped: boolean } | null = null;
   const openers = new Openers();
   const copies = new imageCopy.Copies();
-  /** Opens a link in this computer's browser. One to another machine's own
-   * loopback opens through a forward of its port. */
+  /** Opens a link in this computer's browser, forwarding any remote loopback
+   * port the link opens or names as a callback. */
   const openLink = (url: string, from: Endpoint | null) => {
     // Over SSH itself, the viewer has no browser to open.
     if (sshViewer()) return;
     const forwards = from?.machine.forwards ?? null;
-    // Another machine's localhost isn't this computer's: with no browser here, it stays shut.
-    const there = portForwards.target(url);
+    const callback =
+      from?.remote && forwards && from.machine.link_forwards && from.machine.runtime.smart_links
+        ? callbackRedirect(url)?.href
+        : undefined;
+    const there = portForwards.target(callback ?? url);
     if (from?.remote && there && (!forwards || !host.opens_desktop)) {
       view.notice(` No browser here to forward ${from.name}:${there.port} to`);
       return notify();
@@ -191,12 +195,11 @@ export async function run(
       return;
     }
     void forwards
-      .open(url)
+      .open(url, callback)
       .then(
         opened => {
-          if (!opened) return;
           try {
-            openers.open(opened);
+            openers.open(opened ?? url);
           } catch (error) {
             view.notice(` Couldn't open the link: ${forwardError(error)}`);
           }

@@ -7,9 +7,11 @@
 //! realizes it. Until then it isn't listed, gives its port up to any forward
 //! that wants it, and expires a while after the pointer leaves its link.
 //! Connections go over the machine's `Link`, which its transport provides.
-//! Realized forwards last as long as the viewer.
+//! Realized forwards last as long as the viewer, with an idle timeout for
+//! automatic browser callbacks.
 import { createServer, connect, type AddressInfo, type Server, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
+import * as errors from "./errors";
 
 /** Why a connection couldn't reach the port: nothing took it there, the
  * machine's SSH server doesn't forward, or the machine couldn't be reached. */
@@ -95,6 +97,10 @@ const channel_limit = 64;
 const probe_ms = 300;
 /** An unrealized reservation lasts this long after the pointer leaves its link. */
 export const reserved_ms = 60_000;
+/** An automatic callback forward expires after this long without traffic. */
+const callback_idle_ms = 5 * 60_000;
+/** A used callback forward gives its port back sooner after its last connection closes. */
+const callback_grace_ms = 60_000;
 /** The way to the machine is checked again before connections this long
  * after it was last readied: an idle SSH master goes after ten minutes. */
 const ready_ms = 60_000;
@@ -251,6 +257,8 @@ interface Entry {
   custom_url: boolean;
   /** When it expires, unrealized. */
   until: number;
+  /** Callback expiry, including whether the current connections have carried traffic. */
+  callback: { until: number; used: boolean } | null;
   sockets: Set<Socket>;
   channels: Set<Channel>;
   /** Incremented whenever this entry is retargeted to a new remote port. */
@@ -326,17 +334,31 @@ export class Forwards {
   /** Reserves the port of a link the pointer rests on. */
   reserve(url: string): void {
     const wanted = target(url);
-    if (wanted) void this.ensure(wanted, url).catch(() => {});
+    if (wanted) void this.ensure(wanted, url, false).catch(() => {});
   }
-  /** A click on `url`: its port forwarded and realized, and `url` pointing
-   * here. Null for a link with nothing to forward. */
-  async open(url: string): Promise<string | null> {
+  /** Prepares a browser link. If its callback port is busy, open as written
+   * without forwarding. Null means the outer link opens as written. */
+  async open(url: string, callback?: string): Promise<string | null> {
+    if (callback !== undefined) {
+      try {
+        await this.openPort(callback, true);
+      } catch (error) {
+        if (errors.is(error, "PortTaken")) return null;
+        throw error;
+      }
+    }
+    return this.openPort(url, false);
+  }
+  private async openPort(url: string, exact: boolean): Promise<string | null> {
     const wanted = target(url);
     if (!wanted) return null;
-    const entry = await this.ensure(wanted, url);
+    const entry = await this.ensure(wanted, url, exact);
+    const callback = exact && (!entry.forward.realized || entry.callback !== null);
+    if (callback) entry.callback = { until: this.clock() + callback_idle_ms, used: false };
     entry.forward.url = rewrite(url, entry.forward.local, entry.ipv6);
     entry.custom_url = true;
     this.realize(entry);
+    if (callback) this.arm();
     this.onChange();
     return entry.forward.url;
   }
@@ -401,8 +423,10 @@ export class Forwards {
     }
     const existing = this.find(wanted);
     if (existing?.forward.realized) {
-      if (explicit === null || explicit === existing.forward.local)
+      if (explicit === null || explicit === existing.forward.local) {
+        existing.callback = null;
         return { forward: existing.forward, existed: true, moved_from: null };
+      }
       const moving = this.moveRealized(existing, explicit);
       const pending = moving.then(() => existing);
       this.pending.set(entryKey, pending);
@@ -496,8 +520,9 @@ export class Forwards {
           port + 1 === entry.forward.local);
     if (this.closed || !this.entries.includes(entry)) throw Error("ForwardsClosed");
     if (replace && this.entries.includes(replace) && replace.forward.realized) throw Error("PortAlreadyForwarded");
-    if (sameRemote && sameLocal) return { forward: entry.forward, existed: true, moved_from: null };
     if (sameLocal) {
+      entry.callback = null;
+      if (sameRemote) return { forward: entry.forward, existed: true, moved_from: null };
       // Keeping the same local listener while changing only the remote port: zero EADDRINUSE risk.
       if (replace && this.entries.includes(replace) && !replace.forward.realized) this.drop(replace);
       const oldPort = entry.forward.port;
@@ -553,6 +578,7 @@ export class Forwards {
   }
   private rebind(existing: Entry, servers: Server[], local: number): number {
     const moved_from = existing.forward.local;
+    existing.callback = null;
     if (held.get(moved_from)?.entry === existing) held.delete(moved_from);
     for (const server of existing.servers) server.close();
     existing.servers = servers;
@@ -587,6 +613,7 @@ export class Forwards {
     if (current?.forward.realized) {
       if (explicit === null || explicit === current.forward.local) {
         for (const server of servers) server.close();
+        current.callback = null;
         return { entry: current, existed: true, moved_from: null };
       }
       made = current;
@@ -601,6 +628,7 @@ export class Forwards {
       ipv6,
       custom_url: false,
       until: 0,
+      callback: null,
       sockets: new Set(),
       channels: new Set(),
       epoch: 0,
@@ -614,7 +642,7 @@ export class Forwards {
   private find(wanted: Target): Entry | null {
     return this.entries.find(e => e.forward.host === wanted.host && e.forward.port === wanted.port) ?? null;
   }
-  private async ensure(wanted: Target, url: string): Promise<Entry> {
+  private async ensure(wanted: Target, url: string, exact: boolean): Promise<Entry> {
     const key = `${wanted.host}:${wanted.port}`;
     // Another forward can take the port while this one waits for it: once.
     for (let attempt = 0; ; attempt++) {
@@ -623,7 +651,7 @@ export class Forwards {
       if (!entry) {
         let pending = this.pending.get(key);
         if (!pending) {
-          pending = this.create(wanted, url);
+          pending = this.create(wanted, url, exact);
           this.pending.set(key, pending);
           void pending
             .catch(() => {})
@@ -637,16 +665,19 @@ export class Forwards {
         if (attempt) throw Error("PortTaken");
         continue;
       }
+      if (exact && entry.forward.local !== wanted.port) throw Error("PortTaken");
       entry.until = Math.max(entry.until, this.clock() + reserved_ms);
       this.arm();
       return entry;
     }
   }
-  private async create(wanted: Target, url: string): Promise<Entry> {
+  private async create(wanted: Target, url: string, exact: boolean): Promise<Entry> {
     // A connection before the entry is made, such as another forward's probe, has nowhere to go.
     let made: Entry | null = null;
-    const servers = await bind(wanted.port, socket => (made ? this.carry(made, socket) : socket.destroy())),
-      local = (servers[0].address() as AddressInfo).port,
+    const accept: Accept = socket => (made ? this.carry(made, socket) : socket.destroy());
+    const servers = await (exact ? claim(wanted.port, accept) : bind(wanted.port, accept));
+    if (!servers) throw Error("PortTaken");
+    const local = (servers[0].address() as AddressInfo).port,
       ipv6 = servers.length > 1;
     if (this.closed) {
       for (const server of servers) server.close();
@@ -658,6 +689,7 @@ export class Forwards {
       ipv6,
       custom_url: true,
       until: 0,
+      callback: null,
       sockets: new Set(),
       channels: new Set(),
       epoch: 0,
@@ -699,6 +731,12 @@ export class Forwards {
     let channel: Channel | null = null,
       spoke = false,
       ended = false;
+    // The timer rechecks the deadline when it wakes. Traffic only extends it.
+    const activity = () => {
+      if (!entry.callback || entry.epoch !== epoch) return;
+      entry.callback.until = this.clock() + callback_idle_ms;
+      entry.callback.used = true;
+    };
     const end = () => {
       if (ended) return;
       ended = true;
@@ -706,6 +744,10 @@ export class Forwards {
       channel?.close();
       if (entry.epoch !== epoch) return;
       entry.sockets.delete(socket);
+      if (entry.callback?.used && !entry.sockets.size) {
+        entry.callback.until = this.clock() + callback_grace_ms;
+        entry.callback.used = false;
+      }
       if (channel) entry.channels.delete(channel);
       entry.forward.open = entry.channels.size;
       this.arm();
@@ -721,6 +763,7 @@ export class Forwards {
     // a browser's preconnect realizes nothing.
     socket.once("data", (first: Buffer) => {
       if (entry.epoch !== epoch) return end();
+      activity();
       spoke = true;
       socket.pause();
       this.realize(entry);
@@ -739,6 +782,10 @@ export class Forwards {
           this.onChange();
           ch.input.on("error", end);
           ch.output.on("error", end);
+          if (entry.callback) {
+            socket.on("data", activity);
+            ch.output.on("data", activity);
+          }
           // A reply means the port answered.
           ch.output.once("data", () => {
             if (entry.epoch !== epoch || entry.forward.failure === null) return;
@@ -768,23 +815,21 @@ export class Forwards {
       );
     });
   }
-  /** Whether `entry` can expire: unrealized, with no connection open. */
-  private expires(entry: Entry): boolean {
-    return !entry.forward.realized && !entry.sockets.size;
-  }
-  /** When `entry` expires: its own time, or later while the pointer rests on its link. */
+  /** When a callback goes idle or a reservation expires. */
   private deadline(entry: Entry): number {
+    if (entry.callback) return entry.callback.until;
+    if (entry.forward.realized || entry.sockets.size) return Infinity;
     return key(entry) === this.hovering ? Math.max(entry.until, this.moved_at + hover_ms) : entry.until;
   }
-  /** Drops reservations past their time. */
+  /** Drops expired reservations and idle callback forwards. */
   expire(now = this.clock()): void {
-    for (const entry of [...this.entries]) if (this.expires(entry) && this.deadline(entry) <= now) this.drop(entry);
+    for (const entry of [...this.entries]) if (this.deadline(entry) <= now) this.drop(entry);
     this.arm();
   }
   private arm(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    const next = Math.min(...this.entries.filter(e => this.expires(e)).map(e => this.deadline(e)));
+    const next = Math.min(...this.entries.map(e => this.deadline(e)));
     if (!Number.isFinite(next) || this.closed) return;
     this.timer = setTimeout(() => this.expire(), Math.max(0, next - this.clock()) + 10);
     this.timer.unref?.();
