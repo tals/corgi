@@ -336,7 +336,8 @@ long as the viewer.
 
 A sign-in link can include a callback to the remote machine's loopback, such as
 `redirect_uri=http://localhost:1455/auth/callback`. Corgi forwards the callback
-on the same local port before opening the link.
+on the same local port before opening the link. If that port is busy, the link
+opens as written without setting up any forwards.
 A forward created for the callback closes after five minutes without traffic.
 Once traffic has passed and the last connection closes, it closes after one
 minute. Reopening the sign-in link starts a fresh five-minute window.

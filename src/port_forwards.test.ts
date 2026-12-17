@@ -155,13 +155,30 @@ test("opening an OAuth callback requires its exact port", async () => {
     callback = `http://127.0.0.1:${there}/callback`;
   const forwards = new portForwards.Forwards(link);
   try {
-    await expect(forwards.open(auth, `http://localhost:${occupied}/callback`)).rejects.toThrow("PortTaken");
+    expect(await forwards.open(auth, `http://localhost:${occupied}/callback`)).toBeNull();
     expect(forwards.list).toEqual([]);
     expect(await forwards.open(auth, callback)).toBeNull();
     expect(forwards.list.map(f => f.local)).toEqual([there]);
     expect(dialed).toEqual([]);
     expect(await (await fetch(callback + "?code=test", close)).text()).toBe("Claude Code /callback");
     expect(dialed).toEqual([`localhost:${there}`]);
+  } finally {
+    forwards.close();
+  }
+});
+
+test("a busy callback port skips forwarding the sign-in page too", async () => {
+  const occupied = serve("local"),
+    signIn = await freePort(),
+    callback = `http://localhost:${occupied}/callback`,
+    url = `http://127.0.0.1:${signIn}/login?return_to=${encodeURIComponent(callback)}`;
+  const { link, dialed } = fakeLink(new Map());
+  const forwards = new portForwards.Forwards(link);
+  try {
+    expect(await forwards.open(url, callback)).toBeNull();
+    expect(forwards.list).toEqual([]);
+    expect(forwards.local(url)).toBeNull();
+    expect(dialed).toEqual([]);
   } finally {
     forwards.close();
   }

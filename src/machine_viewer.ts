@@ -1231,8 +1231,6 @@ function forwardError(error: unknown): string {
   switch (errors.name(error)) {
     case "TooManyOpenRequests":
       return "too many links opening";
-    case "PortTaken":
-      return "the required local port is in use";
     default:
       return (error as Error).message || "error";
   }

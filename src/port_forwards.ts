@@ -11,6 +11,7 @@
 //! automatic browser callbacks.
 import { createServer, connect, type AddressInfo, type Server, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
+import * as errors from "./errors";
 
 /** Why a connection couldn't reach the port: nothing took it there, the
  * machine's SSH server doesn't forward, or the machine couldn't be reached. */
@@ -335,10 +336,17 @@ export class Forwards {
     const wanted = target(url);
     if (wanted) void this.ensure(wanted, url, false).catch(() => {});
   }
-  /** Prepares a browser link. Its callback, if given, must keep its port.
-   * Returns the rewritten outer link, or null if that link opens as written. */
+  /** Prepares a browser link. If its callback port is busy, open as written
+   * without forwarding. Null means the outer link opens as written. */
   async open(url: string, callback?: string): Promise<string | null> {
-    if (callback !== undefined) await this.openPort(callback, true);
+    if (callback !== undefined) {
+      try {
+        await this.openPort(callback, true);
+      } catch (error) {
+        if (errors.is(error, "PortTaken")) return null;
+        throw error;
+      }
+    }
     return this.openPort(url, false);
   }
   private async openPort(url: string, exact: boolean): Promise<string | null> {
