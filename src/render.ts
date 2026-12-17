@@ -27,6 +27,7 @@ import {
   type RenameState,
 } from "./sidebar";
 import { ResizeView, TabMenu } from "./commands";
+import * as resumeAsMenu from "./resume_as_menu";
 import { Dialog, View as NameView, printable } from "./name_dialog";
 import type { Menu as LauncherMenu } from "./agent_launcher";
 import { Menu as SetupMenu, status as setupStatus, type Status as SetupStatus } from "./corgi_setup";
@@ -275,6 +276,7 @@ export interface Ui {
   menu: ResizeView | null;
   tab_menu: TabMenu | null;
   port_menu: PortMenu | null;
+  resume_as: resumeAsMenu.Menu | null;
   scope_menu: ScopeMenu | null;
   sidebar_preview:
     | (Pick<Ui, "agents" | "sidebar_compact" | "sidebar_offset" | "scope_label"> & {
@@ -390,6 +392,7 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     menu: null,
     tab_menu: null,
     port_menu: null,
+    resume_as: null,
     scope_menu: null,
     sidebar_preview: null,
     scope_label: "",
@@ -626,6 +629,7 @@ function noPopup(u: Ui): boolean {
     u.menu === null &&
     u.tab_menu === null &&
     u.port_menu === null &&
+    u.resume_as === null &&
     u.worktree_card === null &&
     u.dialog === null &&
     u.archive_dialog === null &&
@@ -698,6 +702,7 @@ function menuBoxes(u: Ui, width: number, height: number, area: Rect): Rect[] {
     boxes.push(new Rect(b.x, b.y, b.width, u.tab_menu.lines() + 2 * b.padding));
   }
   if (u.port_menu) boxes.push(sidebar.PortMenu.bounds(width, height));
+  if (u.resume_as) boxes.push(u.resume_as.bounds(width, height));
   return boxes;
 }
 /** The host's name for the pointing hand. iTerm2 takes X11 cursor names. */
@@ -1057,6 +1062,7 @@ export function frame(
       u.agent_search === null &&
       u.menu === null &&
       u.tab_menu === null &&
+      u.resume_as === null &&
       u.dialog === null &&
       u.archive_dialog === null
     ) {
@@ -1133,6 +1139,8 @@ export function frame(
             : false;
     } else if (u.tab_menu) {
       link_pointer = u.tab_menu.hit(width, height, pointer.x, pointer.y) !== null;
+    } else if (u.resume_as) {
+      link_pointer = u.resume_as.hit(width, height, pointer.x, pointer.y) !== null;
     } else if (u.archive_dialog) {
       link_pointer = u.archive_dialog.view(width, height, area).hit(pointer.x, pointer.y) !== null;
     } else if (u.dialog) {
@@ -1474,6 +1482,7 @@ export function frame(
   covered.push(...menuBoxes(u, width, height, area));
   if (u.menu) u.menu.draw(w);
   if (u.tab_menu) u.tab_menu.draw(w, width, height);
+  if (u.resume_as) u.resume_as.draw(w, width, height);
   if (u.port_menu) {
     const menu = u.port_menu;
     const ws = u.workspaces.find(item => item.id === menu.workspace);

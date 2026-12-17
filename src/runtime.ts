@@ -25,6 +25,9 @@ import { Tracker, locate, process_buffer, type Foreground } from "./detection";
 import type { Brand } from "./process_name";
 import * as processName from "./process_name";
 import * as archiveInventory from "./archive_inventory";
+import * as accountLock from "./account_lock";
+import * as integration from "./integration";
+import * as resumeAs from "./resume_as";
 import { ResumeHint } from "./resume_hint";
 import { byteLength } from "./text";
 import { waitpid, tcgetpgrp } from "./native_bridge";
@@ -1141,6 +1144,71 @@ export class Runtime {
     const ws = this.workspaces.owner(id);
     if (ws && p.agent().provider !== null) this.raiseRecent(ws, { pane: id });
     this.changed();
+  }
+  /** How long "Resume as…" waits for the agent it stops to end. */
+  static resume_as_stop_ms = 2000;
+  /** How many "Resume as…" switches wait for their agent to end. An ending
+   * agent waits for the daemon to answer its SessionEnd hook, so hooks skip
+   * the job queue meanwhile. */
+  stopping = 0;
+  /** Continues pane `id`'s conversation in place under launcher row `row`:
+   * stops its idle agent as hibernating does, takes on the entry's settings
+   * and wakes on the same conversation. A kept failed pane only wakes. */
+  async resumeAs(id: number, row: string, opts: Pick<Create, "socket" | "executable" | "theme">) {
+    const chosen = () => {
+      const c = resumeAs.available(this.pane(id)),
+        entry = resumeAs.entry(this, c, row);
+      accountLock.check(c.provider, entry.account);
+      return { c, entry };
+    };
+    const first = chosen();
+    if (first.entry.account) await integration.prepare(first.c.provider, first.entry.account);
+    const { c, entry } = chosen(),
+      p = c.pane;
+    if (p.failed()) {
+      p.sleep();
+      p.detection = new Tracker();
+      p.command = "";
+      p.brand = null;
+    } else {
+      const t = p.terminal,
+        exited = t.child?.exited ?? null,
+        pids = [...new Set([t.pid, p.detection.pid])].filter(pid => pid > 0);
+      this.hibernate([id]);
+      if (!(await this.ended(exited, pids, Runtime.resume_as_stop_ms))) throw Error("AgentDidNotStop");
+      if (this.pane(id) !== p || !p.dormant) throw Error("AgentBusy");
+    }
+    const hint = p.resume_hint;
+    p.launch = Launch.in(c.provider, entry.account, entry.yolo, entry.options);
+    hint.account = entry.account;
+    hint.model = new Text(entry.options.model ?? "");
+    hint.permissions = null;
+    const actor = this.conversations.find(c.provider, c.session);
+    if (actor) {
+      actor.state.model = new Text();
+      actor.state.permissions = null;
+    }
+    p.recovery_command = p.manual_command = null;
+    p.manual_resume = false;
+    this.changed();
+    await this.wake(id, opts, false);
+  }
+  /** Whether `exited` settles and `pids` end within `ms`; stopped native
+   * children count once reaped. */
+  private async ended(exited: Promise<unknown> | null, pids: number[], ms: number) {
+    const until = Date.now() + ms;
+    this.stopping++;
+    try {
+      if (exited && !(await Promise.race([exited.then(() => true), Bun.sleep(ms).then(() => false)]))) return false;
+      for (;;) {
+        this.reapStopped();
+        if (!pids.some(pid => this.stopped.includes(pid) || os.running(pid))) return true;
+        if (Date.now() >= until) return false;
+        await Bun.sleep(10);
+      }
+    } finally {
+      this.stopping--;
+    }
   }
   /** The provider of the conversation `p` shows, and how to fork it. */
   static forkSource(p: Pane, name: string | null = null, cwd = p.cwd) {
