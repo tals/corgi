@@ -98,6 +98,8 @@ const probe_ms = 300;
 export const reserved_ms = 60_000;
 /** An automatic callback forward expires after this long without traffic. */
 const callback_idle_ms = 5 * 60_000;
+/** A used callback forward gives its port back sooner after its last connection closes. */
+const callback_grace_ms = 60_000;
 /** The way to the machine is checked again before connections this long
  * after it was last readied: an idle SSH master goes after ten minutes. */
 const ready_ms = 60_000;
@@ -254,8 +256,8 @@ interface Entry {
   custom_url: boolean;
   /** When it expires, unrealized. */
   until: number;
-  /** Idle deadline for a forward created for a callback. */
-  callback_until: number | null;
+  /** Callback expiry, including whether the current connections have carried traffic. */
+  callback: { until: number; used: boolean } | null;
   sockets: Set<Socket>;
   channels: Set<Channel>;
   /** Incremented whenever this entry is retargeted to a new remote port. */
@@ -343,8 +345,8 @@ export class Forwards {
     const wanted = target(url);
     if (!wanted) return null;
     const entry = await this.ensure(wanted, url, exact);
-    const callback = exact && (!entry.forward.realized || entry.callback_until !== null);
-    if (callback) entry.callback_until = this.clock() + callback_idle_ms;
+    const callback = exact && (!entry.forward.realized || entry.callback !== null);
+    if (callback) entry.callback = { until: this.clock() + callback_idle_ms, used: false };
     entry.forward.url = rewrite(url, entry.forward.local, entry.ipv6);
     entry.custom_url = true;
     this.realize(entry);
@@ -414,7 +416,7 @@ export class Forwards {
     const existing = this.find(wanted);
     if (existing?.forward.realized) {
       if (explicit === null || explicit === existing.forward.local) {
-        existing.callback_until = null;
+        existing.callback = null;
         return { forward: existing.forward, existed: true, moved_from: null };
       }
       const moving = this.moveRealized(existing, explicit);
@@ -511,7 +513,7 @@ export class Forwards {
     if (this.closed || !this.entries.includes(entry)) throw Error("ForwardsClosed");
     if (replace && this.entries.includes(replace) && replace.forward.realized) throw Error("PortAlreadyForwarded");
     if (sameLocal) {
-      entry.callback_until = null;
+      entry.callback = null;
       if (sameRemote) return { forward: entry.forward, existed: true, moved_from: null };
       // Keeping the same local listener while changing only the remote port: zero EADDRINUSE risk.
       if (replace && this.entries.includes(replace) && !replace.forward.realized) this.drop(replace);
@@ -568,7 +570,7 @@ export class Forwards {
   }
   private rebind(existing: Entry, servers: Server[], local: number): number {
     const moved_from = existing.forward.local;
-    existing.callback_until = null;
+    existing.callback = null;
     if (held.get(moved_from)?.entry === existing) held.delete(moved_from);
     for (const server of existing.servers) server.close();
     existing.servers = servers;
@@ -603,7 +605,7 @@ export class Forwards {
     if (current?.forward.realized) {
       if (explicit === null || explicit === current.forward.local) {
         for (const server of servers) server.close();
-        current.callback_until = null;
+        current.callback = null;
         return { entry: current, existed: true, moved_from: null };
       }
       made = current;
@@ -618,7 +620,7 @@ export class Forwards {
       ipv6,
       custom_url: false,
       until: 0,
-      callback_until: null,
+      callback: null,
       sockets: new Set(),
       channels: new Set(),
       epoch: 0,
@@ -679,7 +681,7 @@ export class Forwards {
       ipv6,
       custom_url: true,
       until: 0,
-      callback_until: null,
+      callback: null,
       sockets: new Set(),
       channels: new Set(),
       epoch: 0,
@@ -723,8 +725,9 @@ export class Forwards {
       ended = false;
     // The timer rechecks the deadline when it wakes. Traffic only extends it.
     const activity = () => {
-      if (entry.callback_until !== null && entry.epoch === epoch)
-        entry.callback_until = this.clock() + callback_idle_ms;
+      if (!entry.callback || entry.epoch !== epoch) return;
+      entry.callback.until = this.clock() + callback_idle_ms;
+      entry.callback.used = true;
     };
     const end = () => {
       if (ended) return;
@@ -733,6 +736,10 @@ export class Forwards {
       channel?.close();
       if (entry.epoch !== epoch) return;
       entry.sockets.delete(socket);
+      if (entry.callback?.used && !entry.sockets.size) {
+        entry.callback.until = this.clock() + callback_grace_ms;
+        entry.callback.used = false;
+      }
       if (channel) entry.channels.delete(channel);
       entry.forward.open = entry.channels.size;
       this.arm();
@@ -767,7 +774,7 @@ export class Forwards {
           this.onChange();
           ch.input.on("error", end);
           ch.output.on("error", end);
-          if (entry.callback_until !== null) {
+          if (entry.callback) {
             socket.on("data", activity);
             ch.output.on("data", activity);
           }
@@ -802,7 +809,7 @@ export class Forwards {
   }
   /** When a callback goes idle or a reservation expires. */
   private deadline(entry: Entry): number {
-    if (entry.callback_until !== null) return entry.callback_until;
+    if (entry.callback) return entry.callback.until;
     if (entry.forward.realized || entry.sockets.size) return Infinity;
     return key(entry) === this.hovering ? Math.max(entry.until, this.moved_at + hover_ms) : entry.until;
   }

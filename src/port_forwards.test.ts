@@ -201,7 +201,16 @@ test("a callback forward with no traffic expires five minutes after sign-in was 
     forwards = new portForwards.Forwards(fakeLink(new Map()).link, () => now);
   try {
     await forwards.open(auth, callback);
+    const socket = connect({ host: "127.0.0.1", port });
+    await new Promise<void>(resolve =>
+      socket.once("connect", () => {
+        socket.end();
+        socket.once("close", () => resolve());
+      }),
+    );
     now += 4 * 60_000;
+    forwards.expire();
+    expect(forwards.list).toHaveLength(1);
     await forwards.open(auth, callback);
     now += 5 * 60_000 - 1;
     forwards.expire();
@@ -211,6 +220,53 @@ test("a callback forward with no traffic expires five minutes after sign-in was 
     expect(forwards.list).toEqual([]);
     await expect(fetch(callback, close)).rejects.toThrow();
   } finally {
+    forwards.close();
+  }
+});
+
+test("a used callback expires one minute after the last connection closes", async () => {
+  let now = 1000,
+    held = false;
+  const finish = Promise.withResolvers<void>();
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      if (new URL(request.url).pathname === "/hold") {
+        held = true;
+        await finish.promise;
+      }
+      return new Response("ok");
+    },
+  });
+  servers.push({ stop: () => server.stop(true) });
+  const port = await freePort(),
+    callback = `http://127.0.0.1:${port}`,
+    auth = "https://auth.example.com/sign-in",
+    forwards = new portForwards.Forwards(fakeLink(new Map([[port, server.port!]])).link, () => now);
+  try {
+    await forwards.open(auth, callback);
+    const last = fetch(`${callback}/hold`, close);
+    void last.catch(() => {});
+    await until(() => held);
+    expect(await (await fetch(`${callback}/complete`, close)).text()).toBe("ok");
+    await until(() => forwards.list[0]?.open === 1);
+    now += 60_000;
+    forwards.expire();
+    expect(forwards.list[0]?.open).toBe(1);
+
+    finish.resolve();
+    expect(await (await last).text()).toBe("ok");
+    await until(() => forwards.list[0]?.open === 0);
+    now += 60_000 - 1;
+    forwards.expire();
+    expect(forwards.list).toHaveLength(1);
+    now++;
+    forwards.expire();
+    expect(forwards.list).toEqual([]);
+    await expect(fetch(callback, close)).rejects.toThrow();
+  } finally {
+    finish.resolve();
     forwards.close();
   }
 });
