@@ -15,7 +15,6 @@ import { transcript } from "./transcript";
 import * as usage from "./usage";
 import * as conversation from "./conversation";
 import { hookOrigin, unnest } from "./process";
-import { authorizationUrl } from "./oauth";
 export { BlockType, Line, MessageType, TaskNotice, TaskStatus, TranscriptLine } from "./transcript";
 import { caps, identity, info, keeping, vocabulary } from "./info";
 import { signin } from "./signin";
@@ -86,7 +85,6 @@ export const adapter: Adapter = {
     return hook;
   },
   origin: hookOrigin,
-  browserCallback: authorizationUrl,
   unnest,
   launch: {
     options: (args, model, value) => effort.apply("--effort", model ? commandLine.withoutModel(args) : args, value),

@@ -7,8 +7,7 @@ import { open, readFile, readdir, readlink, stat } from "node:fs/promises";
 import { constants, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { identify } from "../detection";
-import { browserCallbackProvider, Provider } from "../providers";
-import { processArgs, processPath, processTree } from "../os";
+import { processTree } from "../os";
 import type { Request } from "../protocol";
 import { callbackRedirect } from "../web_links";
 import type { Runtime } from "../runtime";
@@ -295,21 +294,7 @@ export async function procInventory(list: Process[], roots: Root[], include = wo
   }
   // The host's socket tables are read only when a pane's process has a socket.
   if (!held.length) return "";
-  const table = new Map<string, Socket>();
-  for (const [name, socket] of [
-    ["/proc/net/tcp", { transport: "TCP", ipv6: false }],
-    ["/proc/net/tcp6", { transport: "TCP", ipv6: true }],
-    ["/proc/net/udp", { transport: "UDP", ipv6: false }],
-    ["/proc/net/udp6", { transport: "UDP", ipv6: true }],
-  ] as const) {
-    let text: string;
-    try {
-      text = await readFile(name, "latin1");
-    } catch {
-      continue;
-    }
-    procSockets(text, { ...socket, address: "", listening: false }, table);
-  }
+  const table = await procSocketTable();
   let out = "";
   for (const { process: p, fds } of held) {
     let named = false;
@@ -323,6 +308,20 @@ export async function procInventory(list: Process[], roots: Root[], include = wo
     }
   }
   return out;
+}
+async function procSocketTable(tcpOnly = false): Promise<Map<string, Socket>> {
+  const table = new Map<string, Socket>();
+  for (const [name, transport, ipv6] of [
+    ["/proc/net/tcp", "TCP", false],
+    ["/proc/net/tcp6", "TCP", true],
+    ["/proc/net/udp", "UDP", false],
+    ["/proc/net/udp6", "UDP", true],
+  ] as const) {
+    if (tcpOnly && transport !== "TCP") continue;
+    const text = await readFile(name, "latin1").catch(() => "");
+    procSockets(text, { transport, ipv6, address: "", listening: false }, table);
+  }
+  return table;
 }
 export interface Socket {
   transport: "TCP" | "UDP";
@@ -643,7 +642,7 @@ export class Tracker {
         announced: a.announced,
       });
   }
-  /** Resolves the listener on demand from its socket and owning process. */
+  /** Verifies an explicit loopback callback on demand. A clicked link is scoped to its pane. */
   async browserCallback(
     runtime: Runtime,
     { pane, url, source }: Request<"pane.browser_callback">,
@@ -652,38 +651,30 @@ export class Tracker {
     if (!this.enabled || signal.aborted) return null;
     const link = URL.parse(url);
     if (!link) return null;
-    const provider = browserCallbackProvider(link),
-      redirect = callbackRedirect(link);
-    if (redirect === "ambiguous") return null;
-    if (!redirect && (!provider || source !== "click" || link.searchParams.has("redirect_uri"))) return null;
-    const port = redirect ? Number(redirect.port || "80") : null;
-    const host = redirect?.hostname.replace(/^\[|\]$/g, "");
-    // A recognized provider's automatic open can come from a detached worker.
-    const scoped = source === "click" || !provider;
+    const redirect = callbackRedirect(link);
+    if (!redirect) return null;
+    const port = Number(redirect.port || "80");
+    const hosts = redirect.hostname === "localhost" ? ["127.0.0.1", "[::1]"] : [redirect.hostname];
+    const scoped = source === "click";
+    // BROWSER names the exact port even if the listener is outside the pane's process tree.
+    if (!scoped && process.platform === "linux") {
+      const table = await procSocketTable(true);
+      if (signal.aborted || !this.enabled) return null;
+      const addresses = hosts.map(host => `${host}:${port}`);
+      const listener = table.values().find(socket => socket.listening && addresses.includes(socket.address));
+      return listener ? `http://${listener.address}${redirect.pathname}` : null;
+    }
     const p = scoped ? runtime.pane(pane) : null;
     if (scoped && (!p || p.terminal.exited)) return null;
-    const roots: Root[] = [];
-    if (p) {
-      roots.push({ pid: p.terminal.pid, pane, workspace: 0, agent_pid: 0 });
-      const actor = p.attachment.actor;
-      if (actor?.provider() === provider && actor.pid > 1)
-        roots.push({ pid: actor.pid, pane, workspace: 0, agent_pid: 0 });
-    }
+    const roots: Root[] = p ? [{ pid: p.terminal.pid, pane, workspace: 0, agent_pid: 0 }] : [];
     const targeted =
-      process.platform !== "linux" && port !== null
+      process.platform !== "linux"
         ? await command(["lsof", "-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-FpcftPnT"], true, signal)
         : null;
     const owners = targeted === null ? null : new Set([...targeted.matchAll(/^p(\d+)$/gm)].map(m => Number(m[1])));
     const list = (scoped && process.platform === "linux" ? paneProcesses(roots) : null) ?? (await psProcesses(signal));
     if (!list || signal.aborted) return null;
-    const candidates = list.filter(
-      ({ pid, name }) =>
-        (!owners || owners.has(pid)) &&
-        (!scoped || owner(pid, list, roots)) &&
-        (!provider ||
-          (identify([name]) ?? Provider.owning(processPath(pid) ?? "") ?? identify(processArgs(pid)?.argv ?? [])) ===
-            provider),
-    );
+    const candidates = list.filter(({ pid }) => (!owners || owners.has(pid)) && (!scoped || owner(pid, list, roots)));
     if (!candidates.length) return null;
     if (!scoped) for (const { pid } of candidates) roots.push({ pid, pane, workspace: 0, agent_pid: 0 });
     const pids = new Set(candidates.map(p => p.pid));
@@ -696,17 +687,12 @@ export class Tracker {
     if (signal.aborted || !files || !this.enabled || (p && (p.terminal.exited || runtime.pane(pane) !== p)))
       return null;
     const listeners = sockets(files, list, roots, [], include).filter(
-      e =>
-        e.transport === "tcp" &&
-        loopback(e.bind_address) &&
-        (port === null || e.port === port) &&
-        (!host || (host === "localhost" ? ["127.0.0.1", "::1"].includes(e.bind_address) : e.bind_address === host)),
+      e => e.transport === "tcp" && e.port === port && hosts.includes(e.ipv6 ? `[${e.bind_address}]` : e.bind_address),
     );
-    // Shortened authorization links don't encode a callback address.
     const [listener] = listeners;
-    if (!listener || listeners.some(e => e.pid !== listener.pid || e.port !== listener.port)) return null;
+    if (!listener || listeners.some(e => e.pid !== listener.pid)) return null;
     const address = listener.ipv6 ? `[${listener.bind_address}]` : listener.bind_address;
-    return `http://${address}:${listener.port}${redirect?.pathname ?? "/callback"}`;
+    return `http://${address}:${port}${redirect.pathname}`;
   }
   tick(runtime: Runtime) {
     let changed = false;

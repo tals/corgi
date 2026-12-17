@@ -345,8 +345,7 @@ async function onFakeHost(
     fail(failing: boolean): void;
     restart(pid: number, scheme?: "http" | "https"): void;
   }) => Promise<void>,
-  program = "bun",
-  bind = program === "claude" ? "127.0.0.1" : "*",
+  bind = "*",
 ) {
   const dir = mkdtempSync(join(tmpdir(), "corgi-ports-")),
     broken = join(dir, "broken"),
@@ -360,11 +359,11 @@ async function onFakeHost(
   writeFileSync(scheme, "http");
   script(
     "ps",
-    `pid=$(cat '${server}'); case "$*" in *-axo*) printf '100 1 100 zsh\\n%s 100 %s ${program}\\n' $pid $pid ;; *) echo "$pid ${program}" ;; esac\n`,
+    `pid=$(cat '${server}'); case "$*" in *-axo*) printf '100 1 100 zsh\\n%s 100 %s bun\\n' $pid $pid ;; *) echo "$pid bun" ;; esac\n`,
   );
   script(
     "lsof",
-    `pid=$(cat '${server}'); case "$*" in *-iTCP*) [ -e '${broken}' ] && exit 2; printf 'p%s\\nc${program}\\nf5\\nt${bind === "*" ? "IPv6" : "IPv4"}\\nPTCP\\nn${bind}:4000\\nTST=LISTEN\\n' $pid ;; *) exit 1 ;; esac\n`,
+    `pid=$(cat '${server}'); case "$*" in *-iTCP*) [ -e '${broken}' ] && exit 2; printf 'p%s\\ncbun\\nf5\\nt${bind === "*" ? "IPv6" : "IPv4"}\\nPTCP\\nn${bind}:4000\\nTST=LISTEN\\n' $pid ;; *) exit 1 ;; esac\n`,
   );
   script("curl", `served=$(cat '${scheme}'); case "$*" in *"$served://"*) printf 308 ;; *) exit 35 ;; esac\n`);
   const path = process.env.PATH,
@@ -385,60 +384,56 @@ async function onFakeHost(
     rmSync(dir, { recursive: true, force: true });
   }
 }
-test("Claude OAuth uses the pane's listener for a short link and the redirect port for an automatic open", async () => {
-  await onFakeHost(async () => {
-    const tracker = new Tracker(),
-      root = { pid: 100, pane: 1, workspace: 1, agent_pid: 101 },
-      authorization = "https://claude.ai/oauth/authorize?opaque",
-      callback = "http://127.0.0.1:4000/callback";
-    const pane = { terminal: { pid: 100, exited: false }, attachment: { actor: null } };
-    const runtime = {
-      pane: (id: number) => (id === 1 ? pane : null),
-      workspaces: { owner: () => ({ id: 1 }) },
-    } as unknown as Runtime;
-    tracker.roots = [root];
-
-    await tracker.scan(() => authorization);
-    expect(tracker.pending.workspace(1).endpoints).toEqual([]);
-    const request = { pane: 1, url: authorization, source: "click" as const };
-    expect(await tracker.browserCallback(runtime, request)).toBe(callback);
-    expect(await tracker.browserCallback(runtime, { ...request, pane: 2 })).toBeNull();
-    expect(await tracker.browserCallback(runtime, { ...request, source: "browser" })).toBeNull();
-    const automatic = (port: number) =>
-      `https://claude.com/cai/oauth/authorize?redirect_uri=${encodeURIComponent(`http://localhost:${port}/callback`)}`;
-    expect(await tracker.browserCallback(runtime, { pane: 2, url: automatic(4000), source: "browser" })).toBe(callback);
-    expect(await tracker.browserCallback(runtime, { pane: 2, url: automatic(5000), source: "browser" })).toBeNull();
-    const lookalike = automatic(4000).replace("claude.com", "claude.com.example.com");
-    expect(await tracker.browserCallback(runtime, { pane: 2, url: lookalike, source: "browser" })).toBeNull();
-    expect(
-      await tracker.browserCallback(runtime, { ...request, url: "https://example.com/oauth/authorize" }),
-    ).toBeNull();
-    expect(tracker.announced()).toEqual([]);
-  }, "claude");
+test("Claude's BROWSER URL verifies the exact listener without looking up a pane or process", async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  const files = spyOn(fs, "readFile").mockResolvedValue("");
+  const tcp = "header\n0: 0100007F:0FA0 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 101\n";
+  const tracker = new Tracker();
+  const runtime = {} as Runtime;
+  const request = { pane: 1, url: "https://claude.ai/oauth/authorize?opaque", source: "browser" as const };
+  try {
+    expect(await tracker.browserCallback(runtime, { ...request, source: "click" })).toBeNull();
+    expect(await tracker.browserCallback(runtime, request)).toBeNull();
+    expect(files).not.toHaveBeenCalled();
+    for (const link of ["https://claude.ai/oauth/authorize", "https://claude.com/cai/oauth/authorize"]) {
+      const url = new URL(link);
+      url.searchParams.set("redirect_uri", "http://localhost:4000/callback");
+      files.mockResolvedValueOnce(tcp).mockResolvedValueOnce("");
+      expect(await tracker.browserCallback(runtime, { ...request, url: url.href })).toBe(
+        "http://127.0.0.1:4000/callback",
+      );
+      url.searchParams.set("redirect_uri", "http://localhost:4001/callback");
+      files.mockResolvedValueOnce(tcp).mockResolvedValueOnce("");
+      expect(await tracker.browserCallback(runtime, { ...request, url: url.href })).toBeNull();
+    }
+    expect(files.mock.calls.map(([path]) => path)).toEqual(
+      Array.from({ length: 4 }, () => ["/proc/net/tcp", "/proc/net/tcp6"]).flat(),
+    );
+  } finally {
+    files.mockRestore();
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+  }
 });
 test("an arbitrary query parameter can forward an exact loopback port owned by the requesting pane", async () => {
-  await onFakeHost(
-    async () => {
-      const tracker = new Tracker();
-      const pane = { terminal: { pid: 100, exited: false }, attachment: { actor: null } };
-      const runtime = { pane: (id: number) => (id === 1 ? pane : null) } as unknown as Runtime;
-      const url = new URL("https://example.com/connect");
-      url.searchParams.set("return_to", "http://127.0.0.1:4000/finish");
-      const request = { pane: 1, url: url.href, source: "browser" as const };
-      expect(await tracker.browserCallback(runtime, request)).toBe("http://127.0.0.1:4000/finish");
-      expect(await tracker.browserCallback(runtime, { ...request, source: "click" })).toBe(
-        "http://127.0.0.1:4000/finish",
-      );
-      expect(await tracker.browserCallback(runtime, { ...request, pane: 2 })).toBeNull();
-      url.searchParams.set("other", "http://localhost:5000/second");
-      expect(await tracker.browserCallback(runtime, { ...request, url: url.href })).toBeNull();
-      url.searchParams.delete("return_to");
-      url.searchParams.set("other", "http://localhost.example.com:4000/finish");
-      expect(await tracker.browserCallback(runtime, { ...request, url: url.href })).toBeNull();
-    },
-    "bun",
-    "127.0.0.1",
-  );
+  await onFakeHost(async () => {
+    const tracker = new Tracker();
+    const pane = { terminal: { pid: 100, exited: false }, attachment: { actor: null } };
+    const runtime = { pane: (id: number) => (id === 1 ? pane : null) } as unknown as Runtime;
+    const url = new URL("https://example.com/connect");
+    url.searchParams.set("return_to", "http://127.0.0.1:4000/finish");
+    const request = { pane: 1, url: url.href, source: "browser" as const };
+    expect(await tracker.browserCallback(runtime, request)).toBe("http://127.0.0.1:4000/finish");
+    expect(await tracker.browserCallback(runtime, { ...request, source: "click" })).toBe(
+      "http://127.0.0.1:4000/finish",
+    );
+    expect(await tracker.browserCallback(runtime, { ...request, source: "click", pane: 2 })).toBeNull();
+    url.searchParams.set("other", "http://localhost:5000/second");
+    expect(await tracker.browserCallback(runtime, { ...request, url: url.href })).toBeNull();
+    url.searchParams.delete("return_to");
+    url.searchParams.set("other", "http://localhost.example.com:4000/finish");
+    expect(await tracker.browserCallback(runtime, { ...request, url: url.href })).toBeNull();
+  }, "127.0.0.1");
 });
 test("a port its pane announced keeps its link after the output is cleared", async () => {
   await onFakeHost(async host => {

@@ -9,7 +9,7 @@ export function openable(uri: string): boolean {
   return /^https?:\/\//i.test(uri) && !/[\x00-\x1f\x7f]/.test(uri) && byteLength(uri) <= 4096;
 }
 /** A query value can name the callback regardless of the parameter's name. */
-export function callbackRedirect(url: URL): URL | "ambiguous" | null {
+export function callbackRedirect(url: URL): URL | null {
   let found: URL | null = null;
   for (const value of url.searchParams.values()) {
     if (!/^http:\/\//i.test(value)) continue;
@@ -17,7 +17,7 @@ export function callbackRedirect(url: URL): URL | "ambiguous" | null {
     if (!redirect || redirect.username || redirect.password || redirect.port === "0") continue;
     const host = redirect.hostname;
     if (host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]") continue;
-    if (found && found.origin !== redirect.origin) return "ambiguous";
+    if (found && found.origin !== redirect.origin) return null;
     found ??= redirect;
   }
   return found;
