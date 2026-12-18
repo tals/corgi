@@ -54,7 +54,7 @@ failure as it is.
 
 ## Order workspaces by activity
 
-Turn on **Corgi setup → Workspace order → Auto-order workspaces** to let the
+Turn on **Corgi setup → Workspaces → Auto-order workspaces** to let the
 workspace list follow your work. Workspaces you worked in lately form an
 active group at the top, in the order they had; the others sink below it,
 most recently used first.
@@ -105,7 +105,7 @@ still runs its own clocks. Without the combined section below, a machine
 that orders by activity keeps the places its workspaces hold among the other
 machines' and fills them in its own order.
 
-**Combine active workspaces of all machines**, on the same page, puts the
+**Combine active workspaces**, on the same page, puts the
 active workspaces of every machine in one section at the top, under a gold
 "active" heading. Each card names its machine in a dimmed tag. You can drag
 cards anywhere in the section, across machines; the viewer on this computer
@@ -114,6 +114,15 @@ its header. Collapsing a machine hides only that block, so collapsing all of
 them leaves just the active section. Selecting a card in the active section,
 or cycling to it with the keyboard, leaves its machine collapsed instead of
 expanding it.
+
+Two sliders at the end of the page tint the list on this computer. **Workspace
+tint** shades the whole workspace list apart from the agents, with or without
+auto-order. **Active workspaces tint** puts the active group's cards, and the
+combined section's heading, on a band of their own, so you find them without
+looking for the dashed line; at full strength the band reaches the same
+strength whatever the workspace tint, always short of the selected
+workspace's tint. While auto-order is off, it and Combine are dimmed and keep
+their values for when it's back.
 
 Try it with `./go.ts --sandbox auto_order`.
 

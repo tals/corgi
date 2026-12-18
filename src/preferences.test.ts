@@ -529,6 +529,36 @@ test("rollback exports only the active sidebar choices and the next upgrade uses
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("workspace tint reads whole percents from config.json and falls back to off", async () => {
+  const { root, where } = await scratch("workspace-tint");
+  try {
+    expect(read(where).workspace_tint).toBe(0);
+    await put(where.viewer, { format: current, sidebar_width: 44 });
+    // A value saved under UI Style's Visual flourishes keeps its key, so it carries over.
+    const cases: [unknown, number][] = [
+      [0, 0],
+      [55, 55],
+      [100, 100],
+    ];
+    for (const invalid of [-1, 101, 2.5, "50", null, true]) cases.push([invalid, 0]);
+    for (const [saved, tint] of cases) {
+      await put(where.config, { corgi_intensity: 70, workspace_tint: saved });
+      const reading = inspect(where);
+      expect(reading.prefs).toMatchObject({ workspace_tint: tint, sidebar_width: 44, corgi_intensity: 70 });
+      // One this build can't use names itself without costing the others.
+      expect(reading.problems.map(p => p.text.split(":")[0])).toEqual(tint === saved ? [] : ["workspace_tint"]);
+    }
+    await put(where.config, {});
+    expect(read(where).workspace_tint).toBe(0);
+    update({ workspace_tint: 35 }, where);
+    expect(await json(where.config)).toEqual({ workspace_tint: 35 });
+    expect(await json(where.viewer)).not.toHaveProperty("workspace_tint");
+    expect(read(where)).toMatchObject({ workspace_tint: 35, sidebar_width: 44 });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 test("a closing viewer saves only its scroll after a rollback to single-sort preferences", async () => {
   const { root, where } = await scratch("viewer-scroll");
   try {
@@ -703,6 +733,32 @@ test("rollback restamps an unconfigured sidebar and leaves unreadable or future 
     expect(preferenceFiles.prepareRollback(undefined, where)).toBeNull();
     expect(await readFile(where.viewer, "utf8")).toBe("{");
     expect(await json(where.config)).toEqual({ sidebar_render: "dual_all" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("active tint reads whole percents from config.json and falls back to off", async () => {
+  const { root, where } = await scratch("workspace-active-tint");
+  try {
+    expect(read(where).workspace_active_tint).toBe(0);
+    const cases: [unknown, number][] = [
+      [0, 0],
+      [40, 40],
+      [100, 100],
+    ];
+    for (const invalid of [-1, 101, 2.5, "50", null, true]) cases.push([invalid, 0]);
+    for (const [saved, tint] of cases) {
+      await put(where.config, { workspace_tint: 20, workspace_active_tint: saved });
+      const reading = inspect(where);
+      expect(reading.prefs).toMatchObject({ workspace_active_tint: tint, workspace_tint: 20 });
+      expect(reading.problems.map(p => p.text)).toEqual(
+        tint === saved ? [] : [expect.stringMatching(/^workspace_active_tint: .*use a whole number from 0 to 100/)],
+      );
+    }
+    update({ workspace_active_tint: 35 }, where);
+    expect(await json(where.config)).toEqual({ workspace_tint: 20, workspace_active_tint: 35 });
+    expect(read(where)).toMatchObject({ workspace_active_tint: 35, workspace_tint: 20 });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

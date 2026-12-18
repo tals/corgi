@@ -571,9 +571,14 @@ For multiple machines, use `corgi machine add HOST` and `corgi --machine HOST li
 
 Prefer **Corgi setup** for changes. **Panes → Shell** selects the shell for new
 panes; **Theme** changes appearance; **Clever Corgi** controls model-backed
-features, Smart Links and auto-retrying capacity errors; **Workspace order**
-sets [auto-order](workspaces.md#order-workspaces-by-activity). Settings and
-launcher commands survive restarts.
+features, Smart Links and auto-retrying capacity errors; **Workspaces** sets
+[auto-order](workspaces.md#order-workspaces-by-activity) and two tints for this
+computer. Workspace tint sets the workspace list apart from the agents (lighter
+on dark backgrounds, darker on light ones); Active workspaces tint adds to it under the
+workspaces auto-order keeps on top. A tint paints a solid background, so it
+shows as a band on a transparent terminal, and both stay off when the theme
+leaves the background to a terminal that does not report its colors. Settings
+and launcher commands survive restarts.
 Its model picker is the prompt's: Auto first, then cheap models under each
 agent, account and routed source, with heavier ones a search away. Auto is
 resolved by Corgi, preferring subscription-backed access, and does not pin a
@@ -593,7 +598,7 @@ to `~/.local/state/corgi`:
 | `accounts.json` | The [account inventory](agent-launcher.md#import-an-account-inventory), launch settings, presets and local records of directories Corgi created or forgot. All environments share this file. |
 | `accounts/` | Folders Corgi created for accounts. Each new account waits in a private `corgi-account-*` folder in the temporary directory until sign-in completes. |
 
-Settings you choose, including shortcuts and sidebar style, live in `config.json` under `$XDG_CONFIG_HOME/corgi`, defaulting to `~/.config/corgi`. Corgi moves settings from an older `viewer.json` on startup. A `config.json` already there, such as one restored from dotfiles, takes precedence.
+Settings you choose, including shortcuts, sidebar style and the workspace tints, live in `config.json` under `$XDG_CONFIG_HOME/corgi`, defaulting to `~/.config/corgi`. Corgi moves settings from an older `viewer.json` on startup. A `config.json` already there, such as one restored from dotfiles, takes precedence.
 
 When you roll back to the December 2 release, Corgi moves the active sidebar scope and sort order back to `viewer.json`. That release uses two lists, so a unified view becomes a dual view with the same scope and order. Sort choices for inactive views are discarded. On the next upgrade, Corgi uses the choices you made in the older viewer.
 

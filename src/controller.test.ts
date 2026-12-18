@@ -389,6 +389,13 @@ test.each(setupItems)("Escape closes setup from %s", async item => {
   menu.openOptions(s.runtime.inference, s.prefs);
   s.corgi_setup = menu;
   try {
+    // Without auto-order settings, Workspaces opens on its tint slider, which
+    // the first Escape leaves for the list.
+    if (item === "workspaces") {
+      await s.input(bytes("\x1b[27u"));
+      expect(s.corgi_setup).toBe(menu);
+      expect(menu.focus).toBe("list");
+    }
     await s.input(bytes("\x1b[27u"));
     expect(s.corgi_setup).toBeNull();
   } finally {
@@ -459,7 +466,7 @@ test("setup previews intensity drags and saves once on release, including outsid
     for (let y = 0; y < 30 && !point; y++)
       for (let x = 0; x < 100; x++) {
         const hit = menu.hit(100, 30, x, y, s.runtime.inference, s.prefs);
-        if (hit && "intensity" in hit && hit.intensity === 0) {
+        if (hit && "slider" in hit && hit.slider === "corgi_intensity" && hit.value === 0) {
           point = { x, y };
           break;
         }
@@ -487,6 +494,82 @@ test("setup previews intensity drags and saves once on release, including outsid
     expect(menu.focus).toBe("list");
     await s.input(bytes("\x1b[27u"));
     expect(s.corgi_setup).toBeNull();
+  } finally {
+    update.mockRestore();
+    viewer.close(s);
+  }
+});
+test("setup previews workspace tint drags and saves once on release, leaving the corgi alone", async () => {
+  const update = spyOn(preferences, "update").mockImplementation(() => {});
+  const s = controller();
+  s.receiveSnapshot(folders("/a"));
+  s.width = 100;
+  s.height = 30;
+  s.input_state.attached = true;
+  s.corgi_setup = SetupMenu.open();
+  const menu: SetupMenu = s.corgi_setup;
+  menu.item = "workspaces";
+  menu.openOptions(s.runtime.inference, s.prefs);
+  const bar = (value: number) => {
+    for (let y = 0; y < 30; y++)
+      for (let x = 0; x < 100; x++) {
+        const hit = menu.hit(100, 30, x, y, s.runtime.inference, s.prefs);
+        if (hit && "slider" in hit && hit.slider === "workspace_tint" && hit.value === value) return { x, y };
+      }
+    return null;
+  };
+  try {
+    const point = bar(0);
+    expect(point).not.toBeNull();
+    await mouseInput(s, `\x1b[<0;${point!.x + 1};${point!.y + 1}M`);
+    expect(menu.previewSlider("workspace_tint", s.prefs)).toBe(0);
+    await mouseInput(s, "\x1b[<32;150;35M");
+    // The sidebar shows the dragged value before anything is saved.
+    expect(menu.previewSlider("workspace_tint", s.prefs)).toBe(100);
+    expect(s.prefs.workspace_tint).toBe(0);
+    expect(update).not.toHaveBeenCalled();
+    await mouseInput(s, "\x1b[<0;150;35m");
+    expect(s.prefs.workspace_tint).toBe(100);
+    expect(s.prefs.corgi_intensity).toBe(50);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenLastCalledWith({ workspace_tint: 100 });
+    // Releasing on the value already saved saves nothing.
+    const full = bar(100);
+    expect(full).not.toBeNull();
+    await mouseInput(s, `\x1b[<0;${full!.x + 1};${full!.y + 1}M`);
+    await mouseInput(s, `\x1b[<0;${full!.x + 1};${full!.y + 1}m`);
+    expect(s.prefs.workspace_tint).toBe(100);
+    expect(update).toHaveBeenCalledTimes(1);
+    // Keys step the slider under the cursor, which the click put there.
+    await s.input(bytes("\x1b[D"));
+    expect(s.prefs.workspace_tint).toBe(95);
+    expect(update).toHaveBeenLastCalledWith({ workspace_tint: 95 });
+    expect(s.prefs.corgi_intensity).toBe(50);
+  } finally {
+    update.mockRestore();
+    viewer.close(s);
+  }
+});
+test("setup saves the active tint from its keys, apart from the workspace tint", async () => {
+  const update = spyOn(preferences, "update").mockImplementation(() => {});
+  const s = controller();
+  s.receiveSnapshot(folders("/a"));
+  s.width = 100;
+  s.height = 30;
+  s.input_state.attached = true;
+  s.corgi_setup = SetupMenu.open();
+  const menu: SetupMenu = s.corgi_setup;
+  menu.item = "workspaces";
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  menu.openOptions(s.runtime.inference, s.prefs);
+  try {
+    // From the stale time in use, up past the switch wraps to the active workspaces tint, last.
+    for (let i = 0; i < 3; i++) await s.input(bytes("\x1b[A"));
+    await s.input(bytes("\x1b[C"));
+    expect(s.prefs.workspace_active_tint).toBe(5);
+    expect(s.prefs.workspace_tint).toBe(0);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenLastCalledWith({ workspace_active_tint: 5 });
   } finally {
     update.mockRestore();
     viewer.close(s);
@@ -610,6 +693,47 @@ function activityMachines(answer: (target: number, before: number) => Promise<un
     settled: () => Promise.all([s.tasks.idle(), other.tasks.idle()]),
   };
 }
+test("a workspace joins the active band only while its machine orders by activity and it is active", async () => {
+  const at = activityMachines(async () => ({ ok: true, result: {} }));
+  const band = (machine?: Machine): [string, boolean][] =>
+    at.s.workspaceEntries(machine).map((entry: sidebar.WorkspaceEntry<number>) => [entry.name, entry.active_group]);
+  try {
+    // Here auto-order is off; there it is on, so only that block has a band.
+    expect(band()).toEqual([["/a", false]]);
+    expect(band(at.other)).toEqual([
+      ["W1", true],
+      ["W2", true],
+      ["W3", false],
+    ]);
+    // An archived workspace still listed, as the one in view is, stays out.
+    const order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 },
+      model = { nodes: [], tabs: [], revision: 0 },
+      items = (archived: number[]) =>
+        [1, 2, 3].map(id => ({
+          id,
+          name: `W${id}`,
+          cwd: "/w",
+          model,
+          stale_step: id === 3 ? 2 : 0,
+          archived: archived.includes(id),
+        }));
+    at.s.receiveSnapshot({ workspace_auto_order: order, workspaces: items([1]) }, at.other);
+    expect(band(at.other)).toEqual([
+      ["W1", false],
+      ["W2", true],
+      ["W3", false],
+    ]);
+    // With auto-order off there, nothing is.
+    at.s.receiveSnapshot({ workspace_auto_order: { ...order, enabled: false }, workspaces: items([]) }, at.other);
+    expect(band(at.other)).toEqual([
+      ["W1", false],
+      ["W2", false],
+      ["W3", false],
+    ]);
+  } finally {
+    viewer.close(at.s);
+  }
+});
 test("across machines, a drop within one ordering by activity keeps its groups and reaches its daemon", async () => {
   const at = activityMachines(async (target, before) => {
     const order = at.machine.order.filter(id => id !== target),

@@ -81,6 +81,11 @@ export function chosen(choice: Theme | undefined): Theme {
 export function painted(): Rgb | null {
   return paints(current) ? colors.bg : null;
 }
+/** Whether `bg` is only a guess: the terminal did not report its colors and
+ * the theme in use leaves the background to it. */
+export function backgroundGuessed(): boolean {
+  return terminal === null && !paints(current);
+}
 function tokensOf(theme: Theme): Record<Token, Rgb> {
   return look[theme].colors;
 }

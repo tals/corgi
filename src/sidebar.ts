@@ -4,6 +4,7 @@ import * as i18n from "./i18n";
 import type { Quality } from "./connection_stats";
 import * as signalBars from "./signal_bars";
 import * as palette from "./palette";
+import * as workspaceTint from "./workspace_tint";
 import { Provider, adapter } from "./providers";
 import { Style, colors, fg, bg, fgRgb, bgRgb, mix, underline } from "./palette";
 import * as corgiAnimation from "./corgi_animation";
@@ -120,10 +121,7 @@ export let panel: string,
   star_trim: string,
   star_underline: string,
   workspace_card_bg: string,
-  workspace_active_bg: string,
-  /** A stale workspace's name at each auto-order fade step: from `muted`
-   * past `faint` down to the napping-agent gray. */
-  stale_names: string[];
+  workspace_active_bg: string;
 let selected_bg: string,
   workspace_underline: string,
   workspace_active_underline: string,
@@ -171,13 +169,6 @@ palette.derived(() => {
   ghost_underline = "\x1b[4m" + underline("strong");
   const nap = mix(colors.faint, colors.bg, 50);
   nap_fg = fgRgb(nap);
-  stale_names = [
-    mix(colors.muted, colors.faint, 40),
-    mix(colors.muted, colors.faint, 80),
-    mix(colors.faint, nap, 20),
-    mix(colors.faint, nap, 60),
-    nap,
-  ].map(rgb => new Style({ bg: "bg" }).sgr() + fgRgb(rgb));
   hover_rgb = mix(colors.bg, colors.selected, 50);
   hover_bg = bgRgb(hover_rgb);
   star_trim = fgRgb(mix(colors.gold, colors.bg, 25));
@@ -784,6 +775,9 @@ export interface WorkspaceEntry<Id = viewerRef.Workspace> {
   stats: Stats;
   /** The auto-order fade: 0 for the usual name color, 1 to 5 ever darker while stale. */
   stale_step: number;
+  /** In auto-order's active group: its machine orders by activity and it is
+   * neither stale nor archived, so its card sits on the active tint. */
+  active_group: boolean;
   /** How far the card fades toward the background as auto-order moves it,
    * as `writeExit` takes it; null when it doesn't. */
   fade: number | null;
@@ -819,6 +813,7 @@ export function workspaceEntry<Id>(
     attention: 0,
     stats: { tools: 0, input: 0, output: 0, tokens_known: false },
     stale_step: 0,
+    active_group: false,
     fade: null,
     ...fields,
   };
@@ -1038,6 +1033,8 @@ export class View {
   dragged: number | null = null;
   /** The agent entry under the pointer. */
   hovered: number | null = null;
+  /** The workspace under the pointer, by its index in the whole list. */
+  workspace_hover: number | null = null;
   dragged_workspace: number | null = null;
   workspace_count = 0;
   workspace_machines: string[] = [];
@@ -1056,6 +1053,10 @@ export class View {
   resource_hover: viewerRef.Workspace | null = null;
   /** Decorative corgis only; contextual compaction keeps its animation. */
   corgi_intensity = 50;
+  /** The workspace section's background tint, 0 (off) to 100. */
+  workspace_tint = 0;
+  /** What the active workspaces' band adds to the section tint, 0 (off) to 100. */
+  workspace_active_tint = 0;
   /** The agents header row as last dragged; null splits the sidebar in half. */
   split: number | null = null;
   /** One tree of workspaces and their agents under the title, without the
@@ -1340,6 +1341,21 @@ export class View {
     )
       if (!this.workspace_collapsed[i] && y === this.workspaceY(i) + row) return i;
     return null;
+  }
+  /** Whether row `y` is in the workspace section, above the rule or the
+   * workspaces drawer's whole list. */
+  workspaceSection(y: number): boolean {
+    if (this.drawer === "agents") return false;
+    return this.drawer === "workspaces" || y <= this.middle() - 2;
+  }
+  /** How the workspace section draws: on the tint, or the panel's own
+   * background while the tint is off. */
+  sectionStyle(): workspaceTint.AreaLook {
+    return workspaceTint.look(this.workspace_tint, this.workspace_active_tint).section;
+  }
+  /** How the active workspaces draw on their band; null while it's off. */
+  activeStyle(): workspaceTint.AreaLook | null {
+    return workspaceTint.look(this.workspace_tint, this.workspace_active_tint).active;
   }
   /** Name and status rows, plus the resource row unless readings are off. */
   workspaceRows(): number {
@@ -2405,10 +2421,13 @@ export class View {
       w.withColumns(lists_x, () => v.lists().drawBadges(w));
       return;
     }
+    const section = v.sectionStyle();
     for (let row = 0; row < v.rows; row++) {
-      w.write(`${w.cup(row + 1, 1)}${panel}`);
+      // The border keeps the panel's background beside the tint.
+      const tinted = section.tinted && v.workspaceSection(row);
+      w.write(`${w.cup(row + 1, 1)}${tinted ? section.panel : panel}`);
       w.splat(" ", v.width - 1);
-      w.write((v.outlines(row) ? outline : fg("line")) + "│");
+      w.write((v.outlines(row) ? outline : (tinted ? panel : "") + fg("line")) + "│");
     }
     v.drawScope(w);
     const listed = v.single() !== "workspaces";
@@ -2493,15 +2512,20 @@ export class View {
     const box = this.box();
     if (box === null) return;
     const v = this,
-      rule = v.drawer === null && v.part !== "workspaces" ? v.middle() - 1 : -1;
+      rule = v.drawer === null && v.part !== "workspaces" ? v.middle() - 1 : -1,
+      section = v.sectionStyle();
     w.write(outline);
     for (let y = box.top; y <= box.bottom; y++)
       w.write(w.cup(y + 1, 1) + (y === box.top ? "┌" : y === box.bottom ? "└" : "│"));
     for (const y of [box.top, box.bottom]) {
       // The rule already runs to the border from the lists' first column.
       const end = y === rule ? 1 + lists_x : v.width - 1;
-      w.write(w.cup(y + 1, 2) + "─".repeat(sat(end, 1)));
-      if (y !== rule) w.write(y === box.top ? "┐" : "┘");
+      // An edge across the workspace section sits on its tint; the margin and border keep theirs.
+      const tinted = section.tinted && v.workspaceSection(y);
+      w.write(
+        w.cup(y + 1, 2) + (tinted ? bgRgb(section.ground) + fgRgb(palette.outline) : "") + "─".repeat(sat(end, 1)),
+      );
+      if (y !== rule) w.write((tinted ? outline : "") + (y === box.top ? "┐" : "┘"));
     }
     w.write("\x1b[0m");
   }
@@ -2514,10 +2538,19 @@ export class View {
    * with `[ + ]` lit as the call to action while `create` is. */
   drawTitleRow(w: Writer, create: boolean): void {
     if (!this.framed() || this.drawer === "agents") return;
+    const lists = this.lists(),
+      section = lists.sectionStyle();
     w.write(`${w.cup(1, 1)}${panel}`);
     w.splat(" ", this.width - 1);
     w.write(fg("line") + "│");
-    w.withColumns(lists_x, () => this.lists().drawTitle(w, create));
+    w.withColumns(lists_x, () => {
+      // The tint stops short of the border, as in the full draw.
+      if (section.tinted) {
+        w.write(w.cup(1, 1) + section.panel);
+        w.splat(" ", lists.width - 1);
+      }
+      lists.drawTitle(w, create);
+    });
     w.write("\x1b[0m");
   }
   /** The corgi, the title, and its buttons. */
@@ -2535,11 +2568,12 @@ export class View {
     return width >= 3 ? new Rect(start + title + 1, 0, width, 1) : null;
   }
   private drawTitle(w: Writer, create = false): void {
-    const v = this;
+    const v = this,
+      plain = v.sectionStyle().panel;
     const scope = v.workspaceScope();
-    w.write(`${w.cup(1, v.width - (scope ? 1 : 4))}${panel}` + (scope ? "<" : " < "));
+    w.write(`${w.cup(1, v.width - (scope ? 1 : 4))}${plain}` + (scope ? "<" : " < "));
     if (scope) {
-      if (v.corgi_badge === "emoji") w.write(`${w.cup(1, 2)}${panel}${corgiBadge.emoji}`);
+      if (v.corgi_badge === "emoji") w.write(`${w.cup(1, 2)}${plain}${corgiBadge.emoji}`);
       const start = v.corgi_badge === "none" ? 1 : 5;
       w.write(`${w.cup(1, start + 1)}\x1b[1m` + fg("strong"));
       writeEllipsis(w, i18n.t`workspaces`, sat(scope.x - start, 1));
@@ -2547,11 +2581,11 @@ export class View {
       writeEllipsis(w, v.workspace_scope, sat(scope.w, 2));
       w.write(" ▾");
     } else if (v.corgi_badge !== "none") {
-      if (v.corgi_badge === "emoji") w.write(`${w.cup(1, 2)}${panel}${corgiBadge.emoji}`);
+      if (v.corgi_badge === "emoji") w.write(`${w.cup(1, 2)}${plain}${corgiBadge.emoji}`);
       w.write(`${w.cup(1, 6)}\x1b[1m` + fg("strong"));
       writeEllipsis(w, i18n.t`workspaces`, sat(v.width, 17));
     } else v.line(w, 0, i18n.t`workspaces`, "\x1b[1m" + fg("strong"));
-    w.write(w.cup(1, v.width - (scope ? 7 : 10)) + (create ? palette.call_to_action : button) + `[ + ]${panel}`);
+    w.write(w.cup(1, v.width - (scope ? 7 : 10)) + (create ? palette.call_to_action : button) + `[ + ]${plain}`);
   }
   /** A machine's shaded header on row `y`: its fold chevron, its name, and
    * its reception bars or what its connection is doing. */
@@ -2594,7 +2628,10 @@ export class View {
   }
   /** The title row and the workspace list above the agents. */
   private drawWorkspaces(w: Writer, workspaces: WorkspaceEntry[], now_ms: number): void {
-    const v = this;
+    const v = this,
+      section = v.sectionStyle(),
+      band = v.activeStyle(),
+      plain = section.panel;
     v.drawTitle(w);
     const shown = workspaces.slice(
       v.workspace_offset,
@@ -2605,11 +2642,14 @@ export class View {
       const y = v.workspaceY(absolute);
       const header = v.workspaceHeader(absolute);
       if (v.workspaceHeading(absolute)) v.drawWorkspaceHeading(w, y - (header ? 2 : 1));
-      if (header)
+      if (header) {
         v.drawMachine(w, y - 1, v.workspace_machines[absolute], ws.collapsed, v.machine_hover === y - 1, {
           quality: ws.link_quality,
           status: ws.connection_status,
         });
+        // The header ends on the panel; the rows below it sit on the tint.
+        if (section.tinted) w.write(plain);
+      }
       // A collapsed machine's row, or a machine's header row in the combined
       // layout, takes its header alone.
       if (v.workspace_collapsed[absolute]) return;
@@ -2619,10 +2659,18 @@ export class View {
       const dim = Math.max(ws.fade ?? 0, ws.unavailable ? 0.5 : 0);
       if (ws.unavailable || ws.fade !== null) w = new Writer(out.column);
       const ghost = v.dragged_workspace === v.workspace_offset + index;
-      const tinted = ws.active || ghost;
-      // A stale name fades with idle time; a selected or dragged one stays readable.
-      const style = tinted ? active_name : (stale_names[ws.stale_step - 1] ?? panel);
-      const meta = tinted ? active_meta : panel;
+      // A selected or dragged card takes the selected tint.
+      const picked = ws.active || ghost;
+      const hovered = !picked && v.workspace_hover === absolute;
+      // An active workspace's card sits on the band, every row of it.
+      const area = (ws.active_group && band) || section,
+        filled = picked || hovered || area !== section;
+      // On a tint or a hovered row, faint text would drop below the
+      // styleguide's contrast, so the row's dim text takes muted as on the selected row.
+      const lifted = picked || hovered || area.tinted;
+      // A stale name fades with idle time; a selected, dragged or hovered one stays readable.
+      const style = picked ? active_name : hovered ? area.hover : (area.stale_names[ws.stale_step - 1] ?? area.panel);
+      const meta = picked ? active_meta : hovered ? area.hover : area.panel;
       // The dragged workspace takes the selected tint and a strong bar, like a dragged agent row.
       const bar = ghost ? ghost_bar : active_bar;
       w.write(`${w.cup(y + 1, 1)}${style}`);
@@ -2650,7 +2698,7 @@ export class View {
         drawPorts(w, ws, link.end - link.start, false);
       }
       if (badge_width > 0) w.write(`${w.cup(y + 1, v.width - 1 - badge_width)}${gitColor(ws.git_push.phase)}${badge}`);
-      if (tinted) {
+      if (filled) {
         w.write(`${w.cup(y + 2, 1)}${meta}`);
         w.splat(" ", v.width - 1);
       }
@@ -2694,7 +2742,7 @@ export class View {
         has_status = true;
       }
       if (ws.unread > 0) {
-        if (has_status) w.write(tinted ? "\x1b[22m" + fg("muted") + " · " : "\x1b[22m" + fg("faint") + " · ");
+        if (has_status) w.write(lifted ? "\x1b[22m" + fg("muted") + " · " : "\x1b[22m" + fg("faint") + " · ");
         w.write(w.cup(y + 2, v.unreadRange(ws).start + 1));
         const unread_room = { value: unread_width };
         statusPart(w, unread, "\x1b[1m" + fg("accent"), unread_room);
@@ -2703,34 +2751,34 @@ export class View {
       if (worktree_label) {
         w.write(`${w.cup(y + 2, v.width - 1 - displayWidth(worktree_label))}${meta}${rule}${worktree_label}`);
       } else if (ws.stats.tools > 0) w.write(`${w.cup(y + 2, v.width - 1 - metadata_width)}${meta}${rule}${metadata}`);
-      if (tinted) for (const row of [y + 1, y + 2]) w.write(`${w.cup(row, 1)}${bar}`);
-      w.write(panel);
+      if (picked) for (const row of [y + 1, y + 2]) w.write(`${w.cup(row, 1)}${bar}`);
+      w.write(area.panel);
       if (v.workspaceRows() === 3 && y + 2 < v.workspaceEnd()) {
-        if (tinted) {
+        if (filled) {
           w.write(`${w.cup(y + 3, 1)}${meta}`);
           w.splat(" ", v.width - 1);
         }
         w.write(`${w.cup(y + 3, 2)}${meta}`);
         if (divider) w.write(divider_rule);
-        drawResources(w, ws.resources, v, v.resource_hover === ws.id, tinted);
+        drawResources(w, ws.resources, v, v.resource_hover === ws.id, lifted);
         w.write("\x1b[24;59m");
-        w.write(panel);
-        if (tinted) w.write(`${w.cup(y + 3, 1)}${bar}${panel}`);
+        w.write(area.panel);
+        if (picked) w.write(`${w.cup(y + 3, 1)}${bar}${area.panel}`);
       }
       if (rename !== null && rename.message !== null)
-        v.drawMessage(w, rename.message, y + 1, tinted ? selected_bg : bg("bg"));
+        v.drawMessage(w, rename.message, y + 1, picked ? selected_bg : bg("bg"));
       if (ws.unavailable || ws.fade !== null) {
-        writeExit(out, w.buffered(), dim);
+        writeExit(out, w.buffered(), dim, area.ground);
         w = out;
         if (ws.unavailable && ws.connecting && ws.fade === null) {
           // Keep the cached card dim; let the workspace name glimmer at full brightness.
           w.write(`${w.cup(y + 1, 2)}`);
-          writeExit(w, style, 0.5);
+          writeExit(w, style, 0.5, area.ground);
           if (!ws.archived) {
             writeConnectionGlimmer(w, clipped(name, name_room), now_ms);
             v.animate?.((Math.floor(now_ms / glimmer_step_ms) + 1) * glimmer_step_ms);
           }
-          w.write(panel);
+          w.write(area.panel);
         }
       }
     });
@@ -2740,16 +2788,18 @@ export class View {
         w.write(w.cup(3 + row, v.width) + v.thumbStyle("workspaces") + "┃");
   }
   /** The active section's heading on line `y`: Starred's gold look, without
-   * a chevron since it never folds. An empty section's dashed divider underlines it. */
+   * a chevron since it never folds, on the band. An empty section's dashed
+   * divider underlines it. */
   private drawWorkspaceHeading(w: Writer, y: number): void {
     const v = this,
-      section = v.workspace_section ?? 0;
-    w.write(`${w.cup(y + 1, 1)}${panel}`);
+      section = v.workspace_section ?? 0,
+      plain = (v.activeStyle() ?? v.sectionStyle()).panel;
+    w.write(`${w.cup(y + 1, 1)}${plain}`);
     w.splat(" ", sat(v.width, 1));
     if (section === 0) w.write(w.cup(y + 1, 2) + dashed_underline);
     const look: SectionLook = { glyph: "▶", token: "gold", label: i18n.t`active` };
     writeSectionTitle(w, y, 2, sat(v.width, 2), look, section, fg("gold"), true);
-    w.write("\x1b[22;24;59m" + panel);
+    w.write("\x1b[22;24;59m" + plain);
   }
   /** A card's machine tag, dimmed, in what its name leaves on name line `y`:
    * right-aligned a cell before the ports label, else the git badge, else at
@@ -3753,15 +3803,25 @@ export function hoverIndexAt(v: View, entries: Entry[], x: number, y: number): n
   const e = entries[found.entry];
   return e.exit === null && (isAgent(e.target) || isLink(e.target)) ? found.entry : null;
 }
+/** The workspace under the pointer, by its index in the whole list. */
+export function workspaceIndexAt(v: View, x: number, y: number): number | null {
+  const found = v.hit(x, y);
+  return found.tag === "workspace" ? found.workspace : null;
+}
 
 // Fade both the card background and its foreground/underline colors into the
-// sidebar panel. All cursor positions and glyphs stay fixed until removal.
-export function writeExit(w: Writer, frame: string, progress: number, background: palette.Token = "bg"): void {
+// sidebar panel, or the tint under the card. All cursor positions and glyphs
+// stay fixed until removal.
+export function writeExit(
+  w: Writer,
+  frame: string,
+  progress: number,
+  background: palette.Token | palette.Rgb = "bg",
+): void {
   const t = clamp(progress, 0, 1);
   const opacity = 1 - t * t * (3 - 2 * t);
-  w.write(
-    recolor(frame, (_, value, n) => Math.round(colors[background][n] + (value - colors[background][n]) * opacity)),
-  );
+  const ground = typeof background === "string" ? colors[background] : background;
+  w.write(recolor(frame, (_, value, n) => Math.round(ground[n] + (value - ground[n]) * opacity)));
 }
 /** Tints the backgrounds in `frame` toward accent, as far as `amount`. */
 export function writeTint(w: Writer, frame: string, amount: number): void {
