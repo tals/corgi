@@ -1,4 +1,5 @@
 import * as hostImages from "./host_images";
+import { capture } from "./card_transition";
 import * as rowGlide from "./row_glide";
 import * as viewerRef from "./viewer_ref";
 import { expect, test } from "bun:test";
@@ -917,7 +918,7 @@ test("selection footer buttons match their labels and leave the count and gaps i
   }
 });
 
-test("the layout menu shows per-view inline sort states and animates into Agent sort options", () => {
+test("the layout menu shows per-view inline sort states and animates into Sidebar options", () => {
   const view = View.init(100, 30, true, 0, 0).withWorkspaces(3, 0);
   const b = ScopeMenu.bounds(view, 100, 30);
   const sorts = { dual_workspace: "manual" } as const;
@@ -947,11 +948,11 @@ test("the layout menu shows per-view inline sort states and animates into Agent 
   expect(lines[b.y + 5]).toMatch(/✓ By Workspace +Manual ›/);
   expect(lines[b.y + 6]).toMatch(/  All agents +Adaptive ▶ ● ○ ›/);
   expect(lines[b.y + 7]).toContain("╰─");
-  // Opening Agent sort options starts a slide transition into the compact 5-row sort card.
+  // Opening Sidebar options starts a slide transition into the sidebar options card.
   menu.openEdit("dual_workspace", sorts, 1000);
   expect(menu.transition.active).toBe(true);
   const eb = menu.bounds(view, 100, 30);
-  expect(eb.h).toBe(5);
+  expect(eb.h).toBe(6);
   const backSpan = ScopeMenu.backSpan(eb)!;
   expect(menu.hit(view, 100, 30, backSpan.x + 2, eb.y, sorts)).toEqual({ kind: "back" });
   expect(menu.hit(view, 100, 30, eb.x + 5, eb.y + 2, sorts)).toEqual({
@@ -959,12 +960,12 @@ test("the layout menu shows per-view inline sort states and animates into Agent 
     render: "dual_workspace",
     sort: "activity",
   });
-  expect(menu.hit(view, 100, 30, eb.x + 5, eb.y + 3, sorts)).toEqual({
+  expect(menu.hit(view, 100, 30, eb.x + eb.w - 5, eb.y + 2, sorts)).toEqual({
     kind: "sort",
     render: "dual_workspace",
     sort: "manual",
   });
-  // Mid-slide interpolates between the two cards; after duration it settles on Agent sort options.
+  // Mid-slide interpolates between the two cards; after duration it settles on Sidebar options.
   menu.transition.tick(1100);
   expect(menu.transition.active).toBe(true);
   menu.transition.tick(1300);
@@ -972,10 +973,20 @@ test("the layout menu shows per-view inline sort states and animates into Agent 
   const ew = new Writer();
   menu.draw(ew, view, 100, 30, mode, sorts);
   const editLines = hostText(ew.s).split("\n");
-  expect(editLines[eb.y]).toContain("← back ─ Agent sort options");
+  expect(editLines[eb.y]).toContain("← back ─ Sidebar options");
   expect(editLines[eb.y + 1]).toContain("Dual View · By Workspace");
-  expect(editLines[eb.y + 2]).toMatch(/  Adaptive +▶ ● ○/);
-  expect(editLines[eb.y + 3]).toMatch(/✓ Manual +as dragged/);
+  expect(editLines[eb.y + 2]).toMatch(/○ Adaptive ▶ ● ○ +● Manual as dragged/);
+  expect(editLines[eb.y + 4]).toMatch(/Show brand icons +† \* Λ π o +● On/);
+  expect(editLines[eb.y + 4].indexOf("Show brand icons")).toBe(editLines[eb.y + 2].indexOf("Adaptive"));
+
+  menu.edit_hovered = "activity";
+  const focused = new Writer();
+  menu.draw(focused, view, 100, 30, mode, sorts);
+  const row = capture(focused.s, eb).cells[2];
+  const last_indicator = row.findIndex(cell => cell?.text === "▶") + 4;
+  expect(row[last_indicator]?.text).toBe("○");
+  expect(row[last_indicator + 1]?.style).toBe(row[1]?.style);
+  expect(row[last_indicator]?.style).not.toBe(row[last_indicator + 1]?.style);
 });
 
 test("translated narrow headers keep scope and new-agent controls separately reachable", () => {
@@ -1349,6 +1360,16 @@ test("a compact agent row shows its agent's mark before its name where the host 
     "  ○    api refactor",
   ]);
   expect(view.fieldRect(viewerRef.pane(0, 1), [])!.x).toBe(plain.x + 2);
+
+  view.show_brand_icons = false;
+  marks.length = 0;
+  const hidden = hostText(draw(view, entries, [])).split("\n");
+  expect(marks).toEqual([]);
+  expect(hidden.slice(top, top + 2).map(line => line.slice(0, 20).trimEnd())).toEqual([
+    "  ○ release notes",
+    "  ○ api refactor",
+  ]);
+  expect(view.fieldRect(viewerRef.pane(0, 1), [])!.x).toBe(plain.x - 1);
 });
 
 test("compact rows unpack the context percentage into letters before herding", () => {

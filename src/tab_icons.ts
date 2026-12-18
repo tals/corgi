@@ -7,6 +7,8 @@ import { art } from "./assets/brand_icons";
 import { brands, type Brand } from "./process_name";
 import { rasterize, type Layer } from "./path_raster";
 import type { Cell } from "./fork_hero";
+import { Rect } from "./layout";
+import type { MarkClip } from "./provider_mark";
 
 /** The columns a mark takes in its tab, after the number. */
 export const cols = 2;
@@ -61,6 +63,7 @@ export function place(
   cell: Cell,
   top = false,
   fade = 0,
+  clip?: MarkClip,
 ): boolean {
   const { side } = size(cell);
   const amount = Math.round(Math.max(0, Math.min(1, fade)) * 100);
@@ -77,7 +80,20 @@ export function place(
       (mark = { key: key(brand, cell, amount), image: new hostImages.Image({ rgba, width: side, height: side }) }),
     );
   }
-  return frame.show(mark.image, { col, row, y: size(cell).top, top });
+  const y = size(cell).top;
+  if (!clip || (col >= clip.left && col + cols <= clip.right)) return frame.show(mark.image, { col, row, y, top });
+  const left = col * cell.width,
+    start = Math.max(left, clip.left * cell.width),
+    end = Math.min(left + side, clip.right * cell.width);
+  if (end <= start) return false;
+  return frame.show(mark.image, {
+    col: Math.floor(start / cell.width),
+    row,
+    x: start % cell.width,
+    y,
+    top,
+    region: new Rect(start - left, 0, end - start, side),
+  });
 }
 function key(brand: Brand, cell: Cell, amount: number) {
   return `${cell.width}x${cell.height} ${fill(brand).colors} ${amount ? palette.colors.bg.join(",") : ""}`;

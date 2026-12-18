@@ -18,7 +18,7 @@ import * as sidebar from "./sidebar";
 import {
   View as SidebarView,
   Preview,
-  ScopeMenu,
+  type ScopeMenu,
   PortMenu,
   type Entry,
   type WorkspaceEntry,
@@ -893,6 +893,7 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
     .withRename(u.inline_rename);
   side.corgi_badge = u.corgi_badge;
   side.supports_kitty_graphics = u.supports_kitty_graphics;
+  side.show_brand_icons = u.prefs.sidebar_brand_icons;
   side.cell = u.cell_pixels;
   side.pictures = u.pictures;
   side.scope_label = u.scope_label;
@@ -1272,7 +1273,8 @@ export function frame(
   const collect_brand = (brand: Brand, x: number, y: number) => {
     sidebar_marks.push({ brand, x, y });
   };
-  if (!dim_sidebar && !u.sidebar_preview && u.pictures && u.cell_pixels) side.brand_marks = collect_brand;
+  if (side.show_brand_icons && !dim_sidebar && !u.sidebar_preview && u.pictures && u.cell_pixels)
+    side.brand_marks = collect_brand;
   if (u.sidebar_preview) {
     const preview = u.sidebar_preview;
     const ghost = sidebarView(
@@ -1286,7 +1288,7 @@ export function frame(
       height,
     );
     if (!dim_sidebar && u.pictures && u.cell_pixels) {
-      ghost.brand_marks = collect_brand;
+      if (ghost.show_brand_icons) ghost.brand_marks = collect_brand;
       if (signalBars.fits(u.cell_pixels)) ghost.signal_marks = (quality, x, y) => void signals.push({ quality, x, y });
     }
     const dimmed = new Writer();
@@ -1511,14 +1513,6 @@ export function frame(
     box.draw(dialog, w, number);
     cover(new Rect(box.x, box.y, box.width, box.height));
   }
-  if (u.scope_menu) {
-    u.scope_menu.draw(w, side, width, height, u.prefs.agentListMode(), u.prefs.sidebar_sorts);
-    cover(
-      u.scope_menu.transition.active
-        ? ScopeMenu.bounds(side, width, height, false)
-        : u.scope_menu.bounds(side, width, height),
-    );
-  }
   const managed =
     u.corgi_setup?.item === "agents" && u.corgi_setup.agents
       ? u.corgi_setup.agents
@@ -1536,13 +1530,29 @@ export function frame(
     card = u.link_card && u.pointer ? link_rect : null,
     brand_marks: Marks | null =
       pictures && cell && !u.signin_draw && !u.signin_exit
-        ? (provider, col, row) => {
-            const brand = brandOf(provider);
-            if (!brand || card?.contains(col, row) || card?.contains(col + tabIcons.cols - 1, row)) return false;
-            return tabIcons.place(pictures, brand, col, row, cell, true);
+        ? (provider, col, row, clip) => {
+            const brand = brandOf(provider),
+              left = clip?.left ?? col,
+              right = clip?.right ?? col + tabIcons.cols;
+            if (!brand || (card && row >= card.y && row < card.y + card.h && left < card.x + card.w && right > card.x))
+              return false;
+            return tabIcons.place(pictures, brand, col, row, cell, true, 0, clip);
           }
         : null,
     menu_marks = u.prompt_draw ? null : brand_marks;
+  if (u.scope_menu)
+    cover(
+      u.scope_menu.draw(
+        w,
+        side,
+        width,
+        height,
+        u.prefs.agentListMode(),
+        u.prefs.sidebar_sorts,
+        u.prefs.sidebar_brand_icons,
+        u.agent_launcher || u.corgi_setup ? null : menu_marks,
+      ),
+    );
   if (u.agent_launcher) {
     // None under the setup drawn over the launcher.
     u.agent_launcher.marks = u.corgi_setup ? null : menu_marks;
