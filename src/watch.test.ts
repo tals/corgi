@@ -154,7 +154,7 @@ test("the summary lists each workspace's agents as the sidebar sorted by activit
     try {
       viewer.receiveSnapshot(wire);
       viewer.prefs.sidebar_render = "dual_workspace";
-      viewer.prefs.sidebar_sorts = { dual_workspace: "activity" };
+      viewer.prefs.sidebar.sort = "activity";
       expect(
         viewer
           .agentEntries()

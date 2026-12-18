@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Viewers } from "./viewers";
 import { PALETTE, screen_text } from "./runtime";
 import { Viewer } from "./viewer_client";
@@ -10,7 +11,7 @@ const ghost = `\x1b[0;38;2;${PALETTE.strong};48;2;${PALETTE.selected}m▌\x1b[0m
 class AgentReorder extends Viewers {
   initial_order: { pane: number }[] = [];
   async agents(count = 3, split = 13) {
-    this.writeConfig({ sidebar_render: "dual_all", sidebar_sorts: { dual_all: "manual" }, sidebar_split: split });
+    this.writeConfig({ sidebar: { mode: "dual", scope: "all", sort: "manual" }, sidebar_split: split });
     const ids: number[] = [];
     for (let i = 0; i < count; i++) {
       const pane = await this.new();
@@ -150,10 +151,12 @@ class AgentReorder extends Viewers {
     const [a, b] = await this.agents();
     const viewer = await this.newViewer();
     const sidebar = () => screen_text(viewer.state.data, 100, 30).map(row => row.slice(0, 27));
+    const savedSidebar = () => JSON.parse(readFileSync(this.configFile(), "utf8")).sidebar;
     await viewer.focus(a);
     await viewer.input("\x02a ");
     await viewer.action("compact-sidebar");
-    this.assertIn("Unified", sidebar()[2]);
+    this.assertIn("agents: All", sidebar()[2]);
+    this.assertEqual(savedSidebar(), { mode: "unified", scope: "all", sort: "manual" });
     this.assertIn("1 selected", sidebar().join("\n"));
     const y = sidebar().findIndex(line => line.includes("Agent-1"));
     this.assertTrue(y >= 0);
@@ -161,6 +164,7 @@ class AgentReorder extends Viewers {
     this.assertIn("2 selected", sidebar().join("\n"));
     this.assertEqual(viewer.state.pane, a);
     await viewer.action("compact-sidebar");
+    this.assertEqual(savedSidebar(), { mode: "dual", scope: "all", sort: "manual" });
     this.assertIn("2 selected", sidebar().join("\n"));
     await viewer.input("ms");
     this.assertEqual((await this.session()).workspaces[0].pinned_agents, [{ pane: a }, { pane: b }]);
@@ -449,7 +453,7 @@ registerCase("AgentReorder", AgentReorder, { concurrent: true });
 class AgentStars extends AgentReorder {
   async setUp() {
     await super.setUp();
-    this.writeConfig({ sidebar_render: "dual_workspace", sidebar_sorts: { dual_workspace: "activity" } });
+    this.writeConfig({ sidebar: { mode: "dual", scope: "workspace", sort: "activity" } });
   }
   async agents(count = 3) {
     const ids: number[] = [];
