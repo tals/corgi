@@ -1,4 +1,5 @@
-/** Workspace auto-order with short thresholds: busy workspaces on top, quiet ones sinking and fading. */
+/** Workspace auto-order with short thresholds: busy workspaces on top, quiet ones sinking and fading,
+ * and the workspace tints: the active ones on a band of their own over the tinted list. */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { table, type World } from "../sandbox";
@@ -87,7 +88,9 @@ export const world: World = {
         ["watch", "after 3 min the quiet ones sink below and fade, the earliest lowest"],
         ["type", "in a stale workspace's pane: it rejoins the end of the active group"],
         ["drag", "a stale workspace, or one below the first stale row: it snaps back"],
-        ["setup", "Corgi setup → Workspace order switches it and changes the thresholds"],
+        ["setup", "Corgi setup → Workspaces switches it, changes the thresholds and both tints"],
+        ["tint", "Workspace tint, then Active workspaces tint, at End: the active ones sit on their own band"],
+        ["off", "Home on both sliders: the sidebar as before"],
       ]),
     ];
   },
