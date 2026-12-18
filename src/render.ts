@@ -882,12 +882,7 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
     }
   }
   side = side
-    .withWorkspaces(
-      workspaces.length,
-      u.workspace_offset,
-      workspaces.map(row => row.machine),
-      workspaces.map(row => row.collapsed),
-    )
+    .withWorkspaceRows(workspaces, u.workspace_offset)
     .withEntries(entries, u.sidebar_header_push)
     .withColumns(columns)
     .withRename(u.inline_rename);
@@ -908,6 +903,9 @@ export function sidebarView(u: Ui, width: number, height: number): SidebarView {
   side.workspace_scope = u.workspace_scope;
   side.resource_hover = u.resource_hover;
   side.corgi_intensity = u.corgi_setup?.previewIntensity(u.prefs) ?? u.prefs.corgi_intensity;
+  side.workspace_tint = u.corgi_setup?.previewSlider("workspace_tint", u.prefs) ?? u.prefs.workspace_tint;
+  side.workspace_active_tint =
+    u.corgi_setup?.previewSlider("workspace_active_tint", u.prefs) ?? u.prefs.workspace_active_tint;
   side.dragged = u.dragged_agent ? u.dragged_agent.destination : null;
   side.dragged_workspace = u.dragged_workspace ? u.dragged_workspace.destination : null;
   return side;
@@ -1265,6 +1263,7 @@ export function frame(
     side.hovered = sidebar.hoverIndexAt(side, entries, u.pointer.x, u.pointer.y);
     if (!on_link_card && !on_peek && !on_git && !u.connection_card?.rect.contains(u.pointer.x, u.pointer.y))
       side.machine_hover = sidebar.machineHeaderAt(side, u.pointer.x, u.pointer.y)?.rect.y ?? null;
+    side.workspace_hover = sidebar.workspaceIndexAt(side, u.pointer.x, u.pointer.y);
   }
   side.spotlight = u.worktree_spotlight;
   const sidebar_marks: { brand: Brand; x: number; y: number }[] = [];

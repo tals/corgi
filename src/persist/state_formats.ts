@@ -42,6 +42,7 @@ import * as r_738680b45c00 from "./revisions/20261209_152201_738680b45c00_move_a
 import * as r_28c68cc7785f from "./revisions/20261212_014254_28c68cc7785f_add_readonly_inventory_owner_to_account_state";
 import * as r_aa8e37f85995 from "./revisions/20261212_031816_aa8e37f85995_store_sidebar_sort_per_view";
 import * as r_e45372a7e88f from "./revisions/20261213_205505_e45372a7e88f_keep_account_configuration_and_local_metadata_in";
+import * as r_d4aaf18a9b3d from "./revisions/20261202_103138_d4aaf18a9b3d_keep_workspace_activity_order";
 
 export const revisions = [
   r_1dfaa1773956.revision,
@@ -86,10 +87,11 @@ export const revisions = [
   r_28c68cc7785f.revision,
   r_aa8e37f85995.revision,
   r_e45372a7e88f.revision,
+  r_d4aaf18a9b3d.revision,
 ];
 export const heads = {
   accounts: r_e45372a7e88f.revision.id,
-  state: r_4f699ef5ff52.revision.id,
+  state: r_d4aaf18a9b3d.revision.id,
   checkpoint: r_1dfaa1773956.revision.id,
   handoff: r_3a005bd21b0d.revision.id,
   workspaces: r_f4c12b1642bd.revision.id,

@@ -2,9 +2,11 @@ import * as hostImages from "./host_images";
 import * as rowGlide from "./row_glide";
 import * as viewerRef from "./viewer_ref";
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import * as i18n from "./i18n";
 import * as palette from "./palette";
-import { Style, colors, fg, fgRgb, bgRgb, mix, underline } from "./palette";
+import * as workspaceTint from "./workspace_tint";
+import { Style, colors, fg, fgRgb, bgRgb, mix, underline, luminance, use, type Rgb } from "./palette";
 import * as corgiAnimation from "./corgi_animation";
 import * as corgiFrames from "./corgi_frames";
 import { Terminal } from "./pane/terminal";
@@ -33,6 +35,7 @@ import {
   machineHeaderAt,
   machineDiagnosticAt,
   agentAt,
+  workspaceIndexAt,
   writeExit,
   writeRevealedDetail,
   linkRange,
@@ -60,6 +63,8 @@ import {
   ghost_bar,
   rule_underline,
   dotted_underline,
+  dashed_underline,
+  star_trim,
   lists_x,
   spotlight_dim,
   unlit,
@@ -83,6 +88,8 @@ import { Dialog } from "./name_dialog";
 import type { RenameTarget } from "./inline_rename";
 
 const selected_bg = palette.bg("selected");
+/** The untinted section's stale name styles, in the theme in use. */
+const staleNames = () => workspaceTint.look(0, 0).section.stale_names;
 const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
 const has = (haystack: string, needle: string) => haystack.includes(needle);
 const draw = (view: View, entries: Entry[], workspaces: WorkspaceEntry[], now?: number) => {
@@ -432,6 +439,350 @@ test("a paused agent takes the pause glyph, green while unread and gray once rea
   expect(has(out, "‖")).toBe(false);
 });
 
+test("a card has no machine tag and a list no active section unless given", () => {
+  expect(workspaceEntry({ id: viewerRef.workspace(1, 1), name: "alpha", cwd: "/tmp", active: false }).tag).toBe("");
+  const view = View.init(100, 30, true, 0, 0);
+  expect(view.workspace_section).toBeNull();
+  expect(view.withWorkspaces(2, 0, ["", "home"], [false, false]).workspace_section).toBeNull();
+  expect(view.withWorkspaces(2, 0, ["", "home"], [false, false], 1).workspace_section).toBe(1);
+});
+
+/** The 0-based row the cursor was last moved to before `needle`. */
+const rowOf = (bytes: string, needle: string) => {
+  const moves = [...bytes.slice(0, bytes.indexOf(needle)).matchAll(/\x1b\[(\d+);\d+H/g)];
+  return Number(moves.at(-1)![1]) - 1;
+};
+const card = (id: number, name: string, stale_step = 0, machine = "", fields: Partial<WorkspaceEntry> = {}) =>
+  workspaceEntry({ id: viewerRef.workspace(1, id), name, cwd: "/tmp", active: false, stale_step, machine, ...fields });
+
+test("the active heading takes the line above the section's first shown row, which no click or machine header claims", () => {
+  const machines = ["", "", "home", "lab"],
+    folded = machines.map(() => false);
+  const view = View.init(100, 50, true, 0, 0, 24).withWorkspaces(4, 0, machines, folded, 2);
+  expect(machines.map((_, i) => view.workspaceY(i))).toEqual([3, 6, 10, 14]);
+  expect(view.hit(3, 2)).toEqual({ tag: "none" });
+  expect(view.workspaceAt(2, 0)).toBeNull();
+  expect(machineHeaderAt(view, 10, 2)).toBeNull();
+  for (let i = 0; i < machines.length; i++) {
+    const y = view.workspaceY(i);
+    expect(view.hit(3, y)).toEqual({ tag: "workspace", workspace: i });
+    expect(view.workspaceAt(y + 2, 2)).toBe(i);
+    expect(machineHeaderAt(view, 10, y - 1)?.machine ?? "").toBe(machines[i]);
+    expect(view.workspaceDrop(3, y)?.index).toBe(i);
+  }
+  // Scrolled within the section the heading stays on top; past it, a machine header is.
+  const longer = ["", "", "", "home", "home", "lab"],
+    at = (offset: number) =>
+      View.init(100, 20, true, 0, 0, 24).withWorkspaces(
+        6,
+        offset,
+        longer,
+        longer.map(() => false),
+        3,
+      );
+  expect(at(1).workspaceY(1)).toBe(3);
+  expect(at(1).hit(3, 2)).toEqual({ tag: "none" });
+  expect(at(3).workspace_offset).toBe(3);
+  expect(at(3).workspaceY(3)).toBe(3);
+  expect(machineHeaderAt(at(3), 10, 2)?.machine).toBe("home");
+  // An empty section's heading sits above the first block's machine header.
+  const blocks = ["home", "home", "home", "lab"],
+    empty = (offset: number) =>
+      View.init(100, 20, true, 0, 0, 24).withWorkspaces(
+        4,
+        offset,
+        blocks,
+        blocks.map(() => false),
+        0,
+      );
+  expect(blocks.slice(0, 3).map((_, i) => empty(0).workspaceY(i))).toEqual([4, 7, 10]);
+  expect(empty(0).hit(3, 2)).toEqual({ tag: "none" });
+  expect(machineHeaderAt(empty(0), 10, 2)).toBeNull();
+  expect(machineHeaderAt(empty(0), 10, 3)?.machine).toBe("home");
+  expect(empty(1).workspace_offset).toBe(1);
+  expect(empty(1).workspaceY(1)).toBe(3);
+  // A machine whose rows all sit in the section keeps only its header line below it.
+  const header_only = View.init(100, 50, true, 0, 0, 24).withWorkspaces(
+    3,
+    0,
+    ["", "home", "lab"],
+    [false, true, false],
+    1,
+  );
+  expect([0, 1, 2].map(i => header_only.workspaceY(i))).toEqual([3, 7, 8]);
+  expect(machineHeaderAt(header_only, 10, 6)?.machine).toBe("home");
+  expect(machineHeaderAt(header_only, 10, 7)?.machine).toBe("lab");
+  expect(header_only.hit(3, 7)).toEqual({ tag: "none" });
+  expect(header_only.hit(3, 8)).toEqual({ tag: "workspace", workspace: 2 });
+  // Without a section nothing moves.
+  expect(View.init(100, 50, true, 0, 0, 24).withWorkspaces(2, 0, ["", ""], [false, false]).workspaceY(0)).toBe(2);
+});
+
+test("workspace capacity, scroll limits and reveal count the active heading, with or without machine headers", () => {
+  const layouts: [string[], boolean[], number][] = [
+    [["", "", "", "home", "home", "lab", "lab"], [], 3],
+    [["home", "home", "lab", "lab", "lab"], [], 0],
+    [["", "", "", "", "", ""], [], 6],
+    [["", "", "home", "lab", "lab"], [false, false, true], 2],
+  ];
+  for (const rows of [13, 16, 20, 24, 30, 50])
+    for (const [machines, given, section] of layouts) {
+      const folded = machines.map((_, i) => given[i] ?? false),
+        at = (offset: number) =>
+          View.init(100, rows, true, 0, 0, 24).withWorkspaces(machines.length, offset, machines, folded, section);
+      const end = at(999);
+      expect(end.workspace_offset + end.workspaceCapacity()).toBe(machines.length);
+      for (let offset = 0; offset <= end.workspace_offset; offset++) {
+        const view = at(offset),
+          last = offset + view.workspaceCapacity() - 1;
+        // Each row counted fits above the rule, its header alone for a folded one; the next doesn't.
+        expect(view.workspaceY(last) + (folded[last] ? -1 : 1)).toBeLessThan(view.workspaceEnd());
+        if (last + 1 < machines.length && !folded[last + 1])
+          expect(view.workspaceY(last + 1) + 1).toBeGreaterThanOrEqual(view.workspaceEnd());
+      }
+      for (let i = 0; i < machines.length; i++) {
+        const shown = at(at(0).workspaceReveal(i));
+        expect(i).toBeGreaterThanOrEqual(shown.workspace_offset);
+        expect(i).toBeLessThan(shown.workspace_offset + shown.workspaceCapacity());
+      }
+    }
+});
+
+test("the active heading gives way where it would leave no room for the card under it", () => {
+  const machines = ["", "", "home", "lab"],
+    folded = [false, false, true, true],
+    at = (rows: number) =>
+      View.init(100, rows, true, 0, 0).withArchives(1, false, 0, false).withWorkspaces(4, 0, machines, folded, 2);
+  // One card fits: it shows, without the heading.
+  const short = at(13);
+  expect([short.workspaceHeading(0), short.workspaceY(0), short.workspaceCapacity()]).toEqual([false, 2, 1]);
+  // With a line to spare, the heading is back.
+  const tall = at(15);
+  expect([tall.workspaceHeading(0), tall.workspaceY(0), tall.workspaceCapacity()]).toEqual([true, 3, 1]);
+  // An empty section's heading gives way to the first block's card the same way.
+  const empty = View.init(100, 13, true, 0, 0).withWorkspaces(2, 0, ["home", "home"], [true, false], 0);
+  expect([empty.workspaceHeading(0), empty.workspaceY(1), empty.workspaceCapacity()]).toEqual([false, 3, 2]);
+});
+test("the active heading takes Starred's gold rules, label and count, without a chevron", () => {
+  const rows = [card(1, "alpha"), card(2, "bravo"), card(3, "charlie", 2, "home")];
+  const view = View.init(100, 30, true, 0, 0).withWorkspaces(3, 0, ["", "", "home"], [false, false, false], 2);
+  const out = draw(view, [], rows),
+    lines = screen.lines(out, 100, 30);
+  expect(lines[2].slice(0, view.width)).toMatch(/^  ━+ ▶ active 2 ━+│$/);
+  expect(has(out, `\x1b[1m${fg("gold")}▶ ${fg("gold")}active\x1b[22m ${star_trim}2 ${star_trim}━`)).toBe(true);
+  expect(lines[view.workspaceY(0)]).toContain("alpha");
+  expect(lines[view.workspaceY(2) - 1]).toMatch(/▾ +home/);
+  // An empty section keeps its heading, the first machine's header below it.
+  const empty = View.init(100, 30, true, 0, 0).withWorkspaces(1, 0, ["home"], [false], 0),
+    shown = screen.lines(draw(empty, [], [card(3, "charlie", 2, "home")]), 100, 30);
+  expect(shown[2]).toMatch(/━ ▶ active 0 ━/);
+  expect(shown[3]).toMatch(/▾ +home/);
+  // A machine whose rows all sit in the section shows its header, unfolded, and no card.
+  const header_only = View.init(100, 30, true, 0, 0).withWorkspaces(2, 0, ["", "home"], [false, true], 1),
+    drawn = screen.lines(draw(header_only, [], [card(1, "alpha"), card(2, "hidden", 0, "home")]), 100, 30);
+  expect(drawn[header_only.workspaceY(1) - 1]).toMatch(/▾ +home/);
+  expect(drawn.join("\n")).not.toContain("hidden");
+  // Scrolled past the section, there's no heading.
+  const past = View.init(100, 13, true, 0, 0).withWorkspaces(3, 2, ["", "", "home"], [false, false, false], 2);
+  expect(past.workspace_offset).toBe(2);
+  expect(screen.text(draw(past, [], rows), 100, 13)).not.toContain("active");
+});
+
+test("with an active section, the dashed divider runs under its last row or its heading, and blocks keep plain rules", () => {
+  // home's active card above its stale one would take the divider without a section.
+  const rows = [card(1, "alpha"), card(2, "bravo"), card(3, "charlie", 0, "home"), card(4, "delta", 3, "home")];
+  const machines = rows.map(r => r.machine),
+    folded = rows.map(() => false);
+  const plain = View.init(100, 60, true, 0, 0).withWorkspaces(4, 0, machines, folded);
+  let out = draw(plain, [], rows);
+  expect(count(out, dashed_underline)).toBe(1);
+  expect(rowOf(out, dashed_underline)).toBe(plain.workspaceY(2) + 2);
+  const combined = plain.withWorkspaces(4, 0, machines, folded, 2);
+  out = draw(combined, [], rows);
+  expect(count(out, dashed_underline)).toBe(1);
+  expect(rowOf(out, dashed_underline)).toBe(combined.workspaceY(1) + 2);
+  expect(count(out, rule_underline)).toBeGreaterThanOrEqual(2);
+  // Without readings the divider underlines the status row.
+  combined.resources = { enabled: false };
+  out = draw(combined, [], rows);
+  expect(rowOf(out, dashed_underline)).toBe(combined.workspaceY(1) + 1);
+  // An empty section's divider underlines its heading, and only it.
+  const empty = plain.withWorkspaces(2, 0, machines.slice(2), [false, false], 0);
+  out = draw(empty, [], rows.slice(2));
+  expect(count(out, dashed_underline)).toBe(1);
+  expect(rowOf(out, dashed_underline)).toBe(2);
+});
+
+test("a section card names its machine, dimmed, right of its name and left of its ports or git badge", () => {
+  const view = View.init(100, 30, true, 0, 0).withWidth(40).withWorkspaces(1, 0);
+  const nameLine = (ws: WorkspaceEntry) => screen.lines(draw(view, [], [ws]), 100, 30)[2].slice(0, view.width);
+  const api = card(1, "api", 0, "", { tag: "buildbox" });
+  expect(nameLine(api)).toMatch(/^  api +buildbox │$/);
+  expect(has(draw(view, [], [api]), `\x1b[22m${fg("faint")}buildbox`)).toBe(true);
+  // A selected card's tag stays dimmed and not bold.
+  expect(has(draw(view, [], [{ ...api, active: true }]), `\x1b[22m${fg("faint")}buildbox`)).toBe(true);
+  expect(nameLine({ ...api, git_ahead: 2 })).toMatch(/^  api +buildbox ↑2 +│$/);
+  // With ports the tag ends a cell before the link and never takes its clicks.
+  const endpoints = [endpoint({ scheme: "http", http_status: 200 })];
+  const linked = {
+    ...api,
+    git_ahead: 2,
+    ports: { workspaces: [{ id: api.id, endpoints }] },
+  };
+  const range = linkRange(view, linked, [linked]),
+    line = nameLine(linked),
+    tag = line.indexOf("buildbox");
+  expect(tag).toBeGreaterThan(" api".length);
+  expect(tag + "buildbox".length).toBe(range.start - 1);
+  for (let x = tag; x < tag + "buildbox".length; x++) expect(portLink(view, [linked], x, 2)).toBeNull();
+  expect(portLink(view, [linked], range.start, 2)).toBe("http://localhost:3000");
+  // Nothing for an empty tag.
+  expect(nameLine({ ...api, tag: "" })).toMatch(/^  api +│$/);
+  expect(draw(view, [], [{ ...api, tag: "" }])).toBe(draw(view, [], [card(1, "api")]));
+});
+
+test("a machine tag gives way to the name: shortened to three characters and an ellipsis, then left out", () => {
+  const view = View.init(100, 30, true, 0, 0).withWorkspaces(1, 0);
+  const words = (ws: WorkspaceEntry) =>
+    screen
+      .lines(draw(view, [], [ws]), 100, 30)[2]
+      .slice(0, view.width - 1)
+      .trim()
+      .split(/ +/)
+      .filter(word => word !== "↑2");
+  for (const git_ahead of [null, 2]) {
+    const seen = new Set<string>();
+    for (let length = 1; length <= 30; length++) {
+      const bare = card(1, "abcdefghijklmnopqrstuvwxyz0123".slice(0, length), 0, "", { git_ahead }),
+        tagged = { ...bare, tag: "buildbox" };
+      const [shown, tag] = words(tagged);
+      // The name shows as far as it does without a tag.
+      expect(shown).toBe(words(bare)[0]);
+      if (tag === undefined) {
+        seen.add("left out");
+        expect(draw(view, [], [tagged])).toBe(draw(view, [], [bare]));
+      } else if (tag === "buildbox") seen.add("whole");
+      else {
+        seen.add("shortened");
+        expect(tag).toMatch(/^bu(i|il|ild|ildb|ildbo)…$/);
+      }
+    }
+    // Without a badge, the git column a full name stops short of still fits a shortened tag.
+    expect([...seen].sort()).toEqual(git_ahead === null ? ["shortened", "whole"] : ["left out", "shortened", "whole"]);
+  }
+});
+
+test("a dashed divider separates the last active workspace from the stale ones on its machine", () => {
+  const card = (id: number, name: string, stale_step: number, machine = "") =>
+    workspaceEntry({ id: viewerRef.workspace(1, id), name, cwd: "/tmp", active: false, stale_step, machine });
+  const rows = [card(1, "alpha", 0), card(2, "bravo", 0), card(3, "charlie", 2), card(4, "delta", 4)];
+  const view = View.init(100, 60, true, 0, 0).withWorkspaces(rows.length, 0);
+  let out = draw(view, [], rows);
+  expect(count(out, dashed_underline)).toBe(1);
+  // Between the active ones, and between the stale ones, the usual solid divider.
+  expect(count(out, rule_underline)).toBeGreaterThanOrEqual(2);
+  // No stale workspace, no boundary.
+  out = draw(
+    view,
+    [],
+    rows.map(r => ({ ...r, stale_step: 0 })),
+  );
+  expect(count(out, dashed_underline)).toBe(0);
+  // Another machine's stale workspace below is no boundary of this one.
+  out = draw(view, [], [card(1, "alpha", 0, "home"), card(2, "bravo", 2, "lab")]);
+  expect(count(out, dashed_underline)).toBe(0);
+});
+
+test("a stale workspace's name fades by step; badges, status and a selected row keep their colors", () => {
+  const names = ["zero", "one", "two", "three", "four", "five"];
+  const rows = names.map((name, step) =>
+    workspaceEntry({
+      id: viewerRef.workspace(1, step + 1),
+      name,
+      cwd: "/tmp",
+      active: false,
+      stale_step: step,
+      working: 1,
+      attention: 2,
+    }),
+  );
+  const view = View.init(100, 60, true, 0, 0).withWorkspaces(rows.length, 0);
+  let out = draw(view, [], rows);
+  expect(has(out, panel + "zero")).toBe(true);
+  for (let step = 1; step <= 5; step++) expect(has(out, staleNames()[step - 1] + names[step])).toBe(true);
+  expect(new Set(staleNames()).size).toBe(5);
+  // Only the name fades: every row's status keeps the panel and agent colors.
+  expect(count(out, panel + "\x1b[22m\x1b[1m" + fg("accent") + "▶1")).toBe(6);
+  expect(count(out, "\x1b[1m" + fg("warm") + " ●2")).toBe(6);
+  // The selected row, and a dragged one, stay readable.
+  out = draw(view, [], [{ ...rows[3], active: true }]);
+  expect(has(out, active_name + "three")).toBe(true);
+  expect(staleNames().some(style => has(out, style))).toBe(false);
+  // A disconnected machine's row dims as before, the fade under it.
+  const away = workspaceEntry({
+    id: viewerRef.workspace(1, 9),
+    name: "away",
+    cwd: "/tmp",
+    active: false,
+    stale_step: 2,
+    unavailable: "Offline",
+  });
+  out = draw(View.init(100, 30, true, 0, 0).withWorkspaces(1, 0), [], [away]);
+  expect(has(out, "away")).toBe(true);
+  expect(has(out, staleNames()[1] + "away")).toBe(false);
+});
+test("a card auto-order moves fades whole through writeExit, the stronger of it and a machine's dimming winning", () => {
+  const faded = (sgr: string, text: string, progress: number) => {
+    const w = new Writer();
+    writeExit(w, sgr + text, progress);
+    return w.s;
+  };
+  const view = View.init(100, 30, true, 0, 0).withWorkspaces(1, 0),
+    busy = workspaceEntry({ id: viewerRef.workspace(1, 1), name: "busy", cwd: "/tmp", active: false, working: 1 });
+  const plain = draw(view, [], [busy]);
+  // Not yet faded, the card draws as ever.
+  expect(draw(view, [], [{ ...busy, fade: 0 }])).toBe(plain);
+  let out = draw(view, [], [{ ...busy, fade: 0.5 }]);
+  expect(has(out, faded(panel, "busy", 0.5))).toBe(true);
+  expect(has(out, faded("\x1b[1m" + fg("accent"), "▶1", 0.5))).toBe(true);
+  expect(has(out, panel + "busy")).toBe(false);
+  // A stale name fades from its own gray.
+  out = draw(view, [], [{ ...busy, stale_step: 2, fade: 0.5 }]);
+  expect(has(out, faded(staleNames()[1], "busy", 0.5))).toBe(true);
+  // A disconnected machine's card stays at its half dimming until the fade passes it.
+  const away = { ...busy, unavailable: "Offline" };
+  expect(draw(view, [], [{ ...away, fade: 0.25 }])).toBe(draw(view, [], [away]));
+  out = draw(view, [], [{ ...away, fade: 0.8 }]);
+  expect(has(out, faded(panel, "busy", 0.8))).toBe(true);
+  expect(has(out, faded(panel, "busy", 0.5))).toBe(false);
+});
+test("the fade steps darken toward the napping-agent gray on dark and light themes", () => {
+  const rgb = (sgr: string) =>
+      sgr
+        .match(/38;2;(\d+);(\d+);(\d+)m$/)!
+        .slice(1)
+        .map(Number) as Rgb,
+    ratio = (a: Rgb, b: Rgb) => {
+      const [x, y] = [luminance(a), luminance(b)];
+      return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+    };
+  const light = { foreground: [40, 40, 40] as Rgb, background: [250, 250, 250] as Rgb, ansi: Array(16).fill(null) };
+  try {
+    for (const [theme, host] of [
+      ["corgi", null],
+      ["animal_style", light],
+    ] as const) {
+      use(theme, host);
+      const ratios = staleNames().map(style => ratio(rgb(style), colors.bg));
+      for (let i = 1; i < ratios.length; i++) expect(ratios[i]).toBeLessThan(ratios[i - 1]);
+      expect(ratios[0]).toBeLessThan(ratio(colors.muted, colors.bg));
+      expect(rgb(staleNames()[4])).toEqual(mix(colors.faint, colors.bg, 50));
+      expect(fgRgb(rgb(staleNames()[4]))).toBe(nap_fg);
+    }
+  } finally {
+    use("corgi");
+  }
+});
 test("workspace status uses agent colors and keeps usage on its second row", () => {
   const view = View.init(100, 30, true, 0, 0).withWorkspaces(1, 0);
   const stats = (tools: number) => ({ tools, input: 0, output: 0, tokens_known: true });
@@ -3258,4 +3609,602 @@ test("applyCompact assigns distinct machine run targets when a drag interleaves 
     { machine: "local", run: 1 },
   ]);
   expect(new Set(machines.map(e => targetKey(e.target))).size).toBe(3);
+});
+
+/** Workspaces with a selected one, a port, readings, tools and unread; `fields` adds to each. */
+function tintWorkspaces(n: number, fields: (i: number) => Partial<WorkspaceEntry> = () => ({})): WorkspaceEntry[] {
+  const endpoints = [endpoint({ label: "web", scheme: "http", http_status: 200 })];
+  return Array.from({ length: n }, (_, i) =>
+    workspaceEntry({
+      id: viewerRef.workspace(0, i + 1),
+      name: `ws${i + 1}`,
+      cwd: "/tmp",
+      active: i === 1,
+      resources: work({ id: i + 1, known: true, cpu: 12 + i, memory: 2n ** 30n, read: 0n, written: 0n }),
+      stats: { tools: 3 + i, input: 0, output: 0, tokens_known: false },
+      unread: i === 3 ? 2 : 0,
+      ports:
+        i === 2
+          ? {
+              processes_available: true,
+              ports_available: true,
+              workspaces: [{ id: viewerRef.workspace(0, i + 1), endpoints }],
+            }
+          : { workspaces: [] },
+      ...fields(i),
+    }),
+  );
+}
+/** A workspace list as the view gets it: the cards, their machine headers,
+ * which machines are folded and the combined section's length. */
+type TintSet = { workspaces: WorkspaceEntry[]; machines: string[]; section: number | null };
+/** The lists the tints must leave alone at 0: auto-order off; one machine
+ * with active and stale cards, one fading; the combined section; and two
+ * machine blocks with combine off, one of them offline. With auto-order on,
+ * the active cards are in its active group, as the controller marks them. */
+function tintSets(): [string, TintSet][] {
+  const stale = [0, 0, 2, 5],
+    combined = ["", "", "home", "lab"],
+    blocks = ["home", "home", "lab", "lab"];
+  return [
+    ["auto-order off", { workspaces: tintWorkspaces(6), machines: [], section: null }],
+    [
+      "stale",
+      {
+        workspaces: tintWorkspaces(4, i => ({
+          stale_step: stale[i],
+          active_group: stale[i] === 0,
+          fade: i === 3 ? 0.4 : null,
+        })),
+        machines: [],
+        section: null,
+      },
+    ],
+    [
+      "combined",
+      {
+        workspaces: tintWorkspaces(4, i => ({
+          stale_step: [0, 0, 1, 3][i],
+          active_group: i < 2,
+          section: i < 2,
+          tag: i < 2 ? ["home", "lab"][i] : "",
+          machine: combined[i] || ["home", "lab"][i],
+        })),
+        machines: combined,
+        section: 2,
+      },
+    ],
+    [
+      "two machines",
+      {
+        workspaces: tintWorkspaces(4, i => ({
+          stale_step: [0, 2, 0, 4][i],
+          active_group: [0, 2, 0, 4][i] === 0,
+          machine: blocks[i],
+          unavailable: blocks[i] === "lab" ? "Offline" : "",
+        })),
+        machines: blocks,
+        section: null,
+      },
+    ],
+  ];
+}
+/** Panes no other test animates: corgi slots are shared and randomly seeded. */
+const tint_agents = (["working", "blocked", "done", "idle"] as const).map((state, i) =>
+  entry({ target: viewerRef.pane(0, 9101 + i), name: `agent${i + 1}`, provider: "claude", state }),
+);
+/** The sidebar in each layout the tints must leave alone at 0. Decorative
+ * corgis are off so the agent rows draw the same in any test order. */
+function tintLayouts(set: TintSet): [string, View][] {
+  const n = set.workspaces.length,
+    folded = set.machines.map(() => false),
+    listed = (v: View) => v.withWorkspaces(n, 0, set.machines, folded, set.section);
+  const base = () => {
+    const v = listed(View.init(100, 30, true, 0, 0)).withEntries(tint_agents);
+    v.corgi_intensity = 0;
+    return v;
+  };
+  const split = base(),
+    focused = base(),
+    drawer = base(),
+    agents = base();
+  focused.focus = "workspaces";
+  drawer.drawer = "workspaces";
+  drawer.focus = "workspaces";
+  agents.drawer = "agents";
+  return [
+    ["split", split],
+    ["focused", focused],
+    ["workspaces drawer", listed(drawer)],
+    ["agents drawer", agents],
+    ["lists", split.lists()],
+  ];
+}
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+test("unset workspace tints draw today's sidebar in every layout", () => {
+  // Recorded from the sidebar before the tints existed (d668bb5a).
+  const expected: Record<string, string> = {
+    "auto-order off, split": "b4ce45e9a23fcf0e2e1feb3632e505ea748c9886bc8885c4691acaa9b7358192",
+    "auto-order off, focused": "07ca43be11d52c4aaba5c04b16eb5531db595f92d828e25599c4c59306b02643",
+    "auto-order off, workspaces drawer": "dc5c9a1e0aebe7a1ab741719f4795cdc4a6867967dc91259a550daf4c44d5f34",
+    "auto-order off, agents drawer": "1f41953defdefe7a665de145896653d07b5863674388ebee915e1715366c688a",
+    "auto-order off, lists": "2209c57bf106b1e3340c977841f219dbe3d2449087dc83031bf326b702734bbf",
+    "stale, split": "8016ab28c68c875d8ca17be1aa7d4f6821fd9367d1847fccb08f9c91cc0f60f7",
+    "stale, focused": "4ddc0a8896168434035fb8365d506687f05659132e5a2120845afb2440a464b8",
+    "stale, workspaces drawer": "afa761cb9062e7f3ad4c0285ac5e4283c91af92e3a29cd820f4f6d98c821ae49",
+    "stale, agents drawer": "1f41953defdefe7a665de145896653d07b5863674388ebee915e1715366c688a",
+    "stale, lists": "7666f2c97273616450fdb9a4eb48260a1a1351a6a35cdda01c2b84fdcfcd8eda",
+    "combined, split": "2eda688e2a3dd8899f06fcf2d98ce75f6fc7e41cf918a1555a4e9f938ffef5d3",
+    "combined, focused": "796061bea7d571412c70bb7069499ccbb63be444d8073d63a56d12b047968ef7",
+    "combined, workspaces drawer": "32670dd8cee9da094bd1d0089f69ae32acc75ea3ff1696a8f7410589f4b213a9",
+    "combined, agents drawer": "1f41953defdefe7a665de145896653d07b5863674388ebee915e1715366c688a",
+    "combined, lists": "75440609e514feb20b7ced88dbe0c3827c0505a1ea5ab68a9cc86f5dda0da223",
+    "two machines, split": "071a31d8566c3cafb2084a14eaed90c373db6bc9b6c2793fcab5e8a6ed3920eb",
+    "two machines, focused": "d213f4a6b1c36ea738de78f6801a7895e747ac22657974d13c332fda24f6451f",
+    "two machines, workspaces drawer": "767daa2dd0ca2e4474e3bd9023501d1702c26b52b308ff8b8234cd2a65817253",
+    "two machines, agents drawer": "1f41953defdefe7a665de145896653d07b5863674388ebee915e1715366c688a",
+    "two machines, lists": "1d48f73c07cad76230689513ccd4e8d63d33436501f596ee1d992c296c285c98",
+  };
+  const recorded: Record<string, string> = {};
+  for (const [set_name, set] of tintSets())
+    for (const [name, view] of tintLayouts(set)) {
+      expect(view.workspace_tint).toBe(0);
+      expect(view.workspace_active_tint).toBe(0);
+      expect(view.workspace_hover).toBeNull();
+      const out = draw(view, tint_agents, set.workspaces, 1_000_000);
+      expect(draw(view, tint_agents, set.workspaces, 1_000_000)).toBe(out);
+      recorded[`${set_name}, ${name}`] = sha(out);
+      if (name !== "split") continue;
+      // Each set draws what it stands for.
+      const text = hostText(out);
+      expect(count(out, dashed_underline), set_name).toBe(set_name === "auto-order off" ? 0 : 1);
+      expect(text.includes("active 2"), set_name).toBe(set_name === "combined");
+      expect(text.includes("lab"), set_name).toBe(set_name === "combined" || set_name === "two machines");
+    }
+  expect(recorded).toEqual(expected);
+});
+
+/** Each cell's background after `bytes`: "bg" for the terminal's default,
+ * else the truecolor value as `r;g;b`. Only CUP, SGR and OSC 8 are expected. */
+function backgrounds(bytes: string, cols = 100, rows = 30): string[][] {
+  const grid = Array.from({ length: rows }, () => Array<string>(cols).fill("bg"));
+  let x = 0,
+    y = 0,
+    background = "bg";
+  for (let i = 0; i < bytes.length;) {
+    if (bytes.startsWith("\x1b]", i)) {
+      const end = bytes.indexOf("\x1b\\", i);
+      i = end < 0 ? bytes.length : end + 2;
+      continue;
+    }
+    if (bytes.startsWith("\x1b[", i)) {
+      let end = i + 2;
+      while (end < bytes.length && (bytes.charCodeAt(end) < 0x40 || bytes.charCodeAt(end) > 0x7e)) end++;
+      const params = bytes.slice(i + 2, end);
+      if (bytes[end] === "H") {
+        const [row, column] = params.split(";").map(Number);
+        y = row - 1;
+        x = column - 1;
+      } else if (bytes[end] === "m") {
+        const fields = params.split(";");
+        for (let f = 0; f < fields.length; f++) {
+          const field = fields[f];
+          if (field === "" || field === "0" || field === "49") background = "bg";
+          else if (field === "38") f += fields[f + 1] === "5" ? 2 : 4;
+          else if (field === "48") {
+            background = fields.slice(f + 2, f + 5).join(";");
+            f += 4;
+          }
+        }
+      }
+      i = end + 1;
+      continue;
+    }
+    const ch = String.fromCodePoint(bytes.codePointAt(i)!);
+    const width = displayWidth(ch);
+    for (let n = 0; n < width; n++) if (y >= 0 && y < rows && x + n >= 0 && x + n < cols) grid[y][x + n] = background;
+    x += width;
+    i += ch.length;
+  }
+  return grid;
+}
+const rgbKey = (rgb: palette.Rgb) => rgb.join(";");
+/** `workspaces` as one list on this machine, auto-order off. */
+const plainSet = (workspaces: WorkspaceEntry[]): TintSet => ({ workspaces, machines: [], section: null });
+
+test("a workspace tint fills the workspace section and nothing else", () => {
+  const tinted = rgbKey(workspaceTint.sectionBackground(100)!),
+    selected = rgbKey(colors.selected),
+    surface = rgbKey(colors.surface);
+  const tint = (view: View) => {
+    const v = view.clone();
+    v.workspace_tint = 100;
+    return v;
+  };
+  /** Rows `rows` of columns `from` to `to` take the tint, but for the active
+   * workspace's rows and the `[ + ]` button. */
+  const expectTinted = (
+    grid: string[][],
+    rows: number[],
+    from: number,
+    to: number,
+    active: number[],
+    where: string,
+  ) => {
+    let button = 0;
+    for (const y of rows)
+      for (let x = from; x <= to; x++) {
+        const cell = grid[y][x];
+        if (active.includes(y)) expect(cell, `${where} ${x},${y}`).toBe(selected);
+        else if (y === 0 && cell === surface) button += 1;
+        else expect(cell, `${where} ${x},${y}`).toBe(tinted);
+      }
+    expect(button, where).toBe(5);
+  };
+  const expectPlain = (grid: string[][], cells: [number, number][], where: string) => {
+    for (const [x, y] of cells) expect(grid[y][x], `${where} ${x},${y}`).not.toBe(tinted);
+  };
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const column = (x: number, rows: number[]) => rows.map(y => [x, y] as [number, number]);
+  const rows = (ys: number[], xs: number[]) => ys.flatMap(y => xs.map(x => [x, y] as [number, number]));
+  // Fewer workspaces than fit, so empty rows sit between the last and the rule.
+  const few = tintWorkspaces(3),
+    many = tintWorkspaces(6);
+  const [[, split], [, focused], [, drawer], [, agents], [, lists]] = tintLayouts(plainSet(few));
+  const view = tint(split);
+  expect(view.middle()).toBe(14);
+  let out = draw(view, tint_agents, few, 1_000_000),
+    grid = backgrounds(out);
+  // Rows 0 to 12, columns 1 to 26: the margin is column 0 and the border 27.
+  expectTinted(grid, range(0, 12), 1, 26, [5, 6, 7], "split");
+  expectPlain(grid, [...column(0, range(0, 29)), ...column(27, range(0, 29))], "split edges");
+  // The rule, the agents header, the New row and the agents keep their background.
+  expectPlain(grid, rows(range(13, 29), range(0, 27)), "split agents");
+  // Glyphs and their colors stay as untinted.
+  expect(hostText(out)).toBe(hostText(draw(split, tint_agents, few, 1_000_000)));
+  // The workspace scrollbar in the border column keeps its background too.
+  const scrolled = tint(View.init(100, 30, true, 0, 0).withWorkspaces(many.length, 0).withEntries(tint_agents));
+  expect(scrolled.workspaceThumb()).not.toBeNull();
+  grid = backgrounds(draw(scrolled, tint_agents, many, 1_000_000));
+  expectTinted(grid, range(0, 12), 1, 26, [5, 6, 7], "scrolled");
+  expectPlain(grid, column(27, range(0, 29)), "scrollbar");
+  // The lists' own view, unframed: its columns start at 0.
+  grid = backgrounds(draw(tint(lists), tint_agents, few, 1_000_000));
+  expectTinted(grid, range(0, 12), 0, 25, [5, 6, 7], "lists");
+  expectPlain(grid, [...column(26, range(0, 29)), ...rows(range(13, 29), range(0, 26))], "lists agents");
+  // The focus box's top edge sits on the tint, in the outline's color; its
+  // left edge in the margin and the border keep theirs.
+  out = draw(tint(focused), tint_agents, few, 1_000_000);
+  grid = backgrounds(out);
+  expectTinted(grid, range(0, 12), 1, 26, [5, 6, 7], "focused");
+  expectPlain(grid, [...column(0, range(0, 29)), ...column(27, range(0, 29)), ...rows([13], range(0, 27))], "box");
+  expect(has(out, bgRgb(workspaceTint.sectionBackground(100)!) + fgRgb(palette.outline) + "─")).toBe(true);
+  // The workspaces drawer tints its whole list, box edges included.
+  out = draw(tint(drawer), tint_agents, few, 1_000_000);
+  grid = backgrounds(out);
+  expectTinted(grid, range(0, 29), 1, 26, [5, 6, 7], "drawer");
+  expectPlain(grid, [...column(0, range(0, 29)), ...column(27, range(0, 29))], "drawer edges");
+  // The agents drawer shows no workspaces, so no tint.
+  out = draw(tint(agents), tint_agents, few, 1_000_000);
+  expect(has(out, bgRgb(workspaceTint.sectionBackground(100)!))).toBe(false);
+});
+
+test("a hovered workspace sits halfway between its section and the selected tint", () => {
+  const few = tintWorkspaces(3);
+  const view = (tint: number, hover: number | null, offset = 0, workspaces = few) => {
+    const v = View.init(100, 30, true, 0, 0).withWorkspaces(workspaces.length, offset).withEntries(tint_agents);
+    v.corgi_intensity = 0;
+    v.workspace_tint = tint;
+    v.workspace_hover = hover;
+    return v;
+  };
+  const rowsOf = (grid: string[][], ys: number[]) => ys.flatMap(y => grid[y].slice(1, 27));
+  const selected = rgbKey(colors.selected);
+  for (const tint of [0, 100]) {
+    const section = workspaceTint.sectionBackground(tint) ?? colors.bg,
+      hover = rgbKey(mix(section, colors.selected, 50));
+    // Off, it takes the agent rows' hover.
+    if (tint === 0) expect(hover).toBe(rgbKey(hover_rgb));
+    // Name, status and readings rows, across the list.
+    let grid = backgrounds(draw(view(tint, 0), tint_agents, few, 1_000_000));
+    expect(new Set(rowsOf(grid, [2, 3, 4])), `tint ${tint}`).toEqual(new Set([hover]));
+    expect(rowsOf(grid, [8, 9, 10]).includes(hover), `tint ${tint}`).toBe(false);
+    // The margin and the border keep theirs.
+    for (const y of [2, 3, 4]) {
+      expect(grid[y][0]).not.toBe(hover);
+      expect(grid[y][27]).not.toBe(hover);
+    }
+    // The active workspace stays selected under the pointer.
+    grid = backgrounds(draw(view(tint, 1), tint_agents, few, 1_000_000));
+    expect(new Set(rowsOf(grid, [5, 6, 7]))).toEqual(new Set([selected]));
+    expect(has(draw(view(tint, 1), tint_agents, few, 1_000_000), bgRgb(mix(section, colors.selected, 50)))).toBe(false);
+    // So does a dragged one.
+    const dragged = view(tint, 0);
+    dragged.dragged_workspace = 0;
+    const out = draw(dragged, tint_agents, few, 1_000_000);
+    grid = backgrounds(out);
+    expect(new Set(rowsOf(grid, [2, 3, 4]))).toEqual(new Set([selected]));
+    expect(has(out, ghost_bar)).toBe(true);
+  }
+  // A reading under the pointer keeps its own highlight on the hovered row.
+  const reading = view(100, 0);
+  reading.resource_hover = few[0].id;
+  const grid = backgrounds(draw(reading, tint_agents, few, 1_000_000));
+  const hover = rgbKey(mix(workspaceTint.sectionBackground(100)!, colors.selected, 50));
+  expect(grid[4].slice(1, 27)).toContain(rgbKey(colors.selected));
+  expect(grid[4].slice(1, 27)).toContain(hover);
+  expect(new Set(rowsOf(grid, [2, 3]))).toEqual(new Set([hover]));
+  // On a tinted section, readings lift from faint to muted to keep their
+  // contrast, hovered or not; off, they stay faint. At this width the
+  // readings take one-letter labels, and every CPU reads 12% to 14%.
+  const cpu = "C 1";
+  const plain = draw(view(100, null), tint_agents, few, 1_000_000),
+    hovered = draw(view(100, 0), tint_agents, few, 1_000_000),
+    untinted = draw(view(0, null), tint_agents, few, 1_000_000);
+  expect(count(plain, fg("faint") + cpu)).toBe(0);
+  expect(count(hovered, fg("faint") + cpu)).toBe(0);
+  expect(count(plain, fg("muted") + cpu)).toBe(few.length);
+  expect(count(hovered, fg("muted") + cpu)).toBe(few.length);
+  expect(count(untinted, fg("faint") + cpu)).toBe(count(untinted, cpu) - count(untinted, fg("muted") + cpu));
+  expect(count(untinted, fg("faint") + cpu)).toBeGreaterThan(0);
+  // Scrolled, the hover is by index in the whole list.
+  const many = tintWorkspaces(6);
+  const scrolled = view(0, 3, 2, many);
+  expect(scrolled.workspace_offset).toBe(2);
+  const off = rgbKey(hover_rgb);
+  const at = backgrounds(draw(scrolled, tint_agents, many, 1_000_000));
+  expect(new Set(rowsOf(at, [5, 6, 7]))).toEqual(new Set([off]));
+  expect(rowsOf(at, [2, 3, 4]).includes(off)).toBe(false);
+});
+
+test("the pointer names the workspace whose rows it is on", () => {
+  const view = View.init(100, 30, true, 0, 0).withWorkspaces(6, 2);
+  // Framed: the lists start a column in; each workspace takes three rows from row 2.
+  expect(workspaceIndexAt(view, 5, 2)).toBe(2);
+  expect(workspaceIndexAt(view, 5, 4)).toBe(2);
+  expect(workspaceIndexAt(view, 5, 5)).toBe(3);
+  expect(workspaceIndexAt(view, 5, 0)).toBeNull();
+  expect(workspaceIndexAt(view, 5, 1)).toBeNull();
+  expect(workspaceIndexAt(view, 5, 13)).toBeNull();
+  expect(workspaceIndexAt(view, 5, 20)).toBeNull();
+  expect(workspaceIndexAt(view, 27, 5)).toBeNull();
+});
+
+test("stale names fade on the section tint, ordered, down to faint halfway into it", () => {
+  const steps = [0, 1, 2, 3, 4, 5];
+  const rows = steps.map(step =>
+    workspaceEntry({
+      id: viewerRef.workspace(1, step + 1),
+      name: `n${step}`,
+      cwd: "/tmp",
+      active: false,
+      stale_step: step,
+    }),
+  );
+  const view = View.init(100, 60, true, 0, 0).withWorkspaces(rows.length, 0);
+  view.workspace_tint = 100;
+  const out = draw(view, [], rows),
+    look = workspaceTint.look(100, 0).section,
+    ground = look.ground,
+    rgb = (sgr: string) =>
+      sgr
+        .match(/38;2;(\d+);(\d+);(\d+)m$/)!
+        .slice(1)
+        .map(Number) as Rgb;
+  expect(ground).toEqual(workspaceTint.sectionBackground(100)!);
+  expect(has(out, look.panel + "n0")).toBe(true);
+  for (let step = 1; step <= 5; step++) {
+    expect(has(out, look.stale_names[step - 1] + `n${step}`)).toBe(true);
+    // Never a plain hole in the tint.
+    expect(look.stale_names[step - 1]).toContain(bgRgb(ground));
+  }
+  const distances = look.stale_names.map(style => workspaceTint.dist(rgb(style), ground));
+  for (let i = 1; i < distances.length; i++) expect(distances[i]).toBeLessThan(distances[i - 1]);
+  expect(rgb(look.stale_names[4])).toEqual(mix(colors.faint, ground, 50));
+});
+
+test("a fading or dimmed card on the tint blends toward the tint, not the plain background", () => {
+  const faded = (sgr: string, text: string, progress: number, ground: Rgb) => {
+    const w = new Writer();
+    writeExit(w, sgr + text, progress, ground);
+    return w.s;
+  };
+  const view = View.init(100, 30, true, 0, 0).withWorkspaces(1, 0),
+    busy = workspaceEntry({ id: viewerRef.workspace(1, 1), name: "busy", cwd: "/tmp", active: false, working: 1 });
+  view.workspace_tint = 100;
+  const look = workspaceTint.look(100, 0).section;
+  let out = draw(view, [], [{ ...busy, fade: 0.5 }]);
+  expect(has(out, faded(look.panel, "busy", 0.5, look.ground))).toBe(true);
+  expect(has(out, faded(look.panel, "busy", 0.5, colors.bg))).toBe(false);
+  // A token still names the ground it fades into.
+  expect(faded(panel, "busy", 0.5, colors.bg)).toBe(
+    (() => {
+      const w = new Writer();
+      writeExit(w, panel + "busy", 0.5);
+      return w.s;
+    })(),
+  );
+  // A disconnected machine's card dims by half toward the tint.
+  out = draw(view, [], [{ ...busy, unavailable: "Offline" }]);
+  expect(has(out, faded(look.panel, "busy", 0.5, look.ground))).toBe(true);
+});
+
+/** Cards whose auto-order fade is `steps`, the active ones (step 0) in the band. */
+const bandCards = (steps: number[], fields: (i: number) => Partial<WorkspaceEntry> = () => ({})) =>
+  tintWorkspaces(steps.length, i => ({ stale_step: steps[i], active_group: steps[i] === 0, ...fields(i) }));
+/** A framed sidebar with both tints set, and `machines` and `combined` as `withWorkspaces` takes them. */
+function bandView(
+  workspaces: WorkspaceEntry[],
+  section: number,
+  active: number,
+  machines: string[] = [],
+  combined: number | null = null,
+  rows = 40,
+  offset = 0,
+): View {
+  const v = View.init(100, rows, true, 0, 0)
+    .withWorkspaces(
+      workspaces.length,
+      offset,
+      machines,
+      machines.map(() => false),
+      combined,
+    )
+    .withEntries(tint_agents);
+  v.corgi_intensity = 0;
+  v.workspace_tint = section;
+  v.workspace_active_tint = active;
+  return v;
+}
+/** The backgrounds of rows `ys` across the lists' columns, framed. */
+const across = (grid: string[][], ys: number[]) => new Set(ys.flatMap(y => grid[y].slice(1, 27)));
+const cardRows = (v: View, i: number) => [0, 1, 2].map(row => v.workspaceY(i) + row);
+
+test("the active workspaces sit on a band of their own; stale cards, headers and empty rows do not", () => {
+  for (const section of [0, 50]) {
+    const band = rgbKey(workspaceTint.activeBackground(section, 100)!),
+      ground = rgbKey(workspaceTint.sectionBackground(section) ?? colors.bg),
+      selected = rgbKey(colors.selected);
+    expect(band).not.toBe(ground);
+    // The selected card is stale, so the band ends at the second card's dashed divider.
+    const cards = bandCards([0, 0, 2, 4], i => ({ active: i === 3 })),
+      view = bandView(cards, section, 100),
+      out = draw(view, tint_agents, cards, 1_000_000),
+      grid = backgrounds(out, 100, 40);
+    expect(count(out, dashed_underline)).toBe(1);
+    expect(rowOf(out, dashed_underline)).toBe(cardRows(view, 1)[2]);
+    for (const i of [0, 1])
+      expect(across(grid, cardRows(view, i)), `section ${section} card ${i}`).toEqual(new Set([band]));
+    expect(across(grid, cardRows(view, 2))).toEqual(new Set([ground]));
+    expect(across(grid, cardRows(view, 3))).toEqual(new Set([selected]));
+    // The title row and the empty rows down to the rule keep the section's.
+    const empty = Array.from(
+      { length: view.middle() - 2 - cardRows(view, 3)[2] },
+      (_, n) => cardRows(view, 3)[2] + 1 + n,
+    );
+    expect(empty.length).toBeGreaterThan(0);
+    expect(across(grid, empty)).toEqual(new Set([ground]));
+    expect(grid[0].slice(1, 27)).toContain(ground);
+    expect(grid[0].slice(1, 27)).not.toContain(band);
+    // The margin, the border and the agents keep theirs.
+    for (let y = 0; y < 40; y++) for (const x of [0, 27]) expect(grid[y][x]).not.toBe(band);
+    expect(
+      across(
+        grid,
+        Array.from({ length: 40 - view.middle() }, (_, n) => view.middle() + n),
+      ).has(band),
+    ).toBe(false);
+    // On the band, dim readings and the unread separator lift to muted.
+    const unread = bandCards([0, 2], () => ({ unread: 2, working: 1, active: false })),
+      lifted = draw(bandView(unread, section, 100), tint_agents, unread, 1_000_000);
+    expect(count(lifted, "\x1b[22m" + fg("muted") + " · ")).toBe(section > 0 ? 2 : 1);
+    expect(count(lifted, "\x1b[22m" + fg("faint") + " · ")).toBe(section > 0 ? 0 : 1);
+    expect(count(lifted, fg("muted") + "C 1")).toBe(section > 0 ? 2 : 1);
+  }
+});
+
+test("on the band, the selected and dragged cards keep their tint and a hovered one sits halfway to it", () => {
+  const cards = bandCards([0, 0, 0, 3]),
+    band = workspaceTint.activeBackground(100, 100)!,
+    view = (fields: Partial<View>) => Object.assign(bandView(cards, 100, 100), fields),
+    grid = (v: View) => backgrounds(draw(v, tint_agents, cards, 1_000_000), 100, 40);
+  // Card 1 is selected.
+  expect(across(grid(view({})), cardRows(view({}), 1))).toEqual(new Set([rgbKey(colors.selected)]));
+  const hovered = view({ workspace_hover: 0 });
+  expect(across(grid(hovered), cardRows(hovered, 0))).toEqual(new Set([rgbKey(mix(band, colors.selected, 50))]));
+  expect(across(grid(hovered), cardRows(hovered, 2))).toEqual(new Set([rgbKey(band)]));
+  const dragged = view({ dragged_workspace: 2 });
+  const out = draw(dragged, tint_agents, cards, 1_000_000);
+  expect(across(backgrounds(out, 100, 40), cardRows(dragged, 2))).toEqual(new Set([rgbKey(colors.selected)]));
+  expect(has(out, ghost_bar)).toBe(true);
+  // A fading card on the band blends toward the band.
+  const area = workspaceTint.look(100, 100).active!,
+    fading = cards.map((ws, i) => (i === 0 ? { ...ws, fade: 0.5 } : ws)),
+    faded = (ground: Rgb) => {
+      const w = new Writer();
+      writeExit(w, area.panel + "ws1", 0.5, ground);
+      return w.s;
+    },
+    drawn = draw(view({}), tint_agents, fading, 1_000_000);
+  expect(has(drawn, faded(area.ground))).toBe(true);
+  expect(has(drawn, faded(workspaceTint.sectionBackground(100)!))).toBe(false);
+});
+
+test("the band follows auto-order's groups in every layout", () => {
+  const band = rgbKey(workspaceTint.activeBackground(0, 100)!),
+    plain = rgbKey(colors.bg);
+  // With the section tint off, only the band is tinted.
+  const only = bandCards([0, 2], i => ({ active: false }));
+  let view = bandView(only, 0, 100),
+    grid = backgrounds(draw(view, tint_agents, only, 1_000_000), 100, 40);
+  expect(across(grid, cardRows(view, 0))).toEqual(new Set([band]));
+  expect(across(grid, cardRows(view, 1))).toEqual(new Set([plain]));
+  // With nothing active there is no band.
+  const stale = bandCards([1, 2, 3]);
+  expect(
+    has(draw(bandView(stale, 0, 100), tint_agents, stale, 1_000_000), bgRgb(workspaceTint.activeBackground(0, 100)!)),
+  ).toBe(false);
+  // With all of them active, there's no divider: the band takes every card, the rows below keep the section's.
+  const all = bandCards([0, 0, 0], i => ({ active: false }));
+  view = bandView(all, 50, 100);
+  grid = backgrounds(draw(view, tint_agents, all, 1_000_000), 100, 40);
+  for (const i of [0, 1, 2])
+    expect(across(grid, cardRows(view, i))).toEqual(new Set([rgbKey(workspaceTint.activeBackground(50, 100)!)]));
+  expect(across(grid, [cardRows(view, 2)[2] + 1])).toEqual(new Set([rgbKey(workspaceTint.sectionBackground(50)!)]));
+  // The combined section's heading is part of the band; the machine headers below are not.
+  const combined = ["", "", "home", "lab"],
+    rows = bandCards([0, 0, 1, 3], i => ({ active: false, section: i < 2, machine: combined[i] || "home" }));
+  view = bandView(rows, 0, 100, combined, 2);
+  grid = backgrounds(draw(view, tint_agents, rows, 1_000_000), 100, 40);
+  const heading = view.workspaceY(0) - 1;
+  expect(across(grid, [heading])).toEqual(new Set([band]));
+  for (const i of [0, 1]) expect(across(grid, cardRows(view, i))).toEqual(new Set([band]));
+  for (const i of [2, 3]) {
+    expect(across(grid, [view.workspaceY(i) - 1]).has(band)).toBe(false);
+    expect(across(grid, cardRows(view, i)).has(band)).toBe(false);
+  }
+  // An empty section's heading too.
+  const blocks = ["home", "home"],
+    none = bandCards([1, 2], i => ({ active: false, machine: "home" }));
+  view = bandView(none, 0, 100, blocks, 0);
+  grid = backgrounds(draw(view, tint_agents, none, 1_000_000), 100, 40);
+  expect(across(grid, [2])).toEqual(new Set([band]));
+  expect(across(grid, cardRows(view, 0)).has(band)).toBe(false);
+  // With combine off, each machine's block has its own band; headers keep theirs.
+  const two = ["home", "home", "lab", "lab"],
+    split = bandCards([0, 2, 0, 4], i => ({ active: false, machine: two[i] }));
+  view = bandView(split, 0, 100, two);
+  grid = backgrounds(draw(view, tint_agents, split, 1_000_000), 100, 40);
+  for (const i of [0, 2]) {
+    expect(across(grid, cardRows(view, i))).toEqual(new Set([band]));
+    expect(across(grid, [view.workspaceY(i) - 1]).has(band)).toBe(false);
+  }
+  for (const i of [1, 3]) expect(across(grid, cardRows(view, i)).has(band)).toBe(false);
+  // The workspaces drawer draws the band the same way.
+  const drawer = bandView(only, 0, 100);
+  drawer.drawer = "workspaces";
+  drawer.focus = "workspaces";
+  view = drawer.withWorkspaces(only.length, 0);
+  grid = backgrounds(draw(view, tint_agents, only, 1_000_000), 100, 40);
+  expect(across(grid, cardRows(view, 0))).toEqual(new Set([band]));
+  expect(across(grid, cardRows(view, 1)).has(band)).toBe(false);
+  // Scrolled partway into the band, the visible active cards keep it.
+  const many = bandCards([0, 0, 0, 0, 0, 3], i => ({ active: false }));
+  view = bandView(many, 0, 100, [], null, 30, 2);
+  expect(view.workspace_offset).toBe(2);
+  grid = backgrounds(draw(view, tint_agents, many, 1_000_000), 100, 30);
+  for (let i = 2; i < 2 + view.workspaceCapacity() && i < 5; i++)
+    expect(across(grid, cardRows(view, i)), `card ${i}`).toEqual(new Set([band]));
+});
+
+test("with auto-order off, the section tint fills the whole list and no band shows, whatever the active tint", () => {
+  // The controller puts no card in the band while auto-order is off.
+  const cards = tintWorkspaces(3, () => ({ active: false })),
+    view = bandView(cards, 50, 100),
+    out = draw(view, tint_agents, cards, 1_000_000),
+    grid = backgrounds(out, 100, 40),
+    ground = rgbKey(workspaceTint.sectionBackground(50)!);
+  for (const i of [0, 1, 2]) expect(across(grid, cardRows(view, i))).toEqual(new Set([ground]));
+  expect(has(out, bgRgb(workspaceTint.activeBackground(50, 100)!))).toBe(false);
 });

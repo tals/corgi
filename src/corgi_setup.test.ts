@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { SampleLog } from "./fixtures/event_log";
 import * as i18n from "./i18n";
 import { Menu, items, status, type Hit } from "./corgi_setup";
+import { thresholdChoices, minutesLabel } from "./workspaces_page";
 import { Menu as LauncherMenu, preferred_width, preview } from "./agent_launcher";
 import { Rect } from "./layout";
 import * as shellPicker from "./shell_picker";
@@ -16,6 +17,7 @@ import * as releaseLabel from "./release_label";
 import type { Connection } from "./rpc";
 import { Style } from "./palette";
 import * as screen from "./fixtures/screen";
+import * as settingRow from "./setting_row";
 
 function draw(menu: Menu, cols = 100, rows = 30, now = 0, s = status(), prefs = new Preferences()): string[] {
   const w = new Writer();
@@ -140,9 +142,9 @@ test("setup keeps its options while aiming diagonally across list rows and gaps"
   expect(await menu.poll(no_setup_rpc, 100, 30, 2000)).toBe(false);
   expect(menu.item).toBe("ui_style");
   // Up and to the right, toward Resources' options, crosses Shell.
-  hover(25, 13, 2100);
+  hover(25, 14, 2100);
   expect(menu.item).toBe("readings");
-  hover(28, 11, 2200);
+  hover(28, 12, 2200);
   expect(menu.item).toBe("readings");
   hover(36, 7, 2300);
   expect(menu.item).toBe("readings");
@@ -157,7 +159,7 @@ test("setup selects the crossed row when the pointer pauses", async () => {
   expect(await menu.poll(no_setup_rpc, 100, 30, 399)).toBe(false);
   expect(menu.item).toBe("ui_style");
   expect(await menu.poll(no_setup_rpc, 100, 30, 400)).toBe(true);
-  expect(menu.item).toBe("theme");
+  expect(menu.item).toBe("workspaces");
 });
 
 test("vertical setup browsing selects every row immediately in both directions", async () => {
@@ -166,9 +168,9 @@ test("vertical setup browsing selects every row immediately in both directions",
     prefs = new Preferences();
   for (const [y, item] of [
     [3, "ui_style"],
-    [4, "theme"],
-    [5, "language"],
-    [4, "theme"],
+    [4, "workspaces"],
+    [5, "theme"],
+    [4, "workspaces"],
     [3, "ui_style"],
   ] as const) {
     menu.hover(100, 30, 15, y, s, prefs, 100);
@@ -182,9 +184,9 @@ test("setup keeps its options across the single-cell steps a terminal reports", 
     s = status(),
     prefs = new Preferences();
   let now = 0;
-  menu.hover(100, 30, 15, 6, s, prefs, now);
+  menu.hover(100, 30, 15, 7, s, prefs, now);
   // Two columns right, then a row straight down, until Keymap's options.
-  for (let x = 16, y = 6; x <= 36; x++) {
+  for (let x = 16, y = 7; x <= 36; x++) {
     menu.hover(100, 30, x, y, s, prefs, (now += 16));
     if (x % 2 === 1 && x < 35) menu.hover(100, 30, x, ++y, s, prefs, (now += 16));
     expect(menu.item).toBe("keyboard");
@@ -198,31 +200,31 @@ test("setup tells a column of drift down the list from a turn toward the options
     // Drifting a column right on the way down the list keeps browsing.
     [
       [
-        [16, 8, 45],
-        [16, 9, 60],
+        [16, 9, 45],
+        [16, 10, 60],
       ],
       "agents",
     ],
     // Pausing on the row first, or moving two columns right, turns toward the options.
     [
       [
-        [16, 8, 500],
-        [16, 9, 516],
+        [16, 9, 500],
+        [16, 10, 516],
       ],
       "clever_corgi",
     ],
     [
       [
-        [16, 8, 40],
-        [17, 8, 50],
-        [17, 9, 60],
+        [16, 9, 40],
+        [17, 9, 50],
+        [17, 10, 60],
       ],
       "clever_corgi",
     ],
   ] as const) {
     const menu = Menu.open();
-    menu.hover(100, 30, 15, 6, s, prefs, 0);
-    menu.hover(100, 30, 15, 8, s, prefs, 30);
+    menu.hover(100, 30, 15, 7, s, prefs, 0);
+    menu.hover(100, 30, 15, 9, s, prefs, 30);
     for (const [x, y, now] of steps) menu.hover(100, 30, x, y, s, prefs, now);
     expect(menu.item).toBe(item);
   }
@@ -238,7 +240,7 @@ test("turning straight down drops the setup guard on the second row", async () =
   menu.hover(100, 30, 16, 4, s, prefs, 150);
   expect(menu.item).toBe("ui_style");
   menu.hover(100, 30, 16, 5, s, prefs, 200);
-  expect(menu.item).toBe("language");
+  expect(menu.item).toBe("theme");
   expect(await menu.poll(no_setup_rpc, 100, 30, 500)).toBe(false);
 });
 
@@ -272,8 +274,9 @@ test("setup aims only at the options a click acts on", () => {
   }
   // Terminal capabilities has nothing to click, so nothing guards it.
   const menu = Menu.open();
-  menu.hover(100, 30, 15, 15, s, prefs, 0);
-  menu.hover(100, 30, 22, 11, s, prefs, 100);
+  menu.hover(100, 30, 15, 16, s, prefs, 0);
+  expect(menu.item).toBe("terminal");
+  menu.hover(100, 30, 22, 12, s, prefs, 100);
   expect(menu.item).toBe("shell");
 });
 
@@ -296,10 +299,10 @@ test("setup stops guarding when moving away, leaving the frame, or resizing", as
         break;
       case "vertical":
         menu.hover(100, 30, 15, 3, s, prefs, 150);
-        menu.hover(100, 30, 15, 6, s, prefs, 200);
+        menu.hover(100, 30, 15, 7, s, prefs, 200);
         break;
     }
-    expect(menu.item).toBe(end === "outside" ? "ui_style" : end === "vertical" ? "keyboard" : "theme");
+    expect(menu.item).toBe(end === "outside" ? "ui_style" : end === "vertical" ? "keyboard" : "workspaces");
     expect(await menu.poll(no_setup_rpc, 100, 30, 500)).toBe(false);
   }
 });
@@ -315,7 +318,7 @@ test("setup clicks and keyboard navigation override a guarded hover", async () =
     else if (action === "move") menu.move(true, s, prefs);
     else menu.openOptions(s, prefs);
     expect(await menu.poll(no_setup_rpc, 100, 30, 500)).toBe(false);
-    expect(menu.item).toBe(action === "click" ? "shell" : action === "move" ? "theme" : "ui_style");
+    expect(menu.item).toBe(action === "click" ? "shell" : action === "move" ? "workspaces" : "ui_style");
   }
 });
 
@@ -335,7 +338,7 @@ test("single-column setup hovers immediately", () => {
     prefs = new Preferences();
   menu.hover(60, 30, 15, 3, s, prefs, 0);
   menu.hover(60, 30, 22, 4, s, prefs, 100);
-  expect(menu.item).toBe("theme");
+  expect(menu.item).toBe("workspaces");
 });
 
 test("setup lists every setting beside the selected one's options", () => {
@@ -1033,6 +1036,420 @@ test("the automatic choice says whom it follows", () => {
   expect(text).toContain("Haiku 5.5");
 });
 
+test("Workspaces sits right below UI Style with auto-order's value, and UI Style keeps no workspace setting", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  expect(items.indexOf("workspaces")).toBe(items.indexOf("ui_style") + 1);
+  const rows = () => draw(menu, 100, 30, 0, s, prefs),
+    listed = (label: string) => {
+      const row = rows().find(row => new RegExp(`│  ${label}\\b`).test(row))!;
+      return row.slice(row.indexOf("│") + 1, row.indexOf("│", row.indexOf("│") + 1)).trim();
+    };
+  const shown = rows(),
+    ui = shown.findIndex(row => row.includes("│  UI Style"));
+  expect(shown[ui + 1]).toMatch(/│  Workspaces\b/);
+  expect(shown.join("\n")).not.toContain("Workspace order");
+  // Its value is auto-order's, blank while this machine is too old for it.
+  expect(listed("Workspaces")).toBe("Workspaces");
+  menu.auto_order = { enabled: false, pause_after: 5, stale_after: 10, archive_after: 480 };
+  expect(listed("Workspaces")).toMatch(/^Workspaces +Off$/);
+  menu.auto_order = { ...menu.auto_order, enabled: true };
+  expect(listed("Workspaces")).toMatch(/^Workspaces +On$/);
+  // UI Style's value stays blank.
+  expect(listed("UI Style")).toBe("UI Style");
+  // Visual flourishes keeps the corgi's brightness and its preview, and no tint.
+  menu.item = "ui_style";
+  prefs.workspace_tint = 60;
+  const text = draw(menu, 100, 40, 0, s, prefs).join("\n");
+  expect(text).toMatch(/Visual flourishes[^]*Intensity +50%[^]*100 Bright[^]*Preview/);
+  for (const gone of ["Workspace tint", "Tint", "100 Strong", "60%"]) expect(text).not.toContain(gone);
+});
+test("every workspace setting changes from the Workspaces page with arrows and Enter", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  menu.item = "workspaces";
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  expect(menu.openOptions(s, prefs)).toBe(true);
+  const step = (next: boolean, times = 1) => {
+    for (let i = 0; i < times; i++) menu.move(next, s, prefs);
+  };
+  // Options open on the stale time in use; the switch and Combine sit above it.
+  step(false, 2);
+  expect(menu.enter(s, prefs)).toEqual({ kind: "auto_order", on: false });
+  step(true);
+  expect(menu.enter(s, prefs)).toEqual({ kind: "combine_active", on: true });
+  step(true, 2);
+  expect(menu.enter(s, prefs)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 15 });
+  step(true, 4);
+  expect(menu.enter(s, prefs)).toEqual({ kind: "auto_order_threshold", field: "archive_after", minutes: 120 });
+  // Past the other archive times, the workspace tint, then the active workspaces tint, last.
+  step(true, 6);
+  expect(menu.sliderKey("right", s, prefs)).toEqual({ kind: "workspace_tint", value: 5 });
+  step(true);
+  expect(menu.sliderKey("right", s, prefs)).toEqual({ kind: "workspace_active_tint", value: 5 });
+  expect([menu.item, menu.focus]).toEqual(["workspaces", "options"]);
+});
+test("Workspaces offers auto-order, stale and archive presets, with a value from the file among them", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  menu.item = "workspaces";
+  expect(draw(menu, 100, 30, 0, s, prefs).join("\n")).toContain("too old to order workspaces");
+  menu.auto_order = { enabled: false, pause_after: 5, stale_after: 10, archive_after: 480 };
+  let text = draw(menu, 120, 70, 0, s, prefs).join("\n");
+  expect(text).toMatch(/Workspaces\s+Off/);
+  for (const label of ["Auto-order workspaces", "Stale after", "Archive after", "30 min", "24 h"])
+    expect(text).toContain(label);
+  // The pause is no setup choice; the note says what it does.
+  expect(text).not.toContain("Pause after");
+  expect(text).toContain("stops after 5 min");
+  menu.openOptions(s, prefs);
+  const pick = (cursor: number) => {
+    menu.cursor = cursor;
+    return menu.enter(s, prefs);
+  };
+  // 0 toggles, 1 combines; stale is 2 to 5 (10, 15, 30, 60 min); archive is 6 to 12.
+  expect(pick(0)).toEqual({ kind: "auto_order", on: true });
+  // The one in use sends the values shown again, to bring other machines in line.
+  expect(pick(2)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
+  expect(pick(3)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 15 });
+  expect(pick(12)).toEqual({ kind: "auto_order_threshold", field: "archive_after", minutes: null });
+  // A value the file holds outside the presets shows, chosen, in its place.
+  menu.auto_order = { enabled: true, pause_after: 1, stale_after: 7, archive_after: null };
+  text = draw(menu, 120, 70, 0, s, prefs).join("\n");
+  expect(text).toMatch(/Workspaces\s+On/);
+  expect(text).toContain("7 min");
+  expect(text).toContain("stops after 1 min");
+  expect(pick(2)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 7 });
+  expect(pick(3)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
+  // Archive 60 min would not be longer than stale 60: it is grayed out.
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 60, archive_after: 480 };
+  expect(pick(6)).toBeNull();
+  expect(pick(7)).toEqual({ kind: "auto_order_threshold", field: "archive_after", minutes: 120 });
+});
+test("Workspaces names other machines whose auto-order differs, is missing or turned the last change down", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  menu.item = "workspaces";
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  const lines = () => draw(menu, 120, 70, 0, s, prefs);
+  const plain = lines().join("\n");
+  menu.auto_order_others = [{ name: "twin", order: { ...menu.auto_order }, rejected: false }];
+  // A machine with the same values goes unnamed.
+  expect(lines().join("\n")).toBe(plain);
+  menu.auto_order_others = [
+    // "Pause after" is no setup choice, so it isn't compared.
+    {
+      name: "buildbox",
+      order: { enabled: false, pause_after: 2, stale_after: 30, archive_after: null },
+      rejected: false,
+    },
+    { name: "pi", order: { enabled: true, pause_after: 5, stale_after: 10, archive_after: 120 }, rejected: true },
+    { name: "oldbox", order: null, rejected: false },
+  ];
+  const text = lines();
+  const at = (label: string) => text.findIndex(line => line.includes(label));
+  const below = (label: string, note: string) => {
+    expect(at(note)).toBeGreaterThan(at(label));
+    return at(note);
+  };
+  // Each note sits under its setting, before the next one's heading.
+  expect(below("Auto-order workspaces", "off on buildbox")).toBeLessThan(at("Stale after idle for"));
+  expect(text.join("\n")).not.toContain("on on pi");
+  expect(below("60 min", "30 min on buildbox")).toBeLessThan(at("Archive after idle for"));
+  expect(text.join("\n")).not.toContain("10 min on pi");
+  // Both machines apart on the archive time share its note.
+  below("Archive after idle for", "Off on buildbox and 2 h on pi");
+  // Machines too old for it or turning the change down are named under the switch.
+  expect(below("off on buildbox", "Too old to order workspaces by activity: oldbox")).toBeLessThan(
+    at("Stale after idle for"),
+  );
+  expect(below("off on buildbox", "pi did not accept the change")).toBeLessThan(at("Stale after idle for"));
+  expect(text.join("\n")).not.toContain("buildbox did not accept");
+  // A short frame keeps them among the options it scrolls through.
+  const short = draw(menu, 120, 24, 0, s, prefs).join("\n");
+  expect(short).toContain("Too old to order workspaces by activity: oldbox");
+  expect(short).toContain("pi did not accept the change");
+  // A machine without auto-order differs in nothing else.
+  expect(text.filter(line => line.includes("on oldbox"))).toEqual([]);
+  // The notes are no options: the cursor still counts the same choices.
+  menu.openOptions(s, prefs);
+  menu.cursor = 2;
+  expect(menu.enter(s, prefs)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
+});
+test("Workspaces offers combining every machine's active workspaces, a choice of this computer", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  menu.item = "workspaces";
+  // Too old for auto-order, it shows, dimmed.
+  expect(draw(menu, 120, 70, 0, s, prefs).join("\n")).toContain("Combine active workspaces");
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  menu.auto_order_others = [
+    {
+      name: "buildbox",
+      order: { enabled: false, pause_after: 5, stale_after: 10, archive_after: 480 },
+      rejected: false,
+    },
+  ];
+  const text = draw(menu, 120, 70, 0, s, prefs);
+  const at = (label: string) => text.findIndex(line => line.includes(label));
+  // Below the switch and its notes, above the thresholds.
+  expect(at("Combine active workspaces")).toBeGreaterThan(at("off on buildbox"));
+  expect(at("Combine active workspaces")).toBeLessThan(at("Stale after idle for"));
+  expect(text[at("Combine active workspaces")]).toMatch(/Combine active workspaces +this computer +○ Off/);
+  menu.openOptions(s, prefs);
+  menu.cursor = 1;
+  expect(menu.enter(s, prefs)).toEqual({ kind: "combine_active", on: true });
+  prefs.combine_active_workspaces = true;
+  expect(draw(menu, 120, 70, 0, s, prefs).find(line => line.includes("Combine active"))).toMatch(/On/);
+  menu.cursor = 1;
+  expect(menu.enter(s, prefs)).toEqual({ kind: "combine_active", on: false });
+  // The thresholds follow it.
+  menu.cursor = 2;
+  expect(menu.enter(s, prefs)).toEqual({ kind: "auto_order_threshold", field: "stale_after", minutes: 10 });
+});
+test("Workspaces sets the workspace tint on a slider of its own, keyed and dragged like the corgi's", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  prefs.corgi_intensity = 40;
+  menu.item = "workspaces";
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  // Off the slider, ← and → are not for it.
+  menu.openOptions(s, prefs);
+  expect(menu.sliderKey("left", s, prefs)).toBeNull();
+  // Up from the first option wraps to the last, the active workspaces tint; one more is the tint, scrolled into view.
+  menu.cursor = 0;
+  menu.move(false, s, prefs);
+  menu.move(false, s, prefs);
+  let text = draw(menu, 120, 70, 0, s, prefs).join("\n");
+  expect(text).toMatch(/Workspace tint +this computer +Off/);
+  expect(text).toContain("100 Strong");
+  expect(text).not.toContain("100 Bright");
+  // Below auto-order's settings, the first of the two tints.
+  expect(text.indexOf("Workspace tint")).toBeGreaterThan(text.indexOf("Idle time"));
+  expect(text.indexOf("Workspace tint")).toBeLessThan(text.indexOf("Active workspaces tint"));
+  prefs.workspace_tint = 35;
+  expect(draw(menu, 120, 70, 0, s, prefs).join("\n")).toMatch(/Workspace tint +this computer +35%/);
+  prefs.workspace_tint = 0;
+  // Its bar hits it, from 0 at the left end to 100 at the right.
+  const ends = hits(menu, 120, 70, s, prefs).flatMap(hit =>
+    "slider" in hit && hit.slider === "workspace_tint" ? [hit.value] : [],
+  );
+  expect(ends).toContain(0);
+  expect(ends).toContain(100);
+  expect(menu.sliderKey("left", s, prefs)).toEqual({ kind: "workspace_tint", value: 0 });
+  expect(menu.sliderKey("right", s, prefs)).toEqual({ kind: "workspace_tint", value: 5 });
+  expect(menu.sliderKey("end", s, prefs)).toEqual({ kind: "workspace_tint", value: 100 });
+  prefs.workspace_tint = 100;
+  expect(menu.sliderKey("right", s, prefs)).toEqual({ kind: "workspace_tint", value: 100 });
+  expect(menu.sliderKey("left", s, prefs)).toEqual({ kind: "workspace_tint", value: 95 });
+  expect(menu.sliderKey("home", s, prefs)).toEqual({ kind: "workspace_tint", value: 0 });
+  expect(menu.sliderKey("enter" as never, s, prefs)).toBeNull();
+  expect(prefs.corgi_intensity).toBe(40);
+  // Its thumb is the one lit, and the footer names its ends.
+  const out = () => {
+    const w = new Writer();
+    menu.drawAt(w, s, prefs, 120, 70, 0);
+    return w.s;
+  };
+  expect(out().split(new Style({ fg: "strong", bg: "surface", bold: true }).sgr() + "●").length - 1).toBe(1);
+  text = draw(menu, 120, 70, 0, s, prefs).join("\n");
+  expect(text).toMatch(/end strong/);
+  // Down moves to the active workspaces tint, which keys step on its own; up from the tint, the archive choices.
+  menu.move(true, s, prefs);
+  expect(menu.sliderKey("end", s, prefs)).toEqual({ kind: "workspace_active_tint", value: 100 });
+  menu.move(false, s, prefs);
+  menu.move(false, s, prefs);
+  expect(menu.sliderKey("left", s, prefs)).toBeNull();
+  // A drag previews, saves once on release, and leaves the corgi alone.
+  prefs.workspace_tint = 0;
+  expect(menu.click({ slider: "workspace_tint", value: 30 }, s, prefs)).toBeNull();
+  expect(menu.sliderKey("right", s, prefs)).toEqual({ kind: "workspace_tint", value: 35 });
+  expect(menu.click({ slider: "workspace_tint", value: 30 }, s, prefs)).toBeNull();
+  expect(menu.draggingSlider()).toBe(true);
+  expect(menu.previewSlider("workspace_tint", prefs)).toBe(30);
+  expect(menu.previewIntensity(prefs)).toBe(40);
+  menu.dragSlider(120, 70, 500);
+  expect(menu.previewSlider("workspace_tint", prefs)).toBe(100);
+  expect(prefs.workspace_tint).toBe(0);
+  expect(menu.finishSlider()).toEqual({ kind: "workspace_tint", value: 100 });
+  expect(menu.draggingSlider()).toBe(false);
+  expect(menu.previewSlider("workspace_tint", prefs)).toBe(0);
+});
+test("a short Workspaces page scrolls each slider into view with its track and ends", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  menu.item = "workspaces";
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  menu.openOptions(s, prefs);
+  // From the last option up.
+  const sliders = ["Active workspaces tint", "Workspace tint"];
+  // Where the lead wraps long, the cursor's own row stays, its track and ends as far as there's room.
+  for (const cols of [50, 80])
+    for (let rows = 12; rows <= 40; rows++)
+      for (const [back, label] of sliders.entries()) {
+        menu.cursor = 0;
+        for (let i = 0; i <= back; i++) menu.move(false, s, prefs);
+        const lines = draw(menu, cols, rows, 0, s, prefs);
+        expect(lines.filter(line => line.includes(label)).length, `${label} at ${cols}x${rows}`).toBe(1);
+      }
+  for (let rows = 12; rows <= 70; rows++)
+    for (const [back, label] of sliders.entries()) {
+      // Put the cursor on the slider: up from the first option wraps to the last.
+      menu.cursor = 0;
+      for (let i = 0; i <= back; i++) menu.move(false, s, prefs);
+      const lines = draw(menu, 100, rows, 0, s, prefs),
+        at = lines.findIndex(line => line.includes(label)),
+        where = `${label} at ${rows} rows`;
+      expect(at, where).toBeGreaterThanOrEqual(0);
+      expect(lines.filter(line => line.includes(label)).length, where).toBe(1);
+      expect(lines[at + 1], where).toContain("●");
+      expect(lines[at + 2], where).toContain("100 Strong");
+    }
+});
+test("while auto-order is off, Combine and the active tint dim: skipped, unchangeable, and kept", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  prefs.combine_active_workspaces = true;
+  prefs.workspace_active_tint = 40;
+  menu.item = "workspaces";
+  menu.auto_order = { enabled: false, pause_after: 5, stale_after: 10, archive_after: 480 };
+  menu.openOptions(s, prefs);
+  // 0 the switch, 1 Combine, 2 to 5 stale, 6 to 12 archive, 13 the tint, 14 the active tint.
+  expect(menu.cursor).toBe(2);
+  menu.move(false, s, prefs);
+  expect(menu.cursor).toBe(0);
+  menu.move(true, s, prefs);
+  expect(menu.cursor).toBe(2);
+  menu.cursor = 13;
+  menu.move(true, s, prefs);
+  expect(menu.cursor).toBe(0);
+  menu.move(false, s, prefs);
+  expect(menu.cursor).toBe(13);
+  // Shown with their saved values, and the note.
+  menu.cursor = 0;
+  expect(draw(menu, 120, 70, 0, s, prefs).join("\n")).toMatch(/Combine active workspaces +this computer +● On/);
+  menu.cursor = 14;
+  const text = draw(menu, 120, 70, 0, s, prefs).join("\n");
+  expect(text).toMatch(/Active workspaces tint +this computer +40%/);
+  expect(text).toContain("Applies while auto-order is on.");
+  // Enter and clicks on Combine do nothing.
+  menu.cursor = 1;
+  expect(menu.enter(s, prefs)).toBeNull();
+  expect(menu.click({ option: 1 }, s, prefs)).toBeNull();
+  // Its track takes no click or drag.
+  menu.cursor = 14;
+  const rows = draw(menu, 120, 70, 0, s, prefs),
+    track = rows.findIndex(row => row.includes("Active workspaces tint")) + 1;
+  expect(rows[track]).toContain("━");
+  for (let x = 0; x < 120; x++) {
+    const hit = menu.hit(120, 70, x, track, s, prefs);
+    expect(hit !== null && "slider" in hit, `x ${x}`).toBe(false);
+    if (hit) menu.click(hit, s, prefs);
+    expect(menu.draggingSlider()).toBe(false);
+  }
+  // On it when auto-order turns off elsewhere, the keys leave it be.
+  menu.auto_order = { ...menu.auto_order, enabled: true };
+  menu.focus = "options";
+  menu.cursor = 14;
+  expect(menu.sliderKey("left", s, prefs)).toEqual({ kind: "workspace_active_tint", value: 35 });
+  menu.auto_order = { ...menu.auto_order, enabled: false };
+  for (const key of ["left", "right", "home", "end"] as const) expect(menu.sliderKey(key, s, prefs)).toBeNull();
+  expect([prefs.combine_active_workspaces, prefs.workspace_active_tint]).toEqual([true, 40]);
+  // Back on, both apply again from their saved values.
+  menu.auto_order = { ...menu.auto_order, enabled: true };
+  expect(menu.sliderKey("right", s, prefs)).toEqual({ kind: "workspace_active_tint", value: 45 });
+  menu.cursor = 1;
+  expect(menu.enter(s, prefs)).toEqual({ kind: "combine_active", on: false });
+});
+test("Combine and the active tint draw quiet while dimmed, and in their usual colors otherwise", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  prefs.workspace_active_tint = 40;
+  menu.item = "workspaces";
+  const raw = (cursor: number) => {
+    menu.cursor = cursor;
+    const w = new Writer();
+    menu.drawAt(w, s, prefs, 120, 70, 0);
+    return w.s;
+  };
+  // The workspace tint stays at 0, so the only filled track is the active tint's.
+  const quiet = settingRow.normal.quiet,
+    label = settingRow.normal.label,
+    faint = new Style({ fg: "faint", bg: "surface" }).sgr(),
+    accent = new Style({ fg: "accent", bg: "surface" }).sgr();
+  for (const enabled of [false, true]) {
+    menu.auto_order = { enabled, pause_after: 5, stale_after: 10, archive_after: 480 };
+    menu.openOptions(s, prefs);
+    // The cursor on the workspace tint scrolls to the bottom and leaves the active row unlit.
+    const top = raw(0),
+      bottom = raw(13);
+    expect(top.includes(quiet + "Combine active workspaces"), `combine ${enabled}`).toBe(!enabled);
+    expect(top.includes(label + "Combine active workspaces"), `combine ${enabled}`).toBe(enabled);
+    expect(bottom.includes(quiet + "Active workspaces tint"), `active ${enabled}`).toBe(!enabled);
+    expect(bottom.includes(label + "Active workspaces tint"), `active ${enabled}`).toBe(enabled);
+    expect(bottom.includes(faint + "━"), `track ${enabled}`).toBe(!enabled);
+    expect(bottom.includes(accent + "━"), `track ${enabled}`).toBe(enabled);
+  }
+});
+test("a drag on the active tint lets go once auto-order turns off, and saves nothing", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  menu.item = "workspaces";
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  menu.click({ slider: "workspace_active_tint", value: 30 }, s, prefs);
+  expect(menu.draggingSlider()).toBe(true);
+  menu.auto_order = { ...menu.auto_order, enabled: false };
+  menu.dragSlider(120, 70, 60);
+  expect(menu.draggingSlider()).toBe(false);
+  expect(menu.previewSlider("workspace_active_tint", prefs)).toBe(0);
+  expect(menu.finishSlider()).toBeNull();
+  // Released before the next motion, it saves nothing either.
+  menu.auto_order = { ...menu.auto_order, enabled: true };
+  menu.click({ slider: "workspace_active_tint", value: 30 }, s, prefs);
+  menu.auto_order = { ...menu.auto_order, enabled: false };
+  expect(menu.finishSlider()).toBeNull();
+  // The workspace tint doesn't need auto-order.
+  menu.click({ slider: "workspace_tint", value: 30 }, s, prefs);
+  expect(menu.finishSlider()).toEqual({ kind: "workspace_tint", value: 30 });
+});
+test("the page shows which settings stay on this computer, beside their names", () => {
+  const menu = Menu.open(),
+    prefs = new Preferences(),
+    s = status();
+  menu.item = "workspaces";
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  menu.openOptions(s, prefs);
+  for (const cols of [100, 120, 200]) {
+    // The top of the page, then scrolled down to the tints.
+    menu.cursor = 0;
+    const top = draw(menu, cols, 40, 0, s, prefs);
+    menu.cursor = 14;
+    const bottom = draw(menu, cols, 40, 0, s, prefs);
+    const row = (rows: string[], label: string) => rows.find(row => row.includes(label)) ?? "";
+    expect(row(top, "Combine active workspaces"), `${cols}`).toMatch(/Combine active workspaces +this computer +○ Off/);
+    expect(row(top, "Auto-order workspaces"), `${cols}`).not.toContain("this computer");
+    expect(row(bottom, "Active workspaces tint"), `${cols}`).toMatch(/Active workspaces tint +this computer +Off/);
+    expect(row(bottom, "Workspace tint"), `${cols}`).toMatch(/Workspace tint +this computer +Off/);
+  }
+});
+test("threshold choices keep presets in order and label hours and Off", () => {
+  expect(thresholdChoices("stale_after", 7)).toEqual([7, 10, 15, 30, 60]);
+  expect(thresholdChoices("stale_after", 90)).toEqual([10, 15, 30, 60, 90]);
+  expect(thresholdChoices("archive_after", 90)).toEqual([60, 90, 120, 240, 480, 720, 1440, null]);
+  expect(thresholdChoices("archive_after", 2000)).toEqual([60, 120, 240, 480, 720, 1440, 2000, null]);
+  expect(thresholdChoices("archive_after", null)).toEqual([60, 120, 240, 480, 720, 1440, null]);
+  expect([5, 90, 120, null].map(minutesLabel)).toEqual(["5 min", "90 min", "2 h", "Off"]);
+});
 test("resource readings flip from the list and offer the opposite", () => {
   const menu = Menu.open(),
     prefs = new Preferences(),
@@ -1122,18 +1539,18 @@ test("UI Style puts the sidebar above the visual flourishes, whose slider takes 
   expect(text(corgiAnimation.puff_duration_ms)).not.toContain("ᶻ");
   expect(text()).not.toContain("Sleeping corgi");
   expect(text()).not.toContain("Reset");
-  expect(menu.intensityKey("left", s, prefs)).toBeNull();
+  expect(menu.sliderKey("left", s, prefs)).toBeNull();
   // Options open on the sidebar in use, where left goes back.
   menu.openOptions(s, prefs);
-  expect(menu.intensityKey("left", s, prefs)).toBeNull();
+  expect(menu.sliderKey("left", s, prefs)).toBeNull();
   expect(menu.escape(s, prefs)).toBe(false);
   menu.move(false, s, prefs);
-  expect(menu.intensityKey("left", s, prefs)).toEqual({ kind: "corgi_intensity", value: 45 });
-  expect(menu.intensityKey("right", s, prefs)).toEqual({ kind: "corgi_intensity", value: 55 });
-  expect(menu.intensityKey("home", s, prefs)).toEqual({ kind: "corgi_intensity", value: 0 });
-  expect(menu.intensityKey("end", s, prefs)).toEqual({ kind: "corgi_intensity", value: 100 });
+  expect(menu.sliderKey("left", s, prefs)).toEqual({ kind: "corgi_intensity", value: 45 });
+  expect(menu.sliderKey("right", s, prefs)).toEqual({ kind: "corgi_intensity", value: 55 });
+  expect(menu.sliderKey("home", s, prefs)).toEqual({ kind: "corgi_intensity", value: 0 });
+  expect(menu.sliderKey("end", s, prefs)).toEqual({ kind: "corgi_intensity", value: 100 });
   prefs.corgi_intensity = 0;
-  expect(menu.intensityKey("left", s, prefs)).toEqual({ kind: "corgi_intensity", value: 0 });
+  expect(menu.sliderKey("left", s, prefs)).toEqual({ kind: "corgi_intensity", value: 0 });
   expect(text()).not.toContain("~ᐯ");
   expect(text()).toContain("ᶻ");
   expect(text()).toContain("Release notes");
@@ -1227,21 +1644,21 @@ test("the intensity slider previews a drag, clamps outside its track, and cancel
     expect(y).toBeGreaterThanOrEqual(0);
     const left = rendered[y].indexOf("━"),
       right = rendered[y].lastIndexOf("─");
-    expect(menu.hit(cols, rows, left, y, s, prefs)).toEqual({ intensity: 0 });
-    expect(menu.hit(cols, rows, right, y, s, prefs)).toEqual({ intensity: 100 });
-    expect(menu.click({ intensity: 25 }, s, prefs)).toBeNull();
+    expect(menu.hit(cols, rows, left, y, s, prefs)).toEqual({ slider: "corgi_intensity", value: 0 });
+    expect(menu.hit(cols, rows, right, y, s, prefs)).toEqual({ slider: "corgi_intensity", value: 100 });
+    expect(menu.click({ slider: "corgi_intensity", value: 25 }, s, prefs)).toBeNull();
     expect(menu.previewIntensity(prefs)).toBe(25);
     expect(prefs.corgi_intensity).toBe(50);
-    menu.dragIntensity(cols, rows, -20);
+    menu.dragSlider(cols, rows, -20);
     expect(menu.previewIntensity(prefs)).toBe(0);
     expect(draw(menu, cols, rows, 0, s, prefs).join("\n")).not.toContain("~ᐯ");
-    menu.dragIntensity(cols, rows, cols + 20);
-    expect(menu.finishIntensity()).toEqual({ kind: "corgi_intensity", value: 100 });
-    expect(menu.draggingIntensity()).toBe(false);
-    menu.click({ intensity: 0 }, s, prefs);
+    menu.dragSlider(cols, rows, cols + 20);
+    expect(menu.finishSlider()).toEqual({ kind: "corgi_intensity", value: 100 });
+    expect(menu.draggingSlider()).toBe(false);
+    menu.click({ slider: "corgi_intensity", value: 0 }, s, prefs);
     menu.back();
     expect(menu.previewIntensity(prefs)).toBe(50);
-    expect(menu.finishIntensity()).toBeNull();
+    expect(menu.finishSlider()).toBeNull();
   }
 });
 
