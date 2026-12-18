@@ -64,6 +64,18 @@ export function capture(text: string, box: Rect): Frame {
   return { box, cells, marks: [] };
 }
 
+/** Paints fallback glyphs in the styled cells reserved for rejected images. */
+function drawMarks(w: Writer, frame: Frame, place: Marks | null | undefined): void {
+  for (const { provider, col, row, clip } of frame.marks) {
+    if (place?.(provider, col, row, clip) || (clip && col < clip.left)) continue;
+    const cell = frame.cells[row - frame.box.y]?.[col - frame.box.x];
+    if (!cell) continue;
+    w.write(cell.style);
+    writeMark(w, provider, col, row, null, clip ? clip.right - col : mark_cols);
+    w.write("\x1b[0m");
+  }
+}
+
 export class Slide {
   private last: Frame | null = null;
   private from: Frame | null = null;
@@ -107,16 +119,7 @@ export class Slide {
       this.from = null;
       this.last = target;
       w.write(text);
-      if (pictures?.place) {
-        for (const mark of target.marks) {
-          if (pictures.place(mark.provider, mark.col, mark.row)) continue;
-          const cell = target.cells[mark.row - box.y]?.[mark.col - box.x];
-          if (!cell) continue;
-          w.write(cell.style);
-          writeMark(w, mark.provider, mark.col, mark.row, null);
-          w.write("\x1b[0m");
-        }
-      }
+      drawMarks(w, target, pictures?.place);
       return box;
     }
     const t = 1 - (1 - this.progress) ** 3,
@@ -141,7 +144,6 @@ export class Slide {
         if (left >= right) continue;
         const clip = { left, right };
         painted.marks.push({ provider: mark.provider, col, row, clip });
-        pictures?.place?.(mark.provider, col, row, clip);
       }
     }
     for (let y = 0; y < frame.h; y++) {
@@ -184,6 +186,7 @@ export class Slide {
       const glow = palette.fgRgb(palette.mix(palette.colors.line, palette.colors.accent, 65));
       w.write(`\x1b[${frame.y + frame.h};${frame.x + seam + 1}H${border}${glow}━`);
     }
+    drawMarks(w, painted, pictures?.place);
     w.write("\x1b[0m\x1b[?25l");
     this.last = painted;
     return frame;

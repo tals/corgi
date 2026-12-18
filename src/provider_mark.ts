@@ -13,7 +13,14 @@ const glyph_tokens: Partial<Record<Provider, Token>> = { claude: "hot" };
 /** Writes `provider`'s mark in the two cells at `col`, `row`: a placed image
  * when `marks` can place one, else its glyph. Leaves the background alone
  * and the foreground changed. */
-export function writeMark(w: Writer, provider: Provider, col: number, row: number, marks: Marks | null): void {
+export function writeMark(
+  w: Writer,
+  provider: Provider,
+  col: number,
+  row: number,
+  marks: Marks | null,
+  width = 2,
+): void {
   const placed = marks?.(provider, col, row) ?? false;
   w.write(`\x1b[${row + 1};${col + 1}H`);
   if (placed) {
@@ -22,6 +29,6 @@ export function writeMark(w: Writer, provider: Provider, col: number, row: numbe
   }
   const glyph = adapter(provider).glyph;
   w.write(fg(glyph_tokens[provider] ?? "text"));
-  writeEllipsis(w, glyph, 2);
-  w.splat(" ", 2 - Math.min(2, displayWidth(glyph)));
+  writeEllipsis(w, glyph, width);
+  w.splat(" ", width - Math.min(width, displayWidth(glyph)));
 }
