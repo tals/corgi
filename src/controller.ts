@@ -1839,6 +1839,7 @@ export class Controller {
     view.corgi_badge = this.host.corgi_badge;
     // A compact row's name starts past its agent's mark only where marks show.
     view.supports_kitty_graphics = this.host.supports_kitty_graphics;
+    view.show_brand_icons = this.prefs.sidebar_brand_icons;
     return view;
   }
   private agentSelectionBinding(target: viewerRef.Agent): protocol.AgentIdentity | null {
@@ -2256,10 +2257,18 @@ export class Controller {
       }
     }
   }
+  private setSidebarBrandIcons(on: boolean): void {
+    this.prefs.sidebar_brand_icons = on;
+    this.dirty = true;
+    try {
+      preferences.update({ sidebar_brand_icons: on });
+    } catch (error) {
+      this.notice((error as Error).message);
+    }
+  }
   private setAgentScope(choice: sidebar.ScopeChoice): void {
     this.scope_preview_since = null;
     if (sidebar.isSortChoice(choice)) {
-      this.scope_menu?.closeEdit();
       if (this.prefs.sidebarSort(choice.render) === choice.sort) {
         this.dirty = true;
         return;
@@ -2396,7 +2405,13 @@ export class Controller {
     ) {
       this.applySidebarLayout(saved.sidebar_render, saved.sidebar_sorts, true);
     }
-    if (saved) this.reportPreferences(reading.problems);
+    if (saved) {
+      if (saved.sidebar_brand_icons !== this.prefs.sidebar_brand_icons) {
+        this.prefs.sidebar_brand_icons = saved.sidebar_brand_icons;
+        this.dirty = true;
+      }
+      this.reportPreferences(reading.problems);
+    }
     this.wake?.();
   }
   /** Names the first problem with the preference files once each time the
@@ -7972,6 +7987,8 @@ export class Controller {
         this.openHelp();
         this.help.editPrefix();
         return;
+      case "sidebar_brand_icons":
+        return this.setSidebarBrandIcons(apply.on);
       case "sidebar_style":
         return this.setAgentScope(apply.choice);
       case "sidebar_position":
@@ -8351,8 +8368,9 @@ export class Controller {
     if (this.scope_menu !== null) {
       const current = this.agentListMode();
       if (byte === 13) {
-        const next = this.scope_menu.confirm(current, this.prefs.sidebar_sorts);
-        if (next) this.setAgentScope(next);
+        const next = this.scope_menu.confirm(this.prefs.sidebar_sorts);
+        if (next === "brand_icons") this.setSidebarBrandIcons(!this.prefs.sidebar_brand_icons);
+        else if (next) this.setAgentScope(next);
         else this.closeMenu();
         return;
       }
@@ -8361,12 +8379,8 @@ export class Controller {
         this.dirty = true;
         return;
       }
-      if (byte === 108 && this.scope_menu.editing === null) {
-        this.scope_menu.openEdit(this.scope_menu.hovered ?? current.render, this.prefs.sidebar_sorts);
-        this.dirty = true;
-        return;
-      }
-      if (byte === 104 && this.scope_menu.closeEdit()) {
+      if (byte === 104 || byte === 108) {
+        this.scope_menu.horizontal(current, byte === 104 ? -1 : 1, this.prefs.sidebar_sorts);
         this.dirty = true;
         return;
       }
@@ -8411,10 +8425,8 @@ export class Controller {
           setup.move(false, s, this.host.prefs);
           break;
         case 108:
-          setup.openOptions(s, this.host.prefs);
-          break;
         case 104:
-          setup.back();
+          setup.horizontal(byte === 108, s, this.host.prefs);
           break;
         // The preset detail's own keys: [ P change ] and [ ? Full keymap ].
         case 112:
@@ -9599,9 +9611,8 @@ export class Controller {
       const current = this.agentListMode();
       if (parsed_key === "up" || parsed_key === "down")
         this.scope_menu.move(current, parsed_key === "down" ? 1 : -1, this.prefs.sidebar_sorts);
-      else if (parsed_key === "right" && this.scope_menu.editing === null)
-        this.scope_menu.openEdit(this.scope_menu.hovered ?? current.render, this.prefs.sidebar_sorts);
-      else if (parsed_key === "left") this.scope_menu.closeEdit();
+      else if (parsed_key === "left" || parsed_key === "right")
+        this.scope_menu.horizontal(current, parsed_key === "left" ? -1 : 1, this.prefs.sidebar_sorts);
       this.dirty = true;
     } else if (this.sidebar_focus) {
       if (parsed_key === "up" || parsed_key === "down" || parsed_key === "left" || parsed_key === "right")
@@ -9622,8 +9633,8 @@ export class Controller {
         // The worktree folder field took it.
       } else if (parsed_key === "up" || parsed_key === "shift_tab") setup.move(false, s, this.host.prefs);
       else if (parsed_key === "down") setup.move(true, s, this.host.prefs);
-      else if (parsed_key === "right") setup.openOptions(s, this.host.prefs);
-      else if (parsed_key === "left") setup.back();
+      else if (parsed_key === "left" || parsed_key === "right")
+        setup.horizontal(parsed_key === "right", s, this.host.prefs);
       this.dirty = true;
     } else if (this.agent_launcher) {
       const launch = this.agent_launcher;
@@ -10485,8 +10496,15 @@ export class Controller {
         const found = scope_menu.hit(side, this.width, this.height, x, y, this.prefs.sidebar_sorts);
         if (found?.kind === "edit") scope_menu.openEdit(found.render, this.prefs.sidebar_sorts);
         else if (found?.kind === "back") scope_menu.closeEdit();
-        else if (found?.kind === "sort") this.setAgentScope({ render: found.render, sort: found.sort });
-        else if (found?.kind === "render") this.setAgentScope(found.render);
+        else if (found?.kind === "sort") {
+          scope_menu.edit_hovered = found.sort;
+          this.setAgentScope({ render: found.render, sort: found.sort });
+        } else if (found?.kind === "render") this.setAgentScope(found.render);
+        else if (found?.kind === "brand_icons") {
+          scope_menu.edit_hovered = "brand_icons";
+          this.setSidebarBrandIcons(!this.prefs.sidebar_brand_icons);
+        } else if (scope_menu.editing !== null && scope_menu.bounds(side, this.width, this.height).contains(x, y))
+          return;
         else if (side.hit(x, y).tag === "agent_scope" && !scope_menu.pinned) scope_menu.pinned = true;
         else this.closeMenu();
       } else if (!release && (button === 35 || button === 32)) {

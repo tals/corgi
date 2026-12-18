@@ -2,10 +2,27 @@
 import { Rect } from "./layout";
 import * as palette from "./palette";
 import { Writer, codepointWidth } from "./text";
+import { writeMark, type MarkClip, type Marks } from "./provider_mark";
+import { brandOf } from "./process_name";
+import { cols as mark_cols } from "./tab_icons";
 
 export const duration_ms = 260;
 type Cell = { text: string; style: string; width: number };
-export type Frame = { box: Rect; cells: (Cell | null)[][] };
+type CardMark = { provider: Parameters<Marks>[0]; col: number; row: number; clip?: MarkClip };
+export type Frame = { box: Rect; cells: (Cell | null)[][]; marks: CardMark[] };
+
+/** Keeps raster marks out of the captured text so they can move with their card. */
+export function slideMarks(place: Marks | null) {
+  const marks: CardMark[] = [];
+  const capture: Marks | null =
+    place &&
+    ((provider, col, row) => {
+      if (!brandOf(provider)) return false;
+      marks.push({ provider, col, row });
+      return true;
+    });
+  return { marks, capture, place };
+}
 
 /** Capture the CUP/SGR output our cards draw; no terminal or native surface. */
 export function capture(text: string, box: Rect): Frame {
@@ -44,7 +61,7 @@ export function capture(text: string, box: Rect): Frame {
       x += width;
     }
   }
-  return { box, cells };
+  return { box, cells, marks: [] };
 }
 
 export class Slide {
@@ -71,17 +88,36 @@ export class Slide {
     if (this.progress === 1) this.from = null;
     return true;
   }
-  draw(w: Writer, text: string, box: Rect, cols: number, rows: number, framed = true): void {
+  draw(
+    w: Writer,
+    text: string,
+    box: Rect,
+    cols: number,
+    rows: number,
+    framed = true,
+    pictures?: ReturnType<typeof slideMarks>,
+  ): Rect {
     const size = `${cols}:${rows}`;
     if (size !== this.size) this.from = null;
     this.size = size;
     const target = capture(text, box),
       from = this.from;
+    if (pictures) target.marks = pictures.marks;
     if (!from || from.box.w !== box.w) {
       this.from = null;
       this.last = target;
       w.write(text);
-      return;
+      if (pictures?.place) {
+        for (const mark of target.marks) {
+          if (pictures.place(mark.provider, mark.col, mark.row)) continue;
+          const cell = target.cells[mark.row - box.y]?.[mark.col - box.x];
+          if (!cell) continue;
+          w.write(cell.style);
+          writeMark(w, mark.provider, mark.col, mark.row, null);
+          w.write("\x1b[0m");
+        }
+      }
+      return box;
     }
     const t = 1 - (1 - this.progress) ** 3,
       mix = (a: number, b: number) => Math.round(a + (b - a) * t),
@@ -92,7 +128,22 @@ export class Slide {
       offsets = this.direction > 0 ? [-distance, width - distance] : [distance, distance - width],
       surface = new palette.Style({ fg: "text", bg: "surface" }).sgr(),
       border = new palette.Style({ fg: "line", bg: "surface" }).sgr(),
-      painted: Frame = { box: frame, cells: [] };
+      painted: Frame = { box: frame, cells: [], marks: [] };
+    for (const [i, source] of [from, target].entries()) {
+      const dx = frame.x - source.box.x + offsets[i];
+      for (const mark of source.marks) {
+        const y = mark.row - source.box.y;
+        if (y >= Math.min(source.box.h, frame.h) - inset) continue;
+        const col = mark.col + dx,
+          row = frame.y + y,
+          left = Math.max(frame.x + inset, mark.clip ? mark.clip.left + dx : col),
+          right = Math.min(frame.x + frame.w - inset, mark.clip ? mark.clip.right + dx : col + mark_cols);
+        if (left >= right) continue;
+        const clip = { left, right };
+        painted.marks.push({ provider: mark.provider, col, row, clip });
+        pictures?.place?.(mark.provider, col, row, clip);
+      }
+    }
     for (let y = 0; y < frame.h; y++) {
       const line: (Cell | null)[] = Array.from({ length: frame.w }, () => ({ text: " ", style: surface, width: 1 }));
       const edge = framed && (y === 0 || y === frame.h - 1);
@@ -135,5 +186,6 @@ export class Slide {
     }
     w.write("\x1b[0m\x1b[?25l");
     this.last = painted;
+    return frame;
   }
 }

@@ -1168,7 +1168,7 @@ test("the sidebar style box encloses every choice and only its interior takes cl
   }
 });
 
-test("Sidebar style per-view sort chevron slides into Agent sort options and saves per view", () => {
+test("Sidebar style per-view sort chevron slides into Sidebar options and saves per view", () => {
   const menu = Menu.open(),
     prefs = new Preferences(),
     s = status();
@@ -1182,32 +1182,44 @@ test("Sidebar style per-view sort chevron slides into Agent sort options and sav
   expect(editHit).toEqual({ sidebar_edit: "dual_workspace" });
   expect(menu.click(editHit!, s, prefs)).toBeNull();
   expect(menu.sidebarTransitionActive()).toBe(true);
-  // Advance past the 260ms slide transition so Agent sort options settles.
+  // Advance past the 260ms slide transition so Sidebar options settles.
   const settled = Date.now() + 500;
   const editRows = draw(menu, 100, 36, settled, s, prefs);
   expect(menu.sidebarTransitionActive()).toBe(false);
   const editText = editRows.join("\n");
-  expect(editText).toContain("← back ─ Agent sort options");
+  expect(editText).toContain("← back ─ Sidebar options");
   expect(editText).toContain("Dual View · By Workspace");
-  expect(editText).toMatch(/● Adaptive +▶ ● ○/);
-  expect(editText).toMatch(/○ Manual +as dragged/);
+  const sortRow = editRows.findIndex(row => row.includes("● Adaptive"));
+  expect(editRows[sortRow]).toMatch(/● Adaptive ▶ ● ○ +○ Manual as dragged/);
+  const iconRow = editRows.findIndex(row => row.includes("Show brand icons"));
+  expect(editRows[iconRow]).toMatch(/Show brand icons .+● On/);
+  expect(editRows[iconRow].indexOf("Show brand icons")).toBe(editRows[sortRow].indexOf("Adaptive"));
+  const toggle = menu.hit(100, 36, editRows[iconRow].indexOf("Show brand icons"), iconRow, s, prefs);
+  expect(menu.click(toggle!, s, prefs)).toEqual({ kind: "sidebar_brand_icons", on: false });
   // Visual flourishes stays anchored at the same row while editing.
   expect(editRows.findIndex(row => row.includes("Visual flourishes"))).toBe(
     rows.findIndex(row => row.includes("Visual flourishes")),
   );
-  // Moving down previews Manual for Dual View · By Workspace; pressing Esc slides back without closing setup.
-  menu.move(true, s, prefs);
+  // Return to the sort row and preview Manual without applying it.
+  menu.move(false, s, prefs);
+  menu.horizontal(true, s, prefs);
   expect(menu.previewSidebar(s, prefs)).toEqual({ render: "dual_workspace", sort: "manual" });
   expect(menu.escape(s, prefs)).toBe(true);
   expect(draw(menu, 100, 36, settled + 500, s, prefs).join("\n")).toContain("╭─ Unified View");
-  // Pressing → on the focused view row reopens Agent sort options and Enter applies Manual for that view.
+  // Pressing → on the focused view row reopens Sidebar options and Enter applies Manual for that view.
   expect(menu.openOptions(s, prefs)).toBe(true);
-  menu.move(true, s, prefs);
+  menu.horizontal(true, s, prefs);
   expect(menu.enter(s, prefs)).toEqual({
     kind: "sidebar_style",
     choice: { render: "dual_workspace", sort: "manual" },
   });
-  expect(draw(menu, 100, 36, settled + 1000, s, prefs).join("\n")).toContain("╭─ Unified View");
+  prefs.sidebar_sorts = { dual_workspace: "manual" };
+  expect(draw(menu, 100, 36, settled + 1000, s, prefs).join("\n")).toContain("● Manual");
+  expect(menu.enter(s, prefs)).toBeNull();
+  menu.horizontal(false, s, prefs);
+  expect(menu.previewSidebar(s, prefs)?.sort).toBe("activity");
+  menu.horizontal(false, s, prefs);
+  expect(draw(menu, 100, 36, settled + 1500, s, prefs).join("\n")).toContain("╭─ Unified View");
 });
 
 test("the intensity slider previews a drag, clamps outside its track, and cancels", () => {

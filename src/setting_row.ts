@@ -43,11 +43,11 @@ palette.derived(() => {
 const at = (x: number, y: number) => `\x1b[${y + 1};${x + 1}H`;
 
 /** Paints the row from `x`, `width` wide, with › while `here`; returns its styles. */
-export function fill(w: Writer, x: number, y: number, width: number, here: boolean): Row {
+export function fill(w: Writer, x: number, y: number, width: number, here: boolean, cursor_inset = 2): Row {
   const p = here ? selected : normal;
   w.write(at(x, y) + p.text);
   w.splat(" ", width);
-  if (here) w.write(at(x + 2, y) + p.accent + "›");
+  if (here) w.write(at(x + cursor_inset, y) + p.accent + "›");
   return p;
 }
 /** An on/off setting: its name, and an icon before it in the column where
@@ -60,13 +60,16 @@ export interface Toggle {
   /** All dim while it can't change. */
   disabled?: boolean;
   glyph?: string;
+  label_inset?: number;
+  /** Draws an adornment after the full label, within the given room. */
+  after_label?: (x: number, room: number) => void;
 }
 /** An on/off setting's row: its name, and On or Off at the right edge. */
 export function drawToggle(w: Writer, x: number, y: number, width: number, t: Toggle): void {
-  const p = fill(w, x, y, width, t.here),
+  const p = fill(w, x, y, width, t.here, t.label_inset === undefined ? 2 : 1),
     disabled = t.disabled ?? false;
   if (t.glyph) w.write(at(x + 4, y) + (disabled ? p.quiet : p.label) + t.glyph);
-  drawValue(
+  const { end, room } = drawValue(
     w,
     p,
     x,
@@ -76,7 +79,12 @@ export function drawToggle(w: Writer, x: number, y: number, width: number, t: To
     t.on ? "● " + i18n.t`On` : "○ " + i18n.t`Off`,
     t.on && !disabled ? p.accent : p.quiet,
     disabled,
+    t.label_inset,
   );
+  if (t.after_label && room > 0) {
+    w.write(at(end, y) + p.label);
+    t.after_label(end, room);
+  }
 }
 /** A dropdown setting's row: its name, and the choice in use with ▾ at the
  * right edge, marked and green like On while `on`. */
@@ -118,9 +126,13 @@ function drawValue(
   value: string,
   style: string,
   disabled = false,
+  label_inset = 6,
 ) {
-  const value_x = x + width - 2 - displayWidth(value);
-  w.write(at(x + 6, y) + (disabled ? p.quiet : p.label));
-  writeEllipsis(w, label, sat(value_x - 1, x + 6));
+  const value_x = x + width - 2 - displayWidth(value),
+    label_x = x + label_inset,
+    end = label_x + displayWidth(label);
+  w.write(at(label_x, y) + (disabled ? p.quiet : p.label));
+  writeEllipsis(w, label, sat(value_x - 1, label_x));
   w.write(at(value_x, y) + style + value);
+  return { end, room: sat(value_x - 1, end) };
 }

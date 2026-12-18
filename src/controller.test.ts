@@ -2060,7 +2060,7 @@ test("compact All agents shares manual order and pins the workspace and worktree
   }
 });
 
-test("the layout menu previews behind a fixed anchor, keeps sticky sort per view, slides into Agent sort options, and saves only on click or Enter", async () => {
+test("the layout menu previews behind a fixed anchor, keeps sticky sort per view, slides into Sidebar options, and saves only on click or Enter", async () => {
   const { s } = recording(pair());
   s.prefs.sidebar_render = "unified_workspace";
   s.prefs.sidebar_sorts = { unified_workspace: "activity" };
@@ -2088,17 +2088,19 @@ test("the layout menu previews behind a fixed anchor, keeps sticky sort per view
     await move(80, 1);
     expect(lines()[compact.middle()]).toContain("Unified");
     expect(save).not.toHaveBeenCalled();
-    // Arrow down moves to the next view, → slides into Agent sort options for that view, ← slides back, Esc closes.
+    // Down moves to the next view, Right opens its options, and Left at Adaptive backs out.
     await s.input(bytes("\x1b[B"));
     expect(s.scope_menu.hovered).toBe("unified_all");
     await s.input(bytes("\x1b[C"));
     expect(s.scope_menu.editing).toBe("unified_all");
     expect(s.scope_menu.transition.active).toBe(true);
     settleSlide();
-    expect(lines()[bounds.y]).toContain("← back ─ Agent sort options");
+    expect(lines()[bounds.y]).toContain("← back ─ Sidebar options");
     expect(lines()[bounds.y + 1]).toContain("Unified View · All agents");
-    await s.input(bytes("\x1b[B"));
+    await s.input(bytes("\x1b[C"));
     expect(s.scope_menu.edit_hovered).toBe("manual");
+    await s.input(bytes("\x1b[D"));
+    expect(s.scope_menu.edit_hovered).toBe("activity");
     await s.input(bytes("\x1b[D"));
     expect(s.scope_menu.editing).toBeNull();
     expect(s.scope_menu.hovered).toBe("unified_all");
@@ -2107,16 +2109,38 @@ test("the layout menu previews behind a fixed anchor, keeps sticky sort per view
     expect(s.scope_menu).toBeNull();
     expect(lines()[compact.middle()]).toContain("Unified");
     expect(save).not.toHaveBeenCalled();
-    // Clicking Unified · By Workspace's inline sort/chevron slides to Agent sort options and picking Manual saves it for that view only.
+    // Clicking Unified · By Workspace's inline sort/chevron slides to Sidebar options and picking Manual saves it for that view only.
     await click(compact.scopeStart(), compact.middle());
     lines();
     await click(bounds.x + bounds.w - 3, bounds.y + 2);
     expect(s.scope_menu.editing).toBe("unified_workspace");
     settleSlide();
-    await click(bounds.x + 3, bounds.y + 3);
+    const detail = s.scope_menu.bounds(side(), s.width, s.height);
+    await s.input(bytes("\x1b[B"));
+    await s.input(bytes("\r"));
+    expect(save).toHaveBeenLastCalledWith({ sidebar_brand_icons: false });
+    expect(s.prefs.sidebar_brand_icons).toBe(false);
+    expect(side().show_brand_icons).toBe(false);
+    expect(lines()[detail.y + 4]).toMatch(/Show brand icons .+○ Off/);
+    await click(detail.x + 8, detail.y + 4);
+    expect(save).toHaveBeenLastCalledWith({ sidebar_brand_icons: true });
+    expect(s.scope_menu.editing).toBe("unified_workspace");
+    await s.input(bytes("\x1b[A\x1b[C\r"));
     expect(save).toHaveBeenLastCalledWith({ sidebar_sorts: { unified_workspace: "manual" } });
-    // Menu slides back to Screen 1 showing Manual › on Unified · By Workspace while Dual · All agents stays Adaptive ›.
-    expect(s.scope_menu?.editing).toBeNull();
+    expect(s.scope_menu.editing).toBe("unified_workspace");
+    expect(lines()[detail.y + 2]).toContain("● Manual");
+    const saves = save.mock.calls.length;
+    await s.input(bytes("\r"));
+    expect(save).toHaveBeenCalledTimes(saves);
+    expect(s.scope_menu.editing).toBe("unified_workspace");
+    await click(detail.x + 5, detail.y + 2);
+    expect(s.scope_menu.edit_hovered).toBe("activity");
+    expect(lines()[detail.y + 2]).toContain("● Adaptive");
+    await click(detail.x + detail.w - 5, detail.y + 2);
+    expect(s.scope_menu.editing).toBe("unified_workspace");
+    expect(lines()[detail.y + 2]).toContain("● Manual");
+    await s.input(bytes("\x1b[27u"));
+    expect(s.scope_menu.editing).toBeNull();
     settleSlide();
     expect(lines()[bounds.y + 2]).toMatch(/✓ By Workspace +Manual ›/);
     expect(lines()[bounds.y + 6]).toMatch(/  All agents +Adaptive ▶ ● ○ ›/);

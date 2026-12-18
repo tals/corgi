@@ -11,7 +11,9 @@ import * as corgiBadge from "./corgi_badge";
 import * as resourceTooltip from "./resource_tooltip";
 import * as gitTooltip from "./git_tooltip";
 import * as dropdown from "./dropdown";
-import { Slide } from "./card_transition";
+import * as settingRow from "./setting_row";
+import { writeMark, type Marks } from "./provider_mark";
+import { Slide, slideMarks } from "./card_transition";
 import { milliTimestamp } from "./clock";
 import * as worktrees from "./worktrees";
 import type * as hostImages from "./host_images";
@@ -954,6 +956,7 @@ export class View {
   workspace_scope = "";
   corgi_badge: corgiBadge.Mode = "none";
   supports_kitty_graphics = false;
+  show_brand_icons = true;
   /** The host's cell in pixels, for images placed by the pixel. */
   cell: Cell | null = null;
   /** The frame's pictures, where the host shows Kitty images. */
@@ -1856,6 +1859,7 @@ export class View {
   /** The columns before an agent row's name: the rail and
    * status dot, then the agent's mark on a compact row where the host shows images. */
   nameLead(e: Entry): number {
+    if (e.compact && !this.show_brand_icons) return 3;
     return 4 + (e.compact && this.supports_kitty_graphics ? tabIcons.cols : 0);
   }
   /** Shows the terminal caret in the rename field, as `searchCursor` does
@@ -3989,7 +3993,7 @@ const layout_rows: readonly MenuRow[] = [
   "dual_workspace",
   "dual_all",
 ];
-const sort_page_rows = 3;
+const sort_page_rows = 4;
 function selectable(row: MenuRow): row is RenderMethod {
   return row !== "unified_heading" && row !== "dual_heading";
 }
@@ -3997,11 +4001,13 @@ export type ScopeHit =
   | { kind: "render"; render: RenderMethod }
   | { kind: "edit"; render: RenderMethod }
   | { kind: "back" }
+  | { kind: "brand_icons" }
   | { kind: "sort"; render: RenderMethod; sort: Sort };
 export function sortLabel(sort: Sort): string {
   return sort === "activity" ? i18n.t`Adaptive` : i18n.t`Manual`;
 }
-export const sortOptionsTitle = () => i18n.t`Agent sort options`;
+export const sortOptionsTitle = () => i18n.t`Sidebar options`;
+export const brandIconsLabel = () => i18n.t`Show brand icons`;
 export const backHeaderLabel = () => ` ← ${i18n.t`back`} `;
 /** Inline per-view sort state with a chevron to edit it. */
 export function sortSummary(sort: Sort, lit = false): Pick<dropdown.Choice, "note" | "runs"> {
@@ -4031,7 +4037,7 @@ export class ScopeMenu {
   hovered: RenderMethod | null = null;
   hovered_sort = false;
   editing: RenderMethod | null = null;
-  edit_hovered: Sort | null = null;
+  edit_hovered: Sort | "brand_icons" | null = null;
   transition = new Slide();
   constructor(fields: Partial<ScopeMenu> = {}) {
     Object.assign(this, fields);
@@ -4069,8 +4075,9 @@ export class ScopeMenu {
       const back = ScopeMenu.backSpan(b);
       if (back && y === b.y && x >= back.x && x < back.x + back.w) return { kind: "back" };
       if (x <= b.x || x + 1 >= b.x + b.w || y <= b.y || y + 1 >= b.y + b.h) return null;
-      if (y === b.y + 2) return { kind: "sort", render: this.editing, sort: "activity" };
-      if (y === b.y + 3) return { kind: "sort", render: this.editing, sort: "manual" };
+      if (y === b.y + 2)
+        return { kind: "sort", render: this.editing, sort: sidebar_sorts[sortColumn(b.x + 1, b.w - 2, x)] };
+      if (y === b.y + 4) return { kind: "brand_icons" };
       return null;
     }
     if (b.h < layout_rows.length + 2) return null;
@@ -4083,7 +4090,7 @@ export class ScopeMenu {
   hoverAt(side: View, cols: number, rows: number, x: number, y: number, sorts?: SidebarSorts): void {
     const found = this.hit(side, cols, rows, x, y, sorts);
     if (this.editing !== null) {
-      this.edit_hovered = found?.kind === "sort" ? found.sort : null;
+      this.edit_hovered = found?.kind === "sort" ? found.sort : found?.kind === "brand_icons" ? "brand_icons" : null;
       return;
     }
     this.hovered = found?.kind === "edit" || found?.kind === "render" ? found.render : null;
@@ -4109,9 +4116,7 @@ export class ScopeMenu {
   }
   move(current: AgentListMode, step: number, sorts?: SidebarSorts): void {
     if (this.editing !== null) {
-      const index = sidebar_sorts.indexOf(this.edit_hovered ?? sortFor(sorts, this.editing));
-      this.edit_hovered = sidebar_sorts[mod((index < 0 ? 0 : index) + step, sidebar_sorts.length)];
-      this.pinned = true;
+      this.edit_hovered = step > 0 ? "brand_icons" : sortFor(sorts, this.editing);
       return;
     }
     const choices = layout_rows.filter(selectable);
@@ -4120,24 +4125,53 @@ export class ScopeMenu {
     this.hovered_sort = false;
     this.pinned = true;
   }
+  horizontal(current: AgentListMode, step: number, sorts?: SidebarSorts): void {
+    if (this.editing !== null) {
+      if (step < 0 && (this.edit_hovered === "brand_icons" || this.editSort(sorts) === "activity")) this.closeEdit();
+      else if (this.edit_hovered !== "brand_icons") this.edit_hovered = step < 0 ? "activity" : "manual";
+    } else if (step > 0) this.openEdit(this.hovered ?? current.render, sorts);
+  }
   preview(current: AgentListMode, sorts?: SidebarSorts): AgentListMode | null {
-    if (this.editing !== null) return { render: this.editing, sort: this.edit_hovered ?? sortFor(sorts, this.editing) };
+    if (this.editing !== null) return { render: this.editing, sort: this.editSort(sorts) };
     if (this.hovered !== null) return { render: this.hovered, sort: sortFor(sorts, this.hovered) };
     return null;
   }
-  confirm(current: AgentListMode, sorts?: SidebarSorts): ScopeChoice | null {
-    if (this.editing !== null) return { render: this.editing, sort: this.edit_hovered ?? sortFor(sorts, this.editing) };
+  private editSort(sorts?: SidebarSorts): Sort {
+    return this.edit_hovered !== null && this.edit_hovered !== "brand_icons"
+      ? this.edit_hovered
+      : sortFor(sorts, this.editing!);
+  }
+  confirm(sorts?: SidebarSorts): ScopeChoice | "brand_icons" | null {
+    if (this.editing !== null)
+      return this.edit_hovered === "brand_icons" ? "brand_icons" : { render: this.editing, sort: this.editSort(sorts) };
     return this.hovered;
   }
-  draw(w: Writer, side: View, cols: number, rows: number, mode: AgentListMode, sorts?: SidebarSorts): void {
+  draw(
+    w: Writer,
+    side: View,
+    cols: number,
+    rows: number,
+    mode: AgentListMode,
+    sorts?: SidebarSorts,
+    brand_icons = true,
+    marks: Marks | null = null,
+  ): Rect | null {
     const b = this.bounds(side, cols, rows),
       needed = (this.editing !== null ? sort_page_rows : layout_rows.length) + 2;
-    if (b.h < needed || b.w < 16) return;
-    const body = new Writer();
-    this.drawCard(body, b, mode, sorts);
-    this.transition.draw(w, body.s, b, cols, rows);
+    if (b.h < needed || b.w < 16) return null;
+    const body = new Writer(),
+      pictures = slideMarks(marks);
+    this.drawCard(body, b, mode, sorts, brand_icons, pictures.capture);
+    return this.transition.draw(w, body.s, b, cols, rows, true, pictures);
   }
-  private drawCard(w: Writer, b: Rect, mode: AgentListMode, sorts?: SidebarSorts): void {
+  private drawCard(
+    w: Writer,
+    b: Rect,
+    mode: AgentListMode,
+    sorts: SidebarSorts | undefined,
+    brand_icons: boolean,
+    marks: Marks | null,
+  ): void {
     if (this.editing !== null) {
       const faint = new Style({ fg: "faint", bg: "surface" }).sgr(),
         strong = new Style({ fg: "strong", bg: "surface", bold: true }).sgr(),
@@ -4159,9 +4193,9 @@ export class ScopeMenu {
         heading: true,
       });
       const active = sortFor(sorts, this.editing);
-      sortOptions(active).forEach((opt, i) =>
-        dropdown.row(w, b, 2 + i, { ...opt, hovered: this.edit_hovered === opt.sort }),
-      );
+      drawSortOptions(w, b.x + 1, b.y + 2, b.w - 2, active, this.edit_hovered);
+      dropdown.row(w, b, 3, { text: "", note: "", current: false, hovered: false, divider: true });
+      drawBrandIconsToggle(w, b.x + 1, b.y + 4, b.w - 2, brand_icons, this.edit_hovered === "brand_icons", marks);
       w.write("\x1b[0m");
       return;
     }
@@ -4191,6 +4225,60 @@ export function scopeOptions(mode: AgentListMode, sorts?: SidebarSorts, lit_sort
     };
   });
 }
+export function sortColumn(x: number, width: number, pointer: number): number {
+  return Number(pointer >= x + Math.floor(width / 2));
+}
+
+export function drawSortOptions(
+  w: Writer,
+  x: number,
+  y: number,
+  width: number,
+  active: Sort,
+  hovered: Sort | "brand_icons" | null,
+): void {
+  const split = Math.floor(width / 2);
+  sortOptions(active).forEach((opt, i) => {
+    const col = i === 0 ? x : x + split,
+      room = i === 0 ? split : width - split;
+    if (room < 5) return;
+    const here = opt.sort === hovered,
+      p = here ? settingRow.selected : settingRow.normal;
+    w.write(w.cup(y + 1, col + 1) + settingRow.normal.text);
+    w.splat(" ", room);
+    w.write(w.cup(y + 1, col + 2) + (opt.current ? p.accent + "● " : p.quiet + "○ ") + p.label);
+    const label_width = displayWidth(opt.text),
+      note_x = col + 4 + label_width;
+    writeEllipsis(w, opt.text, room - 3);
+    if (note_x + displayWidth(opt.note) > col + room) return;
+    w.write(" " + p.quiet);
+    if (opt.runs) dropdown.writeRuns(w, opt.runs, note_x, y, here ? "muted" : "faint");
+    else w.write(opt.note);
+  });
+}
+
+export function drawBrandIconsToggle(
+  w: Writer,
+  x: number,
+  y: number,
+  width: number,
+  on: boolean,
+  here: boolean,
+  marks: Marks | null,
+): void {
+  settingRow.drawToggle(w, x, y, width, {
+    label: brandIconsLabel(),
+    label_inset: 3,
+    on,
+    here,
+    after_label: (end, room) => {
+      const providers = ["codex", "claude", "antigravity", "pi", "opencode2"] as const;
+      const count = Math.floor((room - 1) / tabIcons.cols);
+      providers.slice(0, count).forEach((provider, i) => writeMark(w, provider, end + 1 + i * tabIcons.cols, y, marks));
+    },
+  });
+}
+
 export function sortOptions(active: Sort) {
   return sidebar_sorts.map(sort => ({
     sort,

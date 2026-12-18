@@ -1179,25 +1179,38 @@ test("a read-only config.json stays as it is, and a writable one keeps its mode"
   }
 });
 
-test("sidebar_render and sidebar_sorts are validated settings in config.json", async () => {
+test("sidebar options are validated settings in config.json", async () => {
   const { root, where } = await scratch("preferences-compact");
   try {
     expect(read(where).compactSidebar()).toBe(false);
-    update({ sidebar_render: "unified_workspace", sidebar_sorts: { unified_workspace: "activity" } }, where);
+    expect(read(where).sidebar_brand_icons).toBe(true);
+    update(
+      {
+        sidebar_render: "unified_workspace",
+        sidebar_sorts: { unified_workspace: "activity" },
+        sidebar_brand_icons: false,
+      },
+      where,
+    );
     expect(await json(where.config)).toEqual({
       sidebar_render: "unified_workspace",
       sidebar_sorts: { unified_workspace: "activity" },
+      sidebar_brand_icons: false,
     });
     expect(read(where).compactSidebar()).toBe(true);
+    expect(read(where).sidebar_brand_icons).toBe(false);
     await put(where.config, {
       sidebar_render: "yes",
+      sidebar_brand_icons: "off",
       sidebar_sorts: { dual_workspace: "bogus", unified_all: "manual" },
     });
     expect(read(where).compactSidebar()).toBe(false);
     expect(read(where).agentListMode()).toEqual({ render: "dual_workspace", sort: "activity" });
     expect(read(where).sidebarSort("unified_all")).toBe("manual");
+    expect(read(where).sidebar_brand_icons).toBe(true);
     expect(inspect(where).problems.map(p => p.text)).toEqual([
       expect.stringContaining("sidebar_render"),
+      expect.stringContaining("sidebar_brand_icons"),
       expect.stringContaining("sidebar_sorts.dual_workspace"),
     ]);
   } finally {

@@ -74,3 +74,12 @@ test("a mark fills its two cells' box less a tenth at each edge, centered down t
   // Narrow cells give the width.
   expect(size({ width: 7, height: 20 })).toEqual({ side: 12, top: 4 });
 });
+
+test("moving marks crop at a card edge while keeping their raster pixels", () => {
+  const frame = new hostImages.FrameImages(cell);
+  expect(place(frame, "claude", 3, 0, cell, true, 0, { left: 4, right: 12 })).toBe(true);
+  expect(place(frame, "openai", 11, 0, cell, true, 0, { left: 4, right: 12 })).toBe(true);
+  const [left, right] = frame.placements();
+  expect(left).toMatchObject({ col: 4, keys: ",x=9,y=0,w=5,h=14,Y=2,z=1" });
+  expect(right).toMatchObject({ col: 11, keys: ",x=0,y=0,w=9,h=14,Y=2,z=1" });
+});

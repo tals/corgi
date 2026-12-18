@@ -3,8 +3,10 @@ import { Provider, adapter } from "./providers";
 import { fg, type Token } from "./palette";
 import { Writer, displayWidth, writeEllipsis } from "./text";
 
+/** The visible columns of a moving mark, with an exclusive right edge. */
+export type MarkClip = { left: number; right: number };
 /** Places a brand mark at a cell; false when it cannot. */
-export type Marks = (provider: Provider, col: number, row: number) => boolean;
+export type Marks = (provider: Provider, col: number, row: number, clip?: MarkClip) => boolean;
 
 /** The glyph a provider shows where its mark can't, in a brand-ish token. */
 const glyph_tokens: Partial<Record<Provider, Token>> = { claude: "hot" };
