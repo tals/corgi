@@ -30,6 +30,7 @@ import * as downloadProgress from "./download_progress";
 import * as palette from "./palette";
 import * as sidebar from "./sidebar";
 import * as connectivityCard from "./connectivity_card";
+import * as workspaceTint from "./workspace_tint";
 import * as docking from "./docking";
 import * as resourceTooltip from "./resource_tooltip";
 import * as corgiBadge from "./corgi_badge";
@@ -37,7 +38,7 @@ import { TabMenu } from "./commands";
 import { agent, type Pane } from "./mirror";
 import * as hostImages from "./host_images";
 import { Menu as LauncherMenu } from "./agent_launcher";
-import { Menu as SetupMenu } from "./corgi_setup";
+import { Menu as SetupMenu, status as setupStatus } from "./corgi_setup";
 import { Writer } from "./text";
 import { Terminal } from "./pane/terminal";
 import type { Prefix } from "./keymap";
@@ -320,6 +321,77 @@ test("the agent under the pointer takes the hover tint until the pointer leaves 
       for (const row of [0, 1]) expect(output).toContain(`\x1b[${c.tinted + row + 1};2H\x1b[0m${tint}`);
     } else expect(output).not.toContain(tint);
   }
+});
+
+test("the workspace under the pointer takes the hover tint, and setup's tint shows while it moves", () => {
+  const view = emptyView();
+  const workspaces = [
+    sidebar.workspaceEntry({ id: viewerRef.workspace(1, 1), name: "Here", cwd: "/tmp", active: true }),
+    sidebar.workspaceEntry({ id: viewerRef.workspace(1, 2), name: "There", cwd: "/tmp", active: false }),
+  ];
+  const hover = palette.bgRgb(palette.mix(palette.colors.bg, palette.colors.selected, 50));
+  // The second workspace's three rows start at row 5.
+  for (const c of [
+    { pointer: { x: 5, y: 5 }, hovered: true },
+    { pointer: { x: 20, y: 7 }, hovered: true },
+    { pointer: { x: 5, y: 2 }, hovered: false },
+    { pointer: { x: 0, y: 5 }, hovered: false },
+    { pointer: null, hovered: false },
+    { pointer: { x: 5, y: 5 }, hovered: false, scope_menu: true },
+  ]) {
+    const output = frame(
+      view,
+      [],
+      100,
+      30,
+      ui({
+        pointer: c.pointer,
+        message: "",
+        copy_mode: false,
+        workspaces,
+        scope_menu: c.scope_menu ? new sidebar.ScopeMenu() : null,
+      }),
+    );
+    expect(output.includes(hover), JSON.stringify(c)).toBe(c.hovered);
+  }
+  // Dragging the setup slider tints the section before anything is saved.
+  const setup = SetupMenu.open(),
+    u = ui({ message: "", copy_mode: false, workspaces, corgi_setup: setup });
+  const tinted = palette.bgRgb(workspaceTint.sectionBackground(100)!);
+  expect(frame(view, [], 100, 30, u)).not.toContain(tinted);
+  setup.item = "workspaces";
+  setup.click({ slider: "workspace_tint", value: 100 }, setupStatus(), u.prefs);
+  expect(u.prefs.workspace_tint).toBe(0);
+  expect(frame(view, [], 100, 30, u)).toContain(tinted);
+});
+
+test("the sidebar follows the active tint while setup drags it, and the saved value after", () => {
+  const workspaces = [
+      sidebar.workspaceEntry({ id: viewerRef.workspace(1, 1), name: "Here", cwd: "/tmp", active: true }),
+      sidebar.workspaceEntry({
+        id: viewerRef.workspace(1, 2),
+        name: "Busy",
+        cwd: "/tmp",
+        active: false,
+        active_group: true,
+      }),
+    ],
+    setup = SetupMenu.open(),
+    u = ui({ message: "", copy_mode: false, workspaces, corgi_setup: setup });
+  u.prefs.workspace_active_tint = 20;
+  expect(sidebarView(u, 100, 30).workspace_active_tint).toBe(20);
+  setup.item = "workspaces";
+  setup.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  setup.click({ slider: "workspace_active_tint", value: 80 }, setupStatus(), u.prefs);
+  expect(sidebarView(u, 100, 30).workspace_active_tint).toBe(80);
+  expect(sidebarView(u, 100, 30).workspace_tint).toBe(0);
+  expect(u.prefs.workspace_active_tint).toBe(20);
+  // The band shows the dragged strength.
+  expect(frame(emptyView(), [], 100, 30, u)).toContain(palette.bgRgb(workspaceTint.activeBackground(0, 80)!));
+  expect(setup.finishSlider()).toEqual({ kind: "workspace_active_tint", value: 80 });
+  expect(sidebarView(u, 100, 30).workspace_active_tint).toBe(20);
+  u.corgi_setup = null;
+  expect(sidebarView(u, 100, 30).workspace_active_tint).toBe(20);
 });
 
 test("resource card points only at its sortable column headers", () => {

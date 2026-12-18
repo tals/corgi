@@ -3264,6 +3264,7 @@ export class Controller {
           worktrees: ws.worktrees,
           stats: ws.stats,
           stale_step: ws.stale_step,
+          active_group: runtime.workspace_auto_order?.enabled === true && !ws.archived && ws.stale_step === 0,
         });
         entry.ports = runtime.ports;
         entry.resources = sidebar.resourcesFor(runtime.resources, ws.id);
@@ -8416,10 +8417,12 @@ export class Controller {
         }
         return;
       case "corgi_intensity":
-        if (this.host.prefs.corgi_intensity === apply.value) return;
-        this.host.prefs.corgi_intensity = apply.value;
+      case "workspace_tint":
+      case "workspace_active_tint":
+        if (this.host.prefs[apply.kind] === apply.value) return;
+        this.host.prefs[apply.kind] = apply.value;
         try {
-          preferences.update({ corgi_intensity: apply.value });
+          preferences.update({ [apply.kind]: apply.value });
         } catch (error) {
           this.notice((error as Error).message);
         }
@@ -10145,11 +10148,11 @@ export class Controller {
     } else if (this.corgi_setup) {
       const setup = this.corgi_setup,
         s = this.runtime.inference,
-        intensity = setup.intensityKey(parsed_key, s, this.prefs);
+        slider = setup.sliderKey(parsed_key, s, this.prefs);
       if (setup.managing()) {
         const launch = setup.agents!;
         await this.manageAction(launch.manager.sequence(text, launch.manageModel()));
-      } else if (intensity) await this.applySetup(intensity);
+      } else if (slider) await this.applySetup(slider);
       else if (setup.sequence(text)) {
         // The worktree folder field took it.
       } else if (parsed_key === "up" || parsed_key === "shift_tab") setup.move(false, s, this.host.prefs);
@@ -10936,10 +10939,10 @@ export class Controller {
       }
       return;
     }
-    if (this.corgi_setup?.draggingIntensity()) {
+    if (this.corgi_setup?.draggingSlider()) {
       const setup = this.corgi_setup;
-      if (release || button === 32) setup.dragIntensity(this.width, this.height, x);
-      if (release) await this.applySetup(setup.finishIntensity());
+      if (release || button === 32) setup.dragSlider(this.width, this.height, x);
+      if (release) await this.applySetup(setup.finishSlider());
       this.dirty = true;
       return;
     }
@@ -10986,7 +10989,7 @@ export class Controller {
         s = this.runtime.inference,
         hit = setup.hit(this.width, this.height, x, y, s, this.host.prefs);
       if (!release && button === 0) {
-        this.ui_mouse_down = hit === null || !("intensity" in hit);
+        this.ui_mouse_down = hit === null || !("slider" in hit);
         if (hit && "manager" in hit) {
           setup.openOptions(s, this.prefs);
           const launch = setup.agents!;
@@ -12678,7 +12681,7 @@ export class Controller {
   private linkHoverIdle(): boolean {
     if (this.signin) return this.signin.typing && !this.signin.working && this.signin_drag === null;
     // Setup's own links are all it shows a card for.
-    if (this.corgi_setup) return !this.corgi_setup.draggingIntensity();
+    if (this.corgi_setup) return !this.corgi_setup.draggingSlider();
     return this.hoverIdle();
   }
   /** The file a link in `pane` names on its machine, once checked: a path

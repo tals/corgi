@@ -7,6 +7,7 @@
 import { basename } from "node:path";
 import { supportedPreset, parsePrefix, defaultPrefix, type Preset, type Prefix } from "./keymap";
 import * as palette from "./palette";
+import * as workspaceTint from "./workspace_tint";
 import { Provider } from "./providers";
 import * as effort from "./providers/effort";
 import {
@@ -81,6 +82,10 @@ export class Preferences {
   sidebar_sorts: SidebarSorts | undefined = undefined;
   /** Decorative sidebar corgi brightness, from off (0) to full (100). */
   corgi_intensity = 50;
+  /** The workspace section's background tint, from off (0) to strong (100). */
+  workspace_tint = 0;
+  /** What the active workspaces' band adds to the section tint, from off (0) to strong (100). */
+  workspace_active_tint = 0;
   /** The theme picked in setup or onboarding; unset, the terminal picks
    * (`palette.chosen`), and the file leaves it out. */
   theme: palette.Theme | undefined = undefined;
@@ -140,6 +145,8 @@ const settings: readonly string[] = [
   "language",
   "theme",
   "corgi_intensity",
+  "workspace_tint",
+  "workspace_active_tint",
   "resources",
   "sidebar_render",
   "sidebar_sorts",
@@ -560,6 +567,15 @@ function readSettings(d: Record<string, any>, v: Preferences): Skipped[] {
       max = 100;
     if (Number.isInteger(intensity) && intensity >= min && intensity <= max) v.corgi_intensity = intensity;
     else skip("corgi_intensity", i18n.t`use a whole number from ${min} to ${max}`);
+  }
+  for (const key of ["workspace_tint", "workspace_active_tint"] as const) {
+    if (!(key in d)) continue;
+    // A tint that isn't a whole percent reads as off.
+    const tint = workspaceTint.parse(d[key]),
+      min = 0,
+      max = 100;
+    if (tint !== null) v[key] = tint;
+    else skip(key, i18n.t`use a whole number from ${min} to ${max}`);
   }
   if ("theme" in d) {
     // A theme from a newer build falls back quietly.
