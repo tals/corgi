@@ -10,7 +10,7 @@ const ghost = `\x1b[0;38;2;${PALETTE.strong};48;2;${PALETTE.selected}m▌\x1b[0m
 class AgentReorder extends Viewers {
   initial_order: { pane: number }[] = [];
   async agents(count = 3, split = 13) {
-    this.writeConfig({ sidebar_render: "dual_all", sidebar_sorts: { dual_all: "manual" }, sidebar_split: split });
+    this.writeConfig({ sidebar: { mode: "dual", scope: "all", sort: "manual" }, sidebar_split: split });
     const ids: number[] = [];
     for (let i = 0; i < count; i++) {
       const pane = await this.new();
@@ -449,7 +449,7 @@ registerCase("AgentReorder", AgentReorder, { concurrent: true });
 class AgentStars extends AgentReorder {
   async setUp() {
     await super.setUp();
-    this.writeConfig({ sidebar_render: "dual_workspace", sidebar_sorts: { dual_workspace: "activity" } });
+    this.writeConfig({ sidebar: { mode: "dual", scope: "workspace", sort: "activity" } });
   }
   async agents(count = 3) {
     const ids: number[] = [];

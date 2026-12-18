@@ -826,7 +826,7 @@ test("folding an interleaved machine in compact view emits its heading once and 
   } = world("local", "work");
   local.status = remote.status = "online";
   view.prefs.sidebar_render = "unified_workspace";
-  view.prefs.sidebar_sorts = { unified_workspace: "activity" };
+  view.prefs.sidebar.sort = "activity";
   const empty = { nodes: [], tabs: [], revision: 0 };
   view.receiveSnapshot(
     {
@@ -885,7 +885,7 @@ test("ctrl+click on a compact workspace copies its folded state only to workspac
   view.height = 40;
   view.prefs.sidebar_position = "left";
   view.prefs.sidebar_render = "unified_workspace";
-  view.prefs.sidebar_sorts = { unified_workspace: "activity" };
+  view.prefs.sidebar.sort = "activity";
   const empty = { nodes: [], tabs: [], revision: 0 };
   view.receiveSnapshot(
     {

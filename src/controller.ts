@@ -2261,7 +2261,7 @@ export class Controller {
     this.prefs.sidebar_brand_icons = on;
     this.dirty = true;
     try {
-      preferences.update({ sidebar_brand_icons: on });
+      preferences.update({ sidebar: { brand_icons: on } });
     } catch (error) {
       this.notice((error as Error).message);
     }
@@ -2269,19 +2269,13 @@ export class Controller {
   private setAgentScope(choice: sidebar.ScopeChoice): void {
     this.scope_preview_since = null;
     if (sidebar.isSortChoice(choice)) {
-      if (this.prefs.sidebarSort(choice.render) === choice.sort) {
+      if (this.prefs.sidebarSort() === choice.sort) {
         this.dirty = true;
         return;
       }
-      const next_sorts: sidebar.SidebarSorts = { ...this.prefs.sidebar_sorts, [choice.render]: choice.sort };
-      if (choice.render === this.prefs.sidebarRender()) {
-        this.applySidebarLayout(this.prefs.sidebar_render, next_sorts);
-      } else {
-        this.prefs.sidebar_sorts = next_sorts;
-        this.dirty = true;
-      }
+      this.applySidebarLayout({ ...this.prefs.sidebar, sort: choice.sort });
       try {
-        preferences.update({ sidebar_sorts: { [choice.render]: choice.sort } });
+        preferences.update({ sidebar: { sort: choice.sort } });
       } catch (error) {
         this.notice((error as Error).message);
       }
@@ -2289,9 +2283,10 @@ export class Controller {
     }
     if (this.scope_menu) this.closeMenu();
     if (choice === this.prefs.sidebarRender()) return;
-    this.applySidebarLayout(choice, this.prefs.sidebar_sorts);
+    const view = preferences.sidebarViewSettings(choice);
+    this.applySidebarLayout({ ...this.prefs.sidebar, ...view });
     try {
-      preferences.update({ sidebar_render: choice });
+      preferences.update({ sidebar: view });
     } catch (error) {
       this.notice((error as Error).message);
     }
@@ -2299,16 +2294,12 @@ export class Controller {
   /** Turns the compact sidebar on or off and saves the choice. */
   private setCompact(on: boolean): void {
     if (on === this.compactSidebar()) return;
-    this.setAgentScope(on ? "unified_workspace" : "dual_workspace");
+    const scope = this.prefs.sidebar.scope ?? "workspace";
+    this.setAgentScope(`${on ? "unified" : "dual"}_${scope}`);
   }
   /** Applies a sidebar layout locally without saving it. */
-  private applySidebarLayout(
-    render: sidebar.RenderMethod | undefined,
-    sorts: sidebar.SidebarSorts | undefined,
-    close_menus = false,
-  ): void {
-    this.prefs.sidebar_render = render;
-    this.prefs.sidebar_sorts = sorts;
+  private applySidebarLayout(settings: Preferences["sidebar"], close_menus = false): void {
+    this.prefs.sidebar = settings;
     this.agent_selection.resetOrder();
     this.captureAgentSelection();
     if (this.agent_drag) {
@@ -2398,16 +2389,14 @@ export class Controller {
       }
       this.dirty = true;
     }
-    if (
-      saved &&
-      (saved.sidebar_render !== this.prefs.sidebar_render ||
-        JSON.stringify(saved.sidebar_sorts ?? {}) !== JSON.stringify(this.prefs.sidebar_sorts ?? {}))
-    ) {
-      this.applySidebarLayout(saved.sidebar_render, saved.sidebar_sorts, true);
-    }
     if (saved) {
-      if (saved.sidebar_brand_icons !== this.prefs.sidebar_brand_icons) {
-        this.prefs.sidebar_brand_icons = saved.sidebar_brand_icons;
+      if (
+        !sidebar.sameMode(saved.agentListMode(), this.agentListMode()) ||
+        saved.sidebar_position !== this.prefs.sidebar_position
+      )
+        this.applySidebarLayout(saved.sidebar, true);
+      else if (saved.sidebar_brand_icons !== this.prefs.sidebar_brand_icons) {
+        this.prefs.sidebar.brand_icons = saved.sidebar.brand_icons;
         this.dirty = true;
       }
       this.reportPreferences(reading.problems);
@@ -2498,7 +2487,7 @@ export class Controller {
   /** Only the frame uses the hovered list. Hit regions, scroll and saved choices stay with the open menu. */
   private scopePreview(): render.Ui["sidebar_preview"] {
     const mode =
-      this.scope_menu?.preview(this.agentListMode(), this.prefs.sidebar_sorts) ??
+      this.scope_menu?.preview(this.agentListMode(), this.prefs.sidebarSort()) ??
       this.corgi_setup?.previewSidebar(this.runtime.inference, this.prefs);
     if (!mode || sidebar.sameMode(mode, this.agentListMode())) return null;
     const compact = sidebar.isCompact(mode.render);
@@ -7995,7 +7984,7 @@ export class Controller {
         this.host.prefs.sidebar_position = apply.position;
         this.dirty = true;
         try {
-          preferences.update({ sidebar_position: apply.position });
+          preferences.update({ sidebar: { position: apply.position } });
         } catch (error) {
           this.notice((error as Error).message);
         }
@@ -8368,19 +8357,19 @@ export class Controller {
     if (this.scope_menu !== null) {
       const current = this.agentListMode();
       if (byte === 13) {
-        const next = this.scope_menu.confirm(this.prefs.sidebar_sorts);
+        const next = this.scope_menu.confirm(this.prefs.sidebarSort());
         if (next === "brand_icons") this.setSidebarBrandIcons(!this.prefs.sidebar_brand_icons);
         else if (next) this.setAgentScope(next);
         else this.closeMenu();
         return;
       }
       if (byte === 106 || byte === 107) {
-        this.scope_menu.move(current, byte === 106 ? 1 : -1, this.prefs.sidebar_sorts);
+        this.scope_menu.move(current, byte === 106 ? 1 : -1, this.prefs.sidebarSort());
         this.dirty = true;
         return;
       }
       if (byte === 104 || byte === 108) {
-        this.scope_menu.horizontal(current, byte === 104 ? -1 : 1, this.prefs.sidebar_sorts);
+        this.scope_menu.horizontal(current, byte === 104 ? -1 : 1, this.prefs.sidebarSort());
         this.dirty = true;
         return;
       }
@@ -9610,9 +9599,9 @@ export class Controller {
     } else if (this.scope_menu) {
       const current = this.agentListMode();
       if (parsed_key === "up" || parsed_key === "down")
-        this.scope_menu.move(current, parsed_key === "down" ? 1 : -1, this.prefs.sidebar_sorts);
+        this.scope_menu.move(current, parsed_key === "down" ? 1 : -1, this.prefs.sidebarSort());
       else if (parsed_key === "left" || parsed_key === "right")
-        this.scope_menu.horizontal(current, parsed_key === "left" ? -1 : 1, this.prefs.sidebar_sorts);
+        this.scope_menu.horizontal(current, parsed_key === "left" ? -1 : 1, this.prefs.sidebarSort());
       this.dirty = true;
     } else if (this.sidebar_focus) {
       if (parsed_key === "up" || parsed_key === "down" || parsed_key === "left" || parsed_key === "right")
@@ -10493,8 +10482,8 @@ export class Controller {
       const side = this.sidebarView([]);
       if (!release && button === 0) {
         this.ui_mouse_down = true;
-        const found = scope_menu.hit(side, this.width, this.height, x, y, this.prefs.sidebar_sorts);
-        if (found?.kind === "edit") scope_menu.openEdit(found.render, this.prefs.sidebar_sorts);
+        const found = scope_menu.hit(side, this.width, this.height, x, y, this.prefs.sidebarSort());
+        if (found?.kind === "edit") scope_menu.openEdit(found.render, this.prefs.sidebarSort());
         else if (found?.kind === "back") scope_menu.closeEdit();
         else if (found?.kind === "sort") {
           scope_menu.edit_hovered = found.sort;
@@ -10508,7 +10497,7 @@ export class Controller {
         else if (side.hit(x, y).tag === "agent_scope" && !scope_menu.pinned) scope_menu.pinned = true;
         else this.closeMenu();
       } else if (!release && (button === 35 || button === 32)) {
-        scope_menu.hoverAt(side, this.width, this.height, x, y, this.prefs.sidebar_sorts);
+        scope_menu.hoverAt(side, this.width, this.height, x, y, this.prefs.sidebarSort());
       }
       this.dirty = true;
       return;
