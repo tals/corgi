@@ -21,6 +21,7 @@ import * as worktreeAgents from "./worktree_agents";
 import * as agentRetry from "./agent_retry";
 import * as agentMessage from "./agent_message";
 import * as dockingSession from "./docking_session";
+import * as resumeAs from "./resume_as";
 import { Row } from "./launch/row";
 import type { Provider } from "./providers";
 export type Context = { socket: string; executable: string; theme: any; defer?: (task: CommandWait) => void };
@@ -47,6 +48,7 @@ export type Result = {
   headless?: number;
   delivery?: protocol.Delivery;
   queued?: boolean;
+  entries?: protocol.ResumeEntry[];
 };
 /** The tab and workspace that hold `pane`. */
 function placement(r: Runtime, pane: number) {
@@ -353,6 +355,16 @@ async function executeInner(r: Runtime, ctx: Context, cmd: protocol.Command): Pr
         p.agent().directory() || opts.cwd,
       );
       return location(r, await r.forkAgent(opts, request.payload.target, request.payload.name ?? null, ctx.defer));
+    }
+    case "agent.resume_as": {
+      const { target, row, check } = request.payload;
+      if (check) {
+        const entries = resumeAs.entries(r, resumeAs.available(r.pane(target)));
+        if (!entries.length) throw Error("NoAlternative");
+        return { ...location(r, target), entries };
+      }
+      await r.resumeAs(target, row, ctx);
+      return location(r, target);
     }
     case "pane.create":
       return location(

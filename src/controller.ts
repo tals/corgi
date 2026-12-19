@@ -107,6 +107,7 @@ import { section, type Section, type Target as OrderTarget } from "./agent_order
 import * as worktrees from "./worktrees";
 import * as worktreeRemoval from "./worktree_removal";
 import * as rpc from "./rpc";
+import * as resumeAsMenu from "./resume_as_menu";
 import type { CommandInput, Op, PickResult, PickUnit } from "./protocol";
 import * as protocol from "./protocol";
 import * as launcherWorktree from "./launcher_worktree";
@@ -542,6 +543,8 @@ export class Controller {
    * last asked for on `machine`, and how many requests are still out. */
   private yolo_pending = new Map<LauncherRow, { machine: Machine; enabled: boolean; out: number }>();
   port_menu: sidebar.PortMenu | null = null;
+  /** The "Resume as…" list, open in place of an agent's menu. */
+  resume_as: resumeAsMenu.Menu | null = null;
   /** Activity sections folded to their header; done starts so. */
   folded_sections = new Set<Section>(["done"]);
   /** When each listed agent entered its activity section. */
@@ -3615,6 +3618,7 @@ export class Controller {
       this.resize_mode ||
       this.tab_menu !== null ||
       this.port_menu !== null ||
+      this.resume_as !== null ||
       this.agent_picker !== null ||
       this.sidebar_focus !== null ||
       this.agent_launcher !== null ||
@@ -3664,7 +3668,8 @@ export class Controller {
     this.tab_menu = new TabMenu({ tab: this.model().tabs[index].id, anchor_x: x });
   }
   /** Opens agent pane `id`'s menu. The daemon says whether its agent can
-   * be renamed now, and whether it has a conversation to fork. */
+   * be renamed now, whether it has a conversation to fork, and which
+   * launcher entries could continue it. */
   private openAgentMenu(id: number, x: number, y: number): void {
     this.closeMenu();
     this.search_mode = false;
@@ -3690,9 +3695,14 @@ export class Controller {
       for (const [item, command] of [
         ["rename", { "agent.rename": { target: id } }],
         ["fork", { "agent.fork": { target: id, check: true } }],
+        ["resume-as", { "agent.resume_as": { target: id, check: true } }],
       ] as const)
         try {
-          await lane.call("session.command", { command });
+          const reply = await lane.call("session.command", { command });
+          if (item === "resume-as") {
+            opened.offer(protocol.resumeEntries(reply.result?.entries));
+            if (!opened.resume_entries.length) opened.off.add(item);
+          }
         } catch (error) {
           if (lost(error)) throw error;
           if (item !== "rename" || !errors.is(error, "AgentBusy")) opened.off.add(item);
@@ -3704,6 +3714,22 @@ export class Controller {
       opened.highlightFirst();
       this.tab_menu = opened;
       this.dirty = true;
+    });
+  }
+  /** Shows "Resume as…" on pane `menu` once the daemon lists entries for its
+   * pane, which lists no agent after its agent failed. */
+  private offerResumeAs(menu: TabMenu): void {
+    this.later(async lane => {
+      try {
+        const reply = await lane.call("session.command", {
+          command: { "agent.resume_as": { target: menu.tab, check: true } },
+        });
+        if (this.tab_menu !== menu) return;
+        menu.offer(protocol.resumeEntries(reply.result?.entries));
+        this.dirty = true;
+      } catch (error) {
+        if (lost(error)) throw error;
+      }
     });
   }
   /** The checkout a menu's Review changes reads: its agent's, or its worktree. */
@@ -3905,6 +3931,10 @@ export class Controller {
           this.prepareName();
           break;
         }
+        case "resume-as":
+          this.resume_as = new resumeAsMenu.Menu(pane_id, context.resume_entries, context.anchor_x, context.anchor_y);
+          this.dirty = true;
+          break;
         case "copy-details":
           this.copyText(breadcrumbs(p));
           break;
@@ -3957,6 +3987,10 @@ export class Controller {
           break;
         case "clear-name":
           this.renamePane(pane_id, "");
+          break;
+        case "resume-as":
+          this.resume_as = new resumeAsMenu.Menu(pane_id, context.resume_entries, context.anchor_x, context.anchor_y);
+          this.dirty = true;
           break;
         case "close":
           this.close(pane_id);
@@ -4035,6 +4069,23 @@ export class Controller {
   private moveTabMenu(next: boolean): void {
     if (this.tab_menu) this.tab_menu.move(next);
     this.dirty = true;
+  }
+  /** Closes `list` and continues its agent's conversation under the chosen
+   * entry, saying why when the daemon refuses. */
+  private resumeAs(list: resumeAsMenu.Menu): void {
+    const entry = list.chosen(),
+      target = list.target,
+      agent = this.pane(target)?.agent;
+    this.closeMenu();
+    if (!entry) return;
+    this.later(async lane => {
+      try {
+        await this.execute({ "agent.resume_as": { target, row: entry.row } }, lane);
+      } catch (error) {
+        if (lost(error)) throw error;
+        this.notice(resumeAsMessage(errors.name(error) ?? "", agent));
+      }
+    });
   }
   private beginPrefix(): void {
     // A prefixed arrow moves the keyboard on from where it is, so the prefix keeps it there.
@@ -4189,6 +4240,7 @@ export class Controller {
     this.launcher_hover_blocked = true;
     this.menu_hover = null;
     this.port_menu = null;
+    this.resume_as = null;
     this.tab_menu = null;
     this.menu_pending = null;
     this.agent_selection_menu = null;
@@ -8587,6 +8639,24 @@ export class Controller {
       }
       return;
     }
+    if (this.resume_as) {
+      const list = this.resume_as;
+      switch (byte) {
+        case 27:
+          this.closeMenu();
+          break;
+        case 13:
+          this.resumeAs(list);
+          break;
+        case 106:
+        case 9:
+        case 107:
+          list.move(byte !== 107);
+          this.dirty = true;
+          break;
+      }
+      return;
+    }
     this.sidebar_drag = null;
     this.clicks.reset();
     this.cancelWorkspaceDrag();
@@ -9664,6 +9734,11 @@ export class Controller {
     } else if (this.port_menu) {
       if (parsed_key === "up") this.movePortMenu(false);
       else if (parsed_key === "down") this.movePortMenu(true);
+    } else if (this.resume_as) {
+      if (parsed_key === "up" || parsed_key === "down") {
+        this.resume_as.move(parsed_key === "down");
+        this.dirty = true;
+      }
     } else if (this.tab_menu) {
       if (parsed_key === "up") this.moveTabMenu(false);
       else if (parsed_key === "down") this.moveTabMenu(true);
@@ -10202,6 +10277,22 @@ export class Controller {
           }
         } else this.closeMenu();
       }
+      return;
+    }
+    if (this.resume_as) {
+      const list = this.resume_as,
+        index = list.hit(this.width, this.height, x, y);
+      if (release) this.ui_mouse_down = false;
+      else if (button === 64 || button === 65) list.move(button === 65);
+      else if (button === 0) {
+        this.ui_mouse_down = true;
+        if (index === null) this.closeMenu();
+        else {
+          list.cursor = index;
+          this.resumeAs(list);
+        }
+      } else if ((button === 35 || button === 32) && index !== null) list.cursor = index;
+      this.dirty = true;
       return;
     }
     if (!release && button === 0 && !this.hasMenu() && !this.name_dialog) {
@@ -11020,6 +11111,7 @@ export class Controller {
           anchor_y: y,
         });
         this.offerBreak(this.tab_menu);
+        if (pane.agent.provider === null) this.offerResumeAs(this.tab_menu);
         this.ui_mouse_down = true;
         this.dirty = true;
         return;
@@ -11210,6 +11302,7 @@ export class Controller {
       else links.selected = Math.min(links.selected, count - 1);
     }
     if (this.tab_menu && this.tabMenuStale(this.tab_menu)) this.tab_menu = null;
+    if (this.resume_as && this.pane(this.resume_as.target) === null) this.resume_as = null;
     if (this.tab_menu) {
       const menu = this.tab_menu;
       if (menu.workspace) menu.archived = this.runtime.workspaces.items.find(w => w.id === menu.tab)!.archived;
@@ -12854,6 +12947,7 @@ export class Controller {
         menu: this.menu(),
         tab_menu: this.tab_menu,
         port_menu: this.port_menu,
+        resume_as: this.resume_as,
         agent_search: this.agentSearch(),
         agent_launcher: this.agent_launcher,
         scope_menu: this.scope_menu,
@@ -13217,6 +13311,33 @@ export function agentMessage(err: string, fallback: string, agent: Agent | undef
       return i18n.t` Names are one line of up to 80 characters`;
     default:
       return fallback;
+  }
+}
+/** What a viewer says when "Resume as…" fails with `err`. */
+export function resumeAsMessage(err: string, agent: Agent | undefined): string {
+  switch (err) {
+    case "AgentBusy": {
+      const name = agent?.provider ? adapter(agent.provider).name : i18n.t`This agent`;
+      return i18n.t` ${name} is busy: switch once it waits for your next prompt`;
+    }
+    case "ConversationElsewhere":
+      return i18n.t` Another pane or session runs this conversation`;
+    case "HeldInBackground":
+      return i18n.t` A background session holds this conversation`;
+    case "NoPane":
+      return i18n.t` This agent's pane is closed`;
+    case "PaneAsleep":
+      return i18n.t` This agent is hibernated: wake it, then try again`;
+    case "EntryGone":
+      return i18n.t` That launcher entry is gone`;
+    case "ConversationNotFound":
+      return i18n.t` That entry's account can't find this conversation`;
+    case "AccountInUse":
+      return i18n.t` That entry's account is signing in`;
+    case "AgentDidNotStop":
+      return i18n.t` The agent didn't stop: wake its pane to try again`;
+    default:
+      return agentMessage(err, i18n.t` Could not resume as this entry`, agent);
   }
 }
 function removalReason(err: string | null): string {
