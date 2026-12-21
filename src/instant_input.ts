@@ -9,16 +9,19 @@ import * as telemetry from "./telemetry";
 export type Target = Provider | "terminal";
 
 export const timeout_ms = 750;
+export const flight_timeout_ms = 30_000;
 interface Pending {
   draft: composer.Draft;
   expires: number;
   sequence: number;
   uncertain: boolean;
+  delivered: boolean;
 }
 interface LoggedInput {
   data: string;
   sequence: number;
   expires: number;
+  delivered: boolean;
 }
 type Stop = "input" | "mismatch" | "timeout";
 type Status = Stop | "ready" | "predicting" | "layout" | "hidden" | "completion" | "unseeded";
@@ -49,8 +52,14 @@ export class Prediction {
   private base_expires = 0;
   private lagging = false;
   private completion = false;
-  private submitted: { sequence: number; expires: number; continued: boolean; queued: LoggedInput[] } | null = null;
-  private cancelled: { sequence: number; expires: number; had_text: boolean } | null = null;
+  private submitted: {
+    sequence: number;
+    expires: number;
+    continued: boolean;
+    queued: LoggedInput[];
+    delivered: boolean;
+  } | null = null;
+  private cancelled: { sequence: number; expires: number; had_text: boolean; delivered: boolean } | null = null;
   private stopped: Stop | null = null;
   private ready = false;
   private status: Status = "unseeded";
@@ -116,10 +125,14 @@ export class Prediction {
   }
   delivered(through: number, receipt: InputReceipt, now = performance.now()): void {
     this.receipts.delivered(through, receipt);
+    this.markDelivered(through, now);
     // Generic echo uses the daemon's settling heuristic. A recognized editor
     // can draw later than that timer, so only its pixels confirm draft progress.
-    if (this.view && !this.composer_seen)
-      this.echo.receive(this.view, now, this.receipts.through, this.receipts.delivered_through, this.receipts.active);
+    if (!this.composer_seen) {
+      this.echo.delivered(through, now);
+      if (this.view)
+        this.echo.receive(this.view, now, this.receipts.through, this.receipts.delivered_through, this.receipts.active);
+    }
   }
   receive(view: View, now = performance.now()): void {
     this.surface(now);
@@ -227,10 +240,15 @@ export class Prediction {
           const confirmed = this.pending[index - 1];
           this.base = confirmed.draft;
           this.base_top = this.shape.top;
-          this.base_expires = confirmed.expires;
+          this.base_expires = Math.min(confirmed.expires, now + this.budget());
           this.confirmed_seq = Math.max(this.confirmed_seq, confirmed.sequence);
           this.log = this.log.filter(e => e.sequence > this.confirmed_seq);
           this.pending.splice(0, index);
+          // Confirmed forward progress proves the link is draining our queue;
+          // refresh remaining deadlines so catch-up doesn't step-flicker after a spike.
+          const fresh = now + this.budget();
+          for (const entry of this.pending) if (entry.expires < fresh) entry.expires = fresh;
+          for (const entry of this.log) if (entry.expires < fresh) entry.expires = fresh;
           this.completion = !composer.predictable(this.base);
           this.remember(this.base.text);
         } else {
@@ -294,7 +312,7 @@ export class Prediction {
       return;
     }
     this.refresh(now);
-    const expires = now + this.budget();
+    const expires = this.deadline(now, false);
     if (data === "\x03") {
       const hadText = Boolean(
         (this.pending.at(-1)?.draft ?? this.base)?.text ||
@@ -308,7 +326,7 @@ export class Prediction {
       this.pre_reset = null;
       this.pre_reset_seq = 0;
       this.pre_reset_top = -1;
-      this.cancelled = { sequence, expires, had_text: hadText };
+      this.cancelled = { sequence, expires, had_text: hadText, delivered: false };
       this.base = { text: "", cursor: 0 };
       this.base_top = this.shape?.top ?? -1;
       this.ready = true;
@@ -318,13 +336,13 @@ export class Prediction {
     this.unsubmit(now);
     if (this.submitted) {
       this.submitted.continued = true;
-      if (this.submitted.queued.length < 128) this.submitted.queued.push({ data, sequence, expires });
+      if (this.submitted.queued.length < 128) this.submitted.queued.push({ data, sequence, expires, delivered: false });
       this.output = null;
       return;
     }
-    if (this.log.length < 128) this.log.push({ data, sequence, expires });
+    if (this.log.length < 128) this.log.push({ data, sequence, expires, delivered: false });
     if (!this.ready || !this.base) return;
-    this.applyEdit(data, sequence, expires);
+    this.applyEdit(data, sequence, expires, false);
     this.refresh(now);
   }
   surface(now = performance.now()): Surface | null {
@@ -336,6 +354,43 @@ export class Prediction {
       this.unsubmit(now);
     }
     return this.output;
+  }
+  /** While keys are still in flight on a receipt-capable link, wait up to the
+   * flight cap instead of retracting during a latency spike. Start the shorter
+   * app-echo deadline once the daemon confirms delivery to the PTY. */
+  private deadline(now: number, delivered: boolean): number {
+    return now + (this.receipts.active && !delivered ? flight_timeout_ms : this.budget());
+  }
+  private markDelivered(through: number, now: number): void {
+    const expires = now + this.budget();
+    for (const entry of this.pending) {
+      if (!entry.delivered && entry.sequence <= through) {
+        entry.delivered = true;
+        entry.expires = expires;
+      }
+    }
+    for (const entry of this.log) {
+      if (!entry.delivered && entry.sequence <= through) {
+        entry.delivered = true;
+        entry.expires = expires;
+      }
+    }
+    if (this.submitted) {
+      if (!this.submitted.delivered && this.submitted.sequence <= through) {
+        this.submitted.delivered = true;
+        this.submitted.expires = expires;
+      }
+      for (const entry of this.submitted.queued) {
+        if (!entry.delivered && entry.sequence <= through) {
+          entry.delivered = true;
+          entry.expires = expires;
+        }
+      }
+    }
+    if (this.cancelled && !this.cancelled.delivered && this.cancelled.sequence <= through) {
+      this.cancelled.delivered = true;
+      this.cancelled.expires = expires;
+    }
   }
   /** A Return the agent never acted on stops holding later typing. */
   private unsubmit(now: number): void {
@@ -353,10 +408,10 @@ export class Prediction {
     this.remembered.push(text);
     if (this.remembered.length > 32) this.remembered.shift();
   }
-  private applyEdit(data: string, sequence: number, expires: number): void {
+  private applyEdit(data: string, sequence: number, expires: number, delivered: boolean): void {
     if (!this.base) return;
     if (data === "\r") {
-      this.submitted = { sequence, expires, continued: false, queued: [] };
+      this.submitted = { sequence, expires, continued: false, queued: [], delivered };
       return;
     }
     const previous = this.pending.at(-1)?.draft ?? this.base;
@@ -378,7 +433,7 @@ export class Prediction {
       return;
     }
     if (draft) this.remember(draft.text);
-    this.pending.push({ draft: draft ?? previous, expires, sequence, uncertain: !draft });
+    this.pending.push({ draft: draft ?? previous, expires, sequence, uncertain: !draft, delivered });
   }
   private finishSubmit(now: number): void {
     if (!this.shape || !this.submitted) return;
@@ -399,7 +454,7 @@ export class Prediction {
     if (!queued.length) return;
     // Post-Return typing may or may not have been accepted by the agent yet;
     // keep the preview hidden until the first post-Return character echoes.
-    for (const entry of queued) this.applyEdit(entry.data, entry.sequence, entry.expires);
+    for (const entry of queued) this.applyEdit(entry.data, entry.sequence, entry.expires, entry.delivered);
     if (this.pending.length) {
       this.pending[0].uncertain = true;
       this.stopped = "input";
@@ -454,7 +509,7 @@ export class Prediction {
         this.submitted.continued = true;
         if (this.submitted.queued.length < 128) this.submitted.queued.push(entry);
       } else {
-        this.applyEdit(entry.data, entry.sequence, entry.expires);
+        this.applyEdit(entry.data, entry.sequence, entry.expires, entry.delivered);
       }
     }
   }

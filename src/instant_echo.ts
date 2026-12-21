@@ -3,6 +3,8 @@ import * as text from "./text";
 import * as style from "./instant_style";
 import * as composer from "./instant_composer";
 
+const flight_timeout_ms = 30_000;
+
 interface Draft {
   line: string;
   cursor: number;
@@ -11,11 +13,13 @@ interface Pending extends Draft {
   expires: number;
   credit: boolean;
   sequence: number;
+  delivered: boolean;
 }
 interface LoggedInput {
   data: string;
   sequence: number;
   expires: number;
+  delivered: boolean;
 }
 interface FrameBase {
   row: number;
@@ -58,13 +62,15 @@ export class Echo {
   private proven_prefix: string | null = null;
   private trusted_prefix: string | null = null;
   private row_trusted: { identity: bigint; row: number } | null = null;
-  private submitted: { sequence: number; expires: number; continued: boolean } | null = null;
+  private submitted: { sequence: number; expires: number; continued: boolean; delivered: boolean } | null = null;
+  private receipts_active = false;
   private floor = 0;
   private limit = 0;
   private template = "";
   private prefix = "";
   private trusted = false;
   private blocked = true;
+  private timed_out = false;
   private output: Surface | null = null;
   private region = "";
   private acknowledged = 0;
@@ -112,9 +118,32 @@ export class Echo {
     this.submitted = null;
     this.trusted = false;
     this.blocked = true;
+    this.timed_out = false;
     this.output = null;
   }
+  /** Start the post-delivery app-echo timer once the daemon confirms receipt. */
+  delivered(through: number, now: number): void {
+    this.receipts_active = true;
+    const expires = now + this.budget();
+    for (const entry of this.pending) {
+      if (!entry.delivered && entry.sequence <= through) {
+        entry.delivered = true;
+        entry.expires = expires;
+      }
+    }
+    for (const entry of this.log) {
+      if (!entry.delivered && entry.sequence <= through) {
+        entry.delivered = true;
+        entry.expires = expires;
+      }
+    }
+    if (this.submitted && !this.submitted.delivered && this.submitted.sequence <= through) {
+      this.submitted.delivered = true;
+      this.submitted.expires = expires;
+    }
+  }
   receive(view: View, now: number, acknowledged = 0, delivered = 0, receiptsActive = false): void {
+    if (receiptsActive) this.receipts_active = true;
     this.surface(now);
     const progress = acknowledged > this.acknowledged;
     this.acknowledged = acknowledged;
@@ -193,10 +222,14 @@ export class Echo {
       } else if (matches[0] > 0) {
         const confirmed = this.pending.splice(0, matches[0]);
         const latest = confirmed.at(-1)!;
+        const fresh = now + this.budget();
         this.base = latest;
         this.template = view.surface.lines[cursor.y];
         this.confirmed_seq = Math.max(this.confirmed_seq, latest.sequence);
         this.log = this.log.filter(e => e.sequence > this.confirmed_seq);
+        for (const entry of this.pending) if (entry.expires < fresh) entry.expires = fresh;
+        for (const entry of this.log) if (entry.expires < fresh) entry.expires = fresh;
+        this.timed_out = false;
         this.trusted ||= confirmed.some(draft => draft.credit);
         if (this.trusted) {
           this.row_trusted = { identity: view.stamp.identity, row: cursor.y };
@@ -220,13 +253,13 @@ export class Echo {
       for (const character of data) this.input(character, now, sequence);
       return;
     }
-    const expires = now + this.budget();
+    const expires = now + (this.receipts_active ? flight_timeout_ms : this.budget());
     if (data === "\r" || data === "\n") {
       this.proven_prefix = null;
       this.trusted_prefix = null;
       this.row_trusted = null;
     }
-    if (this.log.length < 128) this.log.push({ data, sequence, expires });
+    if (this.log.length < 128) this.log.push({ data, sequence, expires, delivered: false });
     if (this.submitted) {
       this.submitted.sequence = sequence;
       this.submitted.continued = true;
@@ -234,18 +267,21 @@ export class Echo {
       return;
     }
     if (this.blocked || !this.base || !this.view) return;
-    this.applyInput(data, sequence, expires);
+    this.applyInput(data, sequence, expires, false);
     this.refresh();
   }
   surface(now: number): Surface | null {
-    if ((this.pending.length && now >= this.pending[0].expires) || (this.submitted && now >= this.submitted.expires))
-      this.drop();
+    if (this.submitted && now >= this.submitted.expires) this.drop();
+    else if (this.pending.length && now >= this.pending[0].expires) {
+      this.timed_out = true;
+      this.output = null;
+    }
     return this.output;
   }
-  private applyInput(data: string, sequence: number, expires: number): boolean {
+  private applyInput(data: string, sequence: number, expires: number, delivered = false): boolean {
     if (!this.base) return false;
     if ((data === "\r" || data === "\n") && (this.output || this.trusted)) {
-      this.submitted = { sequence, expires, continued: false };
+      this.submitted = { sequence, expires, continued: false, delivered };
       return true;
     }
     if (data === "\r" || data === "\n") {
@@ -276,7 +312,7 @@ export class Echo {
       return false;
     }
     if (line === previous.line && cursor === previous.cursor) return true;
-    this.pending.push({ line, cursor, expires, credit: /^[\x21-\x7e]$/.test(data), sequence });
+    this.pending.push({ line, cursor, expires, credit: /^[\x21-\x7e]$/.test(data), sequence, delivered });
     return true;
   }
   private tryRecover(
@@ -401,6 +437,7 @@ export class Echo {
       this.submitted = null;
       this.trusted = true;
       this.blocked = false;
+      this.timed_out = false;
       this.probe = null;
       this.pre_reset = null;
       this.row_trusted = { identity: view.stamp.identity, row: cursor.y };
@@ -451,7 +488,7 @@ export class Echo {
         this.submitted.sequence = entry.sequence;
         this.submitted.continued = true;
         this.output = null;
-      } else if (!this.applyInput(entry.data, entry.sequence, entry.expires)) {
+      } else if (!this.applyInput(entry.data, entry.sequence, entry.expires, entry.delivered)) {
         return false;
       }
     }
@@ -605,6 +642,7 @@ export class Echo {
     this.submitted = null;
     this.trusted = trusted;
     this.blocked = false;
+    this.timed_out = false;
   }
   private alignEcho(
     probe: FrameBase,
@@ -685,7 +723,7 @@ export class Echo {
   private refresh(): void {
     const draft = this.pending.at(-1);
     this.output = null;
-    if (!this.trusted || this.submitted?.continued || !draft || !this.view?.surface.cursor) return;
+    if (this.timed_out || !this.trusted || this.submitted?.continued || !draft || !this.view?.surface.cursor) return;
     const surface = this.view.surface;
     const y = surface.cursor!.y;
     const plainPrefix = text.clipped(draft.line, this.floor);

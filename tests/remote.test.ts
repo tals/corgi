@@ -735,7 +735,7 @@ process.stdin.on('data', data => {
       `${prompt ? "sign-in" : "shell"} prediction: ${elapsed.toFixed(1)}ms at 2000ms RTT; exact input delivery verified`,
     );
   }
-  async test_instant_typing_wraps_locally_off_waits_and_a_blackhole_discards_only_the_preview() {
+  async test_instant_typing_wraps_locally_holds_through_a_spike_and_off_waits() {
     const agent = instantAgent(this.remote!.temp.name);
     await this.remote!.command("pane.create", { workspace: 1, command: quote(agent.command) });
     this.network!.latency_ms = 120;
@@ -777,8 +777,11 @@ process.stdin.on('data', data => {
     this.network!.set("replies");
     this.terminal!.write(deletes);
     await this.until(() => shown("› hello there this is a test of") && !shown("wrapping some words"), 0.5);
-    // With all responses withheld, the speculative text expires; the real draft remains remote.
-    await this.until(() => shown("wrapping some words"), 2);
+    // While replies (including input receipts) are withheld during a latency spike,
+    // keep the speculative edit steady instead of flickering back to the old wrap.
+    await this.steady(1200, () => {
+      this.assertTrue(shown("› hello there this is a test of") && !shown("wrapping some words"), this.text());
+    });
     this.network!.set("healthy");
     await this.until(() => !shown("wrapping some words") && !this.text().includes("Ctrl+R retry"), 8);
     this.assertEqual(fs.readFileSync(agent.log, "utf8"), "el" + suffix + deletes);
@@ -796,7 +799,7 @@ process.stdin.on('data', data => {
     await this.until(() => shown("ofZ"), 5);
     const prefs = JSON.parse(fs.readFileSync(this.configFile(), "utf8"));
     this.assertEqual(prefs.instant_typing, "off");
-    console.log(`instant remote wrap: ${predicted.toFixed(1)}ms with 240ms RTT; off and blackhole recovery verified`);
+    console.log(`instant remote wrap: ${predicted.toFixed(1)}ms with 240ms RTT; spike hold and off verified`);
   }
   async test_instant_editing_keeps_wrapped_drafts_and_recovers_after_completion() {
     const agent = instantAgent(this.remote!.temp.name);

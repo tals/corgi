@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { Prediction, timeout_ms } from "./instant_input";
+import { Prediction, flight_timeout_ms, timeout_ms } from "./instant_input";
 import * as composer from "./instant_composer";
 import type { Provider } from "./providers";
 import type { Surface, View } from "./pane/surface";
@@ -1338,4 +1338,86 @@ test("Pi prediction dims speculative text starting at column 0 and predicts 1-li
   prediction.input("\x01", 20);
   prediction.input("\x1b[B", 30);
   expect(prediction.surface(31)!.cursor).toEqual({ x: 2, y: 3 });
+});
+
+test("confirming progress after a latency spike restores the full draft without stepping through expired edits", () => {
+  // Composer: multiple pending keys expire during a spike; the very first confirming frame restores the full draft.
+  const { prediction, shape } = setup("codex");
+  prediction.input("l", 100);
+  prediction.input("l", 150);
+  prediction.input("o", 200);
+  prediction.input("!", 250);
+  const afterSpike = 250 + timeout_ms + 500;
+  expect(prediction.surface(afterSpike)).toBeNull();
+  // First delayed frame ("hel") arrives: remaining pending edits refresh so "hello!" returns immediately.
+  prediction.receive(view(composer.project(shape, { text: "hel", cursor: 3 })!, 3n), afterSpike + 10);
+  const restored = prediction.surface(afterSpike + 11);
+  expect(restored).not.toBeNull();
+  expect(composer.matches(composer.inspect(restored!, "codex")!, { text: "hello!", cursor: 6 })).toBe(true);
+
+  // Terminal echo: same recovery after a latency spike without dropping trust or flickering step by step.
+  const term = new Prediction(() => timeout_ms);
+  term.configure("terminal");
+  term.receive(shell("$ ", 1n), 0);
+  term.input("a", 10);
+  term.receive(shell("$ a", 2n), 20);
+  term.input("b", 100);
+  term.input("c", 150);
+  term.input("d", 200);
+  expect(term.surface(afterSpike)).toBeNull();
+  term.receive(shell("$ ab", 3n), afterSpike + 10);
+  const termRestored = term.surface(afterSpike + 11);
+  expect(termRestored).not.toBeNull();
+  expect(Bun.stripANSI(termRestored!.lines[1]).trimEnd()).toBe("$ abcd");
+});
+
+test("receipt-capable links hold predictions across network spikes and time out only after delivery or flight cap", () => {
+  // Composer: in-flight keys survive a 10 s network spike without flickering,
+  // expire promptly once delivered if the app stays silent, and still obey the 30 s flight cap.
+  const { prediction, fixture, shape } = setup("codex");
+  prediction.receive({ ...view(fixture.cases[1].surface, 2n), input_ack: { epoch: "link", sequence: 0n } }, 0);
+  prediction.input("l", 100);
+  const seqL = prediction.sequence;
+  prediction.input("o", 120);
+  expect(prediction.surface(10_000)).not.toBeNull();
+  expect(composer.matches(composer.inspect(prediction.surface(10_000)!, "codex")!, { text: "helo", cursor: 4 })).toBe(
+    true,
+  );
+  // Daemon confirms delivery at 10 s; if the app stays silent, the post-delivery budget retracts it.
+  prediction.delivered(seqL, { epoch: "link", sequence: 1n }, 10_000);
+  expect(prediction.surface(10_000 + timeout_ms - 1)).not.toBeNull();
+  expect(prediction.surface(10_000 + timeout_ms)).toBeNull();
+  // Once the remote catches up with "hel", the remaining undelivered "o" returns cleanly.
+  prediction.receive(
+    { ...view(composer.project(shape, { text: "hel", cursor: 3 })!, 3n), input_ack: { epoch: "link", sequence: 1n } },
+    10_000 + timeout_ms + 50,
+  );
+  expect(
+    composer.matches(composer.inspect(prediction.surface(10_000 + timeout_ms + 51)!, "codex")!, {
+      text: "helo",
+      cursor: 4,
+    }),
+  ).toBe(true);
+  // True blackhole (never delivered): retracts at flight_timeout_ms from the key's send time.
+  expect(prediction.surface(120 + flight_timeout_ms - 1)).not.toBeNull();
+  expect(prediction.surface(120 + flight_timeout_ms)).toBeNull();
+
+  // Terminal echo: same separation between network flight time and post-delivery app silence.
+  const term = new Prediction(() => timeout_ms);
+  term.configure("terminal");
+  term.receive({ ...shell("$ ", 1n), input_ack: { epoch: "sh", sequence: 0n } }, 0);
+  term.input("a", 10);
+  term.delivered(term.sequence, { epoch: "sh", sequence: 1n }, 15);
+  term.receive({ ...shell("$ a", 2n), input_ack: { epoch: "sh", sequence: 1n } }, 20);
+  term.input("b", 100);
+  const seqB = term.sequence;
+  term.input("c", 120);
+  expect(Bun.stripANSI(term.surface(10_000)!.lines[1]).trimEnd()).toBe("$ abc");
+  term.delivered(seqB, { epoch: "sh", sequence: 2n }, 10_000);
+  expect(term.surface(10_000 + timeout_ms - 1)).not.toBeNull();
+  expect(term.surface(10_000 + timeout_ms)).toBeNull();
+  term.receive({ ...shell("$ ab", 3n), input_ack: { epoch: "sh", sequence: 2n } }, 10_000 + timeout_ms + 50);
+  expect(Bun.stripANSI(term.surface(10_000 + timeout_ms + 51)!.lines[1]).trimEnd()).toBe("$ abc");
+  expect(term.surface(120 + flight_timeout_ms - 1)).not.toBeNull();
+  expect(term.surface(120 + flight_timeout_ms)).toBeNull();
 });

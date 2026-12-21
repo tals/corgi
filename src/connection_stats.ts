@@ -80,7 +80,12 @@ export class Stats {
   }
   /** Input can wait for a sync and its surface read before pixels confirm it. */
   get predictionMs(): number {
-    return Math.min(30000, Math.max(750, 250 + 3 * this.mean + 4 * this.deviation));
+    let peak = 0;
+    const latest = this.history.at(-1)?.at ?? 0;
+    for (let i = this.history.length - 1; i >= 0 && this.history[i].at >= latest - 60; i--) {
+      if (this.history[i].max > peak) peak = this.history[i].max;
+    }
+    return Math.min(30000, Math.max(750, 250 + 3 * this.mean + 4 * this.deviation, Math.round(peak * 1.5)));
   }
 
   connections = 0;
