@@ -95,7 +95,6 @@
   " Dings enabled": " 通知音を有効にしました",
   " Dings muted; attention markers remain on": " 通知音をミュートしました。要確認マークは表示します",
   " Downloaded ${shown}": " ${shown}にダウンロードしました",
-  " Downloading ${name}…": " ${name}をダウンロード中…",
   " Esc done": " Esc 完了",
   " Focus pane ": " ペインを選択 ",
   " Fork didn't start. Check the new tab.": " フォークを開始できませんでした。新しいタブを確認してください。",

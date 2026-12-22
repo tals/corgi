@@ -95,7 +95,6 @@
   " Dings enabled": " Звуки включены",
   " Dings muted; attention markers remain on": " Звуки выключены; индикаторы внимания остаются",
   " Downloaded ${shown}": " Скачано: ${shown}",
-  " Downloading ${name}…": " Скачивание ${name}…",
   " Esc done": " Esc готово",
   " Focus pane ": " Выбрать панель ",
   " Fork didn't start. Check the new tab.": " Не удалось начать ответвление. Проверьте новую вкладку.",

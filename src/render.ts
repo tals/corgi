@@ -36,6 +36,7 @@ import type { Cell } from "./fork_hero";
 import * as pasteCard from "./paste_card";
 import * as startupCard from "./startup_card";
 import type { Wait as StartupWait } from "./startup";
+import * as downloadProgress from "./download_progress";
 import * as pasteProgress from "./paste_progress";
 import * as resourceTooltip from "./resource_tooltip";
 import * as connectivityCard from "./connectivity_card";
@@ -258,8 +259,10 @@ export interface Ui {
   paste_card: Notice | null;
   paste_copied: boolean;
   paste_progress: pasteProgress.State | null;
+  download_progress: downloadProgress.Tracker | null;
   inference: SetupStatus;
   message: string;
+  message_mark: "ok" | null;
   copy_mode: boolean;
   copy_feedback: boolean;
   /** The agent just added, shown briefly above the launcher or its new pane. */
@@ -378,7 +381,9 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     paste_card: null,
     paste_copied: false,
     paste_progress: null,
+    download_progress: null,
     inference: setupStatus(),
+    message_mark: null,
     copy_feedback: false,
     added_feedback: "",
     signin_exit: null,
@@ -714,8 +719,9 @@ function writeChip(
   height: number,
   pointer: Pointer | null,
   left = 0,
-  /** A status dot before the text, in its color. */
+  /** A status glyph before the text, in its color. */
   mark: string | null = null,
+  glyph = "●",
 ): Rect | null {
   const text = raw.replace(/^ +/, "");
   const lead = mark ? 2 : 0;
@@ -726,7 +732,7 @@ function writeChip(
   const chip_width = displayWidth(body) + 2 + lead;
   const covered = pointer !== null && pointer.y === height - 1 && pointer.x >= left && pointer.x < left + chip_width;
   const x = covered ? width - chip_width : left;
-  const dot = mark ? `${mark}●${chip} ` : "";
+  const dot = mark ? `${mark}${glyph}${chip} ` : "";
   w.write(`\x1b[${height};${x + 1}H\x1b]8;;\x1b\\${chip} ${dot}${body} \x1b[0m`);
   return new Rect(x, height - 1, chip_width, 1);
 }
@@ -1341,8 +1347,15 @@ export function frame(
         ? startupCard.banner(u.startup_waits, width, height, Date.now())
         : null;
     const chip_width = waiting?.rect.x ?? width;
-    if (text || !u.prompt_cue)
-      cover(writeChip(w, text, chip_width, height, u.pointer, u.sidebar_focus ? side.beside() : 0));
+    const chip_left = u.sidebar_focus ? side.beside() : 0;
+    const download = !hovered_uri && !unplaced && u.message.length === 0 && !u.copy_mode ? u.download_progress : null;
+    const ok_mark = !hovered_uri && !unplaced && u.message.length > 0 && u.message_mark === "ok";
+    if (download?.active) {
+      const now = Date.now();
+      cover(downloadProgress.draw(w, download, chip_width, height, u.pointer, chip_left, now));
+      u.animate?.(now + downloadProgress.tick_ms);
+    } else if (text || !u.prompt_cue)
+      cover(writeChip(w, text, chip_width, height, u.pointer, chip_left, ok_mark ? cue_mark.accent : null, "✓"));
     else cover(writeChip(w, u.prompt_cue.text, chip_width, height, u.pointer, 0, cue_mark[u.prompt_cue.tone]));
     if (waiting) {
       startupCard.drawBanner(w, waiting);

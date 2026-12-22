@@ -323,3 +323,40 @@ test("a drive without hard links keeps existing files and accepts concurrent dow
     unsupported.mockRestore();
   }
 });
+
+test("download and fetch report monotonic byte progress across remote chunks", async () => {
+  const there = folder(),
+    root = folder(),
+    downloads = folder();
+  const payload = Buffer.alloc(200 * 1024, 0x5a);
+  const path = join(there, "Bullet-Ballet.mp4");
+  writeFileSync(path, payload);
+  const { files } = daemon();
+  const copies = new Copies(root);
+  try {
+    const dlEvents: [number, number][] = [];
+    const saved = await copies.download(files, path, downloads, (received, total) => dlEvents.push([received, total]));
+    expect(readFileSync(saved)).toEqual(payload);
+    // Remote reads pull 64 KiB slices in parallel, so progress advances multiple times up to full size.
+    expect(dlEvents[0]).toEqual([0, payload.length]);
+    expect(dlEvents[dlEvents.length - 1]).toEqual([payload.length, payload.length]);
+    expect(dlEvents.length).toBeGreaterThanOrEqual(4);
+    for (let i = 1; i < dlEvents.length; i++) {
+      expect(dlEvents[i][0]).toBeGreaterThan(dlEvents[i - 1][0]);
+      expect(dlEvents[i][1]).toBe(payload.length);
+    }
+
+    // Deduplicated concurrent fetchFile calls both observe progress updates.
+    const firstEvents: [number, number][] = [];
+    const secondEvents: [number, number][] = [];
+    const [a, b] = await Promise.all([
+      copies.fetchFile(files, path, (received, total) => firstEvents.push([received, total])),
+      copies.fetchFile(files, path, (received, total) => secondEvents.push([received, total])),
+    ]);
+    expect(a).toBe(b);
+    expect(firstEvents[firstEvents.length - 1]).toEqual([payload.length, payload.length]);
+    expect(secondEvents[secondEvents.length - 1]).toEqual([payload.length, payload.length]);
+  } finally {
+    copies.close();
+  }
+});

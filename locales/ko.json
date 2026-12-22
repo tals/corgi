@@ -95,7 +95,6 @@
   " Dings enabled": " 알림음 켜짐",
   " Dings muted; attention markers remain on": " 알림음 꺼짐; 알림 표시는 유지됩니다",
   " Downloaded ${shown}": " ${shown}에 다운로드했습니다",
-  " Downloading ${name}…": " ${name} 다운로드 중…",
   " Esc done": " Esc 완료",
   " Focus pane ": " 패널 포커스 ",
   " Fork didn't start. Check the new tab.": " 포크를 시작하지 못했습니다. 새 탭을 확인하세요.",

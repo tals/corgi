@@ -435,9 +435,28 @@ export async function run(
     return view.filesOn(from.machine).files;
   };
   /** An image's path here: its own, or a copy of another computer's. */
-  const imageHere = async ({ open_image: path, machine }: Extract<Effect, { open_image: string }>) => {
+  const imageHere = async (
+    { open_image: path, machine }: Extract<Effect, { open_image: string }>,
+    onProgress?: imageCopy.Progress,
+  ) => {
     if (machine === undefined) return path;
-    return copies.fetch(remoteFiles(machine), path);
+    return copies.fetch(remoteFiles(machine), path, onProgress);
+  };
+  const noticeDownload = (msg: string, ok = false) => {
+    view.notice(msg, { ttl_ms: view.hasDownloads() ? 2500 : undefined, ok });
+    notify();
+  };
+  const trackDownload = (name: string) => {
+    const id = view.startDownload(name);
+    notify();
+    return {
+      progress: (received: number, total: number) => {
+        if (view.updateDownload(id, received, total)) notify();
+      },
+      finish: () => {
+        view.finishDownload(id);
+      },
+    };
   };
   const openDesktop = (effect: Exclude<Effect, { write_terminal: string }>) => {
     if ("open_url" in effect) {
@@ -446,65 +465,68 @@ export async function run(
     }
     if ("download_file" in effect) {
       const name = basename(effect.download_file);
+      const transfer = trackDownload(name);
       const failed = (error: unknown) => {
+        transfer.finish();
         const reason = errors.name(error) ?? i18n.t`unknown error`;
-        view.notice(i18n.t` Couldn't download ${name}: ${reason}`);
-        notify();
+        noticeDownload(i18n.t` Couldn't download ${name}: ${reason}`);
       };
-      view.notice(i18n.t` Downloading ${name}…`);
-      notify();
       void Promise.resolve()
-        .then(() => copies.download(remoteFiles(effect.machine), effect.download_file))
+        .then(() => copies.download(remoteFiles(effect.machine), effect.download_file, undefined, transfer.progress))
         .then(saved => {
+          transfer.finish();
           const shown = directoryLabel(saved, process.env.HOME ?? null);
-          view.notice(i18n.t` Downloaded ${shown}`);
-          notify();
+          noticeDownload(i18n.t` Downloaded ${shown}`, true);
         })
-        .catch(error => errors.is(error, "Closed") || failed(error));
+        .catch(error => {
+          transfer.finish();
+          if (!errors.is(error, "Closed")) failed(error);
+          else notify();
+        });
       return;
     }
     if ("open_file" in effect) {
       const name = basename(effect.open_file);
       const failed = (error: unknown) => {
         const reason = errors.name(error) ?? i18n.t`unknown error`;
-        view.notice(i18n.t` Couldn't open ${name}: ${reason}`);
-        notify();
+        noticeDownload(i18n.t` Couldn't open ${name}: ${reason}`);
       };
       if (!host.opens_desktop) return failed(Error("NoDesktop"));
-      view.notice(i18n.t` Downloading ${name}…`);
-      notify();
+      const transfer = trackDownload(name);
       void Promise.resolve()
-        .then(() => copies.fetchFile(remoteFiles(effect.machine), effect.open_file))
+        .then(() => copies.fetchFile(remoteFiles(effect.machine), effect.open_file, transfer.progress))
         .then(async path => {
+          transfer.finish();
           await openers.openFile(path);
-          view.notice(i18n.t` Opened ${name}`);
-          notify();
+          noticeDownload(i18n.t` Opened ${name}`);
         })
-        .catch(error => errors.is(error, "Closed") || failed(error));
+        .catch(error => {
+          transfer.finish();
+          if (!errors.is(error, "Closed")) failed(error);
+          else notify();
+        });
       return;
     }
     const failed = (error: unknown) => {
       const name = basename(effect.open_image),
         reason = errors.name(error) ?? i18n.t`unknown error`;
-      view.notice(i18n.t` Couldn't open ${name}: ${reason}`);
-      notify();
+      noticeDownload(i18n.t` Couldn't open ${name}: ${reason}`);
     };
     if (host.opens_desktop) {
       const name = basename(effect.open_image);
-      if (effect.machine !== undefined) {
-        view.notice(i18n.t` Downloading ${name}…`);
-        notify();
-      }
-      void imageHere(effect)
+      const transfer = effect.machine !== undefined ? trackDownload(name) : null;
+      void imageHere(effect, transfer?.progress)
         .then(async path => {
+          transfer?.finish();
           await openers.openImage(path);
-          if (effect.machine !== undefined) {
-            view.notice(i18n.t` Opened ${name}`);
-            notify();
-          }
+          if (effect.machine !== undefined) noticeDownload(i18n.t` Opened ${name}`);
         })
         // A copy that finishes after the viewer has gone opens nothing.
-        .catch(error => errors.is(error, "Closed") || failed(error));
+        .catch(error => {
+          transfer?.finish();
+          if (!errors.is(error, "Closed")) failed(error);
+          else notify();
+        });
     } else failed(Error("NoDesktop"));
   };
   /** Opens desktop effects without waiting for the shown machine's turn. */

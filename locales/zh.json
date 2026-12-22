@@ -95,7 +95,6 @@
   " Dings enabled": " 提示音已开启",
   " Dings muted; attention markers remain on": " 提示音已静音；仍会显示提醒标记",
   " Downloaded ${shown}": " 已下载到 ${shown}",
-  " Downloading ${name}…": " 正在下载 ${name}…",
   " Esc done": " Esc 完成",
   " Focus pane ": " 聚焦窗格 ",
   " Fork didn't start. Check the new tab.": " 未能开始创建分支。请检查新标签页。",
