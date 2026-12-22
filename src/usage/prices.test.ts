@@ -1,5 +1,22 @@
 import { test, expect } from "bun:test";
 import { lookup, equivalent, parse, register } from "./prices";
+test.each([
+  ["claude-opus-5-6[1m]", "opus", 4000n, 20000n],
+  ["anthropic/claude-sonnet-5-6#high", "sonnet", 2000n, 10000n],
+  ["claude-fable-5-2", "fable", 8000n, 40000n],
+  ["fable", "fable", 8000n, 40000n],
+  ["claude-fable-5-1", "fable", 10000n, 50000n],
+  ["claude-mythos-5-2", "mythos", 8000n, 40000n],
+  ["claude-mythos-5-1", "mythos", 10000n, 50000n],
+  ["claude-mythos-5", "mythos", 10000n, 50000n],
+  ["openai/gpt-6.3-astra#xhigh", "astra", 8000n, 40000n],
+  ["gpt-5.6-sol", "sol", 5000n, 30000n],
+  ["gpt-5.6-terra", "terra", 2000n, 12000n],
+  ["gpt-5.6-luna", "luna", 200n, 1200n],
+  ["gemini-helium-xhigh", "helium", 1500n, 7500n],
+] as const)("%s uses standard input and output rates", (model, label, input, output) => {
+  expect(lookup(model)).toEqual({ label, input, output });
+});
 test("model ids match their base model and family aliases", () => {
   for (const [model, cost] of [
     ["claude-opus-5-5[1m]", 4000n],
@@ -42,6 +59,11 @@ test("free models and one-sided rates do not divide by zero", () => {
     output = { label: "output", input: 0n, output: 1000n };
   expect(equivalent(free, free, 1000n, 1000n)).toBe(0n);
   expect(equivalent(output, output, 1000n, 1000n)).toBe(1000n);
+});
+test("Claude 5.6 usage converts to GPT-6.3 Astra-equivalent tokens", () => {
+  const astra = lookup("gpt-6.3-astra")!;
+  expect(equivalent(lookup("claude-opus-5-6")!, astra, 4000n, 800n)).toBe(2400n);
+  expect(equivalent(lookup("claude-sonnet-5-6")!, astra, 4000n, 800n)).toBe(1200n);
 });
 test("GPT-6.2 Sol and GPT-6.1 Terra usage convert to GPT-6.2 Astra-equivalent tokens", () => {
   const astra = lookup("gpt-6.2-astra")!,
