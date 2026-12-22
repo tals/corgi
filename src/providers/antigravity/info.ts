@@ -13,6 +13,7 @@ const prices: readonly ModelPrice[] = [
   { id: "gemini-4-neon", price: { label: "neon", input: 3000n, output: 15000n } },
   { id: "gemini-4-carbon", price: { label: "carbon", input: 4000n, output: 20000n } },
   { id: "gemini-4-argon", price: { label: "argon", input: 4000n, output: 20000n } },
+  { id: "gemini-helium", price: { label: "helium", input: 1500n, output: 7500n } },
   { id: "gemini-4-hydrogen", price: { label: "hydrogen", input: 1500n, output: 7500n } },
   { id: "gemini-3.8-flash", price: { label: "flash", input: 750n, output: 3750n } },
 ];
