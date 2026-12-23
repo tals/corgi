@@ -266,14 +266,14 @@ export type SidebarSorts = Partial<Record<RenderMethod, Sort>>;
 export function sortFor(sorts: SidebarSorts | undefined, render: RenderMethod): Sort {
   return sorts?.[render] ?? "activity";
 }
-/** A single pick from the sidebar style menu: either a view layout (using its sticky sort)
- * or an update to a specific view's sticky sort order. */
-export type ScopeChoice = RenderMethod | { render: RenderMethod; sort: Sort };
+/** The two Unified views share the turn status toggle, but keep their own sorts. */
+export type ScopeChoice = RenderMethod | { render: RenderMethod; sort: Sort } | "toggle_turn_status";
 export function isSortChoice(choice: ScopeChoice): choice is { render: RenderMethod; sort: Sort } {
   return typeof choice !== "string";
 }
 /** Applies a view or per-view sort pick on top of `mode` and `sorts`. */
 export function applyChoice(mode: AgentListMode, choice: ScopeChoice, sorts?: SidebarSorts): AgentListMode {
+  if (choice === "toggle_turn_status") return mode;
   return isSortChoice(choice)
     ? { render: choice.render, sort: choice.sort }
     : { render: choice, sort: sortFor(sorts, choice) };
@@ -376,8 +376,10 @@ export interface Entry<T = Target, Workspace = viewerRef.Workspace> {
   starred: boolean;
   /** The server pane behind a compact link, labelled as its tab appears in the tab bar. */
   link_pane?: { pane: viewerRef.Pane; label: string };
-  /** One row instead of two: the compact sidebar's name line alone. */
+  /** Use the Unified layout for this entry. */
   compact: boolean;
+  /** Keep the activity line for a working agent in Unified View. */
+  turn_status?: boolean;
 }
 export type Data = Omit<Entry, "target" | "worktree">;
 export function entry<const T = Target, Workspace = viewerRef.Workspace>(
@@ -1488,14 +1490,13 @@ export class View {
       w.write(`${w.cup(b.y + 1, b.x + 1)}${button}${text}\x1b[0m`);
     }
   }
-  /** An agent's name line, then its activity line unless compact. */
-  static agentHeight(compact: boolean): number {
-    return compact ? 1 : 2;
+  static agentHeight(e: Entry): number {
+    return singleLine(e) ? 1 : 2;
   }
   static height(e: Entry): number {
     const content = isHeading(e.target)
       ? (e.compact && isGroup(e.target) ? 2 : 1) + Number(e.group.gap === true)
-      : View.agentHeight(e.compact);
+      : View.agentHeight(e);
     return (
       content +
       (e.worktree?.ghost ? Number(isHeading(e.target) && "worktree" in e.target) + Number(e.worktree.end === true) : 0)
@@ -1612,7 +1613,7 @@ export class View {
     return start;
   }
   agentRows(): number {
-    return View.agentHeight(this.compact);
+    return this.compact ? 1 : 2;
   }
   rowsBefore(index: number): number {
     if (this.entries.length === 0) return index * this.agentRows();
@@ -1847,7 +1848,7 @@ export class View {
   }
   /** The columns an agent row's name has before its status and other details. */
   nameRoom(e: Entry): number {
-    const compacting = e.compact && e.state === "working" && e.compacting;
+    const compacting = singleLine(e) && e.state === "working" && e.compacting;
     const figure = compacting ? null : contextFigure(e, false, colors.bg);
     const room = sat(this.width - 2 - this.nameLead(e), rowRight(e, figure));
     const compaction = compacting ? compactCompactionWidth(room) : 0;
@@ -2900,7 +2901,7 @@ export class View {
     });
     // A compact row's next line is the next row, so its rename message goes over it last.
     visible.forEach((e, index) => {
-      if (e.compact && viewerRef.isPane(e.target))
+      if (singleLine(e) && viewerRef.isPane(e.target))
         v.drawRenameMessage(w, v.renaming(e.target), lands[index] + e.slide, bg("bg"));
     });
     if (v.search !== null && !v.in_column) v.line(w, v.rows - 1, i18n.t`↑↓  ↵ jump  Esc back`, panel);
@@ -2980,13 +2981,12 @@ export class View {
       : napping && e.attention !== "finished"
         ? "\x1b[22m" + nap_fg
         : "\x1b[22m" + fg("faint");
-    const context = contextFigure(e, compacting && !e.compact, background);
+    const single = singleLine(e);
+    const context = contextFigure(e, compacting && !single, background);
     const notes = noteLabel(e);
     const badge = subagentBadge(e.subagents, e.children);
     const badge_width = displayWidth(badge);
-    // A compact row has no activity line, so its subagents sit after the name.
-    const inline_badge = e.compact && badge_width > 0;
-    const compact_compaction = e.compact && compacting;
+    const compact_compaction = single && compacting;
     const figure = compact_compaction ? null : context;
     const details = rowRight(e, figure);
     const compaction = compact_compaction ? compactCompactionWidth(sat(room, details)) : 0;
@@ -3026,8 +3026,8 @@ export class View {
       w.write(fgRgb(figure.color));
       w.write(figure.text);
     }
-    if (e.compact) {
-      if (inline_badge && room > right + 2) {
+    if (single) {
+      if (badge_width > 0 && room > right + 2) {
         const color = e.subagents.blocked > 0 ? fg("warm") : fg("accent");
         w.write(`${w.cup(y + 1, x + v.width - right)}${color}${badge}`);
       }
@@ -3055,7 +3055,8 @@ export class View {
       return;
     }
     const detail = rowDetail(e, now_ms);
-    const detail_room = sat(room, badge_width + (badge_width > 0 ? 1 : 0));
+    // Only the name line reserves space for the provider mark.
+    const detail_room = sat(v.width - 6, badge_width + (badge_width > 0 ? 1 : 0));
     const animation_key = animationKey(e);
     const mode = corgiMode(e, v.corgi_intensity, detail_room);
     const herding = mode === "herding";
@@ -3433,9 +3434,12 @@ function noteLabel(e: Entry): string {
   const count = e.notes;
   return count > 0 ? (count === 1 ? i18n.t`${count} note` : i18n.t`${count} notes`) : "";
 }
-/** Columns right of an agent's name: `nameRight`, and on a compact row its subagent badge. */
+function singleLine(e: Entry): boolean {
+  return e.compact && !e.turn_status;
+}
+/** Single-line agents keep the subagent badge beside the name. */
 function rowRight(e: Entry, figure: { text: string } | null): number {
-  const badge = e.compact ? displayWidth(subagentBadge(e.subagents, e.children)) : 0;
+  const badge = singleLine(e) ? displayWidth(subagentBadge(e.subagents, e.children)) : 0;
   return nameRight(e, figure) + (badge > 0 ? badge + 1 : 0);
 }
 /** Leave room for the title and a gap before the compact row's animation. */
@@ -3989,7 +3993,14 @@ const layout_rows: readonly MenuRow[] = [
   "dual_workspace",
   "dual_all",
 ];
-const sort_page_rows = 3;
+const unified_options = [...sidebar_sorts, "toggle_turn_status"] as const;
+type ViewOption = (typeof unified_options)[number];
+function viewOptions(render: RenderMethod): readonly ViewOption[] {
+  return isCompact(render) ? unified_options : sidebar_sorts;
+}
+function menuRows(editing: RenderMethod | null): number {
+  return editing === null ? layout_rows.length : 1 + viewOptions(editing).length;
+}
 function selectable(row: MenuRow): row is RenderMethod {
   return row !== "unified_heading" && row !== "dual_heading";
 }
@@ -3997,11 +4008,14 @@ export type ScopeHit =
   | { kind: "render"; render: RenderMethod }
   | { kind: "edit"; render: RenderMethod }
   | { kind: "back" }
+  | { kind: "toggle_turn_status" }
   | { kind: "sort"; render: RenderMethod; sort: Sort };
 export function sortLabel(sort: Sort): string {
   return sort === "activity" ? i18n.t`Adaptive` : i18n.t`Manual`;
 }
-export const sortOptionsTitle = () => i18n.t`Agent sort options`;
+export const optionsTitle = (render: RenderMethod) =>
+  isCompact(render) ? i18n.t`Agent options` : i18n.t`Agent sort options`;
+export const turnStatusLabel = () => i18n.t`Show turn status`;
 export const backHeaderLabel = () => ` ← ${i18n.t`back`} `;
 /** Inline per-view sort state with a chevron to edit it. */
 export function sortSummary(sort: Sort, lit = false): Pick<dropdown.Choice, "note" | "runs"> {
@@ -4031,23 +4045,23 @@ export class ScopeMenu {
   hovered: RenderMethod | null = null;
   hovered_sort = false;
   editing: RenderMethod | null = null;
-  edit_hovered: Sort | null = null;
+  edit_hovered: ViewOption | null = null;
   transition = new Slide();
   constructor(fields: Partial<ScopeMenu> = {}) {
     Object.assign(this, fields);
   }
   /** Under the agents header, or moved up as far as it must to fit. */
-  static bounds(side: View, cols: number, rows: number, editing = false): Rect {
+  static bounds(side: View, cols: number, rows: number, editing: RenderMethod | null = null): Rect {
     const agents = side.agents(),
       wide = Math.max(sat(agents.width, 2 + lists_x), scope_menu_width),
       width = Math.min(cols, side.band ? scope_menu_width : wide),
       x = Math.min(side.agentsX() + 1 + lists_x, cols - width);
-    const height = Math.min((editing ? sort_page_rows : layout_rows.length) + 2, sat(rows, 1));
+    const height = Math.min(menuRows(editing) + 2, sat(rows, 1));
     const y = Math.min(agents.middle() + 1, sat(sat(rows, 1), height));
     return new Rect(x, y, width, height);
   }
   bounds(side: View, cols: number, rows: number): Rect {
-    return ScopeMenu.bounds(side, cols, rows, this.editing !== null);
+    return ScopeMenu.bounds(side, cols, rows, this.editing);
   }
   /** The top-border ` ← back ` hit span on the sort-options page, in 0-based cells. */
   static backSpan(b: Rect): { x: number; w: number } | null {
@@ -4065,13 +4079,13 @@ export class ScopeMenu {
   hit(side: View, cols: number, rows: number, x: number, y: number, sorts?: SidebarSorts): ScopeHit | null {
     const b = this.bounds(side, cols, rows);
     if (this.editing !== null) {
-      if (b.h < sort_page_rows + 2) return null;
+      if (b.h < menuRows(this.editing) + 2) return null;
       const back = ScopeMenu.backSpan(b);
       if (back && y === b.y && x >= back.x && x < back.x + back.w) return { kind: "back" };
       if (x <= b.x || x + 1 >= b.x + b.w || y <= b.y || y + 1 >= b.y + b.h) return null;
-      if (y === b.y + 2) return { kind: "sort", render: this.editing, sort: "activity" };
-      if (y === b.y + 3) return { kind: "sort", render: this.editing, sort: "manual" };
-      return null;
+      const option = viewOptions(this.editing)[y - b.y - 2];
+      if (!option) return null;
+      return option === "toggle_turn_status" ? { kind: option } : { kind: "sort", render: this.editing, sort: option };
     }
     if (b.h < layout_rows.length + 2) return null;
     const index = dropdown.hit(b, layout_rows.length, x, y),
@@ -4083,7 +4097,8 @@ export class ScopeMenu {
   hoverAt(side: View, cols: number, rows: number, x: number, y: number, sorts?: SidebarSorts): void {
     const found = this.hit(side, cols, rows, x, y, sorts);
     if (this.editing !== null) {
-      this.edit_hovered = found?.kind === "sort" ? found.sort : null;
+      this.edit_hovered =
+        found?.kind === "sort" ? found.sort : found?.kind === "toggle_turn_status" ? found.kind : null;
       return;
     }
     this.hovered = found?.kind === "edit" || found?.kind === "render" ? found.render : null;
@@ -4109,8 +4124,9 @@ export class ScopeMenu {
   }
   move(current: AgentListMode, step: number, sorts?: SidebarSorts): void {
     if (this.editing !== null) {
-      const index = sidebar_sorts.indexOf(this.edit_hovered ?? sortFor(sorts, this.editing));
-      this.edit_hovered = sidebar_sorts[mod((index < 0 ? 0 : index) + step, sidebar_sorts.length)];
+      const options = viewOptions(this.editing);
+      const index = options.indexOf(this.edit_hovered ?? sortFor(sorts, this.editing));
+      this.edit_hovered = options[mod(index + step, options.length)];
       this.pinned = true;
       return;
     }
@@ -4121,23 +4137,40 @@ export class ScopeMenu {
     this.pinned = true;
   }
   preview(current: AgentListMode, sorts?: SidebarSorts): AgentListMode | null {
-    if (this.editing !== null) return { render: this.editing, sort: this.edit_hovered ?? sortFor(sorts, this.editing) };
+    if (this.editing !== null) {
+      const sort = this.edit_hovered === "toggle_turn_status" ? null : this.edit_hovered;
+      return { render: this.editing, sort: sort ?? sortFor(sorts, this.editing) };
+    }
     if (this.hovered !== null) return { render: this.hovered, sort: sortFor(sorts, this.hovered) };
     return null;
   }
   confirm(current: AgentListMode, sorts?: SidebarSorts): ScopeChoice | null {
-    if (this.editing !== null) return { render: this.editing, sort: this.edit_hovered ?? sortFor(sorts, this.editing) };
-    return this.hovered;
+    if (this.edit_hovered === "toggle_turn_status") return this.edit_hovered;
+    return this.editing === null ? this.hovered : this.preview(current, sorts);
   }
-  draw(w: Writer, side: View, cols: number, rows: number, mode: AgentListMode, sorts?: SidebarSorts): void {
+  draw(
+    w: Writer,
+    side: View,
+    cols: number,
+    rows: number,
+    mode: AgentListMode,
+    sorts?: SidebarSorts,
+    turn_status = false,
+  ): void {
     const b = this.bounds(side, cols, rows),
-      needed = (this.editing !== null ? sort_page_rows : layout_rows.length) + 2;
+      needed = menuRows(this.editing) + 2;
     if (b.h < needed || b.w < 16) return;
     const body = new Writer();
-    this.drawCard(body, b, mode, sorts);
+    this.drawCard(body, b, mode, sorts, turn_status);
     this.transition.draw(w, body.s, b, cols, rows);
   }
-  private drawCard(w: Writer, b: Rect, mode: AgentListMode, sorts?: SidebarSorts): void {
+  private drawCard(
+    w: Writer,
+    b: Rect,
+    mode: AgentListMode,
+    sorts: SidebarSorts | undefined,
+    turn_status: boolean,
+  ): void {
     if (this.editing !== null) {
       const faint = new Style({ fg: "faint", bg: "surface" }).sgr(),
         strong = new Style({ fg: "strong", bg: "surface", bold: true }).sgr(),
@@ -4149,7 +4182,7 @@ export class ScopeMenu {
       const title_room = sat(b.x + b.w - 2, title_x);
       if (title_room > 2) {
         w.write(`\x1b[${b.y + 1};${title_x + 1}H${strong}`);
-        writeEllipsis(w, ` ${sortOptionsTitle()} `, title_room);
+        writeEllipsis(w, ` ${optionsTitle(this.editing)} `, title_room);
       }
       dropdown.row(w, b, 1, {
         text: renderTitle(this.editing),
@@ -4162,6 +4195,13 @@ export class ScopeMenu {
       sortOptions(active).forEach((opt, i) =>
         dropdown.row(w, b, 2 + i, { ...opt, hovered: this.edit_hovered === opt.sort }),
       );
+      if (isCompact(this.editing))
+        dropdown.row(w, b, 2 + sidebar_sorts.length, {
+          text: turnStatusLabel(),
+          note: turn_status ? i18n.t`On` : i18n.t`Off`,
+          current: false,
+          hovered: this.edit_hovered === "toggle_turn_status",
+        });
       w.write("\x1b[0m");
       return;
     }

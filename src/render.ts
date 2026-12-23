@@ -1512,11 +1512,17 @@ export function frame(
     cover(new Rect(box.x, box.y, box.width, box.height));
   }
   if (u.scope_menu) {
-    u.scope_menu.draw(w, side, width, height, u.prefs.agentListMode(), u.prefs.sidebar_sorts);
+    u.scope_menu.draw(
+      w,
+      side,
+      width,
+      height,
+      u.prefs.agentListMode(),
+      u.prefs.sidebar_sorts,
+      u.prefs.sidebar_turn_status,
+    );
     cover(
-      u.scope_menu.transition.active
-        ? ScopeMenu.bounds(side, width, height, false)
-        : u.scope_menu.bounds(side, width, height),
+      u.scope_menu.transition.active ? ScopeMenu.bounds(side, width, height) : u.scope_menu.bounds(side, width, height),
     );
   }
   const managed =

@@ -1,4 +1,4 @@
-import { isAgent, sameTarget, type Entry, type Target } from "./sidebar";
+import { isAgent, sameTarget, type Entry, type Target, type View } from "./sidebar";
 import { Dialog } from "./name_dialog";
 import type * as sidebarFocus from "./sidebar_focus";
 export { sameTarget };
@@ -47,16 +47,13 @@ export class Picker {
   list(entries: Entry[]) {
     return entries.filter(e => isAgent(e.target) && this.matches(e));
   }
-  reconcile(entries: Entry[], capacity: number) {
-    const i = indexOf(entries, this.selected) ?? 0;
-    this.selected = entries[i]?.target ?? null;
-    this.offset = Math.min(this.offset, Math.max(0, entries.length - capacity));
-    if (i < this.offset) this.offset = i;
-    else if (i >= this.offset + capacity) this.offset = i + 1 - capacity;
+  reconcile(view: View) {
+    const i = indexOf(view.entries, this.selected) ?? 0;
+    this.selected = view.entries[i]?.target ?? null;
+    this.offset = view.reveal(i);
   }
-  move(entries: Entry[], next: boolean, capacity: number) {
-    this.reconcile(entries, capacity);
-    this.selected = relative(entries, this.selected, next);
-    this.reconcile(entries, capacity);
+  move(view: View, next: boolean) {
+    this.selected = relative(view.entries, this.selected, next);
+    this.reconcile(view);
   }
 }

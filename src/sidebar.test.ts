@@ -1351,6 +1351,21 @@ test("a compact agent row shows its agent's mark before its name where the host 
   expect(view.fieldRect(viewerRef.pane(0, 1), [])!.x).toBe(plain.x + 2);
 });
 
+test("the provider mark on a compact name line leaves the full activity width below", () => {
+  const e = entry({
+    target: viewerRef.pane(0, 1),
+    provider: "claude",
+    compact: true,
+    state: "working",
+    turn_status: true,
+    activity: "Reading configuration",
+  });
+  const view = View.init(100, 30, true, 0, 1, null, 0, true).withEntries([e]);
+  view.supports_kitty_graphics = true;
+  const lines = hostText(draw(view, [e], [])).split("\n");
+  expect(lines[view.middle() + 3]).toContain(e.activity);
+});
+
 test("compact rows unpack the context percentage into letters before herding", () => {
   const e = entry({
     target: viewerRef.pane(0, 42),

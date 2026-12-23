@@ -2258,6 +2258,17 @@ export class Controller {
   }
   private setAgentScope(choice: sidebar.ScopeChoice): void {
     this.scope_preview_since = null;
+    if (choice === "toggle_turn_status") {
+      this.prefs.sidebar_turn_status = !this.prefs.sidebar_turn_status;
+      if (this.compactSidebar()) this.applySidebarLayout(this.prefs.sidebar_render, this.prefs.sidebar_sorts);
+      else this.dirty = true;
+      try {
+        preferences.update({ sidebar_turn_status: this.prefs.sidebar_turn_status });
+      } catch (error) {
+        this.notice((error as Error).message);
+      }
+      return;
+    }
     if (sidebar.isSortChoice(choice)) {
       this.scope_menu?.closeEdit();
       if (this.prefs.sidebarSort(choice.render) === choice.sort) {
@@ -2392,8 +2403,10 @@ export class Controller {
     if (
       saved &&
       (saved.sidebar_render !== this.prefs.sidebar_render ||
+        saved.sidebar_turn_status !== this.prefs.sidebar_turn_status ||
         JSON.stringify(saved.sidebar_sorts ?? {}) !== JSON.stringify(this.prefs.sidebar_sorts ?? {}))
     ) {
+      this.prefs.sidebar_turn_status = saved.sidebar_turn_status;
       this.applySidebarLayout(saved.sidebar_render, saved.sidebar_sorts, true);
     }
     if (saved) this.reportPreferences(reading.problems);
@@ -2908,6 +2921,7 @@ export class Controller {
           : "headless" in target && this.headless_notice === target.headless);
       const conversation = index.by_id.get(entry.conversation);
       if (conversation) entry.context = contextView(conversation.context);
+      entry.turn_status = this.prefs.sidebar_turn_status && entry.state === "working";
       if (shown && "pane" in target) entry.notes = this.review.noteCount(target.pane);
     }
     return rows.sort(
@@ -3537,12 +3551,12 @@ export class Controller {
     const entries = this.agentEntries(true);
     const picker = this.agent_picker!;
     const filtered = picker.list(entries);
-    picker.reconcile(filtered, this.sidebarView(filtered).capacity);
+    picker.reconcile(this.sidebarView(filtered));
     return filtered.map(entry => ({ ...entry, focused: sidebar.sameTarget(picker.selected, entry.target) }));
   }
   private moveAgentPicker(next: boolean): void {
     const entries = this.pickerEntries();
-    this.agent_picker!.move(entries, next, this.sidebarView(entries).capacity);
+    this.agent_picker!.move(this.sidebarView(entries), next);
     this.dirty = true;
   }
   private acceptAgentPicker(): void {
@@ -10486,6 +10500,7 @@ export class Controller {
         if (found?.kind === "edit") scope_menu.openEdit(found.render, this.prefs.sidebar_sorts);
         else if (found?.kind === "back") scope_menu.closeEdit();
         else if (found?.kind === "sort") this.setAgentScope({ render: found.render, sort: found.sort });
+        else if (found?.kind === "toggle_turn_status") this.setAgentScope(found.kind);
         else if (found?.kind === "render") this.setAgentScope(found.render);
         else if (side.hit(x, y).tag === "agent_scope" && !scope_menu.pinned) scope_menu.pinned = true;
         else this.closeMenu();
