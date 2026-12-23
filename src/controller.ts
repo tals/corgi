@@ -525,6 +525,8 @@ export class Controller {
   /** Removes a machine from this viewer and the saved ones, in a viewer that shows several. */
   onRemoveMachine: ((machine: Machine) => void) | null = null;
   onForwardPort: ((machine: Machine, anchor: { x: number; y: number }) => void) | null = null;
+  /** Whether the shown machine can show typing before it echoes. */
+  instant_ready = false;
   onConnectivity: (() => void) | null = null;
   paste_target: Paste | null = null;
   paste_progress: pasteProgress.State | null = null;
@@ -5347,6 +5349,12 @@ export class Controller {
           }
         }
         break;
+      case "instant-typing": {
+        await this.applySetup({ kind: "instant_typing", mode: act.value });
+        const mode = act.value;
+        this.notice(" " + i18n.t`Remote instant typing: ${mode}`);
+        return;
+      }
       case "setup":
         this.openSetup();
         break;
@@ -5629,6 +5637,7 @@ export class Controller {
       this.selection = null;
       this.dirty = true;
     }
+    this.updateInstant();
     term.send(bytes);
   }
   /** Re-encodes a host SGR report for the app in `rect`, in the protocol it
@@ -7913,6 +7922,21 @@ export class Controller {
     this.dirty = true;
     if (apply === null) return;
     switch (apply.kind) {
+      case "instant_typing":
+        this.host.prefs.instant_typing = apply.mode;
+        if (apply.dim !== undefined) this.host.prefs.dim_predictions = apply.dim;
+        // Turning it on or off drops every machine's previews.
+        for (const machine of this.machines) for (const pane of machine.runtime.panes) pane.terminal.resetPrediction();
+        this.updateInstant();
+        try {
+          preferences.update({
+            instant_typing: apply.mode,
+            ...(apply.dim === undefined ? {} : { dim_predictions: apply.dim }),
+          });
+        } catch (error) {
+          this.notice((error as Error).message);
+        }
+        return;
       case "language":
         this.prefs.language = apply.language;
         localeHost.initialize(apply.language);
@@ -12653,6 +12677,27 @@ export class Controller {
     if (due < Infinity) this.next_frame = Math.min(this.next_frame, Date.now() + Math.max(1, due - now));
     return shown;
   }
+  private updateInstant(): void {
+    const focus =
+      this.instant_ready &&
+      this.host.prefs.instant_typing === "auto" &&
+      !this.overlayOpen() &&
+      !this.copy_mode &&
+      !this.search_mode &&
+      this.input_state.paste === null &&
+      !this.reviewKeys() &&
+      !this.selection
+        ? this.focused()
+        : null;
+    for (const pane of this.runtime.panes) {
+      const eligible = pane === focus && !pane.dormant && !pane.restoring && pane.agent.attention !== "needs_input";
+      pane.terminal.instant(
+        eligible ? (pane.agent.provider ?? "terminal") : null,
+        `${pane.binding}:${pane.agent.conversation}:${pane.agent.session}`,
+        this.host.prefs.dim_predictions,
+      );
+    }
+  }
   frame(): string {
     const frame = this.compose(false);
     return typeof frame === "string" ? frame : frame.text();
@@ -12671,6 +12716,7 @@ export class Controller {
     if (this.paste_progress && Date.now() >= this.paste_progress.until) this.paste_progress = null;
     else if (this.paste_progress && this.paste_progress.until < Infinity)
       this.next_frame = Math.min(this.next_frame, this.paste_progress.until);
+    this.updateInstant();
     // Each frame lists its pictures anew; presenting it shows the host the change.
     const pictures = this.host.images.frame(this.cell_pixels ?? { width: 1, height: 1 });
     this.pictures = this.supports_kitty_graphics && this.cell_pixels ? pictures : null;

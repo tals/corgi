@@ -78,6 +78,15 @@ export class Stats {
   get timeoutMs(): number {
     return Math.max(10000, this.stallMs * 3);
   }
+  /** Input can wait for a sync and its surface read before pixels confirm it. */
+  get predictionMs(): number {
+    let peak = 0;
+    const latest = this.history.at(-1)?.at ?? 0;
+    for (let i = this.history.length - 1; i >= 0 && this.history[i].at >= latest - 60; i--) {
+      if (this.history[i].max > peak) peak = this.history[i].max;
+    }
+    return Math.min(30000, Math.max(750, 250 + 3 * this.mean + 4 * this.deviation, Math.round(peak * 1.5)));
+  }
 
   connections = 0;
   lastReceived: number | null = null;

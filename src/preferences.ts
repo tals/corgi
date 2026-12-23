@@ -66,6 +66,8 @@ export class Preferences {
   prefix: Prefix = defaultPrefix;
   /** Action overrides; omitted actions inherit the selected preset. */
   keys: keybindings.Config = {};
+  instant_typing: "auto" | "off" = "auto";
+  dim_predictions = true;
   onboarding_complete = false;
   /** Unset follows this viewer's locale; CORGI_LANG overrides an explicit choice. */
   language: locale.Locale | undefined = undefined;
@@ -140,6 +142,8 @@ const settings: readonly string[] = [
   "sidebar_sorts",
   "worktree_folder",
   "sidebar_position",
+  "instant_typing",
+  "dim_predictions",
 ];
 /** Something a file sets that this build skipped, or a file it can't read. */
 export type Problem = { file: string; text: string };
@@ -501,6 +505,7 @@ const enums = {
   preset: ["corgi", "tmux", "herdr", "cmux"],
   sidebar_position: sidebar_positions,
   sidebar_render: render_methods,
+  instant_typing: ["auto", "off"],
 } as const;
 /** config.json's fields, each read alone: one this build can't use keeps its
  * default and names itself, without costing the others. */
@@ -556,6 +561,10 @@ function readSettings(d: Record<string, any>, v: Preferences): Skipped[] {
     // A theme from a newer build falls back quietly.
     if (typeof d.theme !== "string") unexpected("theme");
     else v.theme = palette.parseTheme(d.theme) ?? undefined;
+  }
+  if ("dim_predictions" in d) {
+    if (typeof d.dim_predictions === "boolean") v.dim_predictions = d.dim_predictions;
+    else unexpected("dim_predictions");
   }
   if ("worktree_folder" in d) {
     const problem = typeof d.worktree_folder === "string" ? worktreeFolder.problem(d.worktree_folder) : null;

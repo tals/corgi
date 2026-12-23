@@ -141,3 +141,24 @@ test("latencyMs tracks round-trip time and jitter, ignores failures, and only ap
   expect(remote.machine.latency()).toBe(remote.stats.latencyMs);
   expect(remote.machine.timeout(150)).toBe(150 + remote.stats.latencyMs);
 });
+
+test("prediction budgets cover slow input and surface round trips and stay bounded", () => {
+  const stats = new Stats();
+  expect(stats.predictionMs).toBe(750);
+  for (let i = 0; i < 30; i++) stats.answer(2000, false, 1000 + i * 100);
+  expect(stats.predictionMs).toBeGreaterThan(6000);
+  const budget = stats.predictionMs;
+  stats.answer(90000, true, 5000);
+  expect(stats.predictionMs).toBe(budget);
+  for (let i = 0; i < 30; i++) stats.answer(60000, false, 6000 + i * 100);
+  expect(stats.predictionMs).toBe(30000);
+
+  // Recent latency spikes keep the prediction budget from expiring mid-spike, then decay once out of the 60s window.
+  const spiky = new Stats();
+  for (let i = 0; i < 20; i++) spiky.answer(200, false, 1000 + i * 100);
+  expect(spiky.predictionMs).toBeLessThan(1500);
+  spiky.answer(5300, false, 10_000);
+  expect(spiky.predictionMs).toBeGreaterThanOrEqual(7500);
+  for (let i = 0; i < 30; i++) spiky.answer(200, false, 80_000 + i * 1000);
+  expect(spiky.predictionMs).toBeLessThan(1500);
+});
