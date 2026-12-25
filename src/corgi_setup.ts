@@ -56,6 +56,8 @@ import * as modelSuggest from "./model_suggest";
 import { routeName } from "./model_series";
 import { milliTimestamp } from "./clock";
 import type { ShellStatus } from "./launch/command";
+import * as workspaceActivity from "./workspace_activity";
+import * as workspacesPage from "./workspaces_page";
 import {
   preferred_width as launcher_width,
   type Menu as LauncherMenu,
@@ -114,6 +116,7 @@ export const Summarizer = {
 export type Item =
   | "ui_style"
   | "readings"
+  | "workspaces"
   | "clever_corgi"
   | "theme"
   | "language"
@@ -137,6 +140,7 @@ type ListRow = Item | { heading: string } | null;
 /** The list, top to bottom. */
 const list = (): ListRow[] => [
   "ui_style",
+  "workspaces",
   "theme",
   "language",
   "keyboard",
@@ -168,6 +172,7 @@ export function refreshItems(): void {
 const labels = (): Record<Item, string> => ({
   ui_style: i18n.t`UI Style`,
   readings: i18n.t`Resources`,
+  workspaces: i18n.t`Workspaces`,
   clever_corgi: i18n.t`Clever Corgi`,
   theme: i18n.t`Theme`,
   language: i18n.t`Language`,
@@ -201,17 +206,24 @@ function reportSettings(s: Status, prefs: Preferences): bugReport.Settings {
     clever_corgi: bugReport.cleverCorgi(s),
   };
 }
+/** A slider's setting, as the preference it saves. */
+export type SliderId = "corgi_intensity" | "workspace_tint" | "workspace_active_tint";
 /** What Enter or a click asks the controller to do. */
 export type Apply =
   | { kind: "summaries"; choice: Summarizer; model?: string; account?: string }
   | { kind: "inference_use"; use: Use; on: boolean }
   | { kind: "readings" | "smart_links" | "auto_retry" | "ghostty"; on: boolean }
-  | { kind: "corgi_intensity"; value: number }
+  | { kind: SliderId; value: number }
   | { kind: "sidebar_position"; position: SidebarPosition }
   | { kind: "sidebar_style"; choice: sidebar.ScopeChoice }
   | { kind: "theme"; theme: palette.Theme }
   | { kind: "language"; language: i18n.Locale | undefined }
   | { kind: "shell"; entry: shellPicker.Entry }
+  | { kind: "auto_order"; on: boolean }
+  /** Every listed machine's active workspaces together on top, a choice of this computer. */
+  | { kind: "combine_active"; on: boolean }
+  /** A workspace auto-order threshold, in minutes; null for Off. */
+  | { kind: "auto_order_threshold"; field: workspacesPage.Threshold; minutes: number | null }
   | { kind: "preset"; preset: km.Preset }
   | { kind: "prefix" }
   | { kind: "keymap" }
@@ -244,10 +256,10 @@ export type Hit =
   | { models: { x: number; y: number } }
   | { picker: importPicker.Hit }
   | { manager: Rect }
-  | { intensity: number }
+  | { slider: SliderId; value: number }
   | { url: string };
 
-interface Option {
+export interface Option {
   label: string;
   detail: string;
   runs?: dropdown.Run[];
@@ -269,6 +281,8 @@ interface Option {
   swatch?: palette.Theme;
   /** A toggle in a group: On or Off at the right edge, as in the list. */
   toggle?: boolean;
+  /** A toggle whose name starts in the marks' column, beside sliders and choices. */
+  flush?: boolean;
   /** An icon before a toggle's name, where other options keep their mark. */
   glyph?: string;
   /** A dropdown in a group: the choice in use at the right edge, green while
@@ -281,6 +295,8 @@ interface Option {
   sidebar_render?: sidebar.RenderMethod;
   sidebar_sort?: sidebar.Sort;
   slider?: number;
+  /** The setting `slider` shows. */
+  slider_id?: SliderId;
   art?: number;
 }
 /** What the viewer found out about its terminal, for Terminal capabilities. */
@@ -303,7 +319,7 @@ const paste_found: Record<ClipboardState["support"], Found> = {
   denied: "fix",
   unsupported: "no",
 };
-type Line =
+export type Line =
   | { tag: "title" | "lead" | "note" | "warn"; text: string }
   /** One line under a setting in a group, aligned with its name. */
   | { tag: "brief"; text: string; tone?: "muted" | "warm" }
@@ -321,7 +337,7 @@ type Line =
   | { tag: "rule" }
   | { tag: "group_rule"; edge: "top" | "middle" | "bottom"; text?: string; button?: "back" }
   | { tag: "group_subtitle"; text: string }
-  | { tag: "intensity" | "intensity_ends" }
+  | { tag: "intensity" | "intensity_ends"; slider: SliderId }
   | { tag: "corgi_preview"; row: number }
   | { tag: "art"; option: Option; index: number; row: number }
   /** A row of a setting's mini keymap: what a key does, and the key. */
@@ -570,6 +586,11 @@ export class Menu implements LinkSource {
   smart_links = true;
   /** Whether the daemon starts a turn again that failed on an overloaded model. */
   auto_retry = true;
+  /** The daemon's workspace auto-order; null for one too old to have it. */
+  auto_order: workspaceActivity.Settings | null = null;
+  /** Every other connected machine's auto-order, null when too old for it,
+   * and whether it turned down the last change this viewer sent. */
+  auto_order_others: { name: string; order: workspaceActivity.Settings | null; rejected: boolean }[] = [];
   /** The worktree folder template being typed, while Source control edits it. */
   editing: Dialog | null = null;
   /** A project the worktree folder's preview places a branch in; an example when null. */
@@ -656,7 +677,7 @@ export class Menu implements LinkSource {
     return result === "pick" ? cleverApply(s, p, this.agents?.preview) : null;
   }
   /** Pointer adjustments preview until release, then save once. */
-  private intensity_drag: number | null = null;
+  private slider_drag: { id: SliderId; value: number } | null = null;
   /** The view whose sticky sort options are open in UI Style's Sidebar style box, or null. */
   private sidebar_edit: sidebar.RenderMethod | null = null;
   /** The view whose inline sort/chevron is under the pointer. */
@@ -693,13 +714,17 @@ export class Menu implements LinkSource {
     this.log = null;
     this.log_card = null;
     this.clearAim();
-    this.intensity_drag = null;
+    this.slider_drag = null;
     this.sidebar_edit = null;
     this.sidebar_hover_sort = null;
     this.import_picker.close();
   }
+  /** A slider's value as shown: the drag's while it lasts, else the saved one. */
+  previewSlider(id: SliderId, prefs: Preferences): number {
+    return this.slider_drag?.id === id ? this.slider_drag.value : prefs[id];
+  }
   previewIntensity(prefs: Preferences): number {
-    return this.intensity_drag ?? prefs.corgi_intensity;
+    return this.previewSlider("corgi_intensity", prefs);
   }
   previewSidebar(s: Status, prefs: Preferences): sidebar.AgentListMode | null {
     if (this.item !== "ui_style" || this.focus !== "options") return null;
@@ -728,16 +753,27 @@ export class Menu implements LinkSource {
   tickSidebar(now: number): boolean {
     return this.sidebar_slide.tick(now);
   }
-  draggingIntensity(): boolean {
-    return this.intensity_drag !== null;
+  draggingSlider(): boolean {
+    return this.slider_drag !== null;
   }
-  /** Whether the options' cursor is on the intensity slider, which takes ← and →. */
+  /** The slider the options' cursor is on, which takes ← and →; undefined off one. */
+  private sliderHere(s: Status, prefs: Preferences): SliderId | undefined {
+    const o = this.focus === "options" ? this.options(s, prefs)[this.cursor] : undefined;
+    return o?.disabled ? undefined : o?.slider_id;
+  }
+  /** Whether slider `id` is shown dimmed, taking no keys, clicks or drags. */
+  private sliderDimmed(id: SliderId, s: Status, prefs: Preferences): boolean {
+    return this.options(s, prefs).find(o => o.slider_id === id)?.disabled === true;
+  }
+  /** Whether the options' cursor is on a slider. */
   private onSlider(s: Status, prefs: Preferences): boolean {
-    return this.focus === "options" && this.options(s, prefs)[this.cursor]?.slider !== undefined;
+    return this.sliderHere(s, prefs) !== undefined;
   }
-  intensityKey(key: keys.Key | null, s: Status, prefs: Preferences): Apply | null {
-    if (!this.onSlider(s, prefs)) return null;
-    const current = this.previewIntensity(prefs);
+  /** Steps the slider under the cursor; null when the key or the cursor isn't for one. */
+  sliderKey(key: keys.Key | null, s: Status, prefs: Preferences): Apply | null {
+    const id = this.sliderHere(s, prefs);
+    if (id === undefined) return null;
+    const current = this.previewSlider(id, prefs);
     let value: number;
     switch (key) {
       case "left":
@@ -755,19 +791,22 @@ export class Menu implements LinkSource {
       default:
         return null;
     }
-    this.intensity_drag = null;
-    return { kind: "corgi_intensity", value };
+    this.slider_drag = null;
+    return { kind: id, value };
   }
-  dragIntensity(cols: number, rows: number, x: number): void {
+  dragSlider(cols: number, rows: number, x: number): void {
     const l = this.rest(cols, rows);
-    if (l && this.intensity_drag !== null) this.intensity_drag = this.intensityAt(l, x);
+    // A slider dimmed mid-drag, as auto-order turning off elsewhere, lets go.
+    if (this.slider_drag && workspacesPage.sliderDimmed(this.slider_drag.id, this.auto_order)) this.slider_drag = null;
+    if (l && this.slider_drag !== null) this.slider_drag.value = this.sliderAt(l, x);
   }
-  finishIntensity(): Apply | null {
-    const value = this.intensity_drag;
-    this.intensity_drag = null;
-    return value === null ? null : { kind: "corgi_intensity", value };
+  finishSlider(): Apply | null {
+    const drag = this.slider_drag;
+    this.slider_drag = null;
+    if (drag === null || workspacesPage.sliderDimmed(drag.id, this.auto_order)) return null;
+    return { kind: drag.id, value: drag.value };
   }
-  private intensityAt(l: Layout, x: number): number {
+  private sliderAt(l: Layout, x: number): number {
     const t = settingRow.track(l.options.x, l.options.w);
     return clamp(Math.round(((x - t.start) * 20) / Math.max(1, t.end - t.start)) * 5, 0, 100);
   }
@@ -1001,8 +1040,8 @@ export class Menu implements LinkSource {
       this.log = null;
       return true;
     }
-    if (this.intensity_drag !== null) {
-      this.intensity_drag = null;
+    if (this.slider_drag !== null) {
+      this.slider_drag = null;
       return true;
     }
     if (this.sidebar_edit !== null) {
@@ -1098,11 +1137,11 @@ export class Menu implements LinkSource {
       this.back();
       return null;
     }
-    if ("intensity" in hit) {
+    if ("slider" in hit) {
       this.sidebar_edit = null;
       this.focus = "options";
-      this.cursor = this.options(s, prefs).findIndex(o => o.slider !== undefined);
-      this.intensity_drag = hit.intensity;
+      this.cursor = this.options(s, prefs).findIndex(o => o.slider_id === hit.slider);
+      this.slider_drag = { id: hit.slider, value: hit.value };
       return null;
     }
     // A click away from the field drops what it typed.
@@ -1291,7 +1330,8 @@ export class Menu implements LinkSource {
     // A click on the field's box is a click on the field.
     const box = lines[row]?.tag === "box" ? (lines[row] as { edge: string }).edge : null,
       line = box === "top" ? lines[row + 1] : box === "bottom" ? lines[row - 1] : lines[row];
-    if (line?.tag === "intensity") return { intensity: this.intensityAt(l, x) };
+    if (line?.tag === "intensity")
+      return this.sliderDimmed(line.slider, s, prefs) ? null : { slider: line.slider, value: this.sliderAt(l, x) };
     if (line?.tag === "group_rule" && line.button === "back") {
       const span = groupBackSpan(groupInterior(l));
       return x >= span.x && x < span.x + span.w ? { sidebar_back: true } : null;
@@ -1531,15 +1571,17 @@ export class Menu implements LinkSource {
         case "intensity": {
           const t = settingRow.track(x, width),
             span = sat(t.end, t.start),
-            thumb = Math.round((this.previewIntensity(prefs) * span) / 100);
-          w.write(at(t.start, y) + graph + "━".repeat(thumb));
-          w.write((this.onSlider(s, prefs) ? bright : graph) + "●" + border + "─".repeat(sat(span, thumb)));
+            thumb = Math.round((this.previewSlider(line.slider, prefs) * span) / 100),
+            here = this.sliderHere(s, prefs) === line.slider,
+            ink = this.sliderDimmed(line.slider, s, prefs) ? panel : graph;
+          w.write(at(t.start, y) + ink + "━".repeat(thumb));
+          w.write((here ? bright : ink) + "●" + border + "─".repeat(sat(span, thumb)));
           return;
         }
         case "intensity_ends": {
           const t = settingRow.track(x, width),
-            bright_end = i18n.t`100 Bright`;
-          w.write(at(t.start, y) + panel + i18n.t`0 Off` + at(t.end + 1 - displayWidth(bright_end), y) + bright_end);
+            full = line.slider === "corgi_intensity" ? i18n.t`100 Bright` : i18n.t`100 Strong`;
+          w.write(at(t.start, y) + panel + i18n.t`0 Off` + at(t.end + 1 - displayWidth(full), y) + full);
           return;
         }
         case "corgi_preview": {
@@ -1890,7 +1932,8 @@ export class Menu implements LinkSource {
       x0 = x + 2,
       right = x + width - 1;
     if (o.art) return this.drawArt(w, o, line.index, 0, x, width, y);
-    if (o.slider !== undefined) return settingRow.drawLevel(w, x, y, width, o.label, o.slider, here);
+    if (o.slider !== undefined)
+      return settingRow.drawLevel(w, x, y, width, o.label, o.slider, here, o.disabled, o.detail);
     if (o.toggle !== undefined)
       return settingRow.drawToggle(w, x, y, width, {
         label: o.label,
@@ -1898,6 +1941,8 @@ export class Menu implements LinkSource {
         here,
         disabled: o.disabled,
         glyph: o.glyph,
+        detail: o.detail,
+        flush: o.flush,
       });
     if (o.choice !== undefined) return settingRow.drawChoice(w, x, y, width, o.label, o.choice.text, o.choice.on, here);
     if (o.edit) return this.drawField(w, x0, y, right, prefs);
@@ -2019,17 +2064,22 @@ export class Menu implements LinkSource {
     if (out.length > l.body && out.some(line => line.tag === "chart"))
       out = this.wrapped(s, prefs, l, { ...fit, chart: false });
     if (out.length <= l.body) return out;
+    // A slider's track and endpoints go with its option.
+    const track = (line: Line | undefined) => line?.tag === "intensity" || line?.tag === "intensity_ends";
     const first = out.findIndex(line => line.tag === "option"),
-      last = out.findLastIndex(line => line.tag === "option" || line.tag === "art"),
+      last = out.findLastIndex(line => line.tag === "option" || line.tag === "art" || track(line)),
       kept = first < 0 ? out : out.slice(0, last + 1);
     if (kept.length <= l.body || first < 0) return kept.slice(0, l.body);
     const head = kept.slice(0, Math.min(first, l.body - 1)),
       options = kept.slice(first),
-      span = l.body - head.length,
-      cursor = options.findLastIndex(
-        line => (line.tag === "option" || line.tag === "art") && line.index === this.cursor,
-      ),
-      start = Math.min(Math.max(0, cursor - span + 1), options.length - span);
+      span = l.body - head.length;
+    const cursor = options.findLastIndex(
+      line => (line.tag === "option" || line.tag === "art") && line.index === this.cursor,
+    );
+    // The cursor's row stays in view; a slider's track and ends follow it as far as there's room.
+    let end = cursor;
+    while (track(options[end + 1])) end++;
+    const start = Math.max(0, Math.min(cursor, end - span + 1, options.length - span));
     return head.concat(options.slice(start, start + span));
   }
   /** Frame pacing under Terminal capabilities: how fast the host answers, charted when `chart`. */
@@ -2193,9 +2243,10 @@ export class Menu implements LinkSource {
             apply: null,
             action: i18n.t`adjust`,
             slider: this.previewIntensity(prefs),
+            slider_id: "corgi_intensity",
           }),
-          { tag: "intensity" },
-          { tag: "intensity_ends" },
+          { tag: "intensity", slider: "corgi_intensity" },
+          { tag: "intensity_ends", slider: "corgi_intensity" },
           blank,
           { tag: "caption", text: i18n.t`Preview` },
           ...Array.from({ length: 7 }, (_, row): Line => ({ tag: "corgi_preview", row })),
@@ -2209,6 +2260,13 @@ export class Menu implements LinkSource {
           blank,
           { tag: "note", text: i18n.t`Sampling stops once every viewer turns it off.` },
         ];
+      case "workspaces":
+        return workspacesPage.lines({
+          auto_order: this.auto_order,
+          others: this.auto_order_others,
+          prefs,
+          preview: id => this.previewSlider(id, prefs),
+        });
       case "clever_corgi": {
         const second = note(s.choice, s);
         return [
@@ -2561,6 +2619,8 @@ export class Menu implements LinkSource {
     switch (item) {
       case "readings":
         return flag(prefs.resources.enabled);
+      case "workspaces":
+        return this.auto_order ? flag(this.auto_order.enabled) : { text: "", tone: "faint" };
       case "clever_corgi":
         return { text: "", tone: "faint" };
       case "theme":
@@ -2630,7 +2690,7 @@ export class Menu implements LinkSource {
     if (this.onSlider(s, prefs))
       return [
         ["home", i18n.t`off`],
-        ["end", i18n.t`bright`],
+        ["end", this.sliderHere(s, prefs) === "corgi_intensity" ? i18n.t`bright` : i18n.t`strong`],
         ["↑↓", i18n.t`move`],
         ["←→", i18n.t`adjust`],
         ["esc", i18n.t`back`],

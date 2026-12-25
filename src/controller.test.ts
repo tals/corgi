@@ -50,6 +50,7 @@ import * as viewer from "./viewer";
 import { agent, type Pane } from "./mirror";
 import * as summaries from "./review/summaries";
 import * as sidebar from "./sidebar";
+import * as workspaceRows from "./workspace_rows";
 import * as render from "./render";
 import * as modelPicker from "./model_picker";
 import * as subprocess from "./subprocess";
@@ -388,6 +389,13 @@ test.each(setupItems)("Escape closes setup from %s", async item => {
   menu.openOptions(s.runtime.inference, s.prefs);
   s.corgi_setup = menu;
   try {
+    // Without auto-order settings, Workspaces opens on its tint slider, which
+    // the first Escape leaves for the list.
+    if (item === "workspaces") {
+      await s.input(bytes("\x1b[27u"));
+      expect(s.corgi_setup).toBe(menu);
+      expect(menu.focus).toBe("list");
+    }
     await s.input(bytes("\x1b[27u"));
     expect(s.corgi_setup).toBeNull();
   } finally {
@@ -458,7 +466,7 @@ test("setup previews intensity drags and saves once on release, including outsid
     for (let y = 0; y < 30 && !point; y++)
       for (let x = 0; x < 100; x++) {
         const hit = menu.hit(100, 30, x, y, s.runtime.inference, s.prefs);
-        if (hit && "intensity" in hit && hit.intensity === 0) {
+        if (hit && "slider" in hit && hit.slider === "corgi_intensity" && hit.value === 0) {
           point = { x, y };
           break;
         }
@@ -486,6 +494,82 @@ test("setup previews intensity drags and saves once on release, including outsid
     expect(menu.focus).toBe("list");
     await s.input(bytes("\x1b[27u"));
     expect(s.corgi_setup).toBeNull();
+  } finally {
+    update.mockRestore();
+    viewer.close(s);
+  }
+});
+test("setup previews workspace tint drags and saves once on release, leaving the corgi alone", async () => {
+  const update = spyOn(preferences, "update").mockImplementation(() => {});
+  const s = controller();
+  s.receiveSnapshot(folders("/a"));
+  s.width = 100;
+  s.height = 30;
+  s.input_state.attached = true;
+  s.corgi_setup = SetupMenu.open();
+  const menu: SetupMenu = s.corgi_setup;
+  menu.item = "workspaces";
+  menu.openOptions(s.runtime.inference, s.prefs);
+  const bar = (value: number) => {
+    for (let y = 0; y < 30; y++)
+      for (let x = 0; x < 100; x++) {
+        const hit = menu.hit(100, 30, x, y, s.runtime.inference, s.prefs);
+        if (hit && "slider" in hit && hit.slider === "workspace_tint" && hit.value === value) return { x, y };
+      }
+    return null;
+  };
+  try {
+    const point = bar(0);
+    expect(point).not.toBeNull();
+    await mouseInput(s, `\x1b[<0;${point!.x + 1};${point!.y + 1}M`);
+    expect(menu.previewSlider("workspace_tint", s.prefs)).toBe(0);
+    await mouseInput(s, "\x1b[<32;150;35M");
+    // The sidebar shows the dragged value before anything is saved.
+    expect(menu.previewSlider("workspace_tint", s.prefs)).toBe(100);
+    expect(s.prefs.workspace_tint).toBe(0);
+    expect(update).not.toHaveBeenCalled();
+    await mouseInput(s, "\x1b[<0;150;35m");
+    expect(s.prefs.workspace_tint).toBe(100);
+    expect(s.prefs.corgi_intensity).toBe(50);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenLastCalledWith({ workspace_tint: 100 });
+    // Releasing on the value already saved saves nothing.
+    const full = bar(100);
+    expect(full).not.toBeNull();
+    await mouseInput(s, `\x1b[<0;${full!.x + 1};${full!.y + 1}M`);
+    await mouseInput(s, `\x1b[<0;${full!.x + 1};${full!.y + 1}m`);
+    expect(s.prefs.workspace_tint).toBe(100);
+    expect(update).toHaveBeenCalledTimes(1);
+    // Keys step the slider under the cursor, which the click put there.
+    await s.input(bytes("\x1b[D"));
+    expect(s.prefs.workspace_tint).toBe(95);
+    expect(update).toHaveBeenLastCalledWith({ workspace_tint: 95 });
+    expect(s.prefs.corgi_intensity).toBe(50);
+  } finally {
+    update.mockRestore();
+    viewer.close(s);
+  }
+});
+test("setup saves the active tint from its keys, apart from the workspace tint", async () => {
+  const update = spyOn(preferences, "update").mockImplementation(() => {});
+  const s = controller();
+  s.receiveSnapshot(folders("/a"));
+  s.width = 100;
+  s.height = 30;
+  s.input_state.attached = true;
+  s.corgi_setup = SetupMenu.open();
+  const menu: SetupMenu = s.corgi_setup;
+  menu.item = "workspaces";
+  menu.auto_order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 };
+  menu.openOptions(s.runtime.inference, s.prefs);
+  try {
+    // From the stale time in use, up past the switch wraps to the active workspaces tint, last.
+    for (let i = 0; i < 3; i++) await s.input(bytes("\x1b[A"));
+    await s.input(bytes("\x1b[C"));
+    expect(s.prefs.workspace_active_tint).toBe(5);
+    expect(s.prefs.workspace_tint).toBe(0);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenLastCalledWith({ workspace_active_tint: 5 });
   } finally {
     update.mockRestore();
     viewer.close(s);
@@ -522,6 +606,311 @@ function paneless() {
   };
 }
 
+test("setup's auto-order choices go to the daemon, and thresholds out of order are explained", async () => {
+  const sent: unknown[] = [];
+  let order = { enabled: false, pause_after: 5, stale_after: 10, archive_after: 480 };
+  const s: any = new Controller(
+    transport(async (op, fields: any) => {
+      if (op !== "workspace_auto_order.configure") throw Error("UnexpectedRequest");
+      sent.push(fields);
+      const next = { ...order, ...fields };
+      if (next.pause_after >= next.stale_after) return { err: "InvalidThresholds" };
+      order = next;
+      return { ok: true, workspace_auto_order: order };
+    }),
+  );
+  const apply = async (value: object) => {
+    await Reflect.get(s, "applySetup").call(s, value);
+    await s.settle();
+  };
+  try {
+    s.receiveSnapshot({ ...folders("/a"), workspace_auto_order: order });
+    await apply({ kind: "auto_order", on: true });
+    expect(s.runtime.workspace_auto_order.enabled).toBe(true);
+    expect(s.message).toBe(" Auto-order workspaces on");
+    await apply({ kind: "auto_order_threshold", field: "archive_after", minutes: null });
+    expect(s.runtime.workspace_auto_order.archive_after).toBeNull();
+    // Setup grays such a choice out; one that slips through is refused and explained.
+    await apply({ kind: "auto_order_threshold", field: "stale_after", minutes: 5 });
+    expect(s.message).toBe(" Stale after must be longer than the pause and shorter than archive after");
+    expect(s.runtime.workspace_auto_order.stale_after).toBe(10);
+    // Each change carries every value setup shows, never the pause.
+    expect(sent).toEqual([
+      { enabled: true, stale_after: 10, archive_after: 480 },
+      { enabled: true, stale_after: 10, archive_after: 0 },
+      { enabled: true, stale_after: 5, archive_after: 0 },
+    ]);
+  } finally {
+    viewer.close(s);
+  }
+});
+/** A viewer showing folder "/a" here and, on another machine ordering by
+ * activity, W1, W2 and a stale W3. `answer` takes each workspace.move that
+ * machine's daemon receives; snapshots show `order`, its order. */
+function activityMachines(answer: (target: number, before: number) => Promise<unknown>) {
+  const s = controller(),
+    sent: unknown[] = [],
+    model = { nodes: [], tabs: [], revision: 0 },
+    machine = {
+      order: [1, 2, 3],
+      snapshot: () => ({
+        workspace_auto_order: { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 },
+        workspaces: machine.order.map(id => ({ id, name: `W${id}`, cwd: "/w", model, stale_step: id === 3 ? 2 : 0 })),
+      }),
+    },
+    other = new Machine(
+      {
+        request: transport(async (op, fields: any) => {
+          if (op === "session.snapshot") return machine.snapshot();
+          sent.push([op, fields.command]);
+          const { target, before } = fields.command["workspace.move"];
+          return answer(target, before);
+        }).request,
+      },
+      "work",
+      true,
+    );
+  s.adopt(other);
+  s.receiveSnapshot(folders("/a"));
+  s.receiveSnapshot(machine.snapshot(), other);
+  const ids = s.workspaceRows(true).map((row: any) => row.id);
+  return {
+    s,
+    other,
+    machine,
+    sent,
+    names: (): string[] => s.workspaceRows(true).map((row: any) => row.name),
+    /** Drops the row at `source` above the one at `index`, or last. */
+    drop(source: number, index: number) {
+      const drag = {
+        drop: { index, y: 0 },
+        ids,
+        source,
+        before: () => (index === ids.length ? ids[source] : ids[index]),
+      };
+      Reflect.get(s, "dropWorkspace").call(s, drag);
+    },
+    settled: () => Promise.all([s.tasks.idle(), other.tasks.idle()]),
+  };
+}
+test("a workspace joins the active band only while its machine orders by activity and it is active", async () => {
+  const at = activityMachines(async () => ({ ok: true, result: {} }));
+  const band = (machine?: Machine): [string, boolean][] =>
+    at.s.workspaceEntries(machine).map((entry: sidebar.WorkspaceEntry<number>) => [entry.name, entry.active_group]);
+  try {
+    // Here auto-order is off; there it is on, so only that block has a band.
+    expect(band()).toEqual([["/a", false]]);
+    expect(band(at.other)).toEqual([
+      ["W1", true],
+      ["W2", true],
+      ["W3", false],
+    ]);
+    // An archived workspace still listed, as the one in view is, stays out.
+    const order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 },
+      model = { nodes: [], tabs: [], revision: 0 },
+      items = (archived: number[]) =>
+        [1, 2, 3].map(id => ({
+          id,
+          name: `W${id}`,
+          cwd: "/w",
+          model,
+          stale_step: id === 3 ? 2 : 0,
+          archived: archived.includes(id),
+        }));
+    at.s.receiveSnapshot({ workspace_auto_order: order, workspaces: items([1]) }, at.other);
+    expect(band(at.other)).toEqual([
+      ["W1", false],
+      ["W2", true],
+      ["W3", false],
+    ]);
+    // With auto-order off there, nothing is.
+    at.s.receiveSnapshot({ workspace_auto_order: { ...order, enabled: false }, workspaces: items([]) }, at.other);
+    expect(band(at.other)).toEqual([
+      ["W1", false],
+      ["W2", false],
+      ["W3", false],
+    ]);
+  } finally {
+    viewer.close(at.s);
+  }
+});
+test("across machines, a drop within one ordering by activity keeps its groups and reaches its daemon", async () => {
+  const at = activityMachines(async (target, before) => {
+    const order = at.machine.order.filter(id => id !== target),
+      index = before === target ? order.length : order.indexOf(before);
+    order.splice(index, 0, target);
+    at.machine.order = order;
+    return { ok: true, result: {} };
+  });
+  const save = spyOn(preferences, "update").mockImplementation(() => {});
+  try {
+    expect(at.names()).toEqual(["/a", "W1", "W2", "W3"]);
+    // Last, or anywhere for the stale one: refused, nothing sent.
+    at.drop(1, 4);
+    at.drop(3, 0);
+    await at.settled();
+    expect(at.sent).toEqual([]);
+    expect(at.names()).toEqual(["/a", "W1", "W2", "W3"]);
+    // Above W3, the slot after the last active one: the daemon hears of it.
+    at.drop(1, 3);
+    await at.settled();
+    expect(at.sent).toEqual([["session.command", { "workspace.move": { target: 1, before: 3 } }]]);
+    expect(at.names()).toEqual(["/a", "W2", "W1", "W3"]);
+    // Above another machine's row: it lands above the next of its own.
+    at.drop(2, 0);
+    await at.settled();
+    expect(at.sent.at(-1)).toEqual(["session.command", { "workspace.move": { target: 2, before: 1 } }]);
+    expect(at.names()).toEqual(["W2", "/a", "W1", "W3"]);
+    expect(at.s.message).toBe("");
+  } finally {
+    save.mockRestore();
+    viewer.close(at.s);
+    at.other.runtime.destroy();
+  }
+});
+test("across machines, a move the daemon drops snaps back quietly, and one whose reply is lost says so", async () => {
+  let reply = Promise.withResolvers<unknown>();
+  // The daemon drops the move, as one whose groups have changed does.
+  const at = activityMachines(() => reply.promise);
+  const save = spyOn(preferences, "update").mockImplementation(() => {});
+  try {
+    at.drop(2, 1);
+    // Shown at once, before the daemon answers.
+    expect(at.names()).toEqual(["/a", "W2", "W1", "W3"]);
+    reply.resolve({ ok: true, result: {} });
+    await at.settled();
+    expect(at.sent).toEqual([["session.command", { "workspace.move": { target: 2, before: 1 } }]]);
+    expect(at.names()).toEqual(["/a", "W1", "W2", "W3"]);
+    expect(at.s.message).toBe("");
+    reply = Promise.withResolvers<unknown>();
+    at.drop(2, 1);
+    expect(at.names()).toEqual(["/a", "W2", "W1", "W3"]);
+    reply.reject(Error("ConnectionClosed"));
+    await at.settled();
+    expect(at.names()).toEqual(["/a", "W1", "W2", "W3"]);
+    expect(at.s.message).toBe(" Connection lost before the reply; check before trying again");
+  } finally {
+    save.mockRestore();
+    viewer.close(at.s);
+    at.other.runtime.destroy();
+  }
+});
+test("a workspace auto-order archives is named in a notice, on any machine", () => {
+  const s = controller(),
+    other = new Machine({ request: transport(async () => ({})).request }, "work", true);
+  s.adopt(other);
+  const archived = (snapshot: any, id: number, auto: boolean) => {
+    snapshot.workspaces[id - 1].archived = true;
+    snapshot.workspaces[id - 1].auto_archived = auto;
+    return snapshot;
+  };
+  try {
+    s.receiveSnapshot(folders("/a", "/b", "/c"));
+    s.receiveSnapshot(folders("/w", "/x"), other);
+    expect(s.message).toBe("");
+    // A manual archive says nothing.
+    s.receiveSnapshot(archived(folders("/a", "/b", "/c"), 3, false));
+    expect(s.message).toBe("");
+    s.receiveSnapshot(archived(archived(folders("/a", "/b", "/c"), 3, false), 2, true));
+    expect(s.message).toBe(" Auto-archived /b");
+    s.message = "";
+    // Only the change is news.
+    s.receiveSnapshot(archived(archived(folders("/a", "/b", "/c"), 3, false), 2, true));
+    expect(s.message).toBe("");
+    s.receiveSnapshot(archived(folders("/w", "/x"), 2, true), other);
+    expect(s.message).toBe(" Auto-archived /x");
+  } finally {
+    viewer.close(s);
+    other.runtime.destroy();
+  }
+});
+test("a workspace auto-order moves fades out and in; a drag drop and an auto-archive behave as the user sees them", async () => {
+  const s: any = new Controller(transport(async () => ({ ok: true, result: {} })));
+  s.machine.profiles.loaded = true;
+  const order = { enabled: true, pause_after: 5, stale_after: 10, archive_after: 480 },
+    snapshot = (...ids: number[]) => {
+      const all = folders("/a", "/b", "/c", "/d");
+      return { ...all, workspaces: ids.map(id => all.workspaces[id - 1]), workspace_auto_order: order };
+    },
+    shown = () => s.workspaceRows().map((row: sidebar.WorkspaceEntry) => [row.name, row.fade]),
+    frame = (ms: number) => {
+      clock.advance(ms);
+      s.frame();
+    },
+    d = workspaceRows.State.duration_ms;
+  setSystemTime(new Date(1000));
+  try {
+    s.receiveSnapshot(snapshot(1, 2, 3, 4));
+    s.frame();
+    expect(shown()).toEqual([
+      ["/a", null],
+      ["/b", null],
+      ["/c", null],
+      ["/d", null],
+    ]);
+    expect(s.frameDelay()).not.toBe(30);
+    // /b goes stale: it fades out where it was, the others hold still.
+    s.receiveSnapshot(snapshot(1, 3, 4, 2));
+    expect(shown()).toEqual([
+      ["/a", null],
+      ["/b", 0],
+      ["/c", null],
+      ["/d", null],
+    ]);
+    expect(s.frameDelay()).toBe(30);
+    frame(d / 2);
+    expect(shown()[1]).toEqual(["/b", 0.5]);
+    // Clicks meanwhile find the cards where they are drawn.
+    expect(s.workspaceIds().map((id: viewerRef.Workspace) => viewerRef.parts(id).id)).toEqual([1, 2, 3, 4]);
+    frame(d / 2);
+    expect(shown()).toEqual([
+      ["/a", null],
+      ["/c", null],
+      ["/d", null],
+      ["/b", 1],
+    ]);
+    frame(d / 2);
+    expect(shown()[3]).toEqual(["/b", 0.5]);
+    frame(d / 2);
+    expect(shown().map(([, fade]: [string, number | null]) => fade)).toEqual([null, null, null, null]);
+    expect(s.frameDelay()).not.toBe(30);
+    // A drop shows where it lands at once.
+    const ids = s.workspaceIds();
+    Reflect.get(s, "dropWorkspace").call(s, {
+      drop: { index: 0, y: 0 },
+      ids,
+      source: 1,
+      before: () => ids[0],
+    });
+    expect(shown()).toEqual([
+      ["/c", null],
+      ["/a", null],
+      ["/d", null],
+      ["/b", null],
+    ]);
+    expect(s.frameDelay()).not.toBe(30);
+    await s.tasks.idle();
+    s.receiveSnapshot(snapshot(3, 1, 4, 2));
+    expect(shown().map(([, fade]: [string, number | null]) => fade)).toEqual([null, null, null, null]);
+    // An auto-archived workspace fades out before the gap closes.
+    const archived = snapshot(3, 1, 4, 2);
+    Object.assign(archived.workspaces[3], { archived: true, auto_archived: true });
+    s.receiveSnapshot(archived);
+    expect(shown()).toEqual([
+      ["/c", null],
+      ["/a", null],
+      ["/d", null],
+      ["/b", 0],
+    ]);
+    frame(d);
+    expect(shown().map(([name]: [string]) => name)).toEqual(["/c", "/a", "/d"]);
+    expect(s.frameDelay()).not.toBe(30);
+  } finally {
+    setSystemTime();
+    clock.reset();
+    viewer.close(s);
+  }
+});
 test("attention passes over archived workspaces", async () => {
   const s = controller(),
     snapshot: any = folders("/a", "/b", "/c");

@@ -60,6 +60,10 @@ export interface Toggle {
   /** All dim while it can't change. */
   disabled?: boolean;
   glyph?: string;
+  /** A quiet word after the name, where it fits. */
+  detail?: string;
+  /** The name starts in the marks' column, as a slider's does, with no room for a glyph. */
+  flush?: boolean;
 }
 /** An on/off setting's row: its name, and On or Off at the right edge. */
 export function drawToggle(w: Writer, x: number, y: number, width: number, t: Toggle): void {
@@ -76,6 +80,8 @@ export function drawToggle(w: Writer, x: number, y: number, width: number, t: To
     t.on ? "● " + i18n.t`On` : "○ " + i18n.t`Off`,
     t.on && !disabled ? p.accent : p.quiet,
     disabled,
+    t.detail,
+    t.flush ? x + 4 : x + 6,
   );
 }
 /** A dropdown setting's row: its name, and the choice in use with ▾ at the
@@ -95,14 +101,29 @@ export function drawChoice(
 }
 /** A slider's row: its name where options keep their marks, and its level at
  * the right edge, green while on. */
-export function drawLevel(w: Writer, x: number, y: number, width: number, label: string, level: number, here: boolean) {
+export function drawLevel(
+  w: Writer,
+  x: number,
+  y: number,
+  width: number,
+  label: string,
+  level: number,
+  here: boolean,
+  disabled = false,
+  detail = "",
+) {
   const p = fill(w, x, y, width, here),
     t = track(x, width),
     value = level === 0 ? i18n.t`Off` : `${level}%`,
     value_x = t.end + 1 - displayWidth(value);
-  w.write(at(t.start, y) + p.label);
+  w.write(at(t.start, y) + (disabled ? p.quiet : p.label));
   writeEllipsis(w, label, sat(value_x - 1, t.start));
-  w.write(at(value_x, y) + (level === 0 ? p.quiet : p.accent) + value);
+  drawDetail(w, p, y, t.start + displayWidth(label), value_x - 1, detail);
+  w.write(at(value_x, y) + (level === 0 || disabled ? p.quiet : p.accent) + value);
+}
+/** `detail`, quiet, two cells after a name that ends at `end`, when it fits before `limit`. */
+function drawDetail(w: Writer, p: Row, y: number, end: number, limit: number, detail: string) {
+  if (detail && end + 2 + displayWidth(detail) <= limit) w.write(at(end + 2, y) + p.quiet + detail);
 }
 /** The columns a slider's track spans under its row: from its name to its level's end. */
 export function track(x: number, width: number): { start: number; end: number } {
@@ -118,9 +139,12 @@ function drawValue(
   value: string,
   style: string,
   disabled = false,
+  detail = "",
+  start = x + 6,
 ) {
   const value_x = x + width - 2 - displayWidth(value);
-  w.write(at(x + 6, y) + (disabled ? p.quiet : p.label));
-  writeEllipsis(w, label, sat(value_x - 1, x + 6));
+  w.write(at(start, y) + (disabled ? p.quiet : p.label));
+  writeEllipsis(w, label, sat(value_x - 1, start));
+  drawDetail(w, p, y, start + displayWidth(label), value_x - 1, detail);
   w.write(at(value_x, y) + style + value);
 }
