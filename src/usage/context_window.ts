@@ -24,18 +24,21 @@ export class View {
   }
 }
 export class Points {
-  entries: Array<{ model: string; tokens: bigint }> = [];
+  entries: Array<{ model: string; tokens: bigint; at: number }> = [];
   next = 0;
-  learn(model: string, tokens: bigint) {
-    if (!model || !tokens) return;
+  learn(model: string, tokens: bigint, at: number) {
+    if (!model || !tokens || !at) return;
     const old = this.entries.find(e => e.model === model);
     if (old) {
+      // The usage worker can publish the same boundary on every poll.
+      if (at <= old.at) return;
       old.tokens = tokens;
+      old.at = at;
       return;
     }
-    if (this.entries.length < 8) this.entries.push({ model, tokens });
+    if (this.entries.length < 8) this.entries.push({ model, tokens, at });
     else {
-      this.entries[this.next] = { model, tokens };
+      this.entries[this.next] = { model, tokens, at };
       this.next = (this.next + 1) % 8;
     }
   }
@@ -49,6 +52,7 @@ export class Reading {
   at = 0;
   model = new Model();
   auto_compaction = 0n;
+  auto_compaction_at = 0;
   in_turn = false;
   view(points: Points) {
     return new View({

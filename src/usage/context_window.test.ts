@@ -72,6 +72,13 @@ test("claude compactions reset the level and only automatic ones teach the compa
   });
   expect(reading.used).toBe(9100n);
   expect(reading.auto_compaction).toBe(412000n);
+  claudeUsage.context(reading, {
+    type: "assistant",
+    timestamp: "2026-09-27T19:03:00.000Z",
+    message: { model: "claude-opus-5-5", usage: { input_tokens: 11000 } },
+  });
+  expect(reading.at).toBe(Date.parse("2026-09-27T19:03:00.000Z"));
+  expect(reading.auto_compaction_at).toBe(Date.parse("2026-09-27T19:02:00.000Z"));
 });
 test("claude compactions of an idle session don't teach the compaction point", () => {
   const reading = new Reading(),
@@ -152,7 +159,7 @@ test("pressure follows the reading's compaction point, else one learned for its 
     model: Model.resolve("claude-opus-5-5"),
   });
   expect(reading.view(points).pressure()).toBe(0.3);
-  points.learn("claude-opus-5-5", 400000n);
+  points.learn("claude-opus-5-5", 400000n, 1);
   expect(reading.view(points).pressure()).toBe(0.75);
   expect(reading.view(points).percent()).toBe(30n);
   reading.auto_compaction = 350000n;
@@ -160,4 +167,24 @@ test("pressure follows the reading's compaction point, else one learned for its 
   expect(new View().pressure()).toBeNull();
   expect(new View({ used: 70n, window: 100n, at: 1 }).band()).toBe("near");
   expect(new View({ used: 85n, window: 100n, at: 1 }).band()).toBe("high");
+});
+
+test("replayed compactions do not change another session's context band", () => {
+  const points = new Points(),
+    model = Model.resolve("claude-opus-5-5"),
+    reading = new Reading();
+  Object.assign(reading, { used: 735436n, window: model.window, at: 3, model });
+  const id = model.id.text();
+  points.learn(id, 371590n, 0);
+  expect(reading.view(points).compacts_at).toBe(0n);
+  points.learn(id, 871147n, 2);
+  expect(reading.view(points).band()).toBe("near");
+  points.learn(id, 371590n, 1);
+  points.learn(id, 371590n, 0);
+  expect(reading.view(points).band()).toBe("near");
+  expect(reading.view(points).percent()).toBe(74n);
+  points.learn(id, 371590n, 3);
+  points.learn(id, 871147n, 2);
+  expect(reading.view(points).band()).toBe("high");
+  expect(reading.view(points).percent()).toBe(74n);
 });
