@@ -27,13 +27,23 @@ export interface OverlayDrawing {
   content?: elements.Content;
   color?: tricks.Color;
 }
-/** A title-row item: `text` (inline Markdown) or `spans`, at most four cells. */
+/** What a title item opens. `title` and `note` are one line of inline Markdown each. */
+export interface CardDrawing {
+  title: string;
+  note?: string;
+  /** The question it asks: each new one opens the card by itself, without focus. */
+  open?: string;
+  content: elements.Content;
+}
+/** A title-row item: `text` (inline Markdown) or `spans`, at most four cells.
+ * It has a `card` or a `press`, not both. */
 export interface TitleDrawing {
   kind: "title";
   text?: string;
   spans?: tricks.Span[];
   color?: tricks.Color;
   press?: () => unknown;
+  card?: CardDrawing;
 }
 export type Drawing = OverlayDrawing | TitleDrawing;
 export type Ui = typeof elements.ui & {
@@ -256,6 +266,8 @@ export class Runner {
     if (drawing.text?.includes("\n")) throw Error("InvalidTitle");
     const press = drawing.press;
     if (press !== undefined && typeof press !== "function") throw Error("ExpectedHandler");
+    if (press && drawing.card !== undefined) throw Error("AmbiguousDrawing");
+    const card = drawing.card === undefined ? null : this.card(drawing.card);
     // The daemon measures again with Ghostty's widths and has the last word.
     const view = tricks.view(
       {
@@ -263,12 +275,30 @@ export class Runner {
         spans: drawing.text !== undefined ? markup.parse(drawing.text) : drawing.spans,
         color: drawing.color,
         ...(press ? { action: "0" } : {}),
+        ...(card ? { card: card.view } : {}),
       },
       true,
       cells,
     );
     if ([...this.patches].some(([other, patch]) => other !== key && patch.kind === "title")) throw Error("TitleExists");
-    this.save(key, view, press ? [press as elements.Press] : []);
+    this.save(key, view, card?.callbacks ?? (press ? [press as elements.Press] : []));
+  }
+  private card(drawing: CardDrawing) {
+    const { title, note, open, content, ...rest } = tricks.object(drawing) as unknown as CardDrawing;
+    if (Object.keys(rest).length) throw Error("UnknownField");
+    for (const line of [title, note ?? ""])
+      if (typeof line !== "string" || line.includes("\n")) throw Error("InvalidCard");
+    if (typeof content !== "string" && (typeof content !== "object" || !content)) throw Error("InvalidCard");
+    const encoded = elements.encode(content, undefined, true);
+    return {
+      callbacks: encoded.callbacks,
+      view: {
+        title: markup.parse(title),
+        ...(note === undefined ? {} : { note: markup.parse(note) }),
+        ...(open === undefined ? {} : { open }),
+        content: encoded.content,
+      },
+    };
   }
   private remove(key: string) {
     const old = this.patches.get(key);

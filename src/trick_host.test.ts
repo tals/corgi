@@ -59,3 +59,22 @@ test("title items follow every other drawing, ordered by trick ID", () => {
   zeta.views.delete("dot");
   expect(trickHost.ordered([zeta, alpha, beta]).filter(view => view.kind === "title")).toHaveLength(2);
 });
+
+test("an item with a card says which trick it belongs to", () => {
+  const card: tricks.Card = {
+    title: [{ text: "Ask" }],
+    content: { kind: "button", spans: [{ text: "Yes" }], action: "1", slot: "yes" },
+  };
+  const running = (id: string, view: tricks.View) => ({
+    instance: `${id}1`,
+    manifest: { id },
+    views: new Map([["x", view]]),
+  });
+  const drawn = trickHost.ordered([running("b", title("b")), running("a", { ...title("a"), card })]);
+  expect(drawn[0]).toEqual({
+    ...title("a"),
+    trick: "a",
+    card: { ...card, content: { kind: "button", spans: [{ text: "Yes" }], action: "a1.1", slot: "a1.yes" } },
+  });
+  expect(drawn[1]).toEqual(title("b"));
+});

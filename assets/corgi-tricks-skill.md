@@ -232,6 +232,31 @@ It is one line of at most 4 cells (an icon counts two); wider items throw
 `TitleTooWide`, and a second key throws `TitleExists`. Items drop whole when the
 row is narrow, and only the viewer's first daemon reaches its title row.
 
+Instead of `press`, an item can have a card for details or a question. Corgi
+frames it, opens it on hover or click, and handles its keys:
+
+```js
+corgi.draw("ask", {
+  kind: "title", text: "⇄1", color: corgi.palette.warm,
+  card: {
+    title: "First contact", note: "1 of 3", open: question.id,
+    content: ui.column(
+      ui.row("From", corgi.escape(question.from), ui.gap(), "as reported"),
+      ui.rule(),
+      ui.row(ui.button("Allow", allow, { slot: "allow" }), ui.button("Refuse", refuse, { slot: "refuse" })),
+    ),
+  },
+});
+```
+
+- Each new `open` value (1 to 80 characters) opens the card by itself, without
+  focus. Keep it set while the question waits and omit it afterwards.
+- Presses are ignored for a second after `open` changes. Don't add your own delay.
+- `ui.gap()` in a row pushes the rest to the right edge; `ui.rule()` in a column
+  is a divider. Both work only in cards. Don't draw a frame or pad with spaces.
+- A card holds 72 cells by 20 lines with its title. Break long text yourself.
+- Name buttons with `slot` in lists whose rows change, so focus stays put.
+
 Transcripts require `on("transcript", ...)` explicitly. They carry new provider
 records after initial history as `{agent, record, truncated}`; oversized records
 have `record: null`. This is not a lossless archive. Metadata excludes prompts,

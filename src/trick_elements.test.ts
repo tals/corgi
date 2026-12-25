@@ -55,3 +55,29 @@ test("rows and columns share layout with button hit boxes and hide clipped contr
     terminal.destroy();
   }
 });
+
+test("buttons keep a name of their own, and a drawing's names differ", () => {
+  const ui = elements.ui,
+    none = () => {};
+  const { content } = elements.encode(ui.row(ui.button("A", none, { slot: "first" }), ui.button("B", none)));
+  expect(content).toMatchObject({ children: [{ action: "0", slot: "first" }, { action: "1" }] });
+  const twice = (a: string, b?: string) => () =>
+    elements.encode(ui.row(ui.button("A", none, { slot: a }), ui.button("B", none, b ? { slot: b } : undefined)));
+  expect(twice("same", "same")).toThrow("DuplicateSlot");
+  // An unnamed button goes by its position.
+  expect(twice("1")).toThrow("DuplicateSlot");
+  for (const slot of ["../x", "", "x".repeat(40)]) expect(twice(slot)).toThrow("InvalidKey");
+  expect(twice("x".repeat(39))).not.toThrow();
+});
+
+test("rules and gaps encode for cards only", () => {
+  const ui = elements.ui,
+    node = ui.column(ui.row("a", ui.gap(), "b"), ui.rule());
+  expect(() => elements.encode(node)).toThrow("InvalidElement");
+  expect(elements.encode(node, undefined, true).content).toMatchObject({
+    children: [{ children: [{ kind: "text" }, { kind: "gap" }, { kind: "text" }] }, { kind: "rule" }],
+  });
+  const lines = (n: number) => ui.column(...Array(n).fill("x"));
+  expect(() => elements.encode(lines(255), undefined, true)).not.toThrow();
+  expect(() => elements.encode(lines(256), undefined, true)).toThrow("DrawingTooLarge");
+});

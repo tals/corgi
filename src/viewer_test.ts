@@ -164,6 +164,7 @@ async function runTestSession(connection: Transport, cwd: string, lines: Lines):
           data: frame + pictures.redraw,
           viewer: view.machine.viewer_id,
           trick_buttons: view.trick_controls.hits,
+          title_card: view.title_cards.card,
           trick_focus: view.trick_controls.focus,
           workspace: view.current().id,
           tab: model.count > 0 ? model.tabs[view.layoutView().selection.active].id : 0,

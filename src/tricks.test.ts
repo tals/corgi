@@ -290,3 +290,71 @@ test("view actions cover decorations, overlays and titles", () => {
   });
   expect(tricks.mapViewActions(title, a => `z.${a}`)).toEqual({ ...title, action: "z.d" });
 });
+
+const cardText = (text: string) => ({ kind: "text", spans: [{ text }] });
+const cardContent = {
+  kind: "column",
+  children: [
+    { kind: "row", children: [cardText("From"), { kind: "gap" }, cardText("x")] },
+    { kind: "rule" },
+    { kind: "button", spans: [{ text: "Refuse" }], action: "2", slot: "refuse" },
+  ],
+};
+const cardTitle = (card: object, extra: object = {}) => ({ kind: "title", spans: [{ text: "⇄" }], card, ...extra });
+
+test("a title item can carry a card", () => {
+  const card = { title: [{ text: "First contact" }], note: [{ text: "1 of 3" }], open: "q1", content: cardContent };
+  expect(tricks.view(cardTitle(card), true, displayWidth)).toEqual(cardTitle(card) as never);
+  const read =
+    (card: object, extra = {}) =>
+    () =>
+      tricks.view(cardTitle(card, extra), true, displayWidth);
+  expect(read({ content: cardContent })).toThrow("InvalidCard");
+  expect(read({ title: [{ text: "" }], content: cardContent })).toThrow("InvalidCard");
+  expect(read({ title: card.title })).toThrow("InvalidCard");
+  for (const open of ["", "x".repeat(81), 7, "a\nb"]) expect(read({ ...card, open })).toThrow("InvalidCard");
+  expect(read({ ...card, open: "界".repeat(80) })).not.toThrow();
+  expect(read({ ...card, extra: 1 })).toThrow("UnknownField");
+  expect(read(card, { action: "1" })).toThrow("AmbiguousDrawing");
+  // Only the daemon says whose item it is.
+  expect(read(card, { trick: "me" })).toThrow("UnknownField");
+  expect(tricks.view(cardTitle(card, { trick: "me" }))).toMatchObject({ trick: "me" });
+});
+
+test("rules belong to a card's columns and gaps to its rows", () => {
+  const rule = { kind: "rule" },
+    gap = { kind: "gap" };
+  const content = (node: object) => () =>
+    tricks.view(cardTitle({ title: [{ text: "t" }], content: node }), true, displayWidth);
+  expect(content({ kind: "column", children: [{ kind: "column", children: [rule] }] })).not.toThrow();
+  expect(content({ kind: "row", children: [rule] })).toThrow("InvalidElement");
+  expect(content({ kind: "row", children: [{ kind: "column", children: [rule] }] })).toThrow("InvalidElement");
+  expect(content({ kind: "column", children: [gap] })).toThrow("InvalidElement");
+  expect(content(gap)).toThrow("InvalidElement");
+  for (const node of [rule, gap])
+    for (const kind of ["row", "column"])
+      expect(() => tricks.view({ kind: "overlay", content: { kind, children: [node] } })).toThrow("InvalidElement");
+});
+
+test("a card may hold 256 elements, other drawings 128", () => {
+  const five = (n: number) => ({
+    kind: "column",
+    children: Array.from({ length: 5 }, () => ({ kind: "column", children: Array(n).fill(cardText("")) })),
+  });
+  const read = (node: object) => () => tricks.view(cardTitle({ title: [{ text: "t" }], content: node }), true);
+  expect(read(five(50))).not.toThrow();
+  expect(read(five(51))).toThrow("DrawingTooLarge");
+  expect(() => tricks.view({ kind: "overlay", content: five(50) })).toThrow("DrawingTooLarge");
+});
+
+test("a card's buttons count among its item's actions", () => {
+  const view = tricks.view(cardTitle({ title: [{ text: "t" }], content: cardContent }), true);
+  expect(tricks.viewActions(view)).toEqual(["2"]);
+  const mapped = tricks.mapViewActions(
+    view,
+    a => `i.${a}`,
+    s => `i.${s}`,
+  );
+  expect(tricks.viewActions(mapped)).toEqual(["i.2"]);
+  expect(JSON.stringify(mapped)).toContain('"slot":"i.refuse"');
+});

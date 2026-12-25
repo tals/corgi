@@ -1260,8 +1260,8 @@
   "Search models": "Поиск моделей",
   "Search models, agents and accounts": "Поиск моделей, агентов и аккаунтов",
   "Search or type a host": "Поиск или имя хоста",
-  "Searching conversations…": "Поиск по беседам…",
   "Search palettes": "Поиск палитр",
+  "Searching conversations…": "Поиск по беседам…",
   "Select": "Выбрать",
   "Select tab": "Выбрать вкладку",
   "Select workspace": "Выбрать пространство",
@@ -1789,6 +1789,7 @@
       "other": "↑ ${commits} неотправленных коммита"
     }
   },
+  "↑ ${remaining} more": "↑ ещё ${remaining}",
   "↑ Update ${staged} ready · relaunch Corgi": "↑ Обновление ${staged} готово · перезапустите Corgi",
   "↑ Update ready": "↑ Обновление готово",
   "↑ Update ready · relaunch Corgi": "↑ Обновление готово · перезапустите Corgi",

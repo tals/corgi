@@ -813,6 +813,46 @@ createInterface({ input: process.stdin }).on("line", line => {
     this.assertEqual(records[0].viewer, before.viewer);
   }
 
+  async test_a_raw_title_card_opens_by_itself_and_answers_once() {
+    await this.probe(
+      `import { createInterface } from "node:readline";
+import { appendFileSync } from "node:fs";
+const send = v => console.log(JSON.stringify(v));
+const button = (text, action) => ({ kind: "button", spans: [{ text }], action });
+const draw = open => send({ op: "ui.set", key: "ask", view: { kind: "title", spans: [{ text: open ? "⇄1" : "⇄" }], card: {
+  title: [{ text: open ? "First contact" : "Nothing waits" }], ...(open ? { open } : {}),
+  content: { kind: "column", children: [
+    { kind: "row", children: [{ kind: "text", spans: [{ text: "From" }] }, { kind: "gap" }, { kind: "text", spans: [{ text: "trurl" }] }] },
+    { kind: "rule" },
+    { kind: "row", children: open ? [button("Allow", "allow-1"), button("Refuse", "refuse-1")] : [] },
+  ] },
+} } });
+createInterface({ input: process.stdin }).on("line", line => {
+  const e = JSON.parse(line);
+  if (e.event === "ready") draw("q1");
+  if (e.event === "ui.press") {
+    appendFileSync("events.jsonl", line + "\\n");
+    draw();
+  }
+});`,
+      "events = []",
+    );
+    await this.agent("Card");
+    await this.shown("First contact");
+    const before = await this.client!.poll(),
+      card = before.title_card;
+    this.assertEqual(card.held, false);
+    // A second after it opened, its buttons count.
+    await Bun.sleep(1100);
+    await this.click(card.rect.x + 4, card.rect.y + 5);
+    await this.until(async () => (await this.client!.poll()).title_card === null);
+    await Bun.sleep(200);
+    const presses = this.records().filter(e => e.event === "ui.press");
+    this.assertEqual(presses.length, 1);
+    this.assertEqual(presses[0].action, "allow-1");
+    this.assertEqual(presses[0].viewer, before.viewer);
+  }
+
   async test_a_noisy_trick_is_stopped_without_affecting_other_tricks() {
     await this.probe('process.stdout.write("x".repeat(65537)); setInterval(() => {}, 1000);', "events = []");
     await this.until(async () =>

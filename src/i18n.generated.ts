@@ -1541,6 +1541,7 @@ ${v1} 使用该账号。
       `←→ 来源 · ↑↓ 选择 · PgUp/PgDn 翻页 · R 刷新 · S 跳过`,
     '["↑ "," unpushed commit"]': v0 => `↑ ${v0} 次未推送的提交`,
     '["↑ "," unpushed commits"]': v0 => `↑ ${v0} 次未推送的提交`,
+    '["↑ "," more"]': v0 => `↑ 另有 ${v0} 个`,
     '["↑ Update "," ready · relaunch Corgi"]': v0 => `↑ 更新 ${v0} 已就绪 · 请重启 Corgi`,
     '["↑ Update ready"]': () => `↑ 更新已就绪`,
     '["↑ Update ready · relaunch Corgi"]': () => `↑ 更新已就绪 · 请重启 Corgi`,
@@ -3157,6 +3158,7 @@ Corgiに登録された全アカウントが対象になります。--accountで
       `←→ 取り込み元 · ↑↓ 選択 · PgUp/PgDn スクロール · R 更新 · S スキップ`,
     '["↑ "," unpushed commit"]': v0 => `↑ 未プッシュ${v0}コミット`,
     '["↑ "," unpushed commits"]': v0 => `↑ 未プッシュ${v0}コミット`,
+    '["↑ "," more"]': v0 => `↑ 残り${v0}件`,
     '["↑ Update "," ready · relaunch Corgi"]': v0 => `↑ 更新 ${v0} 準備完了 · Corgiを再起動`,
     '["↑ Update ready"]': () => `↑ 更新準備完了`,
     '["↑ Update ready · relaunch Corgi"]': () => `↑ 更新準備完了 · Corgiを再起動`,
@@ -4768,6 +4770,7 @@ claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트
       `←→ 소스 · ↑↓ 선택 · PgUp/PgDn 스크롤 · R 새로고침 · S 건너뛰기`,
     '["↑ "," unpushed commit"]': v0 => `↑ 푸시하지 않은 커밋 ${v0}개`,
     '["↑ "," unpushed commits"]': v0 => `↑ 푸시하지 않은 커밋 ${v0}개`,
+    '["↑ "," more"]': v0 => `↑ ${v0}개 더`,
     '["↑ Update "," ready · relaunch Corgi"]': v0 => `↑ 업데이트 ${v0} 준비됨 · Corgi 다시 시작`,
     '["↑ Update ready"]': () => `↑ 업데이트 준비됨`,
     '["↑ Update ready · relaunch Corgi"]': () => `↑ 업데이트 준비됨 · Corgi 다시 시작`,
@@ -6950,6 +6953,7 @@ claude/work. Вход запускает собственный вход аге�
           return `↑ ${v0} неотправленных коммита`;
       }
     },
+    '["↑ "," more"]': v0 => `↑ ещё ${v0}`,
     '["↑ Update "," ready · relaunch Corgi"]': v0 => `↑ Обновление ${v0} готово · перезапустите Corgi`,
     '["↑ Update ready"]': () => `↑ Обновление готово`,
     '["↑ Update ready · relaunch Corgi"]': () => `↑ Обновление готово · перезапустите Corgi`,

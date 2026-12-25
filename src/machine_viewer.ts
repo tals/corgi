@@ -773,7 +773,7 @@ export async function run(
         return;
       }
       if (pressed && (button === 0 || button === 2)) closeCard();
-    } else if (!mouse && card?.shown && card.ports) {
+    } else if (!mouse && card?.shown && card.ports && !view.title_cards.held) {
       if (textChar === "f" || textChar === "+") {
         connection_hover.beginAdd();
         return;
@@ -786,9 +786,13 @@ export async function run(
         return;
       }
     }
-    const hover_mouse = mouse;
+    const hover_mouse = mouse,
+      // A title item's card covers the headers, though not the machine card.
+      covered = !!mouse && view.titleCardPointer(mouse) && !card?.rect.contains(mouse.x, mouse.y);
     if (
       hover_mouse &&
+      !covered &&
+      !view.title_cards.held &&
       !connection_hover.pinned &&
       !workspaces.open &&
       !connectivity.open &&
@@ -1071,7 +1075,11 @@ export async function run(
         view.width = cols;
         view.height = height;
         side = view.renderedSidebarView();
+        view.title_cards_blocked = workspaces.open || connectivity.open || diagnostic.open;
+        // One card holds the keys at a time.
+        if (connection_hover.pinned) view.title_cards.release();
         if (
+          view.title_cards.held ||
           workspaces.open ||
           connectivity.open ||
           view.overlayOpen() ||

@@ -209,6 +209,404 @@ test("a remote sidebar trick is pressed in place, and its focus request switches
   }
 });
 
+/** The first machine's trick with a card, while the viewer shows `other`;
+ * what panes are sent goes to `typed` and presses to `pressed`. Time stands
+ * still until `at` moves it. */
+async function titleCard(run: (w: any) => Promise<void>) {
+  const pressed: unknown[] = [],
+    remote: unknown[] = [],
+    typed: string[] = [];
+  const s = controller(async (op, fields) => {
+      expect(op).toBe("tricks.press");
+      pressed.push(fields);
+      return { ok: true, accepted: true };
+    }),
+    local = s.machine,
+    other = new Machine(
+      transport(async (op, fields) => {
+        remote.push([op, fields]);
+        return { ok: true };
+      }),
+      "work",
+      true,
+    );
+  const button = (label: string, slot: string) => ({
+    kind: "button",
+    spans: [{ text: label }],
+    action: `h.${slot}`,
+    slot,
+  });
+  const draw = (open?: string) => {
+    local.runtime.tricks = [
+      {
+        kind: "title",
+        spans: [{ text: "⇄" }],
+        trick: "ask",
+        card: {
+          title: [{ text: "First contact" }],
+          ...(open ? { open } : {}),
+          content: { kind: "row", children: [button("Allow", "allow"), button("Refuse", "refuse")] },
+        },
+      },
+    ];
+    return s.frame();
+  };
+  const at = (ms: number) => {
+    setSystemTime(new Date(ms));
+    return s.frame();
+  };
+  const mouse = (button: number, x: number, y: number, end = "M") =>
+    s.input(bytes(`\x1b[<${button};${x + 1};${y + 1}${end}`));
+  const click = async (x: number, y: number) => {
+    await mouse(0, x, y);
+    await mouse(0, x, y, "m");
+  };
+  const escape = async () => {
+    await s.input(bytes("\x1b"));
+    await s.input(s.input_parser.expire(s.input_parser.due()));
+  };
+  const symbol = () => {
+    const { anchor } = s.renderedSidebarView().titleCards()[0];
+    return [anchor.x, anchor.y] as const;
+  };
+  /** A cell of the card, from its frame's top left. */
+  const cell = (x: number, y: number) => [s.title_cards.card.rect.x + x, s.title_cards.card.rect.y + y] as const;
+  at(100_000);
+  s.receiveSnapshot(folders("/local"));
+  s.adopt(other);
+  s.receiveSnapshot(folders("/remote", "/second"), other);
+  local.viewer_id = 7;
+  other.viewer_id = 29;
+  s.sidebar_open = true;
+  s.input_state.attached = true;
+  s.onMachine = (machine: Machine) => s.switchMachine(machine);
+  s.switchMachine(other);
+  s.input_state.attached = true;
+  s.sendInput = (_term: any, data: any) => typed.push(Buffer.from(data).toString());
+  try {
+    await run({ s, other, draw, at, mouse, click, escape, symbol, cell, pressed, remote, typed });
+  } finally {
+    setSystemTime();
+    viewer.close(s);
+    if (s.machine !== local) local.runtime.destroy();
+    if (s.machine !== other) other.runtime.destroy();
+  }
+}
+
+test("a question's card opens over another machine and answers at home", () =>
+  titleCard(async ({ s, other, draw, at, click, cell, pressed, remote }) => {
+    expect(draw()).not.toContain("First contact");
+    expect(draw("q1")).toContain("First contact");
+    await click(...cell(3, 2));
+    expect(pressed).toEqual([]);
+    at(101_000);
+    await click(...cell(3, 2));
+    expect(pressed).toEqual([{ action: "h.allow", viewer: 7 }]);
+    expect(remote).toEqual([]);
+    expect(s.machine).toBe(other);
+    expect(s.title_cards.held).toBe(false);
+    // Its daemon doesn't know this viewer yet: nobody to press as.
+    s.machines[0].viewer_id = 0;
+    s.frame();
+    await click(...cell(3, 2));
+    expect(pressed).toHaveLength(1);
+  }));
+
+test("a held card has the keys, and closing it gives them back", () =>
+  titleCard(async ({ s, draw, at, click, escape, symbol, pressed, typed }) => {
+    draw();
+    await click(...symbol());
+    expect(s.title_cards.held).toBe(true);
+    for (const keys of ["x", "é", "1", "\x7f", "\x1b[5~", "\x1b[200~echo no\r\x1b[201~"]) await s.input(bytes(keys));
+    expect(typed).toEqual([]);
+    expect(s.title_cards.held).toBe(true);
+    at(102_000);
+    await s.input(bytes("\t"));
+    await s.input(bytes("\r"));
+    expect(pressed).toEqual([{ action: "h.refuse", viewer: 7 }]);
+    at(103_000);
+    await s.input(bytes("\x1b[D"));
+    await s.input(bytes(" "));
+    expect(pressed).toHaveLength(2);
+    expect(pressed[1]).toEqual({ action: "h.allow", viewer: 7 });
+    await escape();
+    expect(s.title_cards.held).toBe(false);
+    await s.input(bytes("x"));
+    expect(typed).toEqual(["x"]);
+  }));
+
+test("a question takes no keys from the pane", () =>
+  titleCard(async ({ s, draw, escape, typed, pressed }) => {
+    draw("q1");
+    for (const keys of ["x", "\r"]) await s.input(bytes(keys));
+    await escape();
+    expect(typed.join("")).toBe("x\r\x1b");
+    expect(pressed).toEqual([]);
+    expect(s.title_cards.card).not.toBeNull();
+  }));
+
+test("the trick buttons' shortcut reaches a card, open or not", () =>
+  titleCard(async ({ s, draw, at, escape, pressed }) => {
+    draw("q1");
+    await s.perform({ name: "tricks" });
+    expect(s.title_cards.held).toBe(true);
+    await escape();
+    await s.perform({ name: "tricks" });
+    expect(s.title_cards.held).toBe(false);
+    expect(s.trick_controls.focus).toBe("card.ask");
+    await s.input(bytes("\r"));
+    expect(s.title_cards.held).toBe(true);
+    // Held down, that Enter presses nothing.
+    await s.input(bytes("\r"));
+    expect(pressed).toEqual([]);
+    at(102_000);
+    await s.input(bytes("\r"));
+    expect(pressed).toEqual([{ action: "h.allow", viewer: 7 }]);
+  }));
+
+test("Corgi's own keys work while a card is held, and let go of it", () =>
+  titleCard(async ({ s, draw, click, escape, symbol }) => {
+    draw();
+    await click(...symbol());
+    await s.input(bytes("\x02"));
+    expect(s.prefix).toBe(true);
+    expect(s.title_cards.held).toBe(true);
+    await escape();
+    expect(s.prefix).toBe(false);
+    s.frame();
+    expect(s.title_cards.held).toBe(true);
+    await s.perform({ name: "new-tab" }).catch(() => {});
+    expect(s.title_cards.held).toBe(false);
+  }));
+
+test("a card waits for Corgi's menus, and its question comes back after them", () =>
+  titleCard(async ({ s, draw }) => {
+    draw("q1");
+    await s.perform({ name: "tricks" });
+    const menus: [() => void, () => void][] = [
+      [
+        () => (s.agent_launcher = new LauncherMenu({ workspace: 1, selected: "claude", last: "claude", pinned: true })),
+        () => s.closeMenu(),
+      ],
+      [() => (s.name_dialog = Dialog.init({ rename: 1 }, "Tab")), () => (s.name_dialog = null)],
+      [() => (s.resize_mode = true), () => (s.resize_mode = false)],
+      [() => (s.title_cards_blocked = true), () => (s.title_cards_blocked = false)],
+    ];
+    for (const [open, close] of menus) {
+      open();
+      expect(s.frame()).not.toContain("First contact");
+      expect(s.title_cards.held).toBe(false);
+      close();
+      expect(s.frame()).toContain("First contact");
+      expect(s.title_cards.held).toBe(false);
+    }
+  }));
+
+test("a callback's focus request lets go of the keys and leaves the question", () =>
+  titleCard(async ({ s, other, draw }) => {
+    draw("q1");
+    await s.perform({ name: "tricks" });
+    s.focusAgent("pane:2", other);
+    expect(s.title_cards.held).toBe(false);
+    expect(s.frame()).toContain("First contact");
+  }));
+
+test("the pointer opens a card, and over it finds nothing below", () =>
+  titleCard(async ({ s, draw, at, mouse, symbol, cell }) => {
+    draw();
+    await mouse(35, ...symbol());
+    expect(at(100_900)).not.toContain("First contact");
+    expect(s.nextFrame()).toBe(101_000);
+    expect(at(101_000)).toContain("First contact");
+    await mouse(35, ...cell(3, 1));
+    s.git_hover = null;
+    expect(at(105_000)).toContain("First contact");
+    expect(s.link_tooltip.target).toBeNull();
+    await mouse(35, 90, 20);
+    expect(s.frame()).not.toContain("First contact");
+    await mouse(35, ...symbol());
+    await s.input(bytes("\x1b[O"));
+    expect(at(110_000)).not.toContain("First contact");
+  }));
+
+test("a click outside closes a held card and acts; the release of one on it goes nowhere", () =>
+  titleCard(async ({ s, draw, mouse, click, symbol, cell, typed }) => {
+    draw();
+    s.focused().terminal.mouseEvents = () => true;
+    await click(...symbol());
+    const card = s.title_cards.card;
+    typed.length = 0;
+    const press = spyOn(s, "moveHover");
+    await mouse(0, card.rect.x + card.rect.w - 3, card.rect.y + 1);
+    expect(s.title_cards.held).toBe(false);
+    s.frame();
+    await mouse(0, card.rect.x + card.rect.w - 3, card.rect.y + 1, "m");
+    expect(press).not.toHaveBeenCalled();
+    expect(typed).toEqual([]);
+    await click(...symbol());
+    await click(...cell(1, 1));
+    expect(s.title_cards.held).toBe(true);
+    expect(press).not.toHaveBeenCalled();
+    await click(90, 25);
+    expect(s.title_cards.held).toBe(false);
+    expect(press).toHaveBeenCalled();
+    press.mockRestore();
+  }));
+
+test("a question that opens during a drag doesn't end it or take its release", () =>
+  titleCard(async ({ s, draw, at, mouse, cell, pressed }) => {
+    draw("q1");
+    const over = cell(3, 2);
+    draw();
+    const moved = spyOn(s, "moveHover");
+    await mouse(0, 95, 25);
+    await mouse(32, 94, 25);
+    draw("q1");
+    at(102_000);
+    moved.mockClear();
+    await mouse(32, ...over);
+    await mouse(0, ...over, "m");
+    expect(moved).toHaveBeenCalledTimes(2);
+    expect(pressed).toEqual([]);
+    expect(s.title_cards.held).toBe(false);
+    moved.mockRestore();
+  }));
+
+test("a press on a card over the workspace list is the card's", () =>
+  titleCard(async ({ s, draw, cell, pressed, at }) => {
+    draw("q1");
+    const [x] = cell(3, 2),
+      { y, h } = s.title_cards.card.rect,
+      rows = Array.from({ length: h }, (_, i) => y + i);
+    draw();
+    const side = s.renderedSidebarView(),
+      row = rows.find(y => side.hit(x, y).tag === "workspace" && y === side.workspaceY(side.hit(x, y).workspace))!;
+    expect(row).toBeDefined();
+    draw("q1");
+    at(102_000);
+    expect(s.titleCardPointer({ button: 0, x, y: row, release: false })).toBe(true);
+    expect(s.workspaceDragInput(x, row, 0, false)).toBe(false);
+    expect(s.title_cards.card).not.toBeNull();
+    expect(pressed).toEqual([]);
+  }));
+
+test("a press on the sidebar outside a held card closes it first", () =>
+  titleCard(async ({ s, draw, click, symbol }) => {
+    draw();
+    const side = s.renderedSidebarView(),
+      row = Array.from({ length: 30 }, (_, y) => y).find(y => side.hit(2, y).tag === "workspace")!;
+    await click(...symbol());
+    expect(s.titleCardPointer({ button: 0, x: 2, y: row, release: false })).toBe(false);
+    expect(s.title_cards.held).toBe(false);
+    expect(s.workspaceDragInput(2, row, 0, false)).toBe(true);
+    s.workspaceDragInput(2, row, 0, true);
+    // A right press gives the keys to the menu it opens, and the question stays.
+    draw("q1");
+    s.title_cards.hold("ask", Date.now());
+    s.titleCardPointer({ button: 2, x: 2, y: row, release: false });
+    expect(s.title_cards.held).toBe(false);
+    expect(s.title_cards.card).not.toBeNull();
+  }));
+
+test("a hovered card goes when the pointer moves to a machine's header", () =>
+  titleCard(async ({ s, draw, at, mouse, symbol }) => {
+    draw();
+    await mouse(35, ...symbol());
+    expect(at(101_000)).toContain("First contact");
+    // The machine viewer keeps a move over a header to itself.
+    s.titleCardPointer({ button: 35, x: 2, y: 1, release: false });
+    expect(s.frame()).not.toContain("First contact");
+  }));
+
+test("a card that isn't drawn takes no click", () =>
+  titleCard(async ({ s, draw, at, mouse, cell, pressed }) => {
+    draw("q1");
+    at(102_000);
+    const button = cell(3, 2);
+    const screens: [() => void, () => void][] = [
+      [() => (s.prefix = s.help_visible = true), () => (s.prefix = s.help_visible = false)],
+      [
+        () => (s.onboarding = { theme: "corgi", frame: () => "", click: async () => false }),
+        () => (s.onboarding = null),
+      ],
+    ];
+    for (const [open, close] of screens) {
+      open();
+      expect(s.frame()).not.toContain("First contact");
+      expect(s.title_cards.card).toBeNull();
+      await mouse(0, ...button);
+      await mouse(0, ...button, "m");
+      close();
+      expect(s.frame()).toContain("First contact");
+    }
+    expect(pressed).toEqual([]);
+    s.signin_exit = {};
+    expect(s.titleCard(s.renderedSidebarView())).toBeNull();
+    s.signin_exit = null;
+  }));
+
+test("Corgi's hover cards keep the pointer where they lie over a question", () =>
+  titleCard(async ({ s, draw, at, mouse, cell, pressed }) => {
+    draw("q1");
+    at(102_000);
+    const button = cell(3, 2),
+      over = { contains: () => true };
+    for (const rect of ["resourceRect", "worktreeRect"]) {
+      const shown = spyOn(s, rect).mockReturnValue(over);
+      expect(s.hoverCardAt(...button)).toBe(true);
+      expect(s.titleCardPointer({ button: 0, x: button[0], y: button[1], release: false })).toBe(false);
+      const ready = spyOn(s, "linkTooltipReady").mockReturnValue(false);
+      s.pointer = { x: button[0], y: button[1] };
+      s.titleCard(s.renderedSidebarView());
+      expect(s.pointerBelowCard()).toEqual(s.pointer);
+      ready.mockRestore();
+      shown.mockRestore();
+    }
+    expect(s.pointerBelowCard()).toBeNull();
+    await mouse(35, 90, 25);
+    expect(pressed).toEqual([]);
+  }));
+
+test("an Enter held down on the last question doesn't reach the pane", () =>
+  titleCard(async ({ s, draw, at, pressed, typed }) => {
+    draw("q1");
+    at(102_000);
+    await s.perform({ name: "tricks" });
+    await s.input(bytes("\r"));
+    expect(pressed).toHaveLength(1);
+    draw();
+    expect(s.title_cards.held).toBe(false);
+    for (const now of [102_375, 102_410, 102_445]) {
+      at(now);
+      await s.input(bytes("\r"));
+    }
+    expect(typed).toEqual([]);
+    at(102_460);
+    await s.input(bytes("x"));
+    await s.input(bytes("\r"));
+    expect(typed.join("")).toBe("x\r");
+  }));
+
+test("a key typed once a held card is gone reaches the pane", () =>
+  titleCard(async ({ s, draw, click, symbol, typed }) => {
+    draw();
+    await click(...symbol());
+    s.machines[0].runtime.tricks = [];
+    await s.input(bytes("hello"));
+    expect(typed.join("")).toBe("hello");
+  }));
+
+test("the wheel over a card scrolls it, not the pane below", () =>
+  titleCard(async ({ s, draw, mouse, cell }) => {
+    draw("q1");
+    const moved = spyOn(s, "moveHover");
+    await mouse(65, ...cell(3, 1));
+    expect(moved).not.toHaveBeenCalled();
+    await mouse(65, 90, 25);
+    expect(moved).toHaveBeenCalled();
+    moved.mockRestore();
+  }));
+
 test("the title row shows the first machine's title items, whichever machine is shown", () => {
   const s = controller(),
     local = s.machine,

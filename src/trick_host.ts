@@ -133,8 +133,12 @@ export function ordered(
       ),
     })),
   );
-  const titles = drawings.filter(d => d.view.kind === "title").sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return [...drawings.filter(d => d.view.kind !== "title"), ...titles].map(d => d.view);
+  const titles = drawings
+    .flatMap(({ id, view }) => (view.kind === "title" ? [{ id, view }] : []))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    // A viewer remembers by trick which cards it dismissed.
+    .map(({ id, view }) => (view.card ? { ...view, trick: id } : view));
+  return [...drawings.map(d => d.view).filter(view => view.kind !== "title"), ...titles];
 }
 interface Running {
   palettes: Set<string>;

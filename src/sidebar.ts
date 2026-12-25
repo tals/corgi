@@ -2514,6 +2514,23 @@ export class View {
       titleRoom: layout.titleRoom,
     };
   }
+  /** The title items with a card, and where their symbols are on screen, or
+   * null for one the title row has no room for or doesn't show. */
+  titleCards(): { trick: string; card: tricks.Card; anchor: Rect | null }[] {
+    if (this.framed())
+      return this.lists()
+        .titleCards()
+        .map(({ anchor, ...item }) => ({
+          ...item,
+          anchor: anchor && new Rect(anchor.x + lists_x, anchor.y, anchor.w, anchor.h),
+        }));
+    const { placed } = this.titleLayout();
+    return this.title_items.flatMap(item => {
+      if (!item.card || !item.trick) return [];
+      const at = placed.find(entry => entry.item === item);
+      return [{ trick: item.trick, card: item.card, anchor: at ? new Rect(at.x, 0, at.w, 1) : null }];
+    });
+  }
   /** `again` redraws the row over a dimmed sidebar: its items' icons are
    * already placed and its items take no input. */
   private drawTitle(w: Writer, create = false, again = false): void {
@@ -2542,7 +2559,7 @@ export class View {
       icons = v.trick_icons && (again ? [] : v.trick_icons),
       hits: trickUi.Hit[] = [];
     for (const { x, w: cols, item } of items.placed) {
-      const slot = item.slot ?? item.action,
+      const slot = item.card ? `card.${item.trick}` : (item.slot ?? item.action),
         focused = controls !== null && slot !== undefined && controls.focus === slot;
       w.write(w.cup(1, x + 1) + panel + (focused ? "\x1b[7m" : ""));
       trickUi.write(
@@ -2553,8 +2570,14 @@ export class View {
         item.color ?? "muted",
       );
       if (focused) w.write("\x1b[27m");
-      if (item.action !== undefined && slot !== undefined)
-        hits.push({ action: item.action, slot, rect: new Rect(x + offset, 0, cols, 1), covered: 0 });
+      if (slot !== undefined)
+        hits.push({
+          action: item.action ?? "",
+          slot,
+          rect: new Rect(x + offset, 0, cols, 1),
+          covered: 0,
+          ...(item.card ? { card: item.trick } : {}),
+        });
     }
     // Title items lead the keyboard cycle, in the daemon's order.
     if (controls && hits.length) controls.hits.unshift(...hits);

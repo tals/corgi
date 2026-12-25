@@ -575,3 +575,85 @@ test("the runner counts title cells as the daemon does", () => {
   for (const glyph of ["●", "♫", "界", "🇩🇪", "👨‍👩‍👧", "⚠️", "❤️", "🎙️", "e\u0301", "ア", "1️⃣", "\u093e", "क\u093f"])
     expect(cells(glyph)).toBe(displayWidth(glyph));
 });
+
+test("a title item's card sends its layout and runs its buttons, new ones for each question", async () => {
+  const pressed: string[] = [];
+  let corgi!: Corgi;
+  const h = harness((_on, api) => {
+    corgi = api;
+  });
+  await flush();
+  const draw = (label: string, open?: string) =>
+    corgi.draw("x", {
+      kind: "title",
+      text: "⇄",
+      card: {
+        title: "First *contact*",
+        note: "1 of 3",
+        open,
+        content: corgi.ui.column(
+          corgi.ui.row("From", corgi.ui.gap(), "x"),
+          corgi.ui.rule(),
+          corgi.ui.row(
+            corgi.ui.button("Refuse", () => void pressed.push(label), { slot: "refuse" }),
+            corgi.ui.button("More", () => {}),
+          ),
+        ),
+      },
+    });
+  const press = async (action: string) => {
+    h.receive({ event: "ui.press", action, viewer: 2 });
+    await flush();
+  };
+  draw("a", "q1");
+  const view = tricks.view(h.sent.at(-1)!.view, true) as tricks.Title;
+  expect(view.action).toBeUndefined();
+  expect(view.card).toMatchObject({
+    title: [{ text: "First " }, { text: "contact", italic: true }],
+    note: [{ text: "1 of 3" }],
+    open: "q1",
+  });
+  expect(JSON.stringify(view)).toContain('"slot":"x.refuse"');
+  expect(JSON.stringify(view)).toContain('"slot":"x.1"');
+  const [first] = tricks.viewActions(view),
+    writes = h.sent.length;
+  draw("b", "q1");
+  expect(h.sent.length).toBe(writes);
+  await press(first);
+  expect(pressed).toEqual(["b"]);
+  draw("c", "q2");
+  const next = tricks.viewActions(tricks.view(h.sent.at(-1)!.view, true));
+  expect(next).not.toContain(first);
+  await press(first);
+  expect(pressed).toEqual(["b"]);
+  await press(next[0]);
+  expect(pressed).toEqual(["b", "c"]);
+  // Without a question, `open` stays off the wire.
+  draw("d");
+  expect(JSON.stringify(h.sent.at(-1))).not.toContain('"open"');
+  expect(h.failures).toEqual([]);
+});
+
+test("a card's mistakes throw and leave the item as it was", async () => {
+  let corgi!: Corgi;
+  const h = harness((_on, api) => {
+    corgi = api;
+  });
+  await flush();
+  corgi.draw("x", { kind: "title", text: "⇄" });
+  const writes = h.sent.length;
+  const card =
+    (card: object, extra = {}) =>
+    () =>
+      corgi.draw("x", { kind: "title", text: "⇄", card: { title: "T", content: "c", ...card }, ...extra } as never);
+  expect(card({}, { press: () => {} })).toThrow("AmbiguousDrawing");
+  for (const title of ["", undefined, "a\nb", 1]) expect(card({ title })).toThrow("InvalidCard");
+  for (const content of [undefined, 1]) expect(card({ content })).toThrow("InvalidCard");
+  expect(card({ note: "a\nb" })).toThrow("InvalidCard");
+  expect(card({ open: "" })).toThrow("InvalidCard");
+  expect(card({ width: 3 })).toThrow("UnknownField");
+  expect(() => corgi.draw("o", { kind: "overlay", content: corgi.ui.row(corgi.ui.gap()) })).toThrow("InvalidElement");
+  expect(h.sent.length).toBe(writes);
+  expect(card({})).not.toThrow();
+  expect(h.sent.length).toBe(writes + 1);
+});

@@ -5,6 +5,7 @@ import type * as workspaceArchive from "./workspace_archive";
 import * as i18n from "./i18n";
 //! One complete frame of the viewer: tabs, panes, sidebar and overlays.
 //! Mirrors render.zig.
+import * as trickCard from "./trick_card";
 import * as trickUi from "./trick_ui";
 import * as agentRows from "./agent_rows";
 import type { View as TrickView, Title as TrickTitle } from "./tricks";
@@ -244,6 +245,8 @@ export interface Ui {
   startup_waits: StartupWait[];
   startup_card: startupCard.State | null;
   connection_card: connectivityCard.Card | null;
+  /** The card of a trick's title item. */
+  title_card: trickCard.Card | null;
   /** Where the shown machine's links to its own loopback point here, once reserved. */
   link_forwards: { local(url: string): string | null } | null;
   sync_notice: syncNotice.State | null;
@@ -381,6 +384,7 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     startup_waits: [],
     startup_card: null,
     connection_card: null,
+    title_card: null,
     link_forwards: null,
     sync_notice: null,
     pane_opening: false,
@@ -635,6 +639,10 @@ function placeCard(view: LayoutView, panes: Pane[], area: Rect, notice: Notice, 
 function noOverlay(u: Ui): boolean {
   return noPopup(u) && !u.sidebar_focus && !u.docking?.dragging && !u.docking?.plan;
 }
+/** A worktree card under the pointer lies above a title item's card; one held hides it. */
+function titleCardShows(u: Ui): boolean {
+  return noOverlay(u.worktree_card && !u.worktree_card.pinned ? { ...u, worktree_card: null } : u);
+}
 /** Nothing open over the screen, though the sidebar may have the keyboard. */
 function noPopup(u: Ui): boolean {
   return (
@@ -700,6 +708,7 @@ function badgeCovered(u: Ui, side: SidebarView, width: number, height: number, p
   if (u.sidebar_drawer === "agents") return true;
   const boxes = [...menuBoxes(u, width, height, side.area()), ...prompt];
   if (u.connection_card && noOverlay(u)) boxes.push(u.connection_card.rect);
+  if (u.title_card && titleCardShows(u)) boxes.push(u.title_card.rect);
   if (u.agent_launcher) boxes.push(u.agent_launcher.bounds(width, height, side));
   if (u.agent_search) boxes.push(new Rect(side.agentsX(), side.agents().middle() + 1, side.agents().width, 1));
   if (u.dialog) {
@@ -1062,6 +1071,18 @@ export function frame(
   // The machine card hides the links beneath it too.
   const on_machine_card =
     u.pointer !== null && noOverlay(u) && !!u.connection_card?.rect.contains(u.pointer.x, u.pointer.y);
+  // So does a title item's card, itself below Corgi's own.
+  const title_hit =
+    u.pointer !== null &&
+    u.title_card &&
+    titleCardShows(u) &&
+    !on_link_card &&
+    !on_peek &&
+    !on_git &&
+    !on_card &&
+    !on_machine_card
+      ? trickCard.hit(u.title_card, u.pointer.x, u.pointer.y)
+      : null;
   const link_button =
     on_link_card && u.link_card ? linkTooltip.buttonAt(link_rect!, u.link_card, u.pointer!.x, u.pointer!.y) : null;
   if (u.pointer) {
@@ -1070,6 +1091,8 @@ export function frame(
       link_pointer = link_button !== null;
     } else if (on_machine_card) {
       link_pointer = false;
+    } else if (title_hit) {
+      link_pointer = title_hit.kind !== "card";
     } else if (on_git) {
       link_pointer = gitTooltip.rowAt(git_rect!, git_ws!, height, pointer.x, pointer.y) !== null;
     } else if (on_card) {
@@ -1209,6 +1232,7 @@ export function frame(
       r.contains(u.pointer.x, u.pointer.y) &&
       !on_card &&
       !on_machine_card &&
+      !title_hit &&
       !on_link_card &&
       !on_peek &&
       noOverlay(u)
@@ -1297,7 +1321,7 @@ export function frame(
   }
   if (u.docking) for (const rect of drawDocking(w, u.docking, panes, side.area())) cover(rect);
   // The host may leave its last mouse report at the window edge.
-  if (u.pointer && u.pointer.x > 0 && !dragging && !on_card && noOverlay(u)) {
+  if (u.pointer && u.pointer.x > 0 && !dragging && !on_card && !title_hit && noOverlay(u)) {
     side.hovered = sidebar.hoverIndexAt(side, entries, u.pointer.x, u.pointer.y);
     if (!on_link_card && !on_peek && !on_git && !u.connection_card?.rect.contains(u.pointer.x, u.pointer.y))
       side.machine_hover = sidebar.machineHeaderAt(side, u.pointer.x, u.pointer.y)?.rect.y ?? null;
@@ -1340,6 +1364,11 @@ export function frame(
   if (u.git_hover !== null && !u.sidebar_preview) sidebar.drawGitAction(w, side, u.workspaces, u.git_hover);
   if (u.review_draw) u.review_draw(w);
   for (const rect of trickUi.overlays(w, u.tricks, area, trick_icons, covered.length, controls)) cover(rect);
+  const title_card = titleCardShows(u) ? u.title_card : null;
+  if (title_card) {
+    trickCard.draw(w, title_card, trick_icons, covered.length + 1);
+    cover(title_card.rect);
+  }
   const paste_at = u.paste_card ? placeCard(view, panes, area, u.paste_card, u) : null;
   if (paste_at && u.pointer && pasteCard.linkAt(u.paste_card!, paste_at, u.pointer.x, u.pointer.y)) link_pointer = true;
   if (paste_at) {
@@ -1411,6 +1440,8 @@ export function frame(
         pane_cursor = { x: place.rect.x + cursor.x, y: place.rect.y + cursor.y };
       }
       if (pane_cursor && sync_at?.contains(pane_cursor.x, pane_cursor.y)) pane_cursor = null;
+      if (pane_cursor && title_card && (title_card.held || title_card.rect.contains(pane_cursor.x, pane_cursor.y)))
+        pane_cursor = null;
     }
   }
   if (paste_at) w.write(pasteCard.draw(u.paste_card!, paste_at, u.paste_copied));

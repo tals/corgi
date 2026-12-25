@@ -143,14 +143,15 @@ email, plan, and the last reported usage in the agent's popover.
 | `ui.append(content)` | Add inline Markdown or a small layout; Corgi handles placement |
 | `ui.text(text, color?)`, `ui.icon(reference)` | Styled inline text and bundled icons |
 | `ui.row(...content)`, `ui.column(...content)` | Arrange strings and elements |
-| `ui.button(label, callback)` | Run a callback when pressed |
+| `ui.button(label, callback, { slot })` | Run a callback when pressed; the optional `slot` names the button for keyboard focus |
+| `ui.rule()`, `ui.gap()` | In a title item's card: a divider, and a row's free room |
 | `corgi.ui` | The same element builders for independent overlays |
 | `corgi.refresh()` | Coalesce a refresh of this trick's agent UI hooks |
 | `await corgi.focus(agent)` | From a button callback, select an agent in the viewer that pressed it |
 | `await corgi.message(agent, text)` | Prompt an agent as `corgi message` does; resolves to `{ delivery, queued }` |
 | `await corgi.send(agent, text, { enter })` | Type literal text into an agent's pane as `corgi pane send` does |
 | `corgi.draw(key, view)` | Insert or replace a named overlay |
-| `corgi.draw(key, { kind: "title", … })` | Show one short item in the sidebar title row |
+| `corgi.draw(key, { kind: "title", … })` | Show one short item in the sidebar title row, with an optional card |
 | `corgi.clear(key)` | Remove an overlay or title item |
 | `corgi.escape(text)` | Escape literal text interpolated into Markdown |
 | `corgi.palette` | Theme colors and `mix(a, b, amount)` |
@@ -379,7 +380,10 @@ by default), then **Tab / Shift-Tab**, **Enter / Space**, and **Esc**. The
 move between them. A popover with controls stays anchored while the pointer
 moves into it. Built-in menus and dialogs take precedence; covered or clipped
 buttons cannot receive input. Keyboard focus stays on the same button slot
-when its drawing updates.
+when its drawing updates. A slot is the button's position unless you name it:
+`ui.button("Disable", stop, { slot: machine })` keeps focus on that machine's
+button when rows above it come and go. Names have up to 39 letters, digits and
+`_.-`, and differ within a drawing (`DuplicateSlot`).
 
 `corgi.focus(agent)` accepts an agent object or its `pane:N` / `headless:N` ID.
 It is only available during a button callback, including its awaited work.
@@ -409,8 +413,8 @@ stops.
 Drawings own their callbacks. Replacement, removal, agent disappearance,
 crash or reload retires old controls; stale presses are ignored. Identical
 drawings send no update, while their callbacks receive the latest captured
-state. Each tree has at most 128 nodes and eight levels of nesting, within
-the existing total UI budget. Button work has the same five-second deadline,
+state. Each tree has at most 128 nodes (256 in a card) and eight levels of nesting,
+within the existing total UI budget. Button work has the same five-second deadline,
 CPU, memory and queue limits as event callbacks.
 
 This version supports text, icons, rows, columns and buttons. Text inputs,
@@ -444,13 +448,14 @@ export async function register(on, corgi) {
 uncolored text, and an item without one is muted gray. `press` is optional
 and runs like a button callback, in the trick's queue with the same deadline,
 and may call `corgi.focus`. Replace the item under the same key to update it;
-`corgi.clear(key)` removes it.
+`corgi.clear(key)` removes it. Instead of `press`, an item can have a
+[card](#cards-for-title-items).
 
 An item is one line of 1 to 4 cells; a brand icon counts as two. A trick holds
 one title item at a time, counted with its other drawings. `corgi.draw` throws
 `TitleTooWide` for a wider item, `InvalidTitle` for an empty or multi-line one
-or one with `content`, `AmbiguousDrawing` for both `text` and `spans`, and
-`TitleExists` for a second key while the first item is drawn.
+or one with `content`, `AmbiguousDrawing` for both `text` and `spans` or both
+`press` and `card`, and `TitleExists` for a second key while the first item is drawn.
 
 Items from several tricks sit side by side in trick ID order, the first nearest
 the title. Each takes its width and one blank cell. When the row runs out of
@@ -460,7 +465,7 @@ items go between it and `[ + ]`: the title shortens the same way and the
 selector moves left with it, keeping its width. `[ + ]`, `<` and the corgi badge
 never move.
 
-Click anywhere on an item to press it. **prefix U** focuses title items first,
+Click anywhere on an item to press it or open its card. **prefix U** focuses title items first,
 shown in reverse video, then the other trick buttons. Items stay drawn but take
 no input while a built-in menu or dialog is open or the sidebar is dimmed.
 
@@ -471,6 +476,89 @@ don't reach this row. While that first connection is down, the row shows no
 items; they return with the daemon's next update. Until that daemon knows the
 viewer, as when it started on another machine or lost its link while away, the
 items show but take no press.
+
+## Cards for title items
+
+A title item can open a card below its symbol, for details or a question. The
+trick describes the content. Corgi draws the frame, opens and closes the card,
+and handles its keys. Like the item, it works whichever machine the viewer shows.
+
+```js
+export function register(on, corgi) {
+  const { ui, palette } = corgi;
+  const waiting = [{ id: "contact-1", from: "trurl" }];
+  const answer = allowed => {
+    const { from } = waiting.shift();
+    console.log(from, allowed ? "allowed" : "refused");
+    draw();
+  };
+  const draw = () => {
+    const [question] = waiting;
+    corgi.draw("contacts", {
+      kind: "title",
+      text: question ? `⇄${waiting.length}` : "⇄",
+      color: question ? palette.warm : palette.faint,
+      card: {
+        title: question ? "First contact" : "Contacts",
+        note: question && `1 of ${waiting.length}`,
+        open: question?.id,
+        content: question
+          ? ui.column(
+              ui.row(ui.text("From", palette.faint), corgi.escape(question.from), ui.gap(), "as reported"),
+              ui.rule(),
+              ui.row(
+                ui.button("Allow", () => answer(true), { slot: "allow" }),
+                ui.button("Refuse", () => answer(false), { slot: "refuse" }),
+              ),
+            )
+          : "Nobody is waiting.",
+      },
+    });
+  };
+  draw();
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `title` | One line of inline Markdown, in bold |
+| `note` | Optional short text at the right end of the title line |
+| `content` | A string, or the usual rows, columns, text, icons and buttons |
+| `open` | Optional name of the question the card asks, 1 to 80 characters |
+
+In a card's content, `ui.gap()` takes the free room of its row, so what follows
+ends at the right edge, and `ui.rule()` draws a divider in a column. Neither
+works in other drawings (`InvalidElement`).
+
+**Opening.** Resting the pointer on the symbol for a second shows the card while
+the pointer stays on either. A click on the symbol holds the card open and gives
+it the keyboard: arrows move between buttons by row, Tab and Shift-Tab go through
+all of them, Enter or Space presses, and Esc, `×`, the symbol or a click outside
+closes it. **prefix U** gives the keyboard to a card that already shows;
+otherwise it focuses the symbol, and Enter opens the card.
+
+**Questions.** While `open` is set, the card is open by itself in every viewer,
+without taking the keyboard. Closing it dismisses that question in that viewer,
+also across reloads of the trick; hover or a click still shows it. A different
+`open` opens the card again. Keep `open` set until the question is settled, even
+while the card shows something else, then drop it: the card closes unless the
+user already held it before the question came.
+
+For a second after a question appears, changes or goes, the card ignores
+presses, so a click meant for the old content can't answer the new one. A trick
+can't tell whether its card is open, since viewers differ.
+
+One card shows at a time, and another trick's question waits its turn. Corgi's
+menus and dialogs come first; a question comes back after them. When the title
+row has no room for the symbol, a question opens at the top left of the panes.
+
+A card has room for 72 cells and 20 lines, the title's included. Corgi doesn't
+wrap text. In a narrow window it shortens the longest text in a row, then moves
+buttons to the next line; it never leaves one out. A card taller than the window
+scrolls with the wheel and with the focused button.
+
+`corgi.draw` throws `InvalidCard` for a card without a `title` or `content`, or
+with a `title`, `note` or `open` it can't use.
 
 ## Palette and branding
 
@@ -639,7 +727,7 @@ event's callbacks have five seconds to finish.
 Queues are bounded to 256 events / 1 MiB in the runner and 1 MiB in the daemon
 pipe. Per trick: 256 callbacks, 256 drawings and 64 KiB total UI state, 64 KiB per command and
 KV file, 12 lines per overlay, 16 spans per line, 512 UTF-8 bytes per span,
-one title item of at most 4 cells.
+one title item of at most 4 cells, 72 cells by 20 lines per card.
 More than 1,000 commands/second or 64 KiB/second stderr stops the trick. At most
 16 installed folders run. Process and host-side limits also apply to raw
 JSONL programs.
@@ -706,10 +794,14 @@ A title item has `kind: "title"`, a `spans` array forming one line of 1 to 4
 cells, optional `color` for uncolored spans, and optional `action` and `slot`
 following the button rules below. It fails with `TitleTooWide`, `InvalidTitle`
 (empty, or with `content`, `lines`, `children` or `anchor`) or `TitleExists`
-(a second key while one is set):
+(a second key while one is set). Instead of an `action` it can have a `card` with
+`title` and optional `note` span arrays, an optional `open` string and a
+`content` tree, which may also use `{kind:"rule"}` in columns and `{kind:"gap"}`
+in rows. A new question needs new action IDs for its buttons:
 
 ```json
 {"op":"ui.set","key":"dot","view":{"kind":"title","spans":[{"text":"●"}],"color":"hot","action":"toggle-1"}}
+{"op":"ui.set","key":"ask","view":{"kind":"title","spans":[{"text":"⇄1"}],"card":{"title":[{"text":"First contact"}],"open":"contact-1","content":{"kind":"button","spans":[{"text":"Allow"}],"action":"allow-1"}}}}
 ```
 
 Both drawing kinds accept an optional `content` tree: `{kind:"text", spans}`,
@@ -736,7 +828,8 @@ handle this automatically.
 The core is [trick_runner.ts](../src/trick_runner.ts) (registration and dispatch),
 [tricks.ts](../src/tricks.ts) (contract), [trick_host.ts](../src/trick_host.ts)
 (processes/events/KV), [trick_budget.ts](../src/trick_budget.ts) (watchdog), and
-[trick_ui.ts](../src/trick_ui.ts) (drawing), with
+[trick_ui.ts](../src/trick_ui.ts) (drawing), [trick_card.ts](../src/trick_card.ts) and
+[trick_card_state.ts](../src/trick_card_state.ts) (title items' cards), with
 [trick_style.ts](../src/trick_style.ts) providing palette and brand references.
 [trick_palette_store.ts](../src/trick_palette_store.ts) owns durable allocation,
 overrides and cross-environment updates.

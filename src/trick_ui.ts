@@ -34,6 +34,7 @@ export function decoration(
 function tint(node: tricks.Element, color?: tricks.Color): tricks.Element {
   if (node.kind === "row" || node.kind === "column")
     return { ...node, children: node.children.map(child => tint(child, color)) };
+  if (node.kind === "rule" || node.kind === "gap") return node;
   return { ...node, spans: node.spans.map(span => ({ ...span, color: span.color ?? color })) };
 }
 export interface Hit {
@@ -41,6 +42,8 @@ export interface Hit {
   slot: string;
   rect: Rect;
   covered: number;
+  /** The trick whose card this title item opens instead of sending an action. */
+  card?: string;
 }
 export interface Controls {
   hits: Hit[];
@@ -56,6 +59,8 @@ export function containsPopover(controls: Controls, x: number, y: number) {
   );
 }
 export function measure(node: tricks.Element): { w: number; h: number } {
+  // Only cards have these, and trick_card.ts lays cards out.
+  if (node.kind === "rule" || node.kind === "gap") return { w: 0, h: 0 };
   if (node.kind === "text" || node.kind === "button")
     return { w: width(node.spans) + (node.kind === "button" ? 4 : 0), h: 1 };
   const sizes = node.children.map(measure);
@@ -83,7 +88,7 @@ export function draw(
   color: tricks.Color = "text",
   offset = 0,
 ): void {
-  if (area.w <= 0 || area.h <= 0) return;
+  if (area.w <= 0 || area.h <= 0 || node.kind === "rule" || node.kind === "gap") return;
   if (node.kind === "row" || node.kind === "column") {
     let used = 0;
     for (const child of node.children) {

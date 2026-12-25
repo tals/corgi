@@ -3510,6 +3510,29 @@ test("title items take no input when inert or drawn again, and none show without
   expect(drawer.trick_controls.hits).toEqual([]);
 });
 
+test("an item with a card is a control and says where its symbol is", () => {
+  const card: tricks.Card = { title: [{ text: "Ask" }], content: { kind: "text", spans: [{ text: "?" }] } };
+  const asks = titleItem("⇄3", { card, trick: "ask" }),
+    items = [titleItem("●", { action: "t.dot" }), asks];
+  const v = withItems(titleView(36, "emoji", ""), items);
+  v.trick_controls = { hits: [], focus: "card.ask" };
+  const out = withItemsOut(v, items),
+    x = hostText(out, 100, 1).indexOf("⇄3");
+  expect(v.trick_controls.hits).toEqual([
+    { action: "t.dot", slot: "t.dot", rect: new Rect(x - 2, 0, 1, 1), covered: 0 },
+    { action: "", slot: "card.ask", card: "ask", rect: new Rect(x, 0, 2, 1), covered: 0 },
+  ]);
+  expect(out.slice(out.indexOf("\x1b[7m"), out.indexOf("\x1b[27m"))).toContain("⇄3");
+  expect(v.titleCards()).toEqual([{ trick: "ask", card, anchor: new Rect(x, 0, 2, 1) }]);
+  // Not drawn, a card has no symbol to hang from.
+  const hidden = [{ trick: "ask", card, anchor: null }];
+  expect(withItems(titleView(18, "emoji", ""), items).titleCards()).toEqual(hidden);
+  expect(withItems(View.init(100, 30, false, 0, 0), items).titleCards()).toEqual(hidden);
+  const drawer = withItems(titleView(36, "emoji", ""), items);
+  drawer.drawer = "agents";
+  expect(drawer.titleCards()).toEqual(hidden);
+});
+
 test("title items never move Corgi's controls and drop whole at every width", () => {
   const sets = [[titleItem("#")], [titleItem("#"), titleItem("%%")]];
   const label = "workspaces",
