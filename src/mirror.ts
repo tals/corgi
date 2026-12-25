@@ -450,11 +450,20 @@ export class Terminal {
   caret(): { x: number; y: number } | null {
     return viewerNative.cursor(this.handle, false);
   }
-  rows(pane: number, x: number, y: number, w: number, h: number, dimmed: boolean, hovered: bigint | null): string {
+  rows(
+    pane: number,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    dimmed: boolean,
+    hovered: bigint | null,
+    marked: bigint[] = [],
+  ): string {
     this.updateRender();
-    const key = `${pane}:${x}:${y}:${w}:${h}:${dimmed}:${hovered}`;
+    const key = `${pane}:${x}:${y}:${w}:${h}:${dimmed}:${hovered}:${marked}`;
     if (this.rendered?.key !== key)
-      this.rendered = { key, rows: viewerNative.rows(this.handle, pane, x, y, w, h, dimmed, hovered) };
+      this.rendered = { key, rows: viewerNative.rows(this.handle, pane, x, y, w, h, dimmed, hovered, marked) };
     return this.rendered.rows;
   }
 }

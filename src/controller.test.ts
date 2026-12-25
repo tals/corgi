@@ -6206,6 +6206,1108 @@ test("a plain click on a pane link opens it once the double-click window has pas
   }
 });
 
+/** Pane 1 of workspace /a on a first tab and 2 on a second, 3 in /b, whose agent
+ * is "Fix the parser", and 4 in /c, which is archived. */
+function referenceable() {
+  const workspace = (id: number, cwd: string, panes: number[], archived = false) => ({
+    id,
+    name: cwd,
+    cwd,
+    archived,
+    model: {
+      nodes: panes.map(pane => ({ pane })),
+      tabs: panes.map((id, root) => ({ id, root, title: "" })),
+      revision: 0,
+    },
+  });
+  const pane = (id: number, workspace: number, agent: object = {}) => ({
+    id,
+    workspace,
+    tab: id,
+    cols: 80,
+    rows: 24,
+    cwd: "/a",
+    agent: { provider: null, attention: "none", observation: { completed: 0, read: 0 }, ...agent },
+  });
+  return {
+    workspaces: [workspace(1, "/a", [1, 2]), workspace(2, "/b", [3]), workspace(3, "/c", [4], true)],
+    panes: [pane(1, 1), pane(2, 1), pane(3, 2, { provider: "claude", name: "Fix the parser" }), pane(4, 3)],
+    conversations: [] as object[],
+    headless_sessions: [] as object[],
+  };
+}
+/** `referenceable` once pane 3 has closed. */
+function without3() {
+  const snapshot = referenceable();
+  snapshot.workspaces.splice(1, 1);
+  snapshot.panes.splice(2, 1);
+  return snapshot;
+}
+/** A controller whose focused pane shows `text`, with the pointer aimed by
+ * the words it rests on. Its daemon notes each request in `asked`. */
+function referring(
+  text: string,
+  {
+    snapshot = referenceable() as any,
+    remote = false,
+    reply = (async () => ({})) as Parameters<typeof transport>[0],
+  } = {},
+) {
+  const asked: [string, any][] = [];
+  const { s, term, rect, done } = showing(
+    text,
+    async (op, fields) => {
+      asked.push([op, fields]);
+      return reply(op, fields);
+    },
+    snapshot,
+    remote,
+  );
+  const plain = text.replace(/\x1b\[[?\d;]*[A-Za-z]/g, "");
+  const mouse = (button: number, words: string, release = false, dx = 1) =>
+    mouseInput(s, `\x1b[<${button};${rect.x + 1 + plain.indexOf(words) + dx};${rect.y + 1}${release ? "m" : "M"}`);
+  /** The status line and whether something in a pane is underlined. */
+  const shown = () => {
+    const frame = s.frame();
+    return {
+      status: screen
+        .lines(frame, s.width, s.height)
+        .at(-1)!
+        .replace(/│?\s*$/, "")
+        .trim(),
+      underlined: frame.includes("\x1b[4mp"),
+      frame,
+    };
+  };
+  return {
+    s,
+    term,
+    rect,
+    asked,
+    done,
+    mouse,
+    shown,
+    hover: async (words: string) => {
+      await mouse(35, words);
+      return shown();
+    },
+    /** Rests the pointer until a link's card would open, or an agent's after 500 ms, and returns the screen. */
+    rest: async (words: string, ms = 150) => {
+      await mouse(35, words);
+      s.frame();
+      clock.advance(ms);
+      return screen.text(s.frame(), s.width, s.height);
+    },
+    click: async (words: string, button = 0) => {
+      await mouse(button, words);
+      await mouse(button, words, true);
+    },
+    /** Waits out the double-click window. */
+    settle: async () => {
+      clock.advance(clock.double_click_ms);
+      await s.expireInput();
+    },
+  };
+}
+
+test("a reference shows dots under it without the pointer, while it leads somewhere", async () => {
+  const { s, mouse, done } = referring("ask Session 3 or pane 4711 about src.ts");
+  const dotted = () => [...s.frame().matchAll(/\x1b\[4:4m([^\x1b]*)/g)].map(([, text]) => text);
+  try {
+    expect(dotted()).toEqual(["Session 3"]);
+    // The pointer turns them into a line.
+    await mouse(35, "Session 3");
+    expect(dotted()).toEqual([]);
+    expect(s.frame()).toContain("\x1b[4mSession 3");
+    await mouse(35, "ask");
+    expect(dotted()).toEqual(["Session 3"]);
+    s.receiveSnapshot(without3());
+    expect(dotted()).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("a pane an agent names is underlined and named while it exists, and other text stays plain", async () => {
+  const { s, asked, hover, done } = referring("ask pane 3, pane 2 or pane 4711 about src.ts, not pane 2.5");
+  try {
+    expect(await hover("pane 3")).toMatchObject({ status: "pane 3  →  Fix the parser", underlined: true });
+    expect(s.frame()).toContain("\x1b]22;pointer\x1b\\");
+    expect(await hover("pane 2")).toMatchObject({ status: "pane 2  →  a", underlined: true });
+    expect(await hover("ask")).toMatchObject({ status: "", underlined: false });
+    expect(await hover("pane 4711")).toMatchObject({ status: "", underlined: false });
+    expect(await hover("pane 2.5")).toMatchObject({ status: "", underlined: false });
+    // Once its pane has closed, it's text again.
+    expect((await hover("pane 3")).underlined).toBe(true);
+    s.receiveSnapshot(without3());
+    expect(await hover("pane 3")).toMatchObject({ status: "", underlined: false });
+    expect([...s.file_refs.checks]).toEqual([]);
+    expect(asked.filter(([op]) => op.startsWith("file."))).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test.each([
+  ["another tab", 2, 1],
+  ["another workspace", 3, 2],
+  ["an archived workspace", 4, 3],
+  ["its own", 1, 1],
+])("a click on a pane in %s shows it once the double-click window has passed", async (_, pane, workspace) => {
+  const { s, click, mouse, settle, done } = referring(`see pane ${pane} now`);
+  try {
+    await click(`pane ${pane}`);
+    expect(s.focused().id).toBe(1);
+    // Leaving it in the meantime changes nothing.
+    await mouse(35, "now");
+    await settle();
+    expect([s.current().id, s.focused().id]).toEqual([workspace, pane]);
+    // As selecting its workspace does.
+    if (workspace === 3) expect(s.unarchive_pending).toBe(3);
+    expect(s.effects).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("a click on a pane's number opens it in a program that takes the mouse, which keeps every other press", async () => {
+  const { s, term, click, mouse, settle, done } = referring("\x1b[?1002h\x1b[?1006hsee pane 3 now");
+  const send = spyOn(term, "send");
+  const sent = () => send.mock.calls.map(([data]) => Buffer.from(data as Uint8Array).toString());
+  try {
+    await click("now");
+    expect(sent()).toHaveLength(2);
+    send.mockClear();
+    // A drag from it is the program's, from its press on.
+    await mouse(0, "pane 3");
+    expect(sent()).toEqual([]);
+    await mouse(32, "now");
+    await mouse(0, "now", true);
+    expect(sent()).toEqual(["\x1b[<0;6;1M", "\x1b[<32;13;1M", "\x1b[<0;13;1m"]);
+    await settle();
+    expect(s.focused().id).toBe(1);
+    send.mockClear();
+    await click("pane 3");
+    expect(s.focused().id).toBe(3);
+    expect(sent()).toEqual([]);
+  } finally {
+    send.mockRestore();
+    done();
+  }
+});
+
+test("a Ctrl+click on a pane's number opens it at once", async () => {
+  const { s, click, done } = referring("see pane 3 now");
+  try {
+    await click("pane 3", 16);
+    expect(s.focused().id).toBe(3);
+  } finally {
+    done();
+  }
+});
+
+test("dragging over a pane's number, or clicking it twice or three times, selects and opens nothing", async () => {
+  const { s, mouse, click, settle, done } = referring("see pane 3 now", {
+    reply: async op => {
+      if (op === "viewer.pick") throw Error("UnknownOperation");
+      return {};
+    },
+  });
+  try {
+    await mouse(0, "pane 3");
+    await mouse(32, "now");
+    expect(s.selection).toMatchObject({ pane: 1 });
+    await mouse(0, "now", true);
+    await settle();
+    expect(s.focused().id).toBe(1);
+    for (const presses of [2, 3]) {
+      clock.advance(clock.double_click_ms + 1);
+      for (let i = 0; i < presses; i++) await click("pane 3");
+      expect(s.click_series.count).toBe(presses);
+      await settle();
+      expect(s.focused().id).toBe(1);
+    }
+  } finally {
+    done();
+  }
+});
+
+test("a pane's number wrapped at the edge is one reference, never the shorter number before the edge", async () => {
+  const probe = referring("");
+  const { w } = probe.rect;
+  probe.done();
+  // The first digit is the row's last cell.
+  const { s, hover, click, settle, done } = referring("x".repeat(w - 7) + " pane 31 now");
+  try {
+    expect(await hover("pane")).toMatchObject({ status: "", underlined: false });
+    await click("pane");
+    await settle();
+    expect(s.focused().id).toBe(1);
+    const snapshot: any = referenceable();
+    snapshot.panes[2].id = snapshot.panes[2].tab = 31;
+    snapshot.workspaces[1].model = { nodes: [{ pane: 31 }], tabs: [{ id: 31, root: 0, title: "" }], revision: 1 };
+    s.receiveSnapshot(snapshot);
+    expect(await hover("pane")).toMatchObject({ status: "pane 31  →  Fix the parser", underlined: true });
+    clock.advance(1);
+    await click("pane");
+    await settle();
+    expect(s.focused().id).toBe(31);
+  } finally {
+    done();
+  }
+});
+
+test("a pane that closes while its click waits opens nothing and says nothing", async () => {
+  const { s, click, settle, done } = referring("see pane 3 now");
+  try {
+    s.notice("Earlier news");
+    await click("pane 3");
+    s.receiveSnapshot(without3());
+    await settle();
+    expect(s.focused().id).toBe(1);
+    expect(s.message).toBe("");
+  } finally {
+    done();
+  }
+});
+
+test("a press elsewhere opens a waiting reference, and means nothing on the tab it shows", async () => {
+  const { s, click, mouse, done } = referring("see pane 3 now");
+  try {
+    await click("pane 3");
+    await mouse(0, "now");
+    expect(s.focused().id).toBe(3);
+    expect(s.selection).toBeNull();
+    await mouse(0, "now", true);
+    expect(s.ui_mouse_down).toBe(false);
+  } finally {
+    done();
+  }
+});
+
+test("a pane's number in a remote machine's pane means that machine's pane", async () => {
+  const { s, hover, click, settle, done } = referring("see pane 3 now", { remote: true });
+  const local = new Machine({ request: transport(async () => ({})).request });
+  s.adopt(local);
+  const snapshot = referenceable();
+  Object.assign(snapshot.panes[2].agent, { name: "The local one" });
+  s.receiveSnapshot(snapshot, local);
+  const chosen: unknown[] = [];
+  s.onMachine = (machine: Machine) => void chosen.push(machine.name);
+  try {
+    expect((await hover("pane 3")).status).toBe("pane 3  →  Fix the parser");
+    await click("pane 3");
+    await settle();
+    expect(s.focused().id).toBe(3);
+    expect(chosen).toEqual([]);
+  } finally {
+    done();
+    local.runtime.destroy();
+  }
+});
+
+test("a shell's pane opens no card, so keys go on to the pane under the pointer", async () => {
+  const { s, term, rest, done } = referring("see pane 2 now");
+  const send = spyOn(term, "send");
+  try {
+    expect(await rest("pane 2", 500)).not.toMatch(/Copy|Tokens/);
+    await s.input(bytes("c"));
+    expect(s.clipboard).toBeNull();
+    expect(send).toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+    done();
+  }
+});
+
+test("a pane showing a file has no references", async () => {
+  const { s, hover, click, settle, done } = referring("see pane 3 now");
+  try {
+    s.pane(1).view = { path: "/a/app.ts", line: null, end_line: null, column: null };
+    expect(s.reference({ source: s.pane(1).terminal, uri: "pane 3", path: true })).toBeNull();
+    await click("pane 3");
+    await settle();
+    expect(s.focused().id).toBe(1);
+    s.pane(1).view = null;
+    expect((await hover("pane 3")).underlined).toBe(true);
+  } finally {
+    done();
+  }
+});
+
+const talked = "0f315d2b-dd8d-4ce2-93db-6831458ca975";
+/** `snapshot` with conversation `talked` open in `pane`. */
+function talking(pane: number, snapshot: any = referenceable()) {
+  Object.assign(snapshot.panes.find((p: any) => p.id === pane).agent, { provider: "claude", session: talked });
+  return snapshot;
+}
+/** `snapshot` with conversation `talked` listed as headless session 7. */
+function headlessly(snapshot: any = referenceable(), fields: object = {}) {
+  snapshot.headless_sessions.push({
+    id: 7,
+    workspace: 1,
+    provider: "claude",
+    session: talked,
+    cwd: "/a",
+    state: "working",
+    attention: "none",
+    agent: { provider: "claude", session: talked, name: "Nightly check" },
+    ...fields,
+  });
+  return snapshot;
+}
+/** Adds a connected machine called "work" to `s`, which notes where the
+ * viewer is sent in `chosen` and what its daemon is asked in `asked`. */
+function withWorkMachine(s: any, snapshot: any, reply: (op: string) => unknown = () => ({}), name = "work") {
+  const asked: string[] = [],
+    chosen: [string, unknown][] = [],
+    presence = { online: true };
+  const work = new Machine(
+    {
+      request: transport(async op => {
+        asked.push(op);
+        return reply(op) as object;
+      }).request,
+    },
+    name,
+    true,
+  );
+  const base = work.presence();
+  work.presence = () => ({ ...base, ...presence });
+  s.adopt(work);
+  s.receiveSnapshot(snapshot, work);
+  s.onMachine = (machine: Machine, focus: unknown) => void chosen.push([machine.name, focus]);
+  return { work, asked, chosen, presence };
+}
+
+test("a pane named with its machine is that machine's, and nothing while none is called that", async () => {
+  const { s, hover, click, settle, done } = referring("see pane 3 on Work, pane 2 on trurl or pane 1 on this one");
+  const theirs = referenceable();
+  Object.assign(theirs.panes[2].agent, { name: "Their parser" });
+  const { work, chosen, presence } = withWorkMachine(s, theirs);
+  try {
+    expect((await hover("pane 3")).status).toBe("pane 3 on Work  →  Their parser");
+    expect(await hover("pane 2")).toMatchObject({ status: "", underlined: false });
+    expect((await hover("pane 1")).status).toStartWith("pane 1  →");
+    await click("pane 3");
+    await settle();
+    expect(chosen).toEqual([["work", { pane: 3 }]]);
+    // This machine has a pane 3 too, which isn't meant.
+    presence.online = false;
+    expect(await hover("pane 3")).toMatchObject({ status: "", underlined: false });
+  } finally {
+    done();
+    work.runtime.destroy();
+  }
+});
+
+test("a conversation open in a pane is named and shown by its ID; an unknown one stays text", async () => {
+  const { s, hover, click, settle, done } = referring(`see claude:${talked}, codex:${talked}`, {
+    snapshot: talking(3),
+  });
+  try {
+    expect(await hover("claude")).toMatchObject({ status: `claude:${talked}  →  Fix the parser` });
+    expect(await hover("codex")).toMatchObject({ status: "" });
+    // Nor does one on a machine that isn't connected.
+    const online = s.machine.presence();
+    s.machine.presence = () => ({ ...online, online: false });
+    expect(await hover("claude")).toMatchObject({ status: "" });
+    s.machine.presence = () => online;
+    await click("claude");
+    await settle();
+    expect(s.focused().id).toBe(3);
+  } finally {
+    done();
+  }
+});
+
+/** `snapshot` whose agent in `pane` has conversation 5, at `step`. */
+function stepping(step: string, pane = 3, snapshot: any = referenceable()) {
+  const agent = snapshot.panes.find((p: any) => p.id === pane).agent;
+  Object.assign(agent, { state: "working", conversation: 5 });
+  snapshot.conversations.push({
+    id: 5,
+    workspace: 2,
+    agent: { ...agent },
+    timeline: { points: [{ at: 1, activity: step, usage: {} }], pending: {} },
+  });
+  return snapshot;
+}
+
+test("resting on an agent's pane opens the card its sidebar row has, with where it is, and takes no keys", async () => {
+  const { s, mouse, rest, click, settle, done } = referring("see pane 3 now", { snapshot: stepping("Running tests") });
+  const typed: string[] = [];
+  s.sendInput = (_: unknown, data: Uint8Array | number[]) => typed.push(Buffer.from(data).toString());
+  const text = () => screen.text(s.frame(), s.width, s.height);
+  try {
+    // It waits as in the sidebar, longer than a link's own card.
+    expect(await rest("pane 3", 499)).not.toContain("Running tests");
+    clock.advance(1);
+    const shown = text();
+    expect(shown).toMatch(/│  Fix the parser .*Working +│/);
+    expect(shown).toMatch(/│  in \/b +Tools +Tokens +Cached +│/);
+    expect(shown).toContain("Running tests");
+    expect(shown).toContain("see pane 3 now");
+    expect(shown).toContain("pane 3  →  Fix the parser");
+    expect(shown).not.toContain("Copy reference");
+    // Moving along the reference keeps it, leaving closes it.
+    await mouse(35, "pane 3", false, 4);
+    expect(text()).toContain("Running tests");
+    await mouse(35, "now");
+    expect(text()).not.toContain("Running tests");
+    expect(await rest("pane 3", 500)).toContain("Running tests");
+    await s.input(bytes("c"));
+    expect(typed).toEqual(["c"]);
+    expect(s.clipboard).toBeFalsy();
+    expect(text()).not.toContain("Running tests");
+    await rest("now");
+    expect(await rest("pane 3", 500)).toContain("Running tests");
+    await click("pane 3");
+    await settle();
+    expect(s.focused().id).toBe(3);
+  } finally {
+    done();
+  }
+});
+
+test("a referenced agent's card closes with its pane", async () => {
+  const { s, rest, done } = referring("see pane 3 now", { snapshot: stepping("Running tests") });
+  try {
+    expect(await rest("pane 3", 500)).toContain("Running tests");
+    s.receiveSnapshot(without3());
+    expect(s.frame()).not.toContain("Running tests");
+  } finally {
+    done();
+  }
+});
+
+test("an agent on another machine shows its own steps, and that machine", async () => {
+  // Both machines number a conversation 5.
+  const { s, rest, done } = referring("see pane 3 on work", { snapshot: stepping("Steps here") });
+  const theirs = stepping("Steps there");
+  theirs.panes[2].account = "/accounts/ci";
+  theirs.workspaces[1].name = "a-workspace-with-quite-a-long-descriptive-name-of-its-own";
+  const { work } = withWorkMachine(s, theirs);
+  try {
+    const shown = await rest("pane 3", 500);
+    expect(shown).toContain("Claude · ci");
+    expect(shown).toContain("Steps there");
+    expect(shown).not.toContain("Steps here");
+    // A long workspace's name gives way to the machine's.
+    expect(shown).toMatch(/│  in a-workspace-with-[\w-]+… on work +Tools/);
+  } finally {
+    done();
+    work.runtime.destroy();
+  }
+});
+
+test("a narrow window's card keeps the whole name of an agent's machine", async () => {
+  const { s, rest, done } = referring("pane 3 on production-east-01", { snapshot: stepping("Steps here") });
+  const { work } = withWorkMachine(s, stepping("Steps there"), undefined, "production-east-01");
+  try {
+    s.width = 40;
+    s.prefs.sidebar_open = false;
+    const rect = s.layoutView().placements(s.area())[0].rect;
+    await mouseInput(s, `\x1b[<35;${rect.x + 2};${rect.y + 1}M`);
+    s.frame();
+    clock.advance(500);
+    expect(screen.text(s.frame(), s.width, s.height)).toMatch(/│  production-east-01 +Tokens/);
+  } finally {
+    done();
+    work.runtime.destroy();
+  }
+});
+
+test.each([
+  ["open in a pane", () => stepping("Running tests", 3, talking(3)), "Fix the parser"],
+  ["headless", () => headlessly(), "Nightly check"],
+])("a conversation %s shows its agent's card, with nothing to copy", async (_, snapshot, name) => {
+  const { rest, done } = referring(`see claude:${talked} now`, { snapshot: snapshot() });
+  try {
+    const shown = await rest("claude", 500);
+    expect(shown).toMatch(new RegExp(`│  ${name} .*Working +│`));
+    expect(shown).not.toContain("Copy reference");
+  } finally {
+    done();
+  }
+});
+
+test("a referenced agent's card leaves both rows of a wrapped reference readable", async () => {
+  const probe = referring("");
+  const { w } = probe.rect;
+  probe.done();
+  const { rest, done } = referring("x".repeat(w - 5) + " pane 3 now", { snapshot: stepping("Running tests") });
+  try {
+    const shown = await rest("pane", 500);
+    expect(shown).toContain("Running tests");
+    expect(shown).toContain(" 3 now");
+  } finally {
+    done();
+  }
+});
+
+test("a window too small for an agent's card only names the agent, and keeps the cursor", async () => {
+  const { s, rest, done } = referring("\r\n\r\n\r\n\r\n\r\n\r\nsee pane 3 now", {
+    snapshot: stepping("Running tests"),
+  });
+  s.height = 14;
+  try {
+    const rect = s.layoutView().placements(s.area())[0].rect;
+    await mouseInput(s, `\x1b[<35;${rect.x + 6};${rect.y + 7}M`);
+    s.frame();
+    clock.advance(500);
+    const frame = s.frame(),
+      shown = screen.text(frame, s.width, s.height);
+    expect(shown).not.toContain("Tokens");
+    expect(shown).toContain("pane 3  →  Fix the parser");
+    expect(frame.lastIndexOf("\x1b[?25h")).toBeGreaterThan(frame.lastIndexOf("\x1b[?25l"));
+  } finally {
+    done();
+  }
+});
+
+test("an agent's card closes once its conversation moves to another pane", async () => {
+  const { s, rest, done } = referring(`see claude:${talked} now`, { snapshot: stepping("Old steps", 3, talking(3)) });
+  try {
+    expect(await rest("claude", 500)).toContain("Old steps");
+    const moved = talking(2, stepping("Old steps"));
+    moved.panes[2].agent.session = "11111111-dd8d-4ce2-93db-6831458ca975";
+    s.receiveSnapshot(moved);
+    expect(s.frame()).not.toContain("Old steps");
+  } finally {
+    done();
+  }
+});
+
+test("a conversation that opens or closes while the pointer rests swaps its card", async () => {
+  const { s, rest, text_shown, done } = closedReference();
+  try {
+    expect(await rest("claude")).toContain("Copy reference");
+    s.receiveSnapshot(stepping("Running tests", 3, talking(3)));
+    expect(text_shown()).not.toContain("Copy reference");
+    clock.advance(500);
+    expect(text_shown()).toContain("Running tests");
+    s.receiveSnapshot(without3());
+    expect(text_shown()).not.toContain("Running tests");
+    clock.advance(150);
+    expect(text_shown()).toContain("Copy reference");
+  } finally {
+    done();
+  }
+});
+
+test("a pane that holds a Corgi chat opens that chat's card", async () => {
+  const snapshot: any = referenceable();
+  snapshot.headless_sessions.push({
+    id: 7,
+    workspace: 1,
+    provider: "claude",
+    session: talked,
+    cwd: "/a",
+    state: "working",
+    attention: "none",
+    corgi: true,
+    pane: 2,
+  });
+  const { rest, done } = referring("see pane 2 now", { snapshot });
+  try {
+    expect(await rest("pane 2", 500)).toMatch(/│  Corgi .*Working +│/);
+  } finally {
+    done();
+  }
+});
+
+test("each number in a list of panes leads to its own pane", async () => {
+  const { s, hover, rest, click, settle, done } = referring("see panes 2/3 now", {
+    snapshot: stepping("Running tests"),
+  });
+  try {
+    expect((await hover("panes 2")).status).toBe("panes 2  →  a");
+    expect((await hover("/3")).status).toBe("pane 3  →  Fix the parser");
+    expect(await rest("/3", 500)).toContain("Running tests");
+    await click("/3");
+    await settle();
+    expect(s.focused().id).toBe(3);
+  } finally {
+    done();
+  }
+});
+
+test("a closed conversation's card copies its reference as written, and closes with it", async () => {
+  const { s, rest, done } = closedReference();
+  try {
+    expect(await rest("claude")).toMatch(/│  c  Copy reference +│/);
+    await s.input(bytes("c"));
+    expect(s.clipboard).toBe(`claude:${talked}`);
+    clock.advance(1000);
+    await s.expireInput();
+    expect(s.frame()).toContain("Copy reference");
+    s.launch_previews.history = { pending: false, entries: [] };
+    expect(s.frame()).not.toContain("Copy reference");
+    expect(s.linkCard()).toBeNull();
+  } finally {
+    done();
+  }
+});
+
+test("a conversation open in several panes, and headless too, shows its first pane", async () => {
+  const { s, click, settle, done } = referring(`see claude:${talked}`, {
+    snapshot: headlessly(talking(4, talking(2))),
+  });
+  try {
+    await click("claude");
+    await settle();
+    expect(s.focused().id).toBe(2);
+  } finally {
+    done();
+  }
+});
+
+test("a conversation open on another machine shows there, while that machine is connected", async () => {
+  const { s, hover, click, settle, done } = referring(`see claude:${talked}`);
+  // Closed on the machine shown.
+  s.launch_previews.history = { pending: false, entries: [{ provider: "claude", session: talked, title: "Old" }] };
+  const { work, chosen, presence } = withWorkMachine(s, talking(3));
+  try {
+    expect((await hover("claude")).status).toBe(`claude:${talked}  →  work · Fix the parser`);
+    await click("claude");
+    await settle();
+    expect(chosen).toEqual([["work", { pane: 3 }]]);
+    // A pane there comes before a headless session here, but not before a pane here.
+    s.receiveSnapshot(headlessly());
+    expect((await hover("claude")).status).toContain("work · Fix the parser");
+    s.receiveSnapshot(talking(3));
+    expect((await hover("claude")).status).toBe(`claude:${talked}  →  Fix the parser`);
+    s.receiveSnapshot(referenceable());
+    presence.online = false;
+    s.launch_previews.history = { pending: false, entries: [] };
+    expect(await hover("claude")).toMatchObject({ status: "" });
+  } finally {
+    done();
+    work.runtime.destroy();
+  }
+});
+
+test.each([
+  ["running", { state: "working" }],
+  ["ended", { state: "idle", exited: true }],
+])(
+  "a %s headless conversation shows as its sidebar row does, with its notice over the reference",
+  async (_, fields) => {
+    const { s, asked, shown, hover, click, settle, done } = referring(`see claude:${talked}`, {
+      snapshot: headlessly(referenceable(), fields),
+    });
+    try {
+      expect((await hover("claude")).status).toBe(`claude:${talked}  →  Nightly check`);
+      await click("claude");
+      await settle();
+      expect(s.headless_notice).toBe(7);
+      expect(shown().status).toStartWith(`Claude session ${talked}: ${fields.state}.`);
+      // Its name is back once the pointer has left and returned.
+      await hover("see");
+      expect((await hover("claude")).status).toBe(`claude:${talked}  →  Nightly check`);
+      expect(asked.some(([op]) => op === "session.command")).toBe(false);
+    } finally {
+      done();
+    }
+  },
+);
+
+test("a headless conversation on another machine shows there", async () => {
+  const { s, click, settle, done } = referring(`see claude:${talked}`);
+  const { work, chosen } = withWorkMachine(s, headlessly());
+  try {
+    await click("claude");
+    await settle();
+    expect(chosen).toEqual([["work", { headless: 7 }]]);
+  } finally {
+    done();
+    work.runtime.destroy();
+  }
+});
+
+/** `referring` to conversation `talked`, closed, in the shown machine's history,
+ * with what reaches the panes in `typed` and each resume sent in `resumed`. */
+function closedReference(options: Parameters<typeof referring>[1] = {}, text = `see claude:${talked} here`) {
+  const r = referring(text, options);
+  r.s.launch_previews.history = {
+    pending: false,
+    entries: [{ provider: "claude", session: talked, title: "Write the changelog", cwd: "/b/docs", updated_at: 1 }],
+  };
+  const typed: string[] = [];
+  r.s.sendInput = (_: unknown, data: Uint8Array | number[]) => typed.push(Buffer.from(data).toString());
+  const resumed = () =>
+    r.asked.flatMap(([op, fields]) =>
+      op === "session.command" && fields.command["agent.resume"] ? [fields.command["agent.resume"]] : [],
+    );
+  const text_shown = () => screen.text(r.s.frame(), r.s.width, r.s.height);
+  /** Clicks the reference and waits for its offer. */
+  const offer = async () => {
+    clock.advance(clock.double_click_ms + 1);
+    await r.click("claude");
+    await r.settle();
+    return text_shown();
+  };
+  return { ...r, typed, resumed, text_shown, offer };
+}
+const its_resume = { workspace: 2, cwd: "/b/docs", provider: "claude", session: talked };
+
+test("a click on a closed conversation starts nothing and offers to resume it", async () => {
+  const { s, hover, rest, offer, resumed, done } = closedReference();
+  try {
+    expect((await hover("claude")).status).toBe(`claude:${talked}  →  Write the changelog`);
+    expect(await rest("claude")).toMatch(/│  c  Copy reference +│/);
+    expect(s.frame()).not.toContain("Resume");
+    // The pointer already rested there, with its card open.
+    const shown = await offer();
+    expect(shown).toMatch(/│  c  Copy reference +│/);
+    expect(shown).toMatch(/│  r  Resume +│/);
+    expect(resumed()).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test.each([false, true])("a Ctrl+click offers at once and the offer stays (mouse-aware program: %s)", async aware => {
+  const { s, click, settle, text_shown, resumed, done } = closedReference(
+    {},
+    `${aware ? "\x1b[?1000h\x1b[?1006h" : ""}see claude:${talked} here`,
+  );
+  try {
+    await click("claude", 16);
+    expect(text_shown()).toContain("Resume");
+    await settle();
+    expect(text_shown()).toContain("Resume");
+    expect(s.link_tooltip.target?.offer).toBe(true);
+    expect(resumed()).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("a press that ends the double-click wait never lands on the offer it would open", async () => {
+  const { s, click, offer, text_shown, resumed, done } = closedReference();
+  try {
+    await offer();
+    const card = s.linkCardRect(s.linkCard());
+    await s.perform({ name: "link-close" });
+    clock.advance(clock.double_click_ms + 1);
+    await click("claude");
+    for (const end of ["M", "m"]) await mouseInput(s, `\x1b[<0;${card.x + 5};${card.y + 3}${end}`);
+    await s.settle();
+    expect(resumed()).toEqual([]);
+    expect(text_shown()).not.toContain("Resume");
+  } finally {
+    done();
+  }
+});
+
+test("typing, or leaving the reference, even for its card, while a click waits opens no offer", async () => {
+  const { s, rest, click, mouse, settle, typed, text_shown, resumed, done } = closedReference();
+  try {
+    await click("claude");
+    await s.input(bytes("a"));
+    await settle();
+    await s.input(bytes("r"));
+    expect(typed).toEqual(["a", "r"]);
+    clock.advance(clock.double_click_ms + 1);
+    await click("claude");
+    await mouse(35, "here");
+    await settle();
+    expect(text_shown()).not.toContain("Resume");
+    expect(s.link_tooltip.target?.offer).toBeUndefined();
+    clock.advance(clock.double_click_ms + 1);
+    await click("claude");
+    await rest("see");
+    await rest("claude");
+    const card = s.linkCardRect(s.linkCard());
+    await mouseInput(s, `\x1b[<35;${card.x + 5};${card.y + 2}M`);
+    await settle();
+    expect(text_shown()).toContain("Copy reference");
+    expect(text_shown()).not.toContain("Resume");
+    await s.settle();
+    expect(resumed()).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("without a click, r on a reference's card reaches the pane and starts nothing", async () => {
+  const { s, rest, typed, resumed, done } = closedReference();
+  try {
+    expect(await rest("claude")).toContain("Copy reference");
+    await s.perform({ name: "resume-link" });
+    await s.input(bytes("r"));
+    expect(typed).toEqual(["r"]);
+    await s.settle();
+    expect(resumed()).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test.each(["r", "row", "arrows"])("%s accepts the offer once, in the workspace that holds its folder", async how => {
+  const { s, offer, typed, resumed, text_shown, done } = closedReference();
+  try {
+    await offer();
+    const rect = s.linkCardRect(s.linkCard());
+    if (how === "r") await s.input(bytes("r"));
+    else if (how === "arrows") await s.input(bytes("\x1b[A\r"));
+    else for (const end of ["M", "m"]) await mouseInput(s, `\x1b[<0;${rect.x + 5};${rect.y + 3}${end}`);
+    await s.settle();
+    expect(resumed()).toEqual([its_resume]);
+    expect(typed).toEqual([]);
+    expect(text_shown()).not.toContain("Copy reference");
+  } finally {
+    done();
+  }
+});
+
+test("Escape closes the offer without reaching the pane; another key closes it and does", async () => {
+  const { s, offer, typed, text_shown, resumed, done } = closedReference();
+  try {
+    for (const escape of ["\x1b", "\x1b[27u"]) {
+      expect(await offer()).toContain("Resume");
+      await s.input(bytes(escape));
+      await s.input(s.input_parser.expire(Infinity));
+      expect(text_shown()).not.toContain("Resume");
+      expect(typed).toEqual([]);
+      expect(s.focused().id).toBe(1);
+    }
+    expect(await offer()).toContain("Resume");
+    await s.input(bytes("x"));
+    expect(typed).toEqual(["x"]);
+    expect(text_shown()).not.toContain("Resume");
+    expect(resumed()).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("moving away, new output above it and a click elsewhere close the offer", async () => {
+  const { s, term, rect, mouse, offer, text_shown, typed, resumed, done } = closedReference();
+  try {
+    expect(await offer()).toContain("Resume");
+    // Its card is part of it.
+    const card = s.linkCardRect(s.linkCard());
+    await mouseInput(s, `\x1b[<35;${card.x + 4};${card.y + 2}M`);
+    expect(text_shown()).toContain("Resume");
+    await mouse(35, "here");
+    expect(text_shown()).not.toContain("Resume");
+    await mouse(35, "claude");
+    clock.advance(200);
+    s.frame();
+    expect(text_shown()).not.toContain("Resume");
+
+    expect(await offer()).toContain("Resume");
+    await mouse(0, "here");
+    expect(text_shown()).not.toContain("Resume");
+    expect(s.selection).toMatchObject({ pane: 1 });
+    await mouse(0, "here", true);
+
+    expect(await offer()).toContain("Resume");
+    const native = NativeTerminal.create(rect.w, rect.h);
+    native.feed(`more output\r\nsee claude:${talked} here`);
+    term.receive(native.surface(1));
+    native.destroy();
+    await s.input(bytes("r"));
+    expect(typed).toEqual(["r"]);
+    expect(text_shown()).not.toContain("Resume");
+    expect(resumed()).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test.each([
+  ["a pane", () => talking(3), 3, null],
+  ["a headless session", () => headlessly(), 1, 7],
+] as const)("a conversation %s opened after the offer shows instead of resuming", async (_, opened, pane, headless) => {
+  const { s, offer, resumed, done } = closedReference();
+  try {
+    await offer();
+    s.receiveSnapshot(opened());
+    expect(s.frame()).toContain("Resume");
+    await s.input(bytes("r"));
+    await s.settle();
+    expect(s.focused().id).toBe(pane);
+    expect(s.headless_notice).toBe(headless);
+    expect(resumed()).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("a resume that fails says so in place of the reference's name, until the pointer leaves", async () => {
+  const { s, offer, shown, hover, done } = closedReference({
+    reply: async (op, fields: any) => {
+      if (op === "session.command" && fields.command["agent.resume"]) throw Error("Not signed in");
+      return {};
+    },
+  });
+  try {
+    await offer();
+    await s.input(bytes("r"));
+    await s.settle();
+    expect(s.message).toContain("Not signed in");
+    expect(shown().status).toContain("Not signed in");
+    await hover("here");
+    expect((await hover("claude")).status).toContain("Write the changelog");
+  } finally {
+    done();
+  }
+});
+
+test("an offer that doesn't fit says so, and one that no longer fits takes no keys", async () => {
+  const { s, offer, typed, text_shown, resumed, done } = closedReference();
+  try {
+    await offer();
+    s.height = 4;
+    expect(s.linkCard()).toBeNull();
+    await s.input(bytes("r"));
+    expect(typed).toEqual(["r"]);
+    expect(await offer()).toContain("Enlarge the terminal");
+    expect(s.link_tooltip.target?.offer).toBeUndefined();
+    s.height = 30;
+    expect(text_shown()).not.toContain("Resume");
+    expect(resumed()).toEqual([]);
+  } finally {
+    done();
+  }
+});
+
+test("while the review panel has the keyboard, only a click accepts the offer", async () => {
+  const { s, offer, resumed, done } = closedReference();
+  try {
+    const review = spyOn(s, "reviewKeys").mockReturnValue(true);
+    expect(await offer()).toMatch(/│ {5}Resume +│/);
+    expect(s.linkCardKey({ codepoint: "r".charCodeAt(0), mods: {} })).toBeNull();
+    expect(s.linkCardKey({ codepoint: 27, mods: {} })).toBeNull();
+    const rect = s.linkCardRect(s.linkCard());
+    for (const end of ["M", "m"]) await mouseInput(s, `\x1b[<0;${rect.x + 5};${rect.y + 3}${end}`);
+    review.mockRestore();
+    await s.settle();
+    expect(resumed()).toEqual([its_resume]);
+  } finally {
+    done();
+  }
+});
+
+/** A reference to conversation `talked`, which only machine "work" may know. */
+function closedElsewhere(reply: (n: number) => unknown) {
+  const r = closedReference();
+  r.s.launch_previews.history = { pending: false, entries: [] };
+  const snapshot = referenceable();
+  let n = 0;
+  const machine = withWorkMachine(r.s, snapshot, op => {
+    if (op === "agent.history") return reply(++n);
+    return op === "session.snapshot" ? snapshot : { result: { pane: 9 } };
+  });
+  /** Lets the viewer's tick look at the pointer, `ms` later, and any answer arrive. */
+  const tick = async (ms = 250) => {
+    clock.advance(ms);
+    await r.s.expireInput();
+    await Bun.sleep(0);
+  };
+  return { ...r, ...machine, asked: r.asked, histories: () => n, tick };
+}
+const known_elsewhere = {
+  history: {
+    pending: false,
+    entries: [{ provider: "claude", session: talked, title: "Fix the build", cwd: "/elsewhere", updated_at: 1 }],
+  },
+};
+
+test("another machine's history is read only when the pointer is on a conversation, and again after 30 seconds", async () => {
+  const { s, hover, tick, histories, presence, work, done } = closedElsewhere(() => known_elsewhere);
+  try {
+    s.frame();
+    await tick();
+    await hover("see");
+    await tick();
+    expect(histories()).toBe(0);
+    // Text until the machine answers.
+    expect(await hover("claude")).toMatchObject({ status: "" });
+    await tick();
+    expect((await hover("claude")).status).toBe(`claude:${talked}  →  work · Fix the build`);
+    for (let i = 0; i < 200; i++) await tick();
+    expect(histories()).toBe(1);
+    // A later pointing asks again, and shows the old answer meanwhile.
+    await hover("see");
+    await tick();
+    expect((await hover("claude")).status).toContain("Fix the build");
+    await tick();
+    expect(histories()).toBe(2);
+    await hover("see");
+    await tick();
+    await hover("claude");
+    await tick();
+    expect(histories()).toBe(2);
+    // Its answers go with its connection.
+    presence.online = false;
+    await tick();
+    expect(await hover("claude")).toMatchObject({ status: "" });
+    presence.online = true;
+    expect(await hover("claude")).toMatchObject({ status: "" });
+    await tick();
+    expect(histories()).toBe(3);
+  } finally {
+    done();
+    work.runtime.destroy();
+  }
+});
+
+test("a history still being read is asked for again a second later; one that failed waits for a later pointing", async () => {
+  const { hover, tick, histories, work, done } = closedElsewhere(n => {
+    if (n < 3) return { history: { pending: true, entries: known_elsewhere.history.entries } };
+    throw Error("Unavailable");
+  });
+  try {
+    await hover("claude");
+    await tick();
+    expect(histories()).toBe(1);
+    expect(await hover("claude")).toMatchObject({ status: "" });
+    await tick(500);
+    expect(histories()).toBe(1);
+    await tick(500);
+    expect(histories()).toBe(2);
+    await tick(1000);
+    expect(histories()).toBe(3);
+    for (let i = 0; i < 8; i++) await tick(1000);
+    expect(histories()).toBe(3);
+    await hover("see");
+    await tick();
+    await hover("claude");
+    await tick();
+    expect(histories()).toBe(4);
+  } finally {
+    done();
+    work.runtime.destroy();
+  }
+});
+
+test("a conversation closed on another machine resumes there, in its first workspace when none holds its folder", async () => {
+  const { s, hover, tick, offer, resumed, work, chosen, asked, done } = closedElsewhere(() => known_elsewhere);
+  const sent = spyOn(s, "execute");
+  try {
+    await hover("claude");
+    await tick();
+    expect(await offer()).toContain("Resume");
+    await s.input(bytes("r"));
+    for (let i = 0; i < 5; i++) await Bun.sleep(0);
+    expect(sent.mock.calls.map(([command]: any) => command)).toEqual([
+      { "agent.resume": { workspace: 1, cwd: "/elsewhere", provider: "claude", session: talked } },
+    ]);
+    expect(resumed()).toEqual([]);
+    expect(asked.some(([op]) => op === "agent.history")).toBe(false);
+    expect(chosen).toEqual([["work", { pane: 9 }]]);
+  } finally {
+    sent.mockRestore();
+    done();
+    work.runtime.destroy();
+  }
+});
+
 test("a file's name peeks after the pointer rests on it, and a click opens it in a pane", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "corgi-peek-")));
   mkdirSync(join(dir, "src"));
