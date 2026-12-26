@@ -14,6 +14,7 @@ import { Claude, summaryArgs } from "./headless";
 import { transcript } from "./transcript";
 import * as usage from "./usage";
 import * as conversation from "./conversation";
+import * as history from "./history";
 import { hookOrigin, unnest } from "./process";
 export { BlockType, Line, MessageType, TaskNotice, TaskStatus, TranscriptLine } from "./transcript";
 import { caps, identity, info, keeping, vocabulary } from "./info";
@@ -120,6 +121,7 @@ export const adapter: Adapter = {
         named: true,
       };
     },
+    forks: args => args.some(arg => arg.split("=")[0] === "--fork-session"),
   },
   rename: {
     async channel(session, _connected, account) {
@@ -148,6 +150,7 @@ export const adapter: Adapter = {
   },
   launcher: (account, command) => import("./launcher").then(m => m.open(account, command)),
   history: account => import("./history").then(m => m.open(account)),
+  locate: (session, account) => history.locate(session, account),
   search: () => import("./search").then(m => m.conversations),
   transcript: {
     ...transcript,

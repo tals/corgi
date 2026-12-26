@@ -248,7 +248,8 @@ export class Server {
       "pane.hibernate" in command ||
       "workspace.archive" in command ||
       "workspace.unarchive" in command ||
-      "pane.wake" in command;
+      "pane.wake" in command ||
+      ("agent.resume_as" in command && !command["agent.resume_as"].check);
     if (lifecycle) await recovery.save(this.runtime, this.socket);
     const result = await session.execute(this.runtime, { ...this.context(), defer }, protocol.decodeCommand(command));
     // Pane I/O cannot change the workspace list or introduce a new terminal.
@@ -578,11 +579,11 @@ export class Server {
   addClient(transport: Transport | null, start = true, respond: ((value: unknown) => void) | null = null): Client {
     const client: Client = new Client(
       transport,
-      cl => {
+      (cl, value) => {
         // A hook sender may close as soon as it has written, as `corgi hook`
         // does; the event it sent still applies. Other requests die with their
         // client; a numbered one comes again over the link once it's resumed.
-        this.enqueue(async () => {
+        const job = async () => {
           if (cl.dead && cl.pending[0]?.op !== "hook") return;
           const v = cl.take();
           let reply = new Reply(cl);
@@ -601,7 +602,12 @@ export class Server {
             if (!cl.headless_start && !cl.held) cl.done();
           }
           this.publish();
-        });
+        };
+        // An agent "Resume as…" stops waits for the answer to its SessionEnd
+        // hook, so hooks skip the queue while one stops.
+        if (this.runtime.stopping > 0 && value?.op === "hook")
+          job().catch(error => log.error("daemon job failed", { err: error }));
+        else this.enqueue(job);
       },
       () => {
         this.closing?.(client);

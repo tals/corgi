@@ -12,7 +12,7 @@ import * as worktrees from "./fixtures/worktrees";
 import { scopedEnv } from "./fixtures/env";
 import * as screen from "./fixtures/screen";
 import { expect, setSystemTime, spyOn, test } from "bun:test";
-import { agentMessage, cardEffect, forkName, breadcrumbs } from "./controller";
+import { agentMessage, cardEffect, forkName, breadcrumbs, resumeAsMessage } from "./controller";
 import * as webLinks from "./web_links";
 import { SplitController as Controller } from "./fixtures/input";
 import * as sim from "./providers/sim";
@@ -1366,6 +1366,31 @@ test("a refused rename says why, naming a busy agent's provider", () => {
     expect(agentMessage("NoConversation", "", undefined)).toBe(" This agent has no conversation yet");
     expect(agentMessage("InvalidName", "", undefined)).toBe(" Names are one line of up to 80 characters");
     expect(agentMessage("Timeout", " Could not rename this agent", undefined)).toBe(" Could not rename this agent");
+  } finally {
+    remove();
+  }
+});
+
+test("a refused Resume as… says why, naming a busy agent's provider", () => {
+  const remove = sim.register();
+  try {
+    expect(resumeAsMessage("AgentBusy", agent({ provider: sim.sim }))).toBe(
+      " Sim is busy: switch once it waits for your next prompt",
+    );
+    for (const [err, said] of [
+      ["AgentBusy", " This agent is busy: switch once it waits for your next prompt"],
+      ["ConversationElsewhere", " Another pane or session runs this conversation"],
+      ["HeldInBackground", " A background session holds this conversation"],
+      ["NoPane", " This agent's pane is closed"],
+      ["PaneAsleep", " This agent is hibernated: wake it, then try again"],
+      ["EntryGone", " That launcher entry is gone"],
+      ["ConversationNotFound", " That entry's account can't find this conversation"],
+      ["AccountInUse", " That entry's account is signing in"],
+      ["AgentDidNotStop", " The agent didn't stop: wake its pane to try again"],
+      ["NoConversation", " This agent has no conversation yet"],
+      ["Bogus", " Could not resume as this entry"],
+    ])
+      expect(resumeAsMessage(err, undefined)).toBe(said);
   } finally {
     remove();
   }
@@ -11866,6 +11891,257 @@ test.each(["cancel", "star"])("the selection menu returns to its drawer after %s
     expect(s.sidebar_open).toBe(false);
     expect(s.sidebar_focus).toBeNull();
   } finally {
+    viewer.close(s);
+  }
+});
+
+const listed = [
+  { row: "claude:/accounts/glm", name: "GLM", account: "glm", model: "", yolo: true },
+  { row: "profile:sonnet", name: "Sonnet", account: "Claude Code", model: "sonnet", yolo: false },
+];
+/** A daemon for "Resume as…": `check` answers the menu's check, `run` a
+ * switch; it records every session command in `sent`. */
+function resumeDaemon(
+  sent: any[],
+  check: () => object = () => ({ result: { pane: 1, entries: listed } }),
+  run: () => object = () => ({ result: { pane: 1 } }),
+) {
+  return async (op: string, fields: any) => {
+    if (op !== "session.command") return pair();
+    sent.push(fields.command);
+    const resume = fields.command["agent.resume_as"];
+    return resume?.check ? check() : resume ? run() : { result: { pane: 1 } };
+  };
+}
+/** An attached controller on `snapshot` over `resumeDaemon`. */
+function resuming(check?: () => object, run?: () => object, snapshot: any = pair()) {
+  const sent: any[] = [],
+    s = controller(resumeDaemon(sent, check, run));
+  s.receiveSnapshot(snapshot);
+  s.input_state.attached = true;
+  s.width = 100;
+  s.height = 30;
+  s.review_summaries.ask = () => {};
+  const runs = () => sent.filter(c => c["agent.resume_as"] && !c["agent.resume_as"].check);
+  return { s, sent, runs };
+}
+/** Where a click lands on `menu`'s `item` row. */
+function rowAt(s: any, item: string): { x: number; y: number } {
+  const index = s.tab_menu.entries().findIndex((entry: any) => entry.item === item);
+  for (let y = 0; y < s.height; y++)
+    for (let x = 0; x < s.width; x++) if (s.tab_menu.hit(s.width, s.height, x, y) === index) return { x, y };
+  throw Error("NoRow");
+}
+
+test("Resume as… lists the daemon's entries and sends one switch to the chosen one", async () => {
+  const { s, sent, runs } = resuming();
+  try {
+    await s.openAgentMenu(1, 0, 0);
+    await s.tasks.idle();
+    expect(sent).toContainEqual({ "agent.resume_as": { target: 1, check: true } });
+    expect(s.tab_menu.off.has("resume-as")).toBe(false);
+    await s.key(97);
+    expect(s.tab_menu).toBeNull();
+    expect(s.resume_as.target).toBe(1);
+    expect(s.resume_as.entries).toEqual(listed);
+    await s.key(106);
+    await s.key(13);
+    expect(s.resume_as).toBeNull();
+    await s.tasks.idle();
+    expect(runs()).toEqual([{ "agent.resume_as": { target: 1, row: "profile:sonnet" } }]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("arrow keys, the wheel and the pointer move the Resume as… list's cursor", async () => {
+  const { s, runs } = resuming();
+  try {
+    await s.openAgentMenu(1, 0, 0);
+    await s.tasks.idle();
+    await s.key(97);
+    const list = s.resume_as,
+      b = list.bounds(s.width, s.height);
+    expect(list.cursor).toBe(0);
+    await s.input(bytes("\x1b[B"));
+    expect(list.cursor).toBe(1);
+    await s.input(bytes("\x1b[A"));
+    expect(list.cursor).toBe(0);
+    await s.input(bytes("\x1b[A"));
+    expect(list.cursor).toBe(1);
+    await s.mouse({ button: 65, x: b.x + 2, y: b.y + 1, release: false });
+    expect(list.cursor).toBe(0);
+    await s.mouse({ button: 64, x: b.x + 2, y: b.y + 1, release: false });
+    expect(list.cursor).toBe(1);
+    await s.mouse({ button: 35, x: b.x + 2, y: b.y + 1, release: false });
+    expect(list.cursor).toBe(0);
+    // Over the border the cursor stays.
+    await s.mouse({ button: 35, x: b.x + 2, y: b.y, release: false });
+    expect(list.cursor).toBe(0);
+    await s.mouse({ button: 35, x: b.x + 2, y: b.y + 2, release: false });
+    expect(s.resume_as).toBe(list);
+    await s.key(13);
+    await s.tasks.idle();
+    expect(runs()).toEqual([{ "agent.resume_as": { target: 1, row: "profile:sonnet" } }]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("Escape or a click outside closes the Resume as… list without switching", async () => {
+  const { s, runs } = resuming();
+  try {
+    for (const close of [() => s.key(27), () => s.mouse({ button: 0, x: 60, y: 15, release: false })]) {
+      await s.openAgentMenu(1, 0, 0);
+      await s.tasks.idle();
+      await s.key(97);
+      expect(s.resume_as).not.toBeNull();
+      await close();
+      expect(s.resume_as).toBeNull();
+    }
+    await s.tasks.idle();
+    expect(runs()).toEqual([]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("a click on an entry switches to it", async () => {
+  const { s, runs } = resuming();
+  try {
+    await s.openAgentMenu(1, 0, 0);
+    await s.tasks.idle();
+    await s.key(97);
+    const b = s.resume_as.bounds(s.width, s.height);
+    await s.mouse({ button: 0, x: b.x + 2, y: b.y + 1, release: false });
+    await s.tasks.idle();
+    expect(runs()).toEqual([{ "agent.resume_as": { target: 1, row: "claude:/accounts/glm" } }]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("a refused switch says why", async () => {
+  for (const [err, said] of [
+    ["EntryGone", " That launcher entry is gone"],
+    ["AgentDidNotStop", " The agent didn't stop: wake its pane to try again"],
+    ["Bogus", " Could not resume as this entry"],
+  ]) {
+    const { s, runs } = resuming(undefined, () => ({ err }));
+    try {
+      await s.openAgentMenu(1, 0, 0);
+      await s.tasks.idle();
+      await s.key(97);
+      await s.key(13);
+      await s.tasks.idle();
+      expect(runs()).toHaveLength(1);
+      expect(s.message).toBe(said);
+    } finally {
+      viewer.close(s);
+    }
+  }
+});
+
+test("any refused check crosses Resume as… out, and a crossed-out row neither keys nor clicks", async () => {
+  for (const err of [
+    "AgentBusy",
+    "NoAlternative",
+    "NoConversation",
+    "PaneAsleep",
+    "ResumeAsUnsupported",
+    "UnknownField",
+  ]) {
+    const { s, runs } = resuming(() => ({ err }));
+    try {
+      await s.openAgentMenu(1, 0, 0);
+      await s.tasks.idle();
+      expect(s.tab_menu.off.has("resume-as")).toBe(true);
+      await s.key(97);
+      expect(s.tab_menu).not.toBeNull();
+      expect(s.resume_as).toBeNull();
+      const at = rowAt(s, "resume-as");
+      await s.mouse({ button: 0, ...at, release: false });
+      expect(s.resume_as).toBeNull();
+      await s.tasks.idle();
+      expect(runs()).toEqual([]);
+    } finally {
+      viewer.close(s);
+    }
+  }
+  // A check that lists nothing usable crosses it out too.
+  const { s } = resuming(() => ({ result: { pane: 1, entries: [{ row: "" }] } }));
+  try {
+    await s.openAgentMenu(1, 0, 0);
+    await s.tasks.idle();
+    expect(s.tab_menu.off.has("resume-as")).toBe(true);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("a pane kept after its agent failed offers Resume as… in its own menu", async () => {
+  const snapshot: any = pair();
+  snapshot.panes[0].agent = { ...snapshot.panes[0].agent, provider: null };
+  const { s, sent, runs } = resuming(undefined, undefined, snapshot);
+  try {
+    const rect = s.layoutView().placements(s.area())[0].rect;
+    await s.mouse({ button: 2, x: rect.x + 2, y: rect.y + 1, release: false });
+    await s.tasks.idle();
+    expect(sent).toContainEqual({ "agent.resume_as": { target: 1, check: true } });
+    expect(s.tab_menu.pane).toBe(true);
+    expect(s.tab_menu.entries().map((entry: any) => entry.item)).toContain("resume-as");
+    await s.key(97);
+    expect(s.resume_as.target).toBe(1);
+    await s.key(13);
+    await s.tasks.idle();
+    expect(runs()).toEqual([{ "agent.resume_as": { target: 1, row: "claude:/accounts/glm" } }]);
+  } finally {
+    viewer.close(s);
+  }
+  // A pane that lists its agent leaves it to the agent's own menu.
+  const { s: listed, sent: asked } = resuming();
+  try {
+    const rect = listed.layoutView().placements(listed.area())[0].rect;
+    await listed.mouse({ button: 2, x: rect.x + 2, y: rect.y + 1, release: false });
+    await listed.tasks.idle();
+    expect(listed.tab_menu.pane).toBe(true);
+    expect(listed.tab_menu.entries().map((entry: any) => entry.item)).not.toContain("resume-as");
+    expect(asked.filter(c => c["agent.resume_as"])).toEqual([]);
+  } finally {
+    viewer.close(listed);
+  }
+});
+
+test("Resume as… on a remote machine asks that machine and lists its entries", async () => {
+  const local: any[] = [],
+    sent: any[] = [],
+    remoteEntries = [{ row: "claude:/home/me/.claude-work", name: "Work", account: "work", model: "", yolo: false }],
+    s = controller(resumeDaemon(local)),
+    remote = new Machine(
+      {
+        request: transport(resumeDaemon(sent, () => ({ result: { pane: 1, entries: remoteEntries } }))).request,
+      },
+      "work",
+      true,
+    );
+  s.receiveSnapshot(pair());
+  s.adopt(remote);
+  s.receiveSnapshot(pair(), remote);
+  s.input_state.attached = true;
+  s.review_summaries.ask = () => {};
+  try {
+    s.switchMachine(remote);
+    await s.openAgentMenu(1, 0, 0);
+    await s.tasks.idle();
+    await s.key(97);
+    expect(s.resume_as.entries).toEqual(remoteEntries);
+    await s.key(13);
+    await s.tasks.idle();
+    expect(sent).toContainEqual({ "agent.resume_as": { target: 1, check: true } });
+    expect(sent).toContainEqual({ "agent.resume_as": { target: 1, row: "claude:/home/me/.claude-work" } });
+    expect(local.filter(c => c["agent.resume_as"])).toEqual([]);
+  } finally {
+    remote.runtime.destroy();
     viewer.close(s);
   }
 });

@@ -129,6 +129,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '[" ",": on (not saved for next start)"]': v0 => ` ${v0}：已开启（下次启动不保留）`,
     '[" "," / resources "]': v0 => ` ${v0} / 资源 `,
     '[" "," is busy: rename it once its input box is empty"]': v0 => ` ${v0} 正忙：输入框为空后才能重命名`,
+    '[" "," is busy: switch once it waits for your next prompt"]': v0 => ` ${v0} 正忙：等它等待你的下一条提示时再切换`,
     '[" "," isn\'t connected"]': v0 => ` ${v0} 未连接`,
     '[" "," session ",": ",". Inspect: corgi headless events "," ",""]': (v0, v1, v2, v3, v4) =>
       ` ${v0} 会话 ${v1}：${v2}。查看详情：corgi headless events ${v3} ${v1}`,
@@ -136,8 +137,10 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '[" (archived)"]': () => `（已归档）`,
     '[" + uncommitted"]': () => ` + 未提交`,
     '[" / memory ",""]': v0 => ` / 内存${v0}`,
+    '[" A background session holds this conversation"]': () => ` 后台会话正占用此对话`,
     '[" Agent search needs at least 40 columns and 13 rows"]': () => ` 智能体搜索至少需要 40 列、13 行`,
     '[" Agent search: enlarge terminal or Esc"]': () => ` 智能体搜索：请扩大终端，或按 Esc 返回`,
+    '[" Another pane or session runs this conversation"]': () => ` 另一个窗格或会话正在运行此对话`,
     '[" Auto-retry capacity errors off"]': () => ` 容量错误自动重试已关闭`,
     '[" Auto-retry capacity errors on"]': () => ` 容量错误自动重试已开启`,
     '[" Cancel · Esc "]': () => ` 取消 · Esc `,
@@ -149,6 +152,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '[" Could not fork this agent"]': () => ` 无法派生此智能体`,
     '[" Could not read Ghostty config; no changes made"]': () => ` 无法读取 Ghostty 配置；未作更改`,
     '[" Could not rename this agent"]': () => ` 无法重命名此智能体`,
+    '[" Could not resume as this entry"]': () => ` 无法以此条目恢复`,
     '[" Couldn\'t add ",": ",""]': (v0, v1) => ` 无法添加 ${v0}：${v1}`,
     '[" Couldn\'t download ",": ",""]': (v0, v1) => ` 无法下载 ${v0}：${v1}`,
     '[" Couldn\'t mark as unread"]': () => ` 无法标为未读`,
@@ -222,10 +226,16 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '[" Still sending the last paste; paste again once it lands"]': () => ` 上一次粘贴仍在发送中；送达后再粘贴`,
     '[" Summaries and link names: ",""]': v0 => ` 摘要与链接名称：${v0}`,
     '[" Summaries and link names: "," (not saved for next start)"]': v0 => ` 摘要与链接名称：${v0}（下次启动不保留）`,
+    "[\" That entry's account can't find this conversation\"]": () => ` 该条目的账号找不到此对话`,
+    '[" That entry\'s account is signing in"]': () => ` 该条目的账号正在登录`,
+    '[" That launcher entry is gone"]': () => ` 该启动器条目已不存在`,
+    '[" The agent didn\'t stop: wake its pane to try again"]': () => ` 智能体未停止：请唤醒其窗格后重试`,
     '[" The new pane is still opening"]': () => ` 新窗格仍在打开`,
     '[" Theme "]': () => ` 主题 `,
     '[" This agent can\'t be renamed from outside"]': () => ` 无法从外部重命名此智能体`,
     '[" This agent has no conversation yet"]': () => ` 此智能体尚无对话`,
+    '[" This agent is hibernated: wake it, then try again"]': () => ` 此智能体已休眠：请先唤醒，再重试`,
+    '[" This agent\'s pane is closed"]': () => ` 此智能体的窗格已关闭`,
     '[" Too much typed for a pane still opening; the rest was dropped"]': () =>
       ` 为仍在打开的窗格输入的内容过多；其余部分已丢弃`,
     '[" Use prefix"]': () => ` 使用前缀键`,
@@ -961,6 +971,7 @@ profile/ID、克隆名称或 command/N，以 launcher list 中的名称为准。
     '["Resources"]': () => `资源`,
     '["Restoring…"]': () => `正在恢复…`,
     '["Resume"]': () => `恢复`,
+    '["Resume as…"]': () => `以其他条目恢复…`,
     '["Resume pane"]': () => `恢复窗格`,
     '["Resume with corgi pane wake ",""]': v0 => `使用 corgi pane wake ${v0} 恢复`,
     '["Retries Codex at capacity; Esc stops it."]': () => `Codex 满载时自动重试；按 Esc 停止。`,
@@ -1663,6 +1674,8 @@ ${v1} 使用该账号。
     '[" "," / resources "]': v0 => ` ${v0} / リソース `,
     '[" "," is busy: rename it once its input box is empty"]': v0 =>
       ` ${v0}は操作中です。入力欄を空にしてから名前を変更してください`,
+    '[" "," is busy: switch once it waits for your next prompt"]': v0 =>
+      ` ${v0}は操作中です。次のプロンプトを待つようになってから切り替えてください`,
     '[" "," isn\'t connected"]': v0 => ` ${v0} は接続されていません`,
     '[" "," session ",": ",". Inspect: corgi headless events "," ",""]': (v0, v1, v2, v3, v4) =>
       ` ${v0}のセッション${v1}：${v2}。詳細：corgi headless events ${v3} ${v1}`,
@@ -1670,8 +1683,10 @@ ${v1} 使用该账号。
     '[" (archived)"]': () => `（アーカイブ済み）`,
     '[" + uncommitted"]': () => ` + 未コミット`,
     '[" / memory ",""]': v0 => ` / メモリ ${v0}`,
+    '[" A background session holds this conversation"]': () => ` バックグラウンドセッションがこの会話を使用中です`,
     '[" Agent search needs at least 40 columns and 13 rows"]': () => ` エージェント検索には40列×13行以上必要です`,
     '[" Agent search: enlarge terminal or Esc"]': () => ` エージェント検索：端末を広げるかEscで閉じてください`,
+    '[" Another pane or session runs this conversation"]': () => ` 別のペインまたはセッションがこの会話を実行中です`,
     '[" Auto-retry capacity errors off"]': () => ` 容量エラーの自動再試行はオフです`,
     '[" Auto-retry capacity errors on"]': () => ` 容量エラーの自動再試行はオンです`,
     '[" Cancel · Esc "]': () => ` キャンセル · Esc `,
@@ -1685,6 +1700,7 @@ ${v1} 使用该账号。
     '[" Could not read Ghostty config; no changes made"]': () =>
       ` Ghosttyの設定を読み込めませんでした。変更していません`,
     '[" Could not rename this agent"]': () => ` このエージェントの名前を変更できませんでした`,
+    '[" Could not resume as this entry"]': () => ` この項目で再開できませんでした`,
     '[" Couldn\'t add ",": ",""]': (v0, v1) => ` ${v0}を追加できませんでした：${v1}`,
     '[" Couldn\'t download ",": ",""]': (v0, v1) => ` ${v0}をダウンロードできませんでした：${v1}`,
     '[" Couldn\'t mark as unread"]': () => ` 未読にできませんでした`,
@@ -1765,10 +1781,19 @@ ${v1} 使用该账号。
     '[" Summaries and link names: ",""]': v0 => ` 要約とリンク名：${v0}`,
     '[" Summaries and link names: "," (not saved for next start)"]': v0 =>
       ` 要約とリンク名：${v0}（次回起動時には引き継ぎません）`,
+    "[\" That entry's account can't find this conversation\"]": () =>
+      ` その項目のアカウントではこの会話が見つかりません`,
+    '[" That entry\'s account is signing in"]': () => ` その項目のアカウントはサインイン中です`,
+    '[" That launcher entry is gone"]': () => ` そのランチャー項目はもうありません`,
+    '[" The agent didn\'t stop: wake its pane to try again"]': () =>
+      ` エージェントが停止しませんでした。ペインを再開してからもう一度お試しください`,
     '[" The new pane is still opening"]': () => ` 新しいペインはまだ開いています`,
     '[" Theme "]': () => ` テーマ `,
     '[" This agent can\'t be renamed from outside"]': () => ` このエージェントの名前は外部から変更できません`,
     '[" This agent has no conversation yet"]': () => ` このエージェントにはまだ会話がありません`,
+    '[" This agent is hibernated: wake it, then try again"]': () =>
+      ` このエージェントは休止中です。再開してからもう一度お試しください`,
+    '[" This agent\'s pane is closed"]': () => ` このエージェントのペインは閉じられています`,
     '[" Too much typed for a pane still opening; the rest was dropped"]': () =>
       ` 開いている途中のペインへの入力が多すぎるため、残りは破棄されました`,
     '[" Use prefix"]': () => ` プレフィックスを使用`,
@@ -2526,6 +2551,7 @@ ${v1} 使用该账号。
     '["Resources"]': () => `リソース`,
     '["Restoring…"]': () => `復元中…`,
     '["Resume"]': () => `再開`,
+    '["Resume as…"]': () => `別の項目で再開…`,
     '["Resume pane"]': () => `ペインを再開`,
     '["Resume with corgi pane wake ",""]': v0 => `corgi pane wake ${v0} で再開`,
     '["Retries Codex at capacity; Esc stops it."]': () => `Codexが混雑時に再試行。Escで停止。`,
@@ -3236,6 +3262,8 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '[" "," / resources "]': v0 => ` ${v0} / 리소스 `,
     '[" "," is busy: rename it once its input box is empty"]': v0 =>
       ` ${v0} 작업 중: 입력창이 비었을 때 이름을 변경하세요`,
+    '[" "," is busy: switch once it waits for your next prompt"]': v0 =>
+      ` ${v0} 작업 중: 다음 프롬프트를 기다릴 때 전환하세요`,
     '[" "," isn\'t connected"]': v0 => ` ${v0}에 연결되어 있지 않습니다`,
     '[" "," session ",": ",". Inspect: corgi headless events "," ",""]': (v0, v1, v2, v3, v4) =>
       ` ${v0} 세션 ${v1}: ${v2}. 확인: corgi headless events ${v3} ${v1}`,
@@ -3243,8 +3271,10 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '[" (archived)"]': () => ` (보관됨)`,
     '[" + uncommitted"]': () => ` + 커밋 안 됨`,
     '[" / memory ",""]': v0 => ` / 메모리 ${v0}`,
+    '[" A background session holds this conversation"]': () => ` 백그라운드 세션이 이 대화를 사용 중입니다`,
     '[" Agent search needs at least 40 columns and 13 rows"]': () => ` 에이전트 검색에는 40열 × 13행 이상이 필요합니다`,
     '[" Agent search: enlarge terminal or Esc"]': () => ` 에이전트 검색: 터미널 늘리기 또는 Esc`,
+    '[" Another pane or session runs this conversation"]': () => ` 다른 패널 또는 세션에서 이 대화를 실행 중입니다`,
     '[" Auto-retry capacity errors off"]': () => ` 용량 오류 자동 재시도 꺼짐`,
     '[" Auto-retry capacity errors on"]': () => ` 용량 오류 자동 재시도 켜짐`,
     '[" Cancel · Esc "]': () => ` 취소 · Esc `,
@@ -3257,6 +3287,7 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '[" Could not fork this agent"]': () => ` 이 에이전트에서 분기할 수 없습니다`,
     '[" Could not read Ghostty config; no changes made"]': () => ` Ghostty 설정을 읽을 수 없어 변경하지 않았습니다`,
     '[" Could not rename this agent"]': () => ` 이 에이전트의 이름을 변경할 수 없습니다`,
+    '[" Could not resume as this entry"]': () => ` 이 항목으로 재개할 수 없습니다`,
     '[" Couldn\'t add ",": ",""]': (v0, v1) => ` ${v0} 추가 실패: ${v1}`,
     '[" Couldn\'t download ",": ",""]': (v0, v1) => ` ${v0}을(를) 다운로드할 수 없습니다: ${v1}`,
     '[" Couldn\'t mark as unread"]': () => ` 읽지 않음으로 표시할 수 없습니다`,
@@ -3334,10 +3365,19 @@ Corgiに登録された全アカウントが対象になります。--accountで
     '[" Summaries and link names: ",""]': v0 => ` 요약 및 링크 이름: ${v0}`,
     '[" Summaries and link names: "," (not saved for next start)"]': v0 =>
       ` 요약 및 링크 이름: ${v0} (다음 시작에는 유지되지 않음)`,
+    "[\" That entry's account can't find this conversation\"]": () =>
+      ` 해당 항목의 계정에서 이 대화를 찾을 수 없습니다`,
+    '[" That entry\'s account is signing in"]': () => ` 해당 항목의 계정이 로그인 중입니다`,
+    '[" That launcher entry is gone"]': () => ` 해당 런처 항목이 더 이상 없습니다`,
+    '[" The agent didn\'t stop: wake its pane to try again"]': () =>
+      ` 에이전트가 멈추지 않았습니다: 창을 깨운 뒤 다시 시도하세요`,
     '[" The new pane is still opening"]': () => ` 새 창이 아직 열리는 중입니다`,
     '[" Theme "]': () => ` 테마 `,
     '[" This agent can\'t be renamed from outside"]': () => ` 이 에이전트는 외부에서 이름을 변경할 수 없습니다`,
     '[" This agent has no conversation yet"]': () => ` 이 에이전트에는 아직 대화가 없습니다`,
+    '[" This agent is hibernated: wake it, then try again"]': () =>
+      ` 이 에이전트는 최대 절전 모드입니다: 깨운 뒤 다시 시도하세요`,
+    '[" This agent\'s pane is closed"]': () => ` 이 에이전트의 창이 닫혔습니다`,
     '[" Too much typed for a pane still opening; the rest was dropped"]': () =>
       ` 아직 열리는 창에 입력한 내용이 너무 많아 나머지는 버렸습니다`,
     '[" Use prefix"]': () => ` 접두 키 사용`,
@@ -4093,6 +4133,7 @@ profile/ID, 복제본 이름 또는 command/N이며 launcher list에 표시된 �
     '["Resources"]': () => `리소스`,
     '["Restoring…"]': () => `복원 중…`,
     '["Resume"]': () => `재개`,
+    '["Resume as…"]': () => `다른 항목으로 재개…`,
     '["Resume pane"]': () => `창 다시 시작`,
     '["Resume with corgi pane wake ",""]': v0 => `corgi pane wake ${v0} 명령으로 재개`,
     '["Retries Codex at capacity; Esc stops it."]': () => `Codex 용량 초과 시 재시도. Esc로 중지.`,
@@ -4806,6 +4847,8 @@ claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트
     '[" "," / resources "]': v0 => ` ${v0} / ресурсы `,
     '[" "," is busy: rename it once its input box is empty"]': v0 =>
       ` ${v0} занят: переименуйте его, когда поле ввода опустеет`,
+    '[" "," is busy: switch once it waits for your next prompt"]': v0 =>
+      ` ${v0} занят: переключитесь, когда он будет ждать следующего запроса`,
     '[" "," isn\'t connected"]': v0 => ` ${v0} не подключён`,
     '[" "," session ",": ",". Inspect: corgi headless events "," ",""]': (v0, v1, v2, v3, v4) =>
       ` Сеанс ${v0} ${v1}: ${v2}. Подробнее: corgi headless events ${v3} ${v1}`,
@@ -4813,9 +4856,11 @@ claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트
     '[" (archived)"]': () => ` (в архиве)`,
     '[" + uncommitted"]': () => ` + незакоммичено`,
     '[" / memory ",""]': v0 => ` / память: ${v0}`,
+    '[" A background session holds this conversation"]': () => ` Этот диалог занят фоновым сеансом`,
     '[" Agent search needs at least 40 columns and 13 rows"]': () =>
       ` Для поиска агентов нужно окно не меньше 40 столбцов и 13 строк`,
     '[" Agent search: enlarge terminal or Esc"]': () => ` Поиск агентов: увеличьте терминал или нажмите Esc`,
+    '[" Another pane or session runs this conversation"]': () => ` Этот диалог уже идёт в другой панели или сеансе`,
     '[" Auto-retry capacity errors off"]': () => ` Автоповтор при перегрузке выключен`,
     '[" Auto-retry capacity errors on"]': () => ` Автоповтор при перегрузке включён`,
     '[" Cancel · Esc "]': () => ` Отмена · Esc `,
@@ -4829,6 +4874,7 @@ claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트
     '[" Could not read Ghostty config; no changes made"]': () =>
       ` Не удалось прочитать настройки Ghostty; изменений нет`,
     '[" Could not rename this agent"]': () => ` Не удалось переименовать этого агента`,
+    '[" Could not resume as this entry"]': () => ` Не удалось продолжить как этот пункт`,
     '[" Couldn\'t add ",": ",""]': (v0, v1) => ` Не удалось добавить ${v0}: ${v1}`,
     '[" Couldn\'t download ",": ",""]': (v0, v1) => ` Не удалось скачать ${v0}: ${v1}`,
     '[" Couldn\'t mark as unread"]': () => ` Не удалось отметить как непрочитанное`,
@@ -4933,10 +4979,18 @@ claude/work처럼 지정하세요. 로그인은 계정 폴더에서 에이전트
     '[" Summaries and link names: ",""]': v0 => ` Описания и названия ссылок: ${v0}`,
     '[" Summaries and link names: "," (not saved for next start)"]': v0 =>
       ` Описания и названия ссылок: ${v0} (не сохранено для следующего запуска)`,
+    "[\" That entry's account can't find this conversation\"]": () => ` Аккаунт этого пункта не находит этот диалог`,
+    '[" That entry\'s account is signing in"]': () => ` В аккаунт этого пункта сейчас выполняется вход`,
+    '[" That launcher entry is gone"]': () => ` Этого пункта больше нет в списке запуска`,
+    '[" The agent didn\'t stop: wake its pane to try again"]': () =>
+      ` Агент не остановился: разбудите его панель и попробуйте снова`,
     '[" The new pane is still opening"]': () => ` Новая панель ещё открывается`,
     '[" Theme "]': () => ` Тема `,
     '[" This agent can\'t be renamed from outside"]': () => ` Этого агента нельзя переименовать извне`,
     '[" This agent has no conversation yet"]': () => ` У этого агента пока нет диалога`,
+    '[" This agent is hibernated: wake it, then try again"]': () =>
+      ` Этот агент в спящем режиме: разбудите его и попробуйте снова`,
+    '[" This agent\'s pane is closed"]': () => ` Панель этого агента закрыта`,
     '[" Too much typed for a pane still opening; the rest was dropped"]': () =>
       ` Слишком много ввода для открывающейся панели; остальное отброшено`,
     '[" Use prefix"]': () => ` Через префикс`,
@@ -6156,6 +6210,7 @@ profile/ID, имя копии или command/N — как в выводе launch
     '["Resources"]': () => `Ресурсы`,
     '["Restoring…"]': () => `Восстановление…`,
     '["Resume"]': () => `Возобновить`,
+    '["Resume as…"]': () => `Продолжить как…`,
     '["Resume pane"]': () => `Возобновить панель`,
     '["Resume with corgi pane wake ",""]': v0 => `Возобновить: corgi pane wake ${v0}`,
     '["Retries Codex at capacity; Esc stops it."]': () => `Повторяет Codex при перегрузке; Esc отменяет.`,

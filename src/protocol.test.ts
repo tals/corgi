@@ -462,3 +462,19 @@ test("sign-in input has its own sequence and account mutations use the connectio
   expect(protocol.once("account.restore")).toBe(true);
   expect(protocol.once("account.remove")).toBe(true);
 });
+
+test("resume entries are normalized once, dropping malformed ones", () => {
+  expect(
+    protocol.resumeEntries([
+      { row: "claude:/a", name: "A", account: "Work", model: "", yolo: true },
+      { row: "", name: "no row" },
+      { row: "profile:b", name: 3, yolo: "yes" },
+      null,
+    ]),
+  ).toEqual([
+    { row: "claude:/a", name: "A", account: "Work", model: "", yolo: true },
+    { row: "profile:b", name: "", account: "", model: "", yolo: false },
+  ]);
+  expect(protocol.resumeEntries(undefined)).toEqual([]);
+  expect(protocol.learnsLatency({ op: "session.command", command: { "agent.resume_as": { target: 1 } } })).toBe(false);
+});
