@@ -74,6 +74,7 @@ export class Preferences {
   sidebar_render: RenderMethod | undefined = undefined;
   /** Explicit per-view sidebar agent sorts; unset views default to adaptive activity sorting. */
   sidebar_sorts: SidebarSorts | undefined = undefined;
+  sidebar_brand_icons = true;
   /** Decorative sidebar corgi brightness, from off (0) to full (100). */
   corgi_intensity = 50;
   /** The theme picked in setup or onboarding; unset, the terminal picks
@@ -138,6 +139,7 @@ const settings: readonly string[] = [
   "resources",
   "sidebar_render",
   "sidebar_sorts",
+  "sidebar_brand_icons",
   "worktree_folder",
   "sidebar_position",
 ];
@@ -520,6 +522,10 @@ function readSettings(d: Record<string, any>, v: Preferences): Skipped[] {
       const list = values.join(", ");
       skip(key, i18n.t`use one of ${list}`);
     }
+  }
+  if ("sidebar_brand_icons" in d) {
+    if (typeof d.sidebar_brand_icons === "boolean") v.sidebar_brand_icons = d.sidebar_brand_icons;
+    else unexpected("sidebar_brand_icons");
   }
   if ("sidebar_sorts" in d) {
     const written = d.sidebar_sorts;

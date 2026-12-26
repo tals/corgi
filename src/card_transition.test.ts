@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Slide, duration_ms } from "./card_transition";
+import { Slide, duration_ms, slideMarks } from "./card_transition";
+import { writeMark, type Marks } from "./provider_mark";
 import { Rect } from "./layout";
 import { Style } from "./palette";
 import * as screen from "./fixtures/screen";
@@ -87,4 +88,39 @@ test("an embedded settings slide clips to its area without adding a card border"
   const settled = new Writer();
   slide.draw(settled, text("After"), box, 50, 24, false);
   expect(settled.s).toBe(text("After"));
+});
+
+test("a rejected raster mark falls back during a slide without drawing across its border", () => {
+  const slide = new Slide(),
+    box = new Rect(4, 10, 16, 6);
+  const drawMarks = (place: Marks) => {
+    const w = new Writer(),
+      body = new Writer(),
+      pictures = slideMarks(place);
+    body.write(card(box, "Options"));
+    writeMark(body, "codex", 7, 11, pictures.capture);
+    slide.draw(w, body.s, box, 50, 24, true, pictures);
+    return shown(w.s).split("\n")[11];
+  };
+  draw(slide, box, "Views");
+  slide.start(1, 0);
+  slide.tick(20);
+  expect(drawMarks(() => false).slice(18, 20)).toBe("†│");
+  expect(drawMarks(() => true).slice(18, 20)).toBe(" │");
+
+  slide.tick(duration_ms);
+  expect(drawMarks(() => false)[7]).toBe("†");
+  slide.start(1, 300);
+  slide.tick(320);
+  const leaving = new Writer();
+  slide.draw(
+    leaving,
+    card(box, "Views"),
+    box,
+    50,
+    24,
+    true,
+    slideMarks(() => false),
+  );
+  expect(shown(leaving.s).split("\n")[11].slice(4, 6)).toBe("│ ");
 });

@@ -40,6 +40,7 @@ import { Menu as LauncherMenu } from "./agent_launcher";
 import { Menu as SetupMenu } from "./corgi_setup";
 import { Writer } from "./text";
 import { Terminal } from "./pane/terminal";
+import { Preferences } from "./preferences";
 import type { Prefix } from "./keymap";
 
 function emptyView() {
@@ -1208,35 +1209,59 @@ test("sidebar preview keeps Kitty brand marks on uncovered rows while clipping u
     ),
     workspaces = [sidebar.workspaceEntry({ id: ws, name: "dev", cwd: "", active: true })],
     scope_menu = new sidebar.ScopeMenu({ editing: "unified_workspace", edit_hovered: "manual", pinned: true }),
-    store = new hostImages.Store();
-  let pictures = store.frame(cell);
-  frame(
-    emptyView(),
-    [],
-    100,
-    30,
-    ui({
-      message: "",
-      copy_mode: false,
-      supports_kitty_graphics: true,
-      sidebar_compact: true,
-      workspaces,
-      agents: entries,
-      scope_menu,
-      sidebar_preview: {
-        agents: entries,
-        sidebar_compact: true,
-        sidebar_offset: 0,
-        scope_label: "Unified",
-      },
-      pictures,
-      cell_pixels: cell,
-    }),
-  );
-  const commands = pictures.commands();
-  // Rows below the 5-row Agent sort options menu keep their brand marks, while covered rows above them are cut.
-  expect(commands).toContain("\x1b[10;5H\x1b_Ga=p");
+    shown = (show_icons: boolean) => {
+      const prefs = new Preferences(),
+        pictures = new hostImages.Store().frame(cell);
+      prefs.sidebar_brand_icons = show_icons;
+      frame(
+        emptyView(),
+        [],
+        100,
+        30,
+        ui({
+          prefs,
+          message: "",
+          copy_mode: false,
+          supports_kitty_graphics: true,
+          sidebar_compact: true,
+          workspaces,
+          agents: entries,
+          scope_menu,
+          sidebar_preview: {
+            agents: entries,
+            sidebar_compact: true,
+            sidebar_offset: 0,
+            scope_label: "Unified",
+          },
+          pictures,
+          cell_pixels: cell,
+        }),
+      );
+      return pictures.commands();
+    };
+  const commands = shown(true);
+  // The card clips covered marks. Rows below it still show their brands.
+  expect(commands).toContain("\x1b[12;5H\x1b_Ga=p");
   expect(commands).not.toContain("\x1b[5;5H\x1b_Ga=p");
+  const disabled = shown(false);
+  expect(disabled).not.toContain("\x1b[12;5H\x1b_Ga=p");
+  // Four image marks stay in the toggle preview. Pi uses its text glyph.
+  expect(disabled.match(/\x1b_Ga=p/g)).toHaveLength(4);
+  scope_menu.closeEdit(1000);
+  scope_menu.transition.tick(1020);
+  const leaving = shown(false);
+  expect(leaving).toContain("\x1b_Ga=p");
+  expect(leaving).not.toBe(disabled);
+  scope_menu.transition.tick(1260);
+  expect(shown(false)).not.toContain("\x1b_Ga=p");
+
+  scope_menu.openEdit("unified_workspace", undefined, 1300);
+  scope_menu.transition.tick(1370);
+  const entering = shown(false);
+  expect(entering).toContain("\x1b_Ga=p");
+  expect(entering).not.toBe(disabled);
+  scope_menu.transition.tick(1560);
+  expect(shown(false)).toBe(disabled);
 });
 
 test("active download progress draws its mini-UI card, schedules refresh, and yields to explicit notices", () => {
