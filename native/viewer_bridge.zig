@@ -71,13 +71,14 @@ pub export fn viewer_update_render(t: *pane.Terminal) i32 {
     return 0;
 }
 
-/// The pane's rows inside `x, y, w, h`, as render.zig draws them.
-pub export fn viewer_rows(t: *pane.Terminal, id: u32, x: u16, y: u16, w: u16, h: u16, dimmed: bool, hovering: bool, hovered: u64) i64 {
+/// The pane's rows inside `x, y, w, h`, as render.zig draws them, with the
+/// links in `marked` underlined with dots.
+pub export fn viewer_rows(t: *pane.Terminal, id: u32, x: u16, y: u16, w: u16, h: u16, dimmed: bool, hovering: bool, hovered: u64, marked: ?[*]const u64, marks: u32) i64 {
     out.clearRetainingCapacity();
     const state = &t.render;
     for (0..@min(state.rows, h)) |row| {
         out.writer.print("\x1b[{d};{d}H", .{ y + row + 1, x + 1 }) catch return -1;
-        pane.surface.writeRowHovered(&out.writer, state, t.hyperlinks(), @enumFromInt(id), row, w, dimmed, if (hovering) hovered else null) catch return -1;
+        pane.surface.writeRowHovered(&out.writer, state, t.hyperlinks(), @enumFromInt(id), row, w, dimmed, if (hovering) hovered else null, if (marked) |ids| ids[0..marks] else &.{}) catch return -1;
     }
     return written();
 }

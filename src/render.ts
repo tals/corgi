@@ -219,6 +219,8 @@ export interface Ui {
   iterm2_pointer: boolean;
   link_tooltip: boolean;
   link_card: linkTooltip.Card | null;
+  /** The card of the agent a reference under the pointer leads to. */
+  agent_card: { rect: Rect; draw: (w: Writer) => void } | null;
   /** The file peek open over a file's name in a pane. */
   file_peek: { rect: Rect; draw: (w: Writer) => void } | null;
   /** Draws the file a pane's `view` names at `rect`, dimmed as a pane is
@@ -226,8 +228,11 @@ export interface Ui {
   file_pane: (pane: number, rect: Rect, w: Writer, dim: boolean) => boolean;
   /** Pointer shape for a file pane after it paints, and whether it is mid-drag. */
   file_pane_pointer: (pane: number, rect: Rect) => { shape: PointerShape; dragging: boolean } | null;
-  /** Whether a path a pane's text shows is a file, which hovering underlines. */
-  file_link: (pane: number, link: { uri: string; path?: boolean }) => boolean;
+  /** The status line for a file or reference a pane's text names, which
+   * hovering underlines; null for plain text. */
+  path_status: (pane: number, uri: string) => string | null;
+  /** The links in a pane that are references, always underlined with dots. */
+  references: (pane: number) => bigint[];
   resources: any;
   resource_hover: viewerRef.Workspace | null;
   resource_card: resourceTooltip.State | null;
@@ -356,10 +361,12 @@ export function ui(fields: Partial<Ui> & { message: string; copy_mode: boolean }
     iterm2_pointer: false,
     link_tooltip: false,
     link_card: null,
+    agent_card: null,
     file_peek: null,
     file_pane: () => false,
     file_pane_pointer: () => null,
-    file_link: () => false,
+    path_status: () => null,
+    references: () => [],
     resources: { workspaces: [] },
     resource_hover: null,
     resource_card: null,
@@ -663,13 +670,14 @@ export function pointLink(rows: string, pane: number, id: bigint, uri: string, l
  * decorations (overlays, dimming, hover, restoring) are decided here; native
  * composition rechecks the terminal's facts (selection, size, images) and
  * falls back to a cell diff when they disagree. */
-function retainable(u: Ui, p: Pane, r: Rect, dim: boolean, hovered: bigint | null): boolean {
+function retainable(u: Ui, p: Pane, r: Rect, dim: boolean, hovered: bigint | null, marked: bigint[]): boolean {
   return (
     noOverlay(u) &&
     u.paste_progress === null &&
     u.sync_notice === null &&
     !dim &&
     hovered === null &&
+    marked.length === 0 &&
     p.restoring.length === 0 &&
     !p.dormant &&
     !p.terminal.selection &&
@@ -1188,20 +1196,22 @@ export function frame(
       noOverlay(u)
     ) {
       const found = linkTooltip.at(p.terminal, r, u.pointer.x, u.pointer.y);
-      // A path underlines once it's known to be a file.
-      const link = found && (!found.path || u.file_link(p.id, found)) ? found : null;
+      // A path underlines once it's known to be a file or what a reference names.
+      const status = found && (found.path ? u.path_status(p.id, found.uri) : found.uri),
+        link = status !== null ? found : null;
       hovered = link?.id ?? null;
-      hovered_uri = link?.uri ?? hovered_uri;
+      hovered_uri = status ?? hovered_uri;
       const local = link && u.link_forwards?.local(link.uri);
       if (link && local) {
         forwarded = { uri: link.uri, local };
         if (local !== link.uri) hovered_uri = `${link.uri}  →  ${local}`;
       }
     }
-    const dim = dimsPanes(u);
-    if (retained && retainable(u, p, r, dim, hovered)) retained.pane(w, p.terminal, p.id, r);
+    const dim = dimsPanes(u),
+      marked = u.references(p.id);
+    if (retained && retainable(u, p, r, dim, hovered, marked)) retained.pane(w, p.terminal, p.id, r);
     else {
-      const rows = p.terminal.rows(p.id, r.x, r.y, r.w, r.h, dim, hovered);
+      const rows = p.terminal.rows(p.id, r.x, r.y, r.w, r.h, dim, hovered, marked);
       w.write(forwarded && hovered !== null ? pointLink(rows, p.id, hovered, forwarded.uri, forwarded.local) : rows);
     }
     w.write("\x1b[0m");
@@ -1593,6 +1603,12 @@ export function frame(
     linkTooltip.draw(w, link_rect, u.link_card, u.link_card.selected ?? link_button);
     if (u.pictures && u.link_card.thumbnail) linkThumbnail.place(u.pictures, link_rect, u.link_card.thumbnail);
     cover(link_rect);
+  }
+  if (u.agent_card) {
+    w.write("\x1b[?25l");
+    pane_cursor = null;
+    u.agent_card.draw(w);
+    cover(u.agent_card.rect);
   }
   if (u.file_peek) {
     w.write("\x1b[?25l");

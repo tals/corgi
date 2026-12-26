@@ -88,6 +88,7 @@ import * as handoffUpload from "./handoff_upload";
 import * as linkThumbnail from "./link_thumbnail";
 import * as fileAccess from "./file_access";
 import * as fileRef from "./file_ref";
+import * as paneRef from "./pane_ref";
 import * as filePane from "./file_pane";
 import * as filePeek from "./file_peek";
 import * as paneImages from "./pane_images";
@@ -144,7 +145,8 @@ import {
   displayWidth,
   ellipsis,
   shortPath,
-  type Writer,
+  spacedControls,
+  Writer,
 } from "./text";
 import * as errors from "./errors";
 import * as moonlanderTerminal from "./moonlander/terminal";
@@ -258,6 +260,19 @@ interface LinkedFile {
   /** It's a binary file, which a remote pane downloads and opens rather than peeks. */
   binary: boolean;
 }
+/** What a reference in a pane's text leads to now: a pane or headless session,
+ * or a conversation nothing has open. */
+type Referred = { name: string } & (
+  { target: viewerRef.Agent; closed?: undefined } | { closed: launcherResume.Entry; target?: undefined }
+);
+/** Another machine's conversations, read for the references a pointer rests on. */
+interface MachineHistory {
+  at: number;
+  reading: boolean;
+  /** When to ask again: at first, and after a list still being read. */
+  retry_at: number;
+  entries: launcherResume.Entry[];
+}
 /** A pressed link or port row, tracked until release confirms it wasn't a drag. */
 interface PortClick {
   x: number;
@@ -272,6 +287,8 @@ interface PortClick {
   px: number;
   py: number;
   drag_selects: boolean;
+  /** The pane's program takes the mouse: a drag gives it the press after all. */
+  lent: boolean;
   cancelled: boolean;
   /** The press time. */
   at: number;
@@ -285,6 +302,7 @@ const portClick = (fields: Partial<PortClick> & { x: number; y: number }): PortC
   px: 0,
   py: 0,
   drag_selects: false,
+  lent: false,
   cancelled: false,
   at: milliTimestamp(),
   ...fields,
@@ -312,6 +330,8 @@ function continuesSeries(
 }
 /** How often a pointer at rest is checked for a link coming or going under it. */
 const link_recheck_ms = 250;
+/** How old another machine's history may be when the pointer reaches a reference. */
+const history_ms = 30_000;
 /** Primary presses on one pane cell, each within `double_click_ms` of the
  * last. `top` is the pane's view row and `w`, `h` its size at the press. */
 interface ClickSeries {
@@ -609,6 +629,12 @@ export class Controller {
     this.dirty = true;
     this.wake();
   });
+  /** The reference last clicked, until the pointer leaves it: what the click
+   * had to say shows in place of what it leads to. */
+  private clicked_reference: string | null = null;
+  /** The reference the pointer is on whose conversation nothing has open. */
+  private closed_reference: string | null = null;
+  private histories = new Map<number, MachineHistory>();
   /** A press in the file peek: its body row, or null on its frame. */
   private file_press: { row: number | null } | null = null;
   /** The picture of the prompt's pasted image under the pointer, this frame. */
@@ -3505,9 +3531,13 @@ export class Controller {
     }
     const p = this.focused();
     if (!p) return null;
-    if (p.agent.provider !== null) return viewerRef.pane(this.machine.id, p.id);
-    const chat = this.runtime.corgi_sessions.find(s => !s.exited && s.pane === p.id);
-    return chat ? viewerRef.headless(this.machine.id, chat.id) : null;
+    return this.paneAgent(this.machine, p.id);
+  }
+  /** The agent in a pane, its own or a Corgi chat's; null for a shell. */
+  private paneAgent({ id: machine, runtime }: Machine, pane: number): viewerRef.Agent | null {
+    if (runtime.panes.some(p => p.id === pane && p.agent.provider !== null)) return viewerRef.pane(machine, pane);
+    const chat = runtime.corgi_sessions.find(s => !s.exited && s.pane === pane);
+    return chat ? viewerRef.headless(machine, chat.id) : null;
   }
   private rememberAgent(): void {
     if (!this.current().id) return;
@@ -5331,6 +5361,13 @@ export class Controller {
         if (path) this.queueEffect({ download_file: path, machine: this.machine.id });
         break;
       }
+      case "resume-link": {
+        const card = this.linkCard();
+        if (!card?.resume) break;
+        this.link_tooltip.cancel();
+        this.openReference(card.link.uri, true);
+        break;
+      }
       case "link-next":
       case "link-prev": {
         // The first arrow comes in from the card's edge, down at the top and up
@@ -5352,6 +5389,7 @@ export class Controller {
         const card = this.linkCard(),
           selected = card?.selected;
         if (selected === "copy") await this.perform({ name: "copy-link" });
+        else if (selected === "resume") await this.perform({ name: "resume-link" });
         else if (selected === "open")
           await this.perform({ name: card?.open?.kind === "file" ? "open-file" : "open-image" });
         else if (selected === "download") await this.perform({ name: "download-file" });
@@ -5725,13 +5763,46 @@ export class Controller {
     if (!webLinks.openable(url)) throw Error("InvalidURL");
     this.openLink(url, machine);
   }
-  /** Opens a pane file, a remote desktop file, or a URL on its machine. */
+  /** Opens a pane file, a remote desktop file, a reference, or a URL on its machine. */
   private openLink(url: string, machine = this.machine, file: OpenFile | null = null): void {
+    if (!file && paneRef.matches(url)) return this.openReference(url);
     if (file?.desktop === "image")
       this.queueEffect(machine.remote ? { open_image: file.path, machine: machine.id } : { open_image: file.path });
     else if (file?.desktop === "file") this.queueEffect({ open_file: file.path, machine: machine.id });
     else if (file) void this.openFile(file.path, file.line, file.column, file.end_line);
     else this.queueEffect(machine.remote ? { open_url: url, machine: machine.id } : { open_url: url });
+  }
+  /** Shows what a clicked reference leads to, which may have changed or gone
+   * since. A closed conversation goes on once its offer is `accepted`. */
+  private openReference(uri: string, accepted = false): void {
+    // An older message isn't this click's.
+    this.message = "";
+    this.clicked_reference = uri;
+    this.dirty = true;
+    const ref = paneRef.parse(uri),
+      found = ref && this.resolveReference(ref);
+    if (!found) return;
+    if (found.closed) {
+      if (!accepted) return this.offerResume(uri);
+      void this.showConversation(found.closed);
+    } else if (viewerRef.isPane(found.target)) this.selectPane(found.target);
+    else this.selectAgent(found.target);
+  }
+  /** Whether a waiting click would only offer to resume. A press elsewhere or
+   * typing drops it, as either could accept an offer not yet seen. */
+  private offersResume(open: PendingOpen): boolean {
+    const ref = paneRef.parse(open.url);
+    return ref !== null && !!this.resolveReference(ref)?.closed;
+  }
+  /** Asks in the card of the reference under the pointer, if it's still there.
+   * On the card itself, a row could change under the pointer. */
+  private offerResume(uri: string): void {
+    const link = this.pointedLink(),
+      card = this.linkCard();
+    if (link?.uri !== uri || (card && this.linkCardRect(card)?.contains(this.pointer!.x, this.pointer!.y))) return;
+    if (linkTooltip.geometry(this.width, this.height, link, null, { reference: true, resume: true }))
+      this.link_tooltip.openOffer(link);
+    else this.notice(i18n.t` Enlarge the terminal to resume this conversation`);
   }
   /** Whether a pending open's pane still has focus, on the machine shown. */
   private showsPane(open: PendingOpen): boolean {
@@ -6285,7 +6356,8 @@ export class Controller {
       }
       return null;
     }
-    const link = pointer && this.linkHoverIdle() ? this.linkAt(pointer.x, pointer.y) : null;
+    const found = pointer && this.linkHoverIdle() ? this.linkAt(pointer.x, pointer.y) : null,
+      link = found?.path && paneRef.matches(found.uri) ? null : found;
     const drawn = s.draw(r.x, r.y, link?.id ?? null);
     this.signin_frame = { ansi: drawn.frame, width: r.w, height: r.h };
     w.write(drawn.frame);
@@ -6969,12 +7041,7 @@ export class Controller {
           reply => {
             read.pending = reply.history?.pending === true;
             read.wait = 1000;
-            const entries = (reply.history?.entries ?? [])
-              .filter((e: unknown) => Provider.parse((e as { provider?: unknown } | null)?.provider))
-              .map(launcherResume.historyEntry);
-            read.entries = launcherResume
-              .merge(entries, this.known(machine))
-              .map(e => ({ ...e, machine: { id: machine.id, name: machine.name } }));
+            read.entries = this.machineEntries(machine, reply);
             if (reads.get(machine.id) === read) show();
           },
           () => {
@@ -6985,6 +7052,52 @@ export class Controller {
           read.reading = false;
           read.at = milliTimestamp();
         });
+    }
+  }
+  /** The conversations of an `agent.history` reply, as `machine`'s. */
+  private machineEntries(machine: Machine, reply: protocol.Reply<"agent.history">): launcherResume.Entry[] {
+    const entries = (reply.history?.entries ?? [])
+      .filter((e: unknown) => Provider.parse((e as { provider?: unknown } | null)?.provider))
+      .map(launcherResume.historyEntry);
+    return launcherResume
+      .merge(entries, this.known(machine))
+      .map(e => ({ ...e, machine: { id: machine.id, name: machine.name } }));
+  }
+  /** Asks the other machines for the conversation under the pointer when
+   * nothing has it open, and drops what a machine now gone said. */
+  private readReferenced(): void {
+    const others = this.otherMachines();
+    for (const id of this.histories.keys()) if (!others.some(m => m.id === id)) this.histories.delete(id);
+    const link = this.pointedLink(),
+      ref = link && this.referenceIn(link),
+      closed = ref && !("pane" in ref) && !this.resolveReference(ref)?.target ? link!.uri : null,
+      arrived = closed !== this.closed_reference,
+      now = milliTimestamp();
+    this.closed_reference = closed;
+    if (closed === null) return;
+    for (const machine of others) {
+      let read = this.histories.get(machine.id);
+      if (!read) this.histories.set(machine.id, (read = { at: -Infinity, reading: false, retry_at: 0, entries: [] }));
+      const old = now - read.at >= history_ms;
+      if (!read.reading && (now >= read.retry_at || (arrived && old))) void this.readHistory(machine, read);
+    }
+  }
+  private async readHistory(machine: Machine, read: MachineHistory): Promise<void> {
+    read.reading = true;
+    read.retry_at = Infinity;
+    try {
+      const reply = await call(machine.connection, "agent.history", {});
+      if (reply.history?.pending === true) read.retry_at = milliTimestamp() + 1000;
+      else {
+        read.entries = this.machineEntries(machine, reply);
+        read.at = milliTimestamp();
+        this.dirty = true;
+        this.wake();
+      }
+    } catch {
+      // Asked again when the pointer next reaches a reference.
+    } finally {
+      read.reading = false;
     }
   }
   /** The machines the Resume list searches conversations' text on: every one
@@ -9292,6 +9405,7 @@ export class Controller {
         input.kind === "key" || input.kind === "text"
           ? (this.pointedLinkCard() ?? (this.prefix ? cl.key_link : null))
           : null;
+      if (input.kind !== "mouse" && this.pending_open && this.offersResume(this.pending_open)) this.pending_open = null;
       try {
         await this.inputEvent(input, active, steps);
       } catch (error) {
@@ -9950,8 +10064,20 @@ export class Controller {
       // A press on the link itself starts its own click or double-click.
       const open = this.pending_open;
       this.pending_open = null;
-      if (open && !this.pressesLink(open, x, y) && this.showsPane(open))
+      if (open && !this.offersResume(open) && !this.pressesLink(open, x, y) && this.showsPane(open)) {
         this.openLink(open.url, open.machine, open.file);
+        // A reference that hid its own pane took the one this press meant.
+        const area = this.area(),
+          shown =
+            this.machine === open.machine &&
+            this.layoutView()
+              .placements(area)
+              .some(p => p.id === open.pane);
+        if (!shown && paneRef.matches(open.url) && area.contains(x, y)) {
+          this.ui_mouse_down = true;
+          return;
+        }
+      }
     }
     if (!release && (button & 32) === 0) this.endSigninExit();
     // A double-click needs two left presses in a row on one sidebar row's
@@ -10182,16 +10308,24 @@ export class Controller {
       if ((x !== click.x || y !== click.y) && click.pane !== null) {
         const p = this.pane(click.pane);
         if (p) {
+          const rect = this.layoutView()
+            .placements(this.area())
+            .find(place => place.id === click.pane)?.rect;
+          if (click.lent && rect) {
+            cl.pane_press = click.pane;
+            this.sendMouse(p.terminal, rect, 0, click.x, click.y, false);
+          }
           // A consumed link press must not leak an unmatched drag
           // or release into a mouse-aware child.
-          if (!click.drag_selects && p.terminal.mouseEvents()) {
+          else if (!click.drag_selects && p.terminal.mouseEvents()) {
             click.cancelled = true;
             if (release) cl.port_click = null;
             return;
+          } else {
+            p.terminal.clearSelection();
+            p.terminal.holding_selection = true;
+            this.selection = { pane: click.pane, x: click.px, y: click.py, moved: false };
           }
-          p.terminal.clearSelection();
-          p.terminal.holding_selection = true;
-          this.selection = { pane: click.pane, x: click.px, y: click.py, moved: false };
         }
         cl.port_click = null;
       } else {
@@ -10212,8 +10346,8 @@ export class Controller {
               };
               this.closeMenu();
             } else {
-              this.openLink(click.url, click.machine ?? this.machine, click.file);
               this.closeMenu();
+              this.openLink(click.url, click.machine ?? this.machine, click.file);
             }
           }
           cl.port_click = null;
@@ -11071,19 +11205,22 @@ export class Controller {
       // Links open on release in the pressed cell, so a drag that ends
       // on a link never opens it. Plain clicks only claim links when
       // they would otherwise start a selection; mouse-aware apps keep
-      // them. Cmd-click stays with the host's OSC 8 handler. SGR mouse
+      // them, except on a reference, which the host has no link for.
+      // Cmd-click stays with the host's OSC 8 handler. SGR mouse
       // events expose Ctrl, but do not encode the Command modifier.
       const plain_link = button === 0 && !term.mouseEvents();
-      if (!release && (button === 16 || plain_link) && !this.copy_mode) {
+      if (!release && (button === 16 || button === 0) && !this.copy_mode) {
         for (const link of term.hyperlinks()) {
           if (link.row !== y - p.rect.y || x - p.rect.x < link.start || x - p.rect.x >= link.end) continue;
+          const reference = this.reference({ source: term, uri: link.uri, path: link.path }) !== null;
+          if (button === 0 && !plain_link && !reference) continue;
           // A file's name opens it in a pane of its own; a remote binary file
           // downloads and opens on this desktop; a local image shows in its card.
           const web = webLinks.openable(link.uri),
             named = web ? null : this.linkFile(link.uri, link.path === true, this.pane(p.id)),
             remote_binary = named !== null && this.machine.remote && (named.image || named.binary),
             found = remote_binary ? (this.host.opens_desktop ? named : null) : named?.image ? null : named;
-          if (!web && !found) continue;
+          if (!web && !found && !reference) continue;
           cl.port_click = portClick({
             x,
             y,
@@ -11099,6 +11236,7 @@ export class Controller {
             px: x - p.rect.x,
             py: y - p.rect.y,
             drag_selects: plain_link,
+            lent: button === 0 && !plain_link,
           });
           return;
         }
@@ -11387,13 +11525,10 @@ export class Controller {
     }
     if (this.pending_copy && milliTimestamp() >= this.pending_copy.due) this.flushPendingCopy();
     // A link that comes or goes under a pointer at rest.
-    if (
-      this.pointer &&
-      this.machines.some(m => m.link_forwards && m.forwards) &&
-      milliTimestamp() >= this.link_recheck_at
-    ) {
+    if (milliTimestamp() >= this.link_recheck_at) {
       this.link_recheck_at = milliTimestamp() + link_recheck_ms;
-      this.reserveLink(this.pointer.x, this.pointer.y, false);
+      if (this.pointer) this.reserveLink(this.pointer.x, this.pointer.y, false);
+      this.readReferenced();
     }
     const open = this.pending_open;
     if (open && milliTimestamp() >= open.due) {
@@ -12167,7 +12302,7 @@ export class Controller {
    * image, or a binary file on another computer, shows in the link's card
    * rather than a peek. */
   private linkFileStatus(uri: string, path: boolean, pane: Pane | null): { file: LinkedFile | null; pending: boolean } {
-    if (pane === null) return { file: null, pending: false };
+    if (pane === null || (path && paneRef.matches(uri))) return { file: null, pending: false };
     const ref = fileRef.parse(uri, path, this.machine.remote ? null : undefined);
     if (!ref) return { file: null, pending: false };
     const status = this.file_refs.get(ref, pane.agent.cwd || pane.cwd);
@@ -12193,15 +12328,69 @@ export class Controller {
   private hoveredFile(link: linkTooltip.Link): LinkedFile | null {
     return this.hoveredFileStatus(link).file;
   }
+  /** What `ref`, in a pane of the machine shown, leads to now. */
+  private resolveReference(ref: paneRef.Ref): Referred | null {
+    if ("pane" in ref) {
+      const on = ref.on?.toLowerCase(),
+        machine = on ? [this.machine, ...this.otherMachines()].find(m => m.name.toLowerCase() === on) : this.machine,
+        pane = machine?.runtime.panes.find(p => p.id === ref.pane);
+      return machine && pane ? { name: render.untitledTab(pane), target: viewerRef.pane(machine.id, pane.id) } : null;
+    }
+    const { provider, session } = ref,
+      machines = [...(this.machine.presence().online ? [this.machine] : []), ...this.otherMachines()],
+      named = (machine: Machine, name: string) => (machine === this.machine ? name : `${machine.name} · ${name}`);
+    for (const machine of machines) {
+      const pane = machine.runtime.panes.find(p => p.agent.provider === provider && p.agent.session === session);
+      if (pane) return { name: named(machine, render.untitledTab(pane)), target: viewerRef.pane(machine.id, pane.id) };
+    }
+    for (const machine of machines) {
+      const found = agentRows.sessions(machine.runtime).find(s => s.provider === provider && s.session === session);
+      if (!found) continue;
+      const name = found.corgi ? "Corgi" : found.agent?.name || adapter(provider).name;
+      return { name: named(machine, name), target: viewerRef.headless(machine.id, found.id) };
+    }
+    for (const machine of machines) {
+      const entries =
+          machine === this.machine
+            ? this.promptConversations().history.entries
+            : (this.histories.get(machine.id)?.entries ?? []),
+        closed = entries.find(e => e.provider === provider && e.session === session);
+      if (closed) return { name: named(machine, worktreeAgents.name(closed) || adapter(provider).name), closed };
+    }
+    return null;
+  }
+  /** The reference a link is: only a pane's own terminal has them. */
+  private referenceIn(link: { source: linkTooltip.Source; uri: string; path?: boolean }): paneRef.Ref | null {
+    const ref = link.path ? paneRef.parse(link.uri) : null,
+      pane = ref && this.runtime.panes.find(p => p.terminal === link.source);
+    return pane && !pane.view ? ref : null;
+  }
+  /** What a link leads to as a reference, or null. */
+  private reference(link: { source: linkTooltip.Source; uri: string; path?: boolean }): Referred | null {
+    const ref = this.referenceIn(link);
+    return ref && this.resolveReference(ref);
+  }
+  /** The links in `pane` that are references. */
+  private references(pane: Pane | null): bigint[] {
+    const links = pane && !pane.view ? pane.terminal.hyperlinks() : [];
+    return links
+      .filter(link => this.reference({ source: pane!.terminal, uri: link.uri, path: link.path }) !== null)
+      .map(link => link.id);
+  }
+  /** The status line for a path under the pointer in `pane`: a file's name, or
+   * a reference and where it leads. Null while it's neither. */
+  private pathStatus(pane: Pane | null, uri: string): string | null {
+    if (!pane) return null;
+    if (this.linkFile(uri, true, pane)) return uri;
+    const found = this.reference({ source: pane.terminal, uri, path: true });
+    if (!found) return null;
+    return (this.clicked_reference === uri && this.message) || `${uri}  →  ${spacedControls(found.name)}`;
+  }
   /** The peek open over a file's name, and where it is. */
   private fileCard(): { peek: filePeek.Peek; rect: Rect } | null {
-    const target = this.link_tooltip.target,
-      link = target?.link;
-    if (!target?.file || !link || !this.link_tooltip.shown || !this.linkHoverIdle() || this.paste_card) return null;
-    if (this.ui_mouse_down && this.file_press === null) return null;
-    if (!linkTooltip.sameLink(this.linkAt(link.x, link.y), link)) return null;
-    const peek = this.file_peeks.current;
-    if (!peek) return null;
+    const link = this.link_tooltip.target?.file ? this.shownLink(this.file_press !== null) : null,
+      peek = this.file_peeks.current;
+    if (!link || !peek) return null;
     let rect = filePeek.geometry(this.width, this.height, link, peek.expansion);
     if (!rect) return null;
     // Hovering over the card animates it bigger without moving visible lines; hold steady during a click.
@@ -12325,13 +12514,23 @@ export class Controller {
       this.notice(i18n.t` Couldn't open ${name}: ${reason}`);
     }
   }
-  private linkCard(): linkTooltip.Card | null {
+  /** The link whose card is open, while it's still there and nothing else takes
+   * the pointer; `pressed` while a press on the card itself holds it. */
+  private shownLink(pressed = false): linkTooltip.Link | null {
     const link = this.link_tooltip.target?.link;
-    if (this.link_tooltip.target?.file) return null;
-    if (!link || !this.link_tooltip.shown || !this.linkHoverIdle() || this.paste_card || this.ui_mouse_down)
-      return null;
-    const source = this.linkAt(link.x, link.y);
-    if (!linkTooltip.sameLink(source, link)) return null;
+    if (!link || !this.link_tooltip.shown || !this.linkHoverIdle() || this.paste_card) return null;
+    if (this.ui_mouse_down && !pressed) return null;
+    return linkTooltip.sameLink(this.linkAt(link.x, link.y), link) ? link : null;
+  }
+  private linkCard(): linkTooltip.Card | null {
+    if (this.link_tooltip.target?.file || this.link_tooltip.target?.agent) return null;
+    const link = this.shownLink();
+    if (!link) return null;
+    const found = this.reference(link),
+      reference = found !== null;
+    if (link.path && paneRef.matches(link.uri) && !reference) return null;
+    // Once its conversation is open, only an offer stays, to go there.
+    if (found?.target && !this.link_tooltip.target?.offer) return null;
     const file = this.hoveredFile(link);
     const open = this.desktopOpen(file),
       download = this.remoteDownload(file),
@@ -12359,8 +12558,10 @@ export class Controller {
     } else if (download && linkTooltip.geometry(this.width, this.height, link, thumbnail, { download: true })) {
       download_row = true;
     }
-    return {
+    const card: linkTooltip.Card = {
       link,
+      reference,
+      resume: this.link_tooltip.target?.offer,
       copied: this.link_tooltip.copied_until > milliTimestamp(),
       thumbnail,
       open,
@@ -12368,25 +12569,97 @@ export class Controller {
       download,
       download_row,
       keyless: !!this.signin || !!this.corgi_setup || this.reviewKeys(),
-      selected: this.chosenLinkRow(open_row, download_row),
+    };
+    card.selected = this.chosenLinkRow(card);
+    // Keys never act on an offer that no longer fits.
+    return card.resume && !this.linkCardRect(card) ? null : card;
+  }
+  /** The agent a resolved reference leads to; null for a shell's pane or a closed conversation. */
+  private referredAgent(found: Referred | null): viewerRef.Agent | null {
+    const agent = found?.target ? this.resolveAgent(found.target) : null;
+    if (!agent) return null;
+    const { machine, target } = agent;
+    return "pane" in target ? this.paneAgent(machine, target.pane) : found!.target!;
+  }
+  /** The open card of the agent a reference leads to, while it still does. */
+  private agentCard(): { link: linkTooltip.Link; draw: (w: Writer) => Rect | null } | null {
+    const agent = this.link_tooltip.target?.agent,
+      link = agent ? this.shownLink() : null;
+    if (!agent || !link) return null;
+    if (this.referredAgent(this.reference(link)) !== agent) return null;
+    const at = this.resolveWorkspace(this.agentWorkspace(agent)),
+      entry =
+        at &&
+        this.machineAgents(at.workspace.id, at.machine)
+          .map(row => agentRows.qualify(row.entry, at.machine.id))
+          .find(entry => entry.target === agent),
+      shown = this.layoutView()
+        .placements(this.area())
+        .find(place => this.pane(place.id)?.terminal === link.source);
+    if (!entry || !shown) return null;
+    // A reference wrapped at the pane's edge covers several rows.
+    const rows = link.source.hyperlinks().flatMap(part => (part.id === link.id ? [shown.rect.y + part.row] : [])),
+      reference = {
+        top: Math.min(...rows),
+        bottom: Math.max(...rows),
+        place: (room: number) => this.placeName(at.workspace, at.machine, room),
+      };
+    return {
+      link,
+      draw: w =>
+        subagentTooltip.draw(
+          w,
+          at.machine.runtime.conversations,
+          entry,
+          this.width,
+          this.height,
+          link.x,
+          link.y,
+          this.accountsOn(at.machine),
+          reference,
+        ),
     };
   }
+  /** The card a reference shows, drawn; null where it doesn't fit. */
+  private drawnAgentCard(): render.Ui["agent_card"] {
+    const card = this.agentCard(),
+      drawn = card && new Writer(),
+      rect = drawn && card.draw(drawn);
+    return rect ? { rect, draw: w => w.write(drawn.buffered()) } : null;
+  }
+  /** Where an agent is, in `room` columns. The workspace's name gives way to another machine's. */
+  private placeName(ws: Workspace, machine: Machine, room: number): string {
+    const host = machine.name,
+      place = (name: string) => (machine === this.machine ? i18n.t`in ${name}` : i18n.t`in ${name} on ${host}`);
+    const left = room - displayWidth(place(""));
+    return left > 1 || machine === this.machine ? place(ellipsis(ws.name, left)) : host;
+  }
+  /** The accounts `machine`'s agents run in. Only the machine shown has their names and limits. */
+  private accountsOn(machine: Machine): subagentTooltip.Accounts {
+    if (machine !== this.machine) return new subagentTooltip.Accounts({ panes: machine.runtime.panes });
+    const { options, names, accounts } = this.launch_previews.preview;
+    return new subagentTooltip.Accounts({
+      options,
+      names,
+      accounts,
+      panes: this.runtime.panes,
+      system: this.runtime.inference.provider,
+    });
+  }
   /** The row the arrow keys chose, while the pointer stays where it was then. */
-  private chosenLinkRow(open_row: boolean, download_row: boolean): linkTooltip.Button | undefined {
+  private chosenLinkRow(card: linkTooltip.Card): linkTooltip.Button | undefined {
     const chosen = this.link_tooltip.chosen,
       pointer = this.pointer;
     if (!chosen || pointer?.x !== chosen.x || pointer.y !== chosen.y) return undefined;
-    if (chosen.button === "copy") return "copy";
-    if (chosen.button === "open") return open_row ? "open" : undefined;
-    return download_row ? "download" : undefined;
+    return linkTooltip.rows(card).find(button => button === chosen.button);
   }
   private linkCardRect(card: linkTooltip.Card): Rect | null {
     return linkTooltip.cardGeometry(this.width, this.height, card);
   }
   /** The action of a key a shown card takes: its rows' own keys, which act
    * as clicking the row does, the arrows between rows, and Enter and Escape
-   * once an arrow has chosen one. Null for keys that dismiss it and reach
-   * the pane. */
+   * once an arrow has chosen one; Escape closes an offer to resume either
+   * way. Null for keys that dismiss it and reach the pane. */
   private linkCardKey(key: keyboard.Key): Action | null {
     const m = key.mods;
     if (this.prefix || m.ctrl || m.alt || m.super || m.shift) return null;
@@ -12400,13 +12673,20 @@ export class Controller {
       case 13:
         return card.selected ? { name: "link-go" } : null;
       case 27:
-        return card.selected ? { name: "link-close" } : null;
+        return card.selected || card.resume ? { name: "link-close" } : null;
     }
-    const button = linkTooltip.keyButton(key.codepoint);
-    if (!button) return null;
-    if (button === "copy") return { name: "copy-link" };
-    if (button === "open") return card.open ? { name: card.open.kind === "file" ? "open-file" : "open-image" } : null;
-    return card.download ? { name: "download-file" } : null;
+    switch (linkTooltip.keyButton(key.codepoint)) {
+      case "copy":
+        return { name: "copy-link" };
+      case "resume":
+        return card.resume ? { name: "resume-link" } : null;
+      case "open":
+        return card.open ? { name: card.open.kind === "file" ? "open-file" : "open-image" } : null;
+      case "download":
+        return card.download ? { name: "download-file" } : null;
+      case null:
+        return null;
+    }
   }
   /** The image or remote binary file a card opens in this computer's desktop viewer. */
   private desktopOpen(file: LinkedFile | null): linkTooltip.OpenTarget | undefined {
@@ -12468,6 +12748,8 @@ export class Controller {
     const file = this.fileCard();
     if (file)
       return file.rect.contains(x, y) || linkTooltip.sameLink(this.linkAt(x, y), this.link_tooltip.target?.link);
+    const agent = this.agentCard();
+    if (agent) return linkTooltip.sameLink(this.linkAt(x, y), agent.link);
     const card = this.linkCard();
     if (!card) return false;
     if (this.linkCardRect(card)?.contains(x, y)) return true;
@@ -12515,6 +12797,7 @@ export class Controller {
         this.link_press = null;
         if (button === 0 && card?.link === pressed.link && hit === pressed.button) {
           if (hit === "copy") await this.perform({ name: "copy-link" });
+          if (hit === "resume") await this.perform({ name: "resume-link" });
           if (
             hit === "open" &&
             card.open &&
@@ -12561,6 +12844,8 @@ export class Controller {
     if (moved) {
       this.pointer = { x, y };
       this.dirty = true;
+      if (this.clicked_reference !== null && this.linkAt(x, y)?.uri !== this.clicked_reference)
+        this.clicked_reference = null;
     }
   }
   /** A link to another machine's loopback, under the pointer, reserves its
@@ -12668,11 +12953,21 @@ export class Controller {
       const checked = link ? this.hoveredFileStatus(link) : null;
       const file = checked?.file ?? null;
       const card_file = this.isCardFile(file);
+      // Only a closed conversation's reference is worth a card to copy it.
+      const found = link && this.reference(link),
+        agent = this.referredAgent(found),
+        reference = found?.closed !== undefined;
       if (link && file && !card_file && filePeek.geometry(this.width, this.height, link)) {
         target = { link, file: true };
         // Read while the peek waits to open.
         this.file_peeks.get(file.path, file.ref, this.filesOn(this.machine).files);
-      } else if (link && (!link.path || card_file) && linkTooltip.geometry(this.width, this.height, link)) {
+      } else if (link && agent) {
+        target = { link, agent };
+      } else if (
+        link &&
+        (!link.path || card_file || reference) &&
+        linkTooltip.geometry(this.width, this.height, link, null, { reference })
+      ) {
         target = checked?.pending ? { link, pending_file: true } : { link };
         // Loads while the card waits to open.
         this.linkThumbnail(file);
@@ -12776,6 +13071,7 @@ export class Controller {
     const tooltip_ready = this.linkTooltipReady(entries, rows, side);
     const link_card = tooltip_ready ? this.linkCard() : null;
     const file_card = tooltip_ready ? this.fileCard() : null;
+    const agent_card = tooltip_ready ? this.drawnAgentCard() : null;
     // The prompt's pasted image under the pointer shares the link card's picture.
     const previewed = this.prompt.previewed(),
       pictures = this.cell_pixels !== null ? this.pictures : null;
@@ -12826,8 +13122,11 @@ export class Controller {
         prefs: this.host.prefs,
         pointer: this.pointer,
         iterm2_pointer: this.host.iterm2_pointer,
-        link_tooltip: tooltip_ready,
+        // An agent's card that doesn't fit leaves the pane as it is.
+        link_tooltip:
+          tooltip_ready && !(this.link_tooltip.target?.link && this.link_tooltip.target.agent && !agent_card),
         link_card,
+        agent_card,
         file_peek: file_card
           ? { rect: file_card.rect, draw: w => filePeek.draw(w, file_card.rect, file_card.peek, this.pointer) }
           : null,
@@ -12854,7 +13153,8 @@ export class Controller {
             y = at ? at.y - rect.y : -1;
           return { shape: hosted.pointerShape(x, y, rect.w, rect.h), dragging: hosted.dragging };
         },
-        file_link: (pane, link) => this.linkFile(link.uri, link.path === true, this.pane(pane)) !== null,
+        path_status: (pane, uri) => this.pathStatus(this.pane(pane), uri),
+        references: pane => this.references(this.pane(pane)),
         startup_waits: this.runtime.startup_waits,
         startup_card: this.startup_card,
         resources: readings,
@@ -12947,13 +13247,7 @@ export class Controller {
         },
         system_usage: this.runtime.system_usage,
         system_working: this.runtime.system_working,
-        accounts: new subagentTooltip.Accounts({
-          options: this.launch_previews.preview.options,
-          names: this.launch_previews.preview.names,
-          accounts: this.launch_previews.preview.accounts,
-          panes: this.runtime.panes,
-          system: this.runtime.inference.provider,
-        }),
+        accounts: this.accountsOn(this.machine),
         workspaces: this.sidebar_focus ? this.sidebar_focus.markWorkspaces(rows) : rows,
         workspace_offset: this.workspace_offset,
         archived_workspaces: this.sidebar_focus

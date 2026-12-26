@@ -132,6 +132,20 @@ offers to find the line, shows the scan's progress once you click, and keeps
 an index of where lines start under the tmp directory, so a later scan of the
 same file resumes where it left off. The pane scans without asking.
 
+A pane or conversation an agent names is a link too, underlined with dots:
+`pane 12` or `session 12`, on the machine whose pane shows it or the one named
+after it, as in `pane 12 on server`, and a provider with a whole session ID, as
+`corgi grep` prints it, such as `claude:0f315d2b-dd8d-4ce2-93db-6831458ca975`,
+on any connected machine. Each number in a list, such as `panes 12/15` or
+`panes 12, 15 and 18`, is a link of its own. Rest the pointer on one to open the
+card its agent has in the sidebar, with the workspace it is in, and the machine
+if it is another one; the bottom line names what it leads to, a shell's pane too.
+Click it to go there, also in an application that takes the mouse. If no pane has
+the conversation open any more, the card copies the reference (`c`), and the
+click offers to resume it: click **Resume** or press `r` to continue it in a new
+tab, or Escape to leave it closed. A number no pane has, a shortened ID or a
+conversation Corgi doesn't know stays plain text.
+
 Closing a tab or pane ends its processes. **prefix u** reopens the latest
 recoverable closed agent in the workspace, resuming its conversation; closed
 shells and unsaved application memory cannot be restored. **prefix q** detaches

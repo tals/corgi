@@ -83,7 +83,8 @@ export function receiveFrame(handle: Pointer | bigint, view: View, changed?: Uin
 export function updateRender(handle: Pointer | bigint): void {
   if (n.viewer_update_render(handle as Pointer) < 0) throw Error("OutOfMemory");
 }
-/** The pane's rows inside a rectangle, each starting at its own position. */
+/** The pane's rows inside a rectangle, each starting at its own position, with
+ * the links in `marked` underlined with dots. */
 export function rows(
   handle: Pointer | bigint,
   pane: number,
@@ -93,8 +94,12 @@ export function rows(
   h: number,
   dimmed: boolean,
   hovered: bigint | null,
+  marked: bigint[] = [],
 ): string {
-  const size = Number(n.viewer_rows(handle as Pointer, pane, x, y, w, h, dimmed, hovered !== null, hovered ?? 0n));
+  const ids = marked.length ? new BigUint64Array(marked) : null,
+    size = Number(
+      n.viewer_rows(handle as Pointer, pane, x, y, w, h, dimmed, hovered !== null, hovered ?? 0n, ids, marked.length),
+    );
   return take(size).toString();
 }
 /** The render state's cursor in the viewport; only a visible one when `visible`. */

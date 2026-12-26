@@ -14,7 +14,7 @@ export interface Link {
   source: Source;
   id: bigint;
   uri: string;
-  /** A file path found in plain text (see `file_ref.ts`). */
+  /** A file path or a reference found in plain text (see `file_ref.ts` and `pane_ref.ts`). */
   path?: boolean;
   x: number;
   y: number;
@@ -49,6 +49,11 @@ export interface OpenTarget {
 }
 export interface Card {
   link: Link;
+  /** The link is a reference to a pane or conversation, copied as written. */
+  reference?: boolean;
+  /** A click on the reference asked to go on with its closed conversation:
+   * the card has a Resume row. */
+  resume?: boolean;
   copied: boolean;
   thumbnail: Thumbnail | null;
   /** The image or remote binary file the card opens on this computer's desktop. */
@@ -65,17 +70,18 @@ export interface Card {
   /** The row the arrow keys chose, which Enter acts on. */
   selected?: Button;
 }
-export type Button = "copy" | "open" | "download";
+export type Button = "copy" | "resume" | "open" | "download";
 /** The keys a shown card takes, as its keycaps show them. */
-export const keys: Record<Button, string> = { copy: "c", open: "o", download: "d" };
+export const keys: Record<Button, string> = { copy: "c", resume: "r", open: "o", download: "d" };
 /** The row an unmodified key acts as on a shown card, or null. */
 export function keyButton(codepoint: number): Button | null {
   const key = String.fromCodePoint(codepoint);
-  return key === keys.copy ? "copy" : key === keys.open ? "open" : key === keys.download ? "download" : null;
+  return (Object.keys(keys) as Button[]).find(button => keys[button] === key) ?? null;
 }
 /** The rows the arrow keys move between, top first. */
 export function rows(card: Card): Button[] {
   const out: Button[] = ["copy"];
+  if (card.resume) out.push("resume");
   if (card.open_row) out.push("open");
   if (card.download_row) out.push("download");
   return out;
@@ -99,11 +105,14 @@ export interface Target {
   file?: boolean;
   /** A file:// link whose check on its machine is still in flight. */
   pending_file?: boolean;
+  /** A click on the link, a closed conversation's reference, offers to resume it. */
+  offer?: boolean;
   resource?: viewerRef.Workspace | null;
   git?: viewerRef.Workspace | null;
   worktree?: viewerRef.Workspace | null;
   usage?: boolean;
   conversation?: number;
+  /** The agent a sidebar row or `link`, a reference, leads to, whose card opens. */
   agent?: viewerRef.Agent | null;
 }
 function same(a: Target, b: Target) {
@@ -122,10 +131,11 @@ function same(a: Target, b: Target) {
 /** Cap on the extra hover wait while a file:// link's machine check is in flight. */
 export const max_pending_latency_ms = 5_000;
 /** How long the pointer rests on a target before its card opens; a file's
- * peek waits as a link's card does, and a file:// link still waiting on its
- * machine's check counts past `latency`. */
+ * peek waits as a link's card does, an agent's card waits longer wherever it
+ * opens, and a file:// link still waiting on its machine's check counts past
+ * `latency`. */
 function delay(target: Target | null, latency = 0): number {
-  const base = target?.resource != null || target?.link != null ? 150 : 500;
+  const base = target?.agent == null && (target?.resource != null || target?.link != null) ? 150 : 500;
   return target?.pending_file ? base + Math.min(max_pending_latency_ms, Math.max(0, latency)) : base;
 }
 /** The keycap column, which a ✓ takes once the link is copied. */
@@ -133,11 +143,18 @@ const cap = 3;
 export interface GeometryOptions {
   open?: "image" | "file" | false;
   download?: boolean;
+  reference?: boolean;
+  resume?: boolean;
 }
-function normalizeOptions(opts: GeometryOptions | boolean): { open: "image" | "file" | false; download: boolean } {
+function normalizeOptions(opts: GeometryOptions | boolean): Required<GeometryOptions> {
   return typeof opts === "boolean"
-    ? { open: opts ? "image" : false, download: false }
-    : { open: opts.open ?? false, download: !!opts.download };
+    ? { open: opts ? "image" : false, download: false, reference: false, resume: false }
+    : {
+        open: opts.open ?? false,
+        download: !!opts.download,
+        reference: !!opts.reference,
+        resume: !!opts.resume,
+      };
 }
 /** The card under or over the link at `anchor`: its action rows, then
  * `thumbnail` under a rule. A thumbnail that fits neither below nor above
@@ -149,13 +166,15 @@ export function geometry(
   thumbnail: Thumbnail | null = null,
   opts: GeometryOptions | boolean = false,
 ): Rect | null {
-  const { open, download } = normalizeOptions(opts);
-  const extra = Number(!!open) + Number(download);
+  const { open, download, reference, resume } = normalizeOptions(opts);
+  const extra = Number(!!open) + Number(download) + Number(resume);
   const cells = thumbnail ? thumbnailCells(thumbnail) : { cols: 0, rows: 0 };
   const labels = [
     i18n.t`Copied`,
     i18n.t`Copy path`,
     i18n.t`Copy link`,
+    ...(reference ? [i18n.t`Copy reference`] : []),
+    ...(resume ? [resumeLabel()] : []),
     ...(open ? [openLabel(open)] : []),
     ...(download ? [downloadLabel()] : []),
   ];
@@ -170,6 +189,8 @@ export function cardGeometry(width: number, height: number, card: Card): Rect | 
   return geometry(width, height, card.link, card.thumbnail, {
     open: card.open_row ? (card.open?.kind ?? "image") : false,
     download: !!card.download_row,
+    reference: card.reference,
+    resume: card.resume,
   });
 }
 /** `t`, shrunk if it must be for its card to fit beside `anchor` on a
@@ -196,8 +217,8 @@ export function fit(
 export function copyAt(rect: Rect, x: number, y: number): boolean {
   return y === rect.y + 1 && x > rect.x && x < rect.x + rect.w - 1;
 }
-/** The row or picture at (`x`, `y`) that acts: Copy, Open (on its row or
- * the picture of an image that opens here), or Download. */
+/** The row or picture at (`x`, `y`) that acts: Copy, Resume, Open (on its row
+ * or the picture of an image that opens here), or Download. */
 export function buttonAt(rect: Rect, card: Card, x: number, y: number): Button | null {
   if (x <= rect.x || x >= rect.x + rect.w - 1) return null;
   const list = rows(card);
@@ -213,14 +234,19 @@ function openLabel(kind: "image" | "file"): string {
 function downloadLabel(): string {
   return i18n.t`Download`;
 }
+function resumeLabel(): string {
+  return i18n.t`Resume`;
+}
 export function draw(w: Writer, rect: Rect, card: Card, hovered: Button | null): void {
   const border = new palette.Style({ fg: "line", bg: "surface" }).sgr();
   const rule = "─".repeat(rect.w - 2);
   const label = card.copied
     ? i18n.t`Copied`
-    : card.link.path || filePath(card.link.uri) !== null
-      ? i18n.t`Copy path`
-      : i18n.t`Copy link`;
+    : card.reference
+      ? i18n.t`Copy reference`
+      : card.link.path || filePath(card.link.uri) !== null
+        ? i18n.t`Copy path`
+        : i18n.t`Copy link`;
   w.write(border + `\x1b[${rect.y + 1};${rect.x + 1}H┌${rule}┐`);
   // Each row's key as a keycap, as menus show theirs; a ✓ once copied.
   const button = (y: number, label: string, name: Button) => {
@@ -234,12 +260,13 @@ export function draw(w: Writer, rect: Rect, card: Card, hovered: Button | null):
     w.write(border + "│");
   };
   const list = rows(card);
-  for (let i = 0; i < list.length; i++) {
-    const name = list[i];
-    const rowLabel =
-      name === "copy" ? label : name === "open" ? openLabel(card.open?.kind ?? "image") : downloadLabel();
-    button(rect.y + 1 + i, rowLabel, name);
-  }
+  const labels: Record<Button, string> = {
+    copy: label,
+    resume: resumeLabel(),
+    open: openLabel(card.open?.kind ?? "image"),
+    download: downloadLabel(),
+  };
+  for (let i = 0; i < list.length; i++) button(rect.y + 1 + i, labels[list[i]], list[i]);
   if (card.thumbnail) {
     const top = rect.y + 1 + list.length;
     w.write(`\x1b[${top + 1};${rect.x + 1}H├${rule}┤`);
@@ -270,6 +297,12 @@ export class State {
     this.shown = false;
     this.copied_until = 0;
     this.chosen = null;
+  }
+  /** Shows the card of `link`, just clicked, at once with its offer to resume. */
+  openOffer(link: Link) {
+    this.move();
+    this.target = { link, offer: true };
+    this.shown = true;
   }
   dueAt(latency = 0): number {
     if (this.suppressed || this.target === null || this.shown) return Infinity;
