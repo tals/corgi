@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       # The native layer is built from the tracked files under native/, the compiler pin and
       # the flags in build.ts and below, so the same trees reuse the last build's output.
       - name: Native layer key
@@ -65,6 +65,11 @@ jobs:
           fi
           if [ "$NATIVE_CACHED" = true ]; then args+=(--no-native); fi
           bun build.ts --test --ci "${args[@]}"
+      - name: Check AOT worker paths
+        if: runner.os == 'macOS'
+        run: |
+          bun compile --ci --no-native --test --trim --outfile dist/corgi-aot-test
+          CORGI_TEST_BIN="$PWD/dist/corgi-aot-test" bun integration.ts --jobs 1 codex_files
       - name: Typecheck
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: bun typecheck.ts --ci
@@ -100,7 +105,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v8
         with:
@@ -127,7 +132,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - name: Install shells
         run: |

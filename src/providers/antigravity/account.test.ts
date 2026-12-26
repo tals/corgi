@@ -179,7 +179,7 @@ if (args[0] === "acp") {
   }
   process.exit(0);
 }
-if (cfg.usageHang) { await new Promise(() => {}); }
+if (cfg.usageHang) await Bun.sleep(60_000);
 if (cfg.usageAuthPrompt) {
   process.stderr.write("Authentication required. Please visit the URL to log in:\\nWaiting for authentication (timeout 60s)...\\n");
   await new Promise(() => {});

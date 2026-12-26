@@ -18,6 +18,13 @@ agents. Use `--temp --no-kill` to keep them. Detaching leaves either runtime
 running. Provider accounts and import sources are still shared. Use a sandbox
 for fake agents.
 
+With Bun 1.5 or newer, `./go.ts --aot` compiles the local executable to
+machine code. Add `--trim` to remove unused runtime APIs, or use it alone.
+Both flags are experimental. Switching either flag rebuilds the executable.
+To build without launching, `bun compile` runs `bun build.ts --aot` and
+accepts the same flags, including `--trim` and `--test`. AOT requires the
+host OS and CPU architecture. Use `bun build.ts --target` for cross-builds.
+
 Plain `./go.ts` uses the main environment and stops your other Corgi daemons.
 `--no-kill` skips this cleanup too.
 Inside a named environment it keeps that environment. Run environment-switching

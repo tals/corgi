@@ -6,6 +6,7 @@
   "scripts": {
     "start": "bun src/main.ts",
     "build": "bun build.ts",
+    "compile": "bun build.ts --aot",
     "publish": "bun scripts/publish.ts",
     "test": "bun test src ./tools/*.test.ts",
     "typecheck": "bun typecheck.ts",
