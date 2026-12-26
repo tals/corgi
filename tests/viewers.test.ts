@@ -182,7 +182,7 @@ process.stdout.write("PREFIX_READY");
     this.assertIn("Alpha", rows().join("\n"));
     await viewer.input("\x1b[<0;11;3M\x1b[<0;11;3m");
     this.assertTrue(rows().some(row => /✓ All agents +Adaptive ▶ ● ○ ›/.test(row)));
-    // Save Manual for Unified · All agents, then back out to see that view's new sort.
+    // Save Manual from Unified · All agents and check that every view shares it.
     await viewer.input("\x1b[C");
     await viewer.advance(0.3);
     this.assertIn("← back ─ Sidebar options", rows().join("\n"));
@@ -193,11 +193,11 @@ process.stdout.write("PREFIX_READY");
     await viewer.input("\x1b[D\x1b[D");
     await viewer.advance(0.3);
     this.assertTrue(rows().some(row => /✓ All agents +Manual ›/.test(row)));
-    this.assertTrue(rows().some(row => /  By Workspace +Adaptive ▶ ● ○ ›/.test(row)));
+    this.assertTrue(rows().some(row => /  By Workspace +Manual ›/.test(row)));
     await viewer.input("\x1b[B\r");
     this.assertIn("agents:", rows()[14]);
     await viewer.input("\x1b[<0;11;15M\x1b[<0;11;15m");
-    this.assertTrue(rows().some(row => /✓ By Workspace +Adaptive ▶ ● ○ ›/.test(row)));
+    this.assertTrue(rows().some(row => /✓ By Workspace +Manual ›/.test(row)));
     await viewer.input("\x1b[A\x1b[A\r");
     await viewer.close();
     viewer = await this.newViewer();
@@ -206,9 +206,7 @@ process.stdout.write("PREFIX_READY");
 
   async test_top_sidebar_previews_and_restores_unified_and_dual_views() {
     this.writeConfig({
-      sidebar_position: "top",
-      sidebar_render: "dual_workspace",
-      sidebar_sorts: { dual_workspace: "manual" },
+      sidebar: { mode: "dual", scope: "workspace", sort: "manual", position: "top" },
     });
     const pane = await this.new();
     await this.mark_agent(pane, "Alpha");
@@ -252,9 +250,7 @@ process.stdout.write("PREFIX_READY");
 
   async test_ui_style_and_agents_dropdown_share_sidebar_settings() {
     this.writeConfig({
-      sidebar_position: "left",
-      sidebar_render: "unified_workspace",
-      sidebar_sorts: { unified_workspace: "activity" },
+      sidebar: { mode: "unified", scope: "workspace", sort: "activity", position: "left" },
     });
     const pane = await this.new();
     await this.mark_agent(pane, "Alpha");
@@ -275,13 +271,18 @@ process.stdout.write("PREFIX_READY");
     // Setup covers the Dual header's title. Its New button is still visible.
     this.assertIn("New", rows()[1]);
     this.assertNotIn("agents: Unified", rows()[2]);
-    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")).sidebar_render, "unified_workspace");
+    this.assertEqual(JSON.parse(readFileSync(this.configFile(), "utf8")).sidebar, {
+      mode: "unified",
+      scope: "workspace",
+      position: "top",
+      sort: "activity",
+    });
     await viewer.input("\x1b[27u");
     this.assertIn("agents: Unified", rows()[2]);
     await viewer.input("\x02i");
     await clickText("○ All agents", 1, true);
     this.assertTrue(/● All agents/.test(rows().join("\n")));
-    // Click the inline sort chevron on Dual · All agents, switch to Manual, and verify only that view shows Manual ›.
+    // Choose Manual in Setup and verify both it and the Agents dropdown show the shared sort.
     const dualAllRow = rows().findIndex(row => row.includes("● All agents"));
     this.assertTrue(dualAllRow >= 0);
     const chevronX = rows()[dualAllRow].lastIndexOf("›");
@@ -298,13 +299,13 @@ process.stdout.write("PREFIX_READY");
     await viewer.input("\x1b[27u");
     await clickText("agents: all", 8);
     this.assertTrue(/✓ All agents +Manual ›/.test(rows().join("\n")));
-    this.assertTrue(/  All agents +Adaptive ▶ ● ○ ›/.test(rows().join("\n")));
+    this.assertTrue(/  All agents +Manual ›/.test(rows().join("\n")));
     this.assertEqual(rows().filter(line => line.includes("✓ ")).length, 1);
     await clickText("All agents");
     await viewer.input("\x02i");
     const setup = rows().join("\n");
     this.assertIn("● Top", setup);
-    this.assertTrue(/● All agents +Adaptive ▶ ● ○ ›/.test(setup));
+    this.assertTrue(/● All agents +Manual ›/.test(setup));
     this.assertTrue(/○ All agents +Manual ›/.test(setup));
     this.assertNotIn("Agent scope", setup);
   }
@@ -346,19 +347,19 @@ process.stdout.write("PREFIX_READY");
     await a.advance(0.15);
     let rows = sidebar();
     this.assertIn("Unified View", rows[16]);
-    this.assertTrue(/By Workspace +Adaptive ▶ ● ○ ›/.test(rows[17]));
-    this.assertTrue(/All agents +Adaptive ▶ ● ○ ›/.test(rows[18]));
+    this.assertTrue(/By Workspace +Manual ›/.test(rows[17]));
+    this.assertTrue(/All agents +Manual ›/.test(rows[18]));
     this.assertIn("⊟ Dual View", rows[19]);
-    // The old viewer saved Manual for this scope. Only the other views default to Adaptive.
+    // The old viewer's active Manual sort carries over to every view.
     this.assertTrue(/✓ By Workspace +Manual ›/.test(rows[20]), rows[20]);
-    this.assertTrue(/All agents +Adaptive ▶ ● ○ ›/.test(rows[21]));
+    this.assertTrue(/All agents +Manual ›/.test(rows[21]));
     this.assertTrue(rows[22].trim().startsWith("╰"));
     this.assertFalse(rows.slice(15, 24).some(row => row.includes("Other")));
     await a.input("\x1b[<35;60;5M");
     await this.until(async () => !(await a.poll()).data.includes("Unified View"));
     await a.input("\x1b[<35;11;15M");
     await a.advance(0.15);
-    // Click Dual View -> All agents (defaults to Adaptive, no state headers).
+    // Click Dual View -> All agents and keep Manual order.
     await a.input("\x1b[<0;8;22M\x1b[<0;8;22m");
     rows = sidebar();
     this.assertIn("agents: all", rows[14]);
@@ -379,8 +380,7 @@ process.stdout.write("PREFIX_READY");
     this.assertEqual(a.state.workspace, other);
     this.assertTrue(sidebar().some(line => line.includes("Alpha")));
     const savedAll = JSON.parse(readFileSync(this.configFile(), "utf8"));
-    this.assertEqual(savedAll.sidebar_render, "dual_all");
-    this.assertEqual(savedAll.sidebar_sorts, { dual_workspace: "manual" });
+    this.assertEqual(savedAll.sidebar, { mode: "dual", scope: "all", sort: "manual" });
     const migrated = JSON.parse(readFileSync(preferences, "utf8"));
     this.assertFalse("agents" in migrated || "agent_sort" in migrated);
     await a.close();
@@ -397,7 +397,7 @@ process.stdout.write("PREFIX_READY");
     this.assertTrue(rows.some(line => line.includes("Outside-agent")));
     this.assertEqual(a.state.workspace, other);
     const savedSorted = JSON.parse(readFileSync(this.configFile(), "utf8"));
-    this.assertEqual(savedSorted.sidebar_render, "dual_workspace");
+    this.assertEqual(savedSorted.sidebar, { mode: "dual", scope: "workspace", sort: "manual" });
     await a.focus(first);
     rows = sidebar();
     this.assertIn("agents: " + homeWs.name.slice(0, 5), rows[14]);
@@ -1450,7 +1450,7 @@ process.stdin.resume();
   }
 
   async test_ended_agent_keeps_row_until_pane_closes_then_fades_without_stale_clicks() {
-    this.writeConfig({ sidebar_render: "dual_all", sidebar_sorts: { dual_all: "manual" }, sidebar_split: 13 });
+    this.writeConfig({ sidebar: { mode: "dual", scope: "all", sort: "manual" }, sidebar_split: 13 });
     await this.new();
     const first = await this.new(),
       second = await this.new();
