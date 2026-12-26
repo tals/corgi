@@ -3802,9 +3802,19 @@ function remoteExamples() {
   fit();
   new ResizeObserver(() => requestAnimationFrame(fit)).observe(input.closest(".band"));
   if (still) return;
+  // The last return trip finishes during the next selection.
+  const [toAgent, toBrowser, toViewer] = document.querySelectorAll("#local .transfer i");
+  const glow = { "--travel": [0, 1.18] };
   function draw(ms) {
     const step = stepAt(ms);
     if (step === last) return;
+    if (typeof step === "number" && step < done && typeof last !== "number") {
+      toAgent.animate(glow, { duration: uploaded - pasted, delay: pasted - ms });
+    }
+    if (step === done) {
+      toBrowser.animate(glow, { duration: 1600, delay: uploaded - ms });
+      toViewer.animate(glow, { duration: 1600, delay: uploaded + 1800 - ms });
+    }
     last = step;
     paint(step);
   }

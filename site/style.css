@@ -390,8 +390,29 @@ h1 { margin: 0; font-size: 48px; line-height: 1.05; font-weight: 700; color: var
 
 .transfer { grid-column: 2; display: grid; align-self: center; gap: 7px; font-size: 12px; color: var(--muted); }
 .transfer span { padding-inline: 8px; text-wrap: balance; }
-.transfer i { position: relative; height: 2px; margin: 4px 10%; background: var(--faint); }
-.transfer i::after { content: ""; position: absolute; right: 0; top: -4px; border-block: 5px solid transparent; border-left: 8px solid var(--faint); }
+/* The light reaches the tip at 1, then fades in place until 1.18. */
+@property --travel { syntax: "<number>"; inherits: true; initial-value: 0; }
+.transfer i {
+  --sage: 165 215 188;
+  --x: calc(3% + min(1, var(--travel)) * (97% - 4px));
+  --fade: (1.18 - var(--travel)) * 5;
+  --light: clamp(0, min(var(--travel) * 7, var(--fade)), 1);
+  --tip: clamp(0, min((var(--travel) - .77) * 5, var(--fade)), 1);
+  position: relative; height: 2px; margin: 4px 10%;
+  background: radial-gradient(ellipse 26% 150% at var(--x) 50%, rgb(var(--sage) / calc(.93 * var(--light))), transparent),
+    color-mix(in srgb, rgb(var(--sage)) calc(12% * var(--light)), var(--faint));
+}
+.transfer i::before {
+  content: ""; position: absolute; left: var(--x); top: 50%; transform: translate(-50%, -50%);
+  width: 5px; height: 5px; border-radius: 50%; background: rgb(var(--sage));
+  opacity: clamp(0, min(var(--travel) * 7, (1 - var(--travel)) * 7), .95);
+  box-shadow: 0 0 3px 1px rgb(var(--sage) / .42), 0 0 9px 3px rgb(var(--sage) / .18);
+}
+.transfer i::after {
+  content: ""; position: absolute; right: 0; top: -4px; border-block: 5px solid transparent;
+  border-left: 8px solid color-mix(in srgb, rgb(var(--sage)) calc(100% * var(--tip)), var(--faint));
+  filter: drop-shadow(0 0 4px rgb(var(--sage) / calc(.7 * var(--tip))));
+}
 .ssh + .transfer i { transform: scaleX(-1); }
 
 /* Keep the two headers aligned with their columns on phones. */
