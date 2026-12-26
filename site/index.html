@@ -122,6 +122,63 @@
     <button class="running-replay" id="running-replay" type="button" data-i18n="">replay ↻</button>
   </section>
 
+  <section class="band" id="local">
+    <h2 data-i18n=""><span>live like a local</span></h2>
+    <p data-i18n="">SSH with a bite</p>
+    <div class="cross">
+      <div class="lane">
+        <div class="laptop">
+          <div class="machine-name"><b data-i18n="">your laptop</b></div>
+          <div class="running-window copy-source">
+            <div class="running-title"><span class="running-dots" aria-hidden="true">● ● ●</span>Chrome</div>
+            <div class="copy-photo">
+              <img src="./shots/corgi.jpg" width="96" height="96" alt="A smiling corgi" data-i18n-attrs="alt">
+              <div class="copy-selection" aria-hidden="true"></div>
+            </div>
+            <div class="key-flash" aria-hidden="true"><kbd>⌘C</kbd> <span data-i18n="">Copied</span></div>
+          </div>
+        </div>
+        <div class="transfer"><span data-i18n="">Paste with <kbd>⌘V</kbd></span><span class="brief" data-i18n="">Paste</span><i></i></div>
+        <div class="ssh">
+          <div class="machine-name"><b>devbox</b> <span data-i18n="">over SSH</span><span class="brief">SSH</span></div>
+          <div class="screen" id="remote-paste" role="img" aria-label="Corgi uploads the image from your clipboard into the agent’s prompt on devbox." data-i18n-attrs="aria-label">
+            <div class="key-flash" aria-hidden="true"><kbd>⌘V</kbd> <span data-i18n="">Paste</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="lane">
+        <div class="ssh">
+          <div class="screen" id="remote-server" role="group" aria-label="Click the localhost link from bun run dev on devbox to open the game in your browser." data-i18n-attrs="aria-label"></div>
+        </div>
+        <div class="transfer"><span data-i18n="">Port forwarded on click</span><span class="brief" data-i18n="">Forward</span><i></i></div>
+        <div class="laptop">
+          <a class="running-window browser" target="_blank" rel="noopener" aria-label="Play Moonlander (opens in a new tab)" data-i18n-attrs="aria-label">
+            <div class="running-title"><span class="running-dots" aria-hidden="true">● ● ●</span><span class="address">localhost:3000</span></div>
+            <img src="./shots/moonlander.png" width="420" height="252" alt="">
+          </a>
+        </div>
+      </div>
+      <div class="lane">
+        <div class="ssh">
+          <div class="screen" id="remote-shot" role="group" aria-label="Open the screenshot saved on devbox in your laptop’s image viewer." data-i18n-attrs="aria-label">
+            <button class="sim-ring" popovertarget="remote-preview" aria-label="Open image" data-i18n-attrs="aria-label"></button>
+          </div>
+        </div>
+        <div class="transfer"><span data-i18n="">Open image locally</span><span class="brief" data-i18n="">Open</span><i></i></div>
+        <div class="laptop">
+          <button class="running-window viewer" popovertarget="remote-preview" aria-label="Open image" data-i18n-attrs="aria-label">
+            <span class="running-title"><span class="running-dots" aria-hidden="true">● ● ●</span>descent.png</span>
+            <img src="./shots/descent.jpg" width="560" height="365" alt="">
+          </button>
+        </div>
+      </div>
+    </div>
+    <div id="remote-preview" popover>
+      <div class="running-title">descent.png<button popovertarget="remote-preview" popovertargetaction="hide" aria-label="Close" data-i18n-attrs="aria-label">×</button></div>
+      <img src="./shots/descent.jpg" width="560" height="365" alt="A corgi pilots the lander down to the moon." data-i18n-attrs="alt">
+    </div>
+  </section>
+
   <section class="band" data-feature="reviews">
     <h2 data-i18n=""><span>see their changes</span></h2>
     <p data-i18n="">Every file it touched, in one scroll.</p>

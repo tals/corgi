@@ -314,6 +314,110 @@ h1 { margin: 0; font-size: 48px; line-height: 1.05; font-weight: 700; color: var
 .sim-focus { position: absolute; z-index: 2; pointer-events: none; opacity: 0; transition: opacity .25s; }
 .sim-focus.on { opacity: 1; }
 
+/* "live like a local": keep the laptop on the left. The sender comes
+   first in the markup and sets the direction of the arrow. */
+#local { container-name: remote; }
+.cross { width: min(100%, 748px); margin-top: 8px; --inset: 12px; }
+.lane { display: grid; grid-template-columns: 27.5% 24.5% 48%; }
+.lane > * { grid-row: 1; }
+.laptop, .ssh { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; justify-items: center; min-width: 0; padding: 8px var(--inset); container-type: inline-size; }
+.laptop { grid-column: 1; background: var(--surface); }
+.ssh { grid-column: 3; background: var(--pane); border-inline: 1px solid var(--selected); }
+.lane:first-child :is(.laptop, .ssh) { border-radius: 10px 10px 0 0; padding-top: 0; grid-template-rows: 34px 1fr; align-items: center; row-gap: 8px; overflow: hidden; }
+.lane:first-child .transfer { margin-top: 34px; }
+.lane:last-child :is(.laptop, .ssh) { border-radius: 0 0 10px 10px; padding-bottom: var(--inset); }
+.lane:last-child .ssh { border-bottom: 1px solid var(--selected); }
+.machine-name { display: flex; align-items: center; justify-self: stretch; gap: 1ch; height: 34px; margin-inline: calc(-1 * var(--inset)); padding-inline: var(--inset); background: var(--surface); font-size: 12px; color: var(--muted); }
+.machine-name b { color: var(--strong); }
+.machine-name canvas { width: 1.2em; height: 1.42em; margin-left: auto; }
+.laptop .machine-name::before { content: ""; width: 14px; height: 9px; border: 1px solid var(--muted); border-radius: 2px; box-shadow: 0 2px var(--surface), 0 3px var(--muted); }
+.ssh .machine-name::before { content: ">_"; font-weight: bold; }
+.cross .brief { display: none; }
+
+.laptop .running-window { width: 100%; box-sizing: border-box; padding: 0; }
+.laptop .running-title { padding: 4px 0; }
+.laptop :is(a, button) { font: inherit; text-decoration: none; cursor: pointer; }
+.laptop :is(a, button):hover { border-color: var(--accent); }
+.laptop img { display: block; max-width: 100%; height: auto; margin: auto; }
+.copy-source { position: relative; }
+.copy-photo { position: relative; width: fit-content; margin: 9px auto; }
+.copy-photo img { width: 72px; border-radius: 4px; }
+.copy-selection { position: absolute; top: -4px; left: -4px; box-sizing: border-box; width: 0; height: 0; opacity: 0; border: 1px solid var(--accent); background: rgb(123 241 168 / .16); box-shadow: 0 0 0 1px var(--pane); }
+.copy-selection::after { content: ""; position: absolute; bottom: -8px; right: -8px; width: 15px; height: 15px; background: linear-gradient(var(--strong) 0 0) center / 100% 1px no-repeat, linear-gradient(var(--strong) 0 0) center / 1px 100% no-repeat; filter: drop-shadow(0 1px 1px var(--pane)); }
+.key-flash { position: absolute; padding: 4px 8px; font: 12px/1.6 var(--mono); background: var(--pane); color: var(--accent); border: 1px solid var(--line); border-radius: 5px; opacity: 0; pointer-events: none; }
+.copy-source .key-flash { bottom: 8px; right: 8px; }
+#remote-paste .key-flash { left: var(--cell); bottom: 50%; }
+[data-phase="selecting"] .copy-selection { animation: select-photo .65s ease-in-out both; }
+[data-phase="copied"] .copy-selection { width: calc(100% + 8px); height: calc(100% + 8px); animation: flash-photo .65s ease-out both; }
+[data-phase="copied"] .copy-selection::after { display: none; }
+[data-phase="copied"] .copy-source .key-flash, [data-phase="paste"] #remote-paste .key-flash { animation: key-notice .7s ease-out both; }
+[data-phase="paste"] #remote-paste .sim-ring { animation: flash-paste .65s ease-out; }
+@keyframes select-photo {
+  from { opacity: 1; }
+  to { opacity: 1; width: calc(100% + 8px); height: calc(100% + 8px); }
+}
+@keyframes flash-photo {
+  0% { opacity: 1; background: rgb(255 255 255 / .75); }
+  40% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.06); }
+}
+@keyframes flash-paste {
+  from { background: rgb(123 241 168 / .4); }
+  40% { background: rgb(123 241 168 / .16); }
+  to { background: transparent; }
+}
+@keyframes key-notice {
+  0% { opacity: 0; transform: translateY(4px); }
+  15%, 75% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(-4px); }
+}
+#remote-paste { --photo: 4.6em; padding-top: calc(var(--photo) + .5em); }
+#remote-paste img { position: absolute; bottom: calc(100% + 1.7em); left: 50%; transform: translateX(-50%); width: var(--photo); height: auto; border-radius: 5px; }
+.browser .running-title { display: flex; justify-content: center; align-items: center; padding: 4px 6px 4px 42px; font-size: min(11px, 6.5cqw); background: var(--selected); }
+.laptop .running-dots { left: 7px; font-size: 8px; }
+.address { flex: 1; padding-block: 1px; border-radius: 1em; background: var(--pane); color: var(--strong); }
+.laptop .viewer { background: var(--bg); }
+.viewer .running-title { display: block; background: var(--pane); }
+.viewer img { width: 60%; margin-block: 8px; border: 1px solid var(--line); }
+.ssh .screen { --cols: 42; --fs: min(13px, 100cqw / var(--cols) / .6); }
+.ssh .sim-ring { position: absolute; z-index: 1; top: -.08em; height: 1.58em; pointer-events: none; }
+.ssh button.sim-ring { padding: 0; font: inherit; background: none; pointer-events: auto; cursor: pointer; }
+.ssh .r:has(.game-link:hover) .sim-ring, .ssh button.sim-ring:hover { background: rgb(123 241 168 / .12); }
+#remote-preview { background: var(--pane); color: var(--text); padding: 0; width: min(560px, 92vw); border: 1px solid var(--line); border-radius: 8px; }
+#remote-preview::backdrop { background: rgb(6 7 9 / .75); }
+#remote-preview button { position: absolute; inset: 0 0 0 auto; width: 36px; cursor: pointer; background: none; border: none; color: var(--strong); font-size: 18px; }
+#remote-preview img { display: block; width: 100%; height: auto; }
+
+.transfer { grid-column: 2; display: grid; align-self: center; gap: 7px; font-size: 12px; color: var(--muted); }
+.transfer span { padding-inline: 8px; text-wrap: balance; }
+.transfer i { position: relative; height: 2px; margin: 4px 10%; background: var(--faint); }
+.transfer i::after { content: ""; position: absolute; right: 0; top: -4px; border-block: 5px solid transparent; border-left: 8px solid var(--faint); }
+.ssh + .transfer i { transform: scaleX(-1); }
+
+/* Keep the two headers aligned with their columns on phones. */
+@container remote (width < 640px) {
+  .cross { --inset: 7px; width: min(100%, 490px); }
+  .lane { grid-template-columns: 40% 20% 40%; min-height: 114px; }
+  .laptop, .ssh { border: 1px solid var(--selected); border-bottom: 0; }
+  .lane:last-child .laptop { border-bottom: 1px solid var(--selected); }
+  .machine-name { justify-content: center; gap: 6px; white-space: nowrap; font-size: clamp(11px, 9.5cqw, 12px); box-shadow: inset 0 -1px var(--selected); }
+  .machine-name canvas { margin: 0; }
+  .ssh .machine-name::before, .machine-name span, .transfer span, .laptop .running-dots { display: none; }
+  .cross .brief { display: block; font-size: 11px; padding: 0; }
+  .laptop .running-title { font-size: clamp(10px, 8.5cqw, 12px); padding: 3px 0; }
+  .address { background: none; padding: 0; }
+  .viewer img { width: 78%; }
+  .copy-photo img { width: clamp(52px, 50cqw, 74px); }
+  .ssh .screen { --cols: 16; }
+  .ssh .game-link::before, .ssh button.sim-ring::before { content: ""; position: absolute; inset: -12px -4px; }
+  #remote-paste { --photo: clamp(52px, 50cqw, 74px); padding-top: calc(var(--photo) - .8em); }
+  #remote-paste img { bottom: calc(100% + .5em); }
+  .cross .key-flash { left: 50%; right: auto; bottom: 4px; translate: -50% 0; white-space: nowrap; font-size: min(10px, 9cqw); padding: 2px 3px; }
+  .key-flash kbd { font-size: inherit; }
+  #remote-paste .key-flash { left: 50%; top: 2px; bottom: auto; }
+  .transfer { gap: 4px; }
+}
+
 /* Two viewers on one desktop, with the work alive behind both windows. */
 .running-desktop { box-sizing: border-box; width: 100%; max-width: 1200px; padding: 24px; border: 1px solid var(--surface); border-radius: 12px; background: var(--surface); }
 .running-windows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }

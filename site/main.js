@@ -16,6 +16,7 @@ import * as footerCorgi from "./footer_corgi";
 import * as corgiAnimation from "../src/corgi_animation";
 import * as corgiFrames from "../src/corgi_frames";
 import * as corgiBadge from "../src/assets/corgi_badge";
+import * as signalBars from "../src/signal_bars";
 import * as palette from "../src/palette";
 import * as panel from "../src/review/panel";
 import * as reviewService from "../src/review/service";
@@ -42,8 +43,8 @@ const helpText = cli_help.commands();
 const WAG = corgiFrames.wag;
 const BADGE = `data:image/png;base64,${corgiBadge.png_base64}`;
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const GAME_LABEL = i18n.t`Game` + " ↗", GAME_URL = "http://localhost:3000/", GAME_PATH = `/${i18n.language()}/moonlander`;
-const GAME_TARGETS = [GAME_LABEL, GAME_URL, GAME_URL.slice(0, -1)].map((text) => cellGrid.decode([[text, 0]]).map(([ch]) => ch));
+const GAME_LABEL = i18n.t`Game` + " ↗", GAME_HOST = "localhost:3000", GAME_URL = `http://${GAME_HOST}/`, GAME_PATH = `/${i18n.language()}/moonlander`;
+const GAME_TARGETS = [GAME_LABEL, GAME_URL, GAME_URL.slice(0, -1), GAME_HOST].map((text) => cellGrid.decode([[text, 0]]).map(([ch]) => ch));
 
 // ---------------------------------------------------------------- colors
 const HEX = { ...Object.fromEntries(Object.entries(palette.colors).map(([token, rgb]) => [token, "#" + rgb.map((n) => n.toString(16).padStart(2, "0")).join("")])), pane: "#121418" };
@@ -257,7 +258,10 @@ class Screen {
     const spans = [];
     for (let c = 0; c < this.spans[r].length; c++) {
       const text = GAME_TARGETS.find((text) => c + text.length <= this.spans[r].length && text.every((ch, i) => cells[c + i]?.[0] === ch));
-      if (text) spans.push([c, text.length]);
+      if (text) {
+        spans.push([c, text.length]);
+        c += text.length - 1;
+      }
     }
     const key = JSON.stringify(spans);
     if (this.links[r]?.key === key) return;
@@ -2136,7 +2140,7 @@ const TEST_RUN = [[["bun test v1.3.1", A.strong]], [], [["✗ ", FAIL], ["landin
 const TEST_PASS = [[["bun test v1.3.1", A.strong]], [], [[" 12 pass", PASS]], [[" 0 fail", A.text]]];
 // How long a quiet agent takes over what it was asked.
 const FIX_AFTER = 3000;
-const DEV_RUN = [[["$ bun --hot server.ts", A.out]], [], [["  ➜  Local:   ", A.text], ["http://localhost:3000/", URL]]];
+const DEV_RUN = [[["$ bun --hot server.ts", A.out]], [], [["  ➜  Local:   ", A.text], [GAME_URL, URL]]];
 const plain = (rows) => rows.map((row) => (row.runs ?? row).map(([text]) => text).join("")).join("\n");
 // Rows soft-wrapped at `w` cells, as a terminal reflows them.
 function wrap(rows, w) {
@@ -3710,6 +3714,105 @@ class Feature {
     }
   }
 }
+
+// "live like a local": keep both machines in view, shortening the terminal
+// excerpts on phones. The prompt and its clock survive a change of width.
+function remoteExamples() {
+  document.querySelector("#local .browser").href = GAME_PATH;
+  const cell = { width: 24, height: 57 }, canvas = document.createElement("canvas");
+  canvas.width = cell.width * signalBars.cells;
+  canvas.height = cell.height;
+  const ctx = canvas.getContext("2d");
+  if (ctx) ctx.putImageData(new ImageData(new Uint8ClampedArray(signalBars.pixels(4, cell)), canvas.width, canvas.height), 0, 0);
+  document.querySelector("#local .ssh .machine-name").append(canvas);
+
+  const input = document.getElementById("remote-paste"), lane = input.closest(".lane");
+  const server = document.getElementById("remote-server"), shot = document.getElementById("remote-shot");
+  const open = shot.querySelector("button"), preview = lane.querySelector(".copy-photo img").cloneNode();
+  const image = "[Image #1]", uploading = i18n.t`Uploading...`;
+  let cols, upload, bars;
+  function snippet(node, lines, target, ring = el("div", "sim-ring")) {
+    node.querySelectorAll(":scope > .r").forEach(row => row.remove());
+    const rows = lines.length, screen = new Screen(node, cols, rows), grid = blank(rows, cols);
+    drawAgent(grid, lines, 0, cols, rows);
+    screen.paint(grid);
+    // Anchor the highlight to the same cells at every font size.
+    const at = find(grid, target);
+    ring.style.left = `calc(${at.c0} * var(--cell) - ${RING_PAD[0]}em)`;
+    ring.style.width = ringWidth(target);
+    screen.rowEls[at.r0].append(ring);
+    return { grid, screen, at, ring };
+  }
+  function ringWidth(text) {
+    return `calc(${textWidth.displayWidth(text)} * var(--cell) + ${2 * RING_PAD[0]}em)`;
+  }
+  function fit() {
+    const width = +getComputedStyle(input).getPropertyValue("--cols") || 42;
+    if (cols === width) return;
+    cols = width;
+    const phone = cols === 16;
+    bars = phone ? F.pastebar16 : F.pastebar22;
+    const promptRows = phone ? [[], [["❯ ", A.done]]] : claudeBottom(cols - 2).slice(0, 3);
+    if (!phone) promptRows[1].push(["Make this the pilot  ", A.text]);
+    promptRows[1].push([image, A.text]);
+    upload = snippet(input, promptRows, image);
+    upload.ring.append(preview);
+    snippet(server, phone ? [
+      [["$ ", A.done], ["bun run dev", A.text]],
+      [["➜ Local", A.text]],
+      [[GAME_HOST, URL]],
+    ] : [
+      [...prompt("me@devbox ~/moonlander"), ["bun run dev", A.text]],
+      ...DEV_RUN.filter(line => line.length),
+    ], phone ? GAME_HOST : GAME_URL);
+    snippet(shot, phone ? [
+      [["⏺ ", A.done], ["Saved to", A.text]],
+      [["shots/", A.text]],
+      [["descent.png", URL]],
+    ] : [
+      ...tool("Bash", "bun run shot --at descent", "Wrote 1 screenshot"),
+      ...say(`Here it is:  ${SHOT.text}`),
+    ], phone ? "descent.png" : SHOT.text, open);
+    paint(last);
+  }
+  const done = F.pastebar22.length - 1;
+  const selected = 700, pasted = selected + 700, uploaded = pasted + 2000;
+  function stepAt(ms) {
+    if (ms < 0) return "ready";
+    if (ms < selected) return "selecting";
+    if (ms < pasted) return "copied";
+    if (ms < uploaded) return Math.floor((ms - pasted) / (uploaded - pasted) * (done - 1));
+    return ms < uploaded + 900 ? done : "attached";
+  }
+  function paint(step) {
+    const pending = typeof step === "number" && step < done;
+    const attached = step === done || step === "attached";
+    lane.dataset.phase = pending ? "paste" : attached ? "attached" : step;
+    const g = copy(upload.grid);
+    // On a phone the photo takes the place of the progress bar.
+    if (pending || (step === done && cols > 16)) paste(g, bars[step], { x: cols - bars[step][0].length, y: 0 });
+    if (!attached) put(g, upload.at.r0, upload.at.c0, " ".repeat(image.length), A.text);
+    if (pending) put(g, upload.at.r0, upload.at.c0, uploading, A.text);
+    upload.ring.hidden = !attached && !pending;
+    upload.ring.style.width = ringWidth(pending ? uploading : image);
+    preview.hidden = !attached;
+    upload.screen.paint(g);
+  }
+  let last = still ? "attached" : "ready";
+  fit();
+  new ResizeObserver(() => requestAnimationFrame(fit)).observe(input.closest(".band"));
+  if (still) return;
+  function draw(ms) {
+    const step = stepAt(ms);
+    if (step === last) return;
+    last = step;
+    paint(step);
+  }
+  watch.observe(input);
+  LOOPS.push([input, draw, 6000, -1]);
+}
+remoteExamples();
+
 const features = [...document.querySelectorAll("[data-feature]")].map((band) => new Feature(band, FEATURES[band.dataset.feature]));
 const inView = new Set();
 const seen = new IntersectionObserver((entries) => entries.forEach((entry) => {
