@@ -8,8 +8,10 @@ import { isatty } from "node:tty";
 import { stopOtherDaemons } from "./scripts/stop-other-daemons.ts";
 import type { Sandbox } from "./tools/sandbox.ts";
 
-const usage = `Usage: bun run go.ts [--temp | --env NAME | --sandbox NAME] [--no-kill] [--no-remote-update] [--reload | --restart] [COMMAND ...]
+const usage = `Usage: bun run go.ts [--temp | --env NAME | --sandbox NAME] [--aot] [--trim] [--no-kill] [--no-remote-update] [--reload | --restart] [COMMAND ...]
 
+  --aot               Compile the local executable to machine code with Bun
+  --trim              Remove unused Bun APIs from the local executable
   --temp              Fresh isolated Corgi environment; stop older temporary runtimes
   --no-kill           Keep other runtimes when launching main or --temp
   --env NAME          Reuse a named environment with its own setup and saved state
@@ -74,6 +76,7 @@ let args = process.argv.slice(2);
 let environment: "temp" | "named" | "sandbox" | undefined;
 let environmentName = "";
 let action: "--reload" | "--restart" | undefined;
+const buildFlags: string[] = [];
 let noKill = false;
 let deploy = "";
 let noRemoteUpdate = false;
@@ -100,6 +103,9 @@ while (args.length) {
     args = args.slice(2);
   } else if (arg === "--no-remote-update") {
     noRemoteUpdate = true;
+    args = args.slice(1);
+  } else if (arg === "--aot" || arg === "--trim") {
+    buildFlags.push(arg);
     args = args.slice(1);
   } else if (arg === "--no-kill") {
     noKill = true;
@@ -163,7 +169,7 @@ Object.assign(env, {
   CORGI_DEV_BUN: process.execPath,
   CORGI_NO_REMOTE_UPDATE: noRemoteUpdate ? "1" : "0",
 });
-must([process.execPath, join(root, "build.ts"), "--incremental"]);
+must([process.execPath, join(root, "build.ts"), "--incremental", ...buildFlags]);
 if (deploy) {
   must([binary, "machine", "deploy", deploy]);
   process.exit(0);

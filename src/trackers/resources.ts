@@ -6,7 +6,7 @@ import { Provider } from "../providers";
 import type { Runtime } from "../runtime";
 import * as clock from "../clock";
 import { Failure } from "../failure";
-import { nativeFiles } from "../build_assets";
+import { bundled } from "../build_assets";
 import type { Wire } from "../protocol";
 const log = getLogger("resources");
 export const history_capacity = 48,
@@ -531,8 +531,7 @@ export class Tracker {
     });
     try {
       if (!this.worker) {
-        // A compiled bundle's import.meta.url belongs to the main entrypoint.
-        const entry = nativeFiles ? "./trackers/resources_worker.js" : "./resources_worker.ts";
+        const entry = bundled ? "./trackers/resources_worker.js" : "./resources_worker.ts";
         this.worker = new Worker(new URL(entry, import.meta.url)) as Worker & { unref(): void };
         telemetry.attach(this.worker);
         this.worker.onmessage = (event: MessageEvent<SampleResult | { error: string }>) => {

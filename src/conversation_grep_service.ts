@@ -2,7 +2,7 @@
 // one search at a time. This thread takes the index lock for each search and lets
 // it go only once the worker is done with it, so a stopped worker can't keep it.
 import * as path from "node:path";
-import { nativeFiles } from "./build_assets";
+import { bundled } from "./build_assets";
 import * as grep from "./conversation_grep";
 import * as cacheIndex from "./conversation_grep_cache";
 import * as grepCommand from "./grep_command";
@@ -73,8 +73,7 @@ type Job = {
 };
 
 function spawnWorker(events: { message(event: Event): void; closed(): void }): Thread {
-  // A compiled bundle's import.meta.url belongs to the main entrypoint.
-  const entry = nativeFiles ? "./conversation_grep_worker.js" : "./conversation_grep_worker.ts";
+  const entry = bundled ? "./conversation_grep_worker.js" : "./conversation_grep_worker.ts";
   const worker = new Worker(new URL(entry, import.meta.url)) as Worker & { unref(): void };
   worker.onmessage = (event: MessageEvent<Event>) => events.message(event.data);
   worker.onerror = () => worker.terminate();

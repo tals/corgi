@@ -1,6 +1,6 @@
 import { openSync, closeSync, fstatSync, readFileSync, constants } from "node:fs";
 import { BoundedText } from "../../bounded_text";
-import { nativeFiles } from "../../build_assets";
+import { bundled } from "../../build_assets";
 export class Name extends BoundedText(160) {}
 type IndexWorker = Worker & { unref(): void };
 export class Index {
@@ -47,8 +47,7 @@ export class Index {
     this.pending = pending;
     try {
       if (!this.worker) {
-        // A compiled bundle's import.meta.url belongs to the main entrypoint.
-        const entry = nativeFiles ? "./providers/codex/files_worker.js" : "./files_worker.ts";
+        const entry = bundled ? "./providers/codex/files_worker.js" : "./files_worker.ts";
         this.worker = new Worker(new URL(entry, import.meta.url)) as IndexWorker;
         this.worker.onmessage = async event => {
           if (event.data.changed) {

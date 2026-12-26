@@ -29,6 +29,12 @@ const buildTarget = option("target", `${process.platform}-${process.arch}`),
 if (!["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"].includes(buildTarget))
   throw Error(`Unsupported target: ${buildTarget}`);
 const incremental = process.argv.includes("--incremental");
+const aot = process.argv.includes("--aot");
+const trim = process.argv.includes("--trim");
+if (aot && buildTarget !== `${process.platform}-${process.arch}`)
+  throw Error("Bun AOT requires the host target. Use bun build.ts without --aot for cross-compilation.");
+if ((aot || trim) && Bun.semver.order(Bun.version, "1.5.0") < 0)
+  throw Error("--aot and --trim require Bun 1.5.0 or later.");
 const explicitTarget = process.argv.slice(2).some(arg => arg === "--target" || arg.startsWith("--target="));
 const nativeRoot = option(
   "native-root",
@@ -141,7 +147,7 @@ const imports = files
   .map((file, i) => `import asset${i} from ${JSON.stringify(`${nativeRoot}/${file}`)} with {type:"file"};`)
   .join("\n");
 const nativeHash = hash.digest("hex");
-const assets = `${imports}\nexport const nativeFiles={${files.map((file, i) => `${JSON.stringify(file)}:asset${i}`).join(",")}};export const nativeHash=${JSON.stringify(nativeHash)};export const testBuild=${process.argv.includes("--test")};`;
+const assets = `${imports}\nexport const bundled=${!aot};export const nativeFiles={${files.map((file, i) => `${JSON.stringify(file)}:asset${i}`).join(",")}};export const nativeHash=${JSON.stringify(nativeHash)};export const testBuild=${process.argv.includes("--test")};`;
 const releaseVersion = option("release-version"),
   releaseCommit = option("release-commit");
 const config = {
@@ -157,7 +163,16 @@ const cacheConfig = releaseVersion || releaseCommit ? config : { ...config, rele
 const inputsSHA256 = crypto
   .createHash("sha256")
   .update(
-    JSON.stringify([buildTarget, Bun.version, process.argv.includes("--test"), sourceSHA256, nativeHash, cacheConfig]),
+    JSON.stringify([
+      buildTarget,
+      Bun.version,
+      aot,
+      trim,
+      process.argv.includes("--test"),
+      sourceSHA256,
+      nativeHash,
+      cacheConfig,
+    ]),
   )
   .digest("hex");
 const previous = await Bun.file(`${outfile}.build.json`)
@@ -201,13 +216,19 @@ const result = await Bun.build({
   ],
   target: "bun",
   splitting: true,
-  compile: { target: `bun-${platform}-${arch}` as any, outfile: candidate },
+  compile: { aot, trim, target: `bun-${platform}-${arch}` as any, outfile: candidate },
   plugins: [
     {
-      name: "native-assets",
+      name: "corgi-build",
       setup(build) {
         build.onLoad({ filter: /\/build_assets\.ts$/ }, () => ({ contents: assets, loader: "ts" }));
         build.onLoad({ filter: /\/build_config\.ts$/ }, () => ({ contents: configSource, loader: "ts" }));
+        // AOT disables macros. Expand the SVGs in the build process instead.
+        if (!aot) return;
+        build.onLoad({ filter: /\/assets\/brand_icons\.ts$/ }, async () => ({
+          contents: `export const art=${JSON.stringify((await import("./src/assets/brand_icons")).art)};`,
+          loader: "js",
+        }));
       },
     },
   ],
@@ -227,6 +248,8 @@ await Bun.write(
       builtAt,
       target: buildTarget,
       bunVersion: Bun.version,
+      aot,
+      trim,
       testBuild: process.argv.includes("--test"),
       releaseVersion: config.releaseVersion,
       releaseCommit: config.releaseCommit,

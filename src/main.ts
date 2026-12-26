@@ -19,7 +19,7 @@ import type { Preset } from "./keymap";
 import { flock, n } from "./native_bridge";
 import * as updates from "./updates";
 import * as current_release from "./current_release";
-import { testBuild } from "./build_assets";
+import { nativeFiles, testBuild } from "./build_assets";
 import * as config from "./build_config";
 import * as crash from "./crash";
 import * as build_id from "./build_id";
@@ -812,4 +812,5 @@ export function main(): void {
     process.exitCode = errors.is(error, "Usage") || errors.is(error, "UnknownCommand") ? 2 : 1;
   });
 }
-if (import.meta.main) main();
+// The compiled CLI calls main from entry.ts, even when Bun marks both entries as main.
+if (import.meta.main && !nativeFiles) main();
