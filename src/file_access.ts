@@ -31,8 +31,8 @@ export interface Found extends Info {
 /** An open file. A scan calls `stop` as it goes, which throws to end it. */
 export interface Handle {
   info(): Promise<Info>;
-  /** Up to `length` bytes at `at`, fewer past the end. */
-  read(at: number, length: number): Promise<Uint8Array>;
+  /** Up to `length` bytes at `at`, fewer past the end. Calls `onChunk` as remote parts arrive. */
+  read(at: number, length: number, onChunk?: (bytes: number) => void): Promise<Uint8Array>;
   /** Where 1-based line `n` starts, found from the file's line index and
    * scanning at most `budget` bytes past it: further than that is `far`,
    * for a reader to ask before scanning on. */
@@ -292,7 +292,7 @@ export function remote(call: Call): Files {
           if (found.id !== id) throw Error("FileChanged");
           return found;
         },
-        async read(at, length) {
+        async read(at, length, onChunk) {
           // The parts are asked for together, so a block takes one round trip.
           const parts = await Promise.all(
             Array.from({ length: Math.ceil(Math.max(0, length) / read_limit) }, async (_, i) => {
@@ -300,7 +300,9 @@ export function remote(call: Call): Files {
               const reply = (await call("file.read", { path, id, at: at + i * read_limit, length: want })) as {
                 data?: unknown;
               };
-              return { want, bytes: fromBase64(reply.data) };
+              const bytes = fromBase64(reply.data);
+              onChunk?.(Math.min(want, bytes.length));
+              return { want, bytes };
             }),
           );
           // The file ends at the first part short of what it asked for.

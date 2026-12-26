@@ -60,16 +60,22 @@ function splitName(name: string): [string, string] {
   return dot <= 0 ? [name, ""] : [name.slice(0, dot), name.slice(dot)];
 }
 
+export type Progress = (received: number, total: number) => void;
 /** A finished copy, and the file it was copied from. */
 interface Copy {
   path: string;
   from: fileAccess.Info;
 }
+interface RunningCopy {
+  promise: Promise<string>;
+  listeners: Set<Progress>;
+  last: { received: number; total: number } | null;
+}
 export class Copies {
   /** The folders of this viewer's copies. */
   private made = new Set<string>();
   /** Copies under way, by the computer's files and the file's path there. */
-  private running = new WeakMap<fileAccess.Files, Map<string, Promise<string>>>();
+  private running = new WeakMap<fileAccess.Files, Map<string, RunningCopy>>();
   /** The last finished copy of each, likewise. */
   private copied = new WeakMap<fileAccess.Files, Map<string, Copy>>();
   private closed = false;
@@ -84,29 +90,50 @@ export class Copies {
   /** Copies the image `files` has at `path` here, and resolves with the
    * copy's path. Asking again while it copies waits for the same copy, and
    * asking after gets it back until the image changes. */
-  fetch(files: fileAccess.Files, path: string): Promise<string> {
+  fetch(files: fileAccess.Files, path: string, onProgress?: Progress): Promise<string> {
     const name = copyName(path);
     if (!linkThumbnail.isImage(name)) return Promise.reject(Error("NotAnImage"));
-    return this.fetchWith(files, path, name, this.limit);
+    return this.fetchWith(files, path, name, this.limit, onProgress);
   }
   /** Copies any remote file `files` has at `path` into a private temp folder
    * here to open on the desktop, deduplicated and cached until it changes. */
-  fetchFile(files: fileAccess.Files, path: string): Promise<string> {
-    return this.fetchWith(files, path, copyName(path, "file"), this.download_limit);
+  fetchFile(files: fileAccess.Files, path: string, onProgress?: Progress): Promise<string> {
+    return this.fetchWith(files, path, copyName(path, "file"), this.download_limit, onProgress);
   }
-  private fetchWith(files: fileAccess.Files, path: string, name: string, limit: number): Promise<string> {
+  private fetchWith(
+    files: fileAccess.Files,
+    path: string,
+    name: string,
+    limit: number,
+    onProgress?: Progress,
+  ): Promise<string> {
     if (this.closed) return Promise.reject(Error("Closed"));
     const running = mapOf(this.running, files);
-    let copy = running.get(path);
-    if (!copy) {
-      copy = this.copy(files, path, name, limit).finally(() => running.delete(path));
-      running.set(path, copy);
+    let entry = running.get(path);
+    if (!entry) {
+      const listeners = new Set<Progress>();
+      if (onProgress) listeners.add(onProgress);
+      const created: RunningCopy = { promise: Promise.resolve(""), listeners, last: null };
+      created.promise = this.copy(files, path, name, limit, (received, total) => {
+        created.last = { received, total };
+        for (const listener of listeners) listener(received, total);
+      }).finally(() => running.delete(path));
+      running.set(path, created);
+      entry = created;
+    } else if (onProgress) {
+      entry.listeners.add(onProgress);
+      if (entry.last) onProgress(entry.last.received, entry.last.total);
     }
-    return copy;
+    return entry.promise;
   }
   /** Downloads `path` from `files` into `dir` without overwriting existing
    * files, and resolves with the saved path. */
-  async download(files: fileAccess.Files, path: string, dir = defaultDownloadsDir()): Promise<string> {
+  async download(
+    files: fileAccess.Files,
+    path: string,
+    dir = defaultDownloadsDir(),
+    onProgress?: Progress,
+  ): Promise<string> {
     if (this.closed) throw Error("Closed");
     const name = copyName(path, "file");
     const from = await files.open(path);
@@ -117,7 +144,7 @@ export class Copies {
       const staging = await mkdtemp(join(dir, ".corgi-download-"));
       const part = join(staging, "part");
       try {
-        await write(from, info.size, part, files.limits.whole);
+        await write(from, info.size, part, files.limits.whole, onProgress);
         if (!same(await from.info(), info)) throw Error("FileChanged");
         if (this.closed) throw Error("Closed");
         return await placeUnique(part, dir, name);
@@ -137,7 +164,13 @@ export class Copies {
       } catch {}
     this.made.clear();
   }
-  private async copy(files: fileAccess.Files, path: string, name: string, limit: number): Promise<string> {
+  private async copy(
+    files: fileAccess.Files,
+    path: string,
+    name: string,
+    limit: number,
+    onProgress?: Progress,
+  ): Promise<string> {
     await this.sweep();
     const from = await files.open(path);
     try {
@@ -151,7 +184,7 @@ export class Copies {
       this.made.add(dir);
       const copy = join(dir, name);
       try {
-        await write(from, info.size, copy, files.limits.whole);
+        await write(from, info.size, copy, files.limits.whole, onProgress);
         // A file still being written, or rewritten, while it copied would open cut short or mixed.
         if (!same(await from.info(), info)) throw Error("FileChanged");
         if (this.closed) throw Error("Closed");
@@ -213,19 +246,40 @@ async function placeUnique(part: string, dir: string, name: string): Promise<str
   throw Error("EEXIST");
 }
 /** Writes `size` bytes of `from` to a new file at `to`, `step` at a time. */
-async function write(from: fileAccess.Handle, size: number, to: string, step: number): Promise<void> {
+async function write(
+  from: fileAccess.Handle,
+  size: number,
+  to: string,
+  step: number,
+  onProgress?: Progress,
+): Promise<void> {
   const out = await open(to, "wx", 0o600);
   try {
     let got = 0;
+    let reported = -1;
+    const report = (bytes: number) => {
+      const clamped = Math.min(size, Math.max(0, bytes));
+      if (clamped <= reported) return;
+      reported = clamped;
+      onProgress?.(clamped, size);
+    };
+    report(0);
     while (got < size) {
       const want = Math.min(step, size - got);
+      let chunked = 0;
       // A reply carrying more than was asked for doesn't get past the limit.
-      const bytes = (await from.read(got, want)).subarray(0, want);
+      const bytes = (
+        await from.read(got, want, n => {
+          chunked += n;
+          report(got + chunked);
+        })
+      ).subarray(0, want);
       // The file ended early: it shrank, or was still being written.
       if (bytes.length === 0) throw Error("FileChanged");
       for (let put = 0; put < bytes.length;)
         put += (await out.write(bytes, put, bytes.length - put, got + put)).bytesWritten;
       got += bytes.length;
+      report(got);
     }
   } finally {
     await out.close();

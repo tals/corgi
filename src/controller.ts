@@ -122,6 +122,7 @@ import { double_click_ms, milliTimestamp, microTimestamp } from "./clock";
 import * as ghosttyIntegration from "./ghostty_integration";
 import * as hostClipboard from "./host_clipboard";
 import * as framePacing from "./frame_pacing";
+import * as downloadProgress from "./download_progress";
 import * as pasteCard from "./paste_card";
 import * as pasteProgress from "./paste_progress";
 import * as panel from "./review/panel";
@@ -528,6 +529,7 @@ export class Controller {
   onConnectivity: (() => void) | null = null;
   paste_target: Paste | null = null;
   paste_progress: pasteProgress.State | null = null;
+  download_progress = new downloadProgress.Tracker();
   private next_frame = Infinity;
   /** Why a paste brought no image, over the pane it was meant for. */
   paste_card: PasteCard | null = null;
@@ -682,7 +684,17 @@ export class Controller {
   private signin_drag: { x: number; y: number; moved: boolean } | null = null;
   private signin_frame: { ansi: string; width: number; height: number } | null = null;
   signin_exit: signinExit.State | null = null;
-  message = "";
+  private _message = "";
+  private message_until = Infinity;
+  private message_mark: "ok" | null = null;
+  get message(): string {
+    return this._message;
+  }
+  set message(value: string) {
+    this._message = value;
+    this.message_until = Infinity;
+    this.message_mark = null;
+  }
   headless_notice: number | null = null;
   copy_feedback_until = 0;
   added_feedback: { label: string; until: number } | null = null;
@@ -3567,10 +3579,31 @@ export class Controller {
     );
     this.wake();
   }
-  notice(msg: string): void {
+  notice(msg: string, options?: { ttl_ms?: number; ok?: boolean }): void {
     this.message = byteSlice(msg.replace(/[\x00-\x1f\x7f-\x9f]/g, " "), 512);
+    this.message_until = options?.ttl_ms !== undefined ? Date.now() + options.ttl_ms : Infinity;
+    this.message_mark = options?.ok ? "ok" : null;
     this.headless_notice = null;
     this.dirty = true;
+  }
+  startDownload(name: string): number {
+    if (!this.search_mode) {
+      this.message = "";
+      this.headless_notice = null;
+    }
+    this.dirty = true;
+    return this.download_progress.start(name);
+  }
+  updateDownload(id: number, received: number, total: number): boolean {
+    const changed = this.download_progress.update(id, received, total);
+    if (changed) this.dirty = true;
+    return changed;
+  }
+  finishDownload(id: number): void {
+    if (this.download_progress.finish(id)) this.dirty = true;
+  }
+  hasDownloads(): boolean {
+    return this.download_progress.active;
   }
   private endSigninExit(): void {
     if (!this.signin_exit) return;
@@ -12671,6 +12704,8 @@ export class Controller {
     if (this.paste_progress && Date.now() >= this.paste_progress.until) this.paste_progress = null;
     else if (this.paste_progress && this.paste_progress.until < Infinity)
       this.next_frame = Math.min(this.next_frame, this.paste_progress.until);
+    if (this.message_until !== Infinity && Date.now() >= this.message_until) this.message = "";
+    else if (this.message_until < Infinity) this.next_frame = Math.min(this.next_frame, this.message_until);
     // Each frame lists its pictures anew; presenting it shows the host the change.
     const pictures = this.host.images.frame(this.cell_pixels ?? { width: 1, height: 1 });
     this.pictures = this.supports_kitty_graphics && this.cell_pixels ? pictures : null;
@@ -12841,6 +12876,7 @@ export class Controller {
           this.agent_picker && (this.width < 40 || this.height < 13)
             ? i18n.t` Agent search: enlarge terminal or Esc`
             : this.message,
+        message_mark: this.agent_picker && (this.width < 40 || this.height < 13) ? null : this.message_mark,
         copy_feedback: this.copy_feedback_until > milliTimestamp(),
         added_feedback:
           this.added_feedback && this.added_feedback.until > milliTimestamp() ? this.added_feedback.label : "",
@@ -12864,6 +12900,7 @@ export class Controller {
         paste_card: card && focused && focused.id === card.pane ? card.notice : null,
         paste_copied: card ? card.copied : false,
         paste_progress: this.paste_progress,
+        download_progress: this.download_progress.active ? this.download_progress : null,
         inference: this.runtime.inference,
         tab_drop_x: this.tabDropX(),
         docking: this.dockingPreview(),

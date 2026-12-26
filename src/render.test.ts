@@ -26,6 +26,7 @@ import {
   type Restoring,
 } from "./render";
 import { Model, Selection, View, Rect, type Axis } from "./layout";
+import * as downloadProgress from "./download_progress";
 import * as palette from "./palette";
 import * as sidebar from "./sidebar";
 import * as connectivityCard from "./connectivity_card";
@@ -1236,4 +1237,46 @@ test("sidebar preview keeps Kitty brand marks on uncovered rows while clipping u
   // Rows below the 5-row Agent sort options menu keep their brand marks, while covered rows above them are cut.
   expect(commands).toContain("\x1b[10;5H\x1b_Ga=p");
   expect(commands).not.toContain("\x1b[5;5H\x1b_Ga=p");
+});
+
+test("active download progress draws its mini-UI card, schedules refresh, and yields to explicit notices", () => {
+  const tracker = new downloadProgress.Tracker();
+  const now = Date.now();
+  const id = tracker.start("Bullet-Ballet.mp4", now - 2000);
+  tracker.update(id, 0, 100 * 1024 * 1024, now - 2000);
+  tracker.update(id, 40 * 1024 * 1024, 100 * 1024 * 1024, now);
+
+  let next = Infinity;
+  const shown = (fields: Partial<Ui>) =>
+    testVisible(
+      frame(
+        emptyView(),
+        [],
+        110,
+        16,
+        ui({
+          sidebar_open: false,
+          copy_mode: false,
+          message: "",
+          download_progress: tracker,
+          animate: at => (next = Math.min(next, at)),
+          ...fields,
+        }),
+      ),
+    );
+  const progress = shown({});
+  expect(progress).toContain("↓  40%");
+  expect(progress).toContain("Bullet-Ballet.mp4");
+  expect(progress).toContain("M/s");
+  expect(progress).toContain("00:");
+  expect(next).toBeLessThan(Infinity);
+
+  // An explicit notice or copy-mode hint takes precedence over the download chip while active.
+  const notice = shown({ message: " Downloaded ~/Downloads/Bullet-Ballet.mp4", message_mark: "ok" });
+  expect(notice).toContain(" ✓ Downloaded ~/Downloads/Bullet-Ballet.mp4 ");
+  expect(notice).not.toContain("40%");
+
+  const copy = shown({ copy_mode: true });
+  expect(copy).toContain("SCROLL");
+  expect(copy).not.toContain("Bullet-Ballet.mp4");
 });
