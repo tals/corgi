@@ -30,6 +30,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["<span>embraces the modern terminal</span>"]': () => `<span>拥抱现代终端</span>`,
     '["<span>hackable</span>"]': () => `<span>随你折腾</span>`,
     '["<span>keyboard and mouse</span>"]': () => `<span>键盘和鼠标</span>`,
+    '["<span>live like a local</span>"]': () => `<span>就像在本地一样</span>`,
     '["<span>new <s>tab</s> agent</span>"]': () => `<span>新建<s>标签页</s>智能体</span>`,
     '["<span>resource usage</span>"]': () => `<span>资源占用</span>`,
     '["<span>see their changes</span>"]': () => `<span>看看改了什么</span>`,
@@ -38,11 +39,13 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["A Corgi session with Claude and Codex agents. Click an agent to switch to it."]': () =>
       `一个运行 Claude 和 Codex 智能体的 Corgi 会话。点击智能体即可切换。`,
     '["A Corgi session. Tap an agent to see its pane."]': () => `一个 Corgi 会话。轻点智能体即可查看它的窗格。`,
+    '["A corgi pilots the lander down to the moon."]': () => `一只柯基正驾驶着着陆器降落到月球上。`,
     '["A dropped connection, side by side: plain SSH replays everything it missed; Corgi catches up as soon as the link returns."]':
       () => `断线对比：普通 SSH 会补发错过的全部输出；Corgi 在连接恢复后立即跟上。`,
     '["A right-click on the Ghostty keybindings tab closes it from Corgi\'s tab menu, leaving a shell. Ctrl-Shift-T brings the tab back where it was, its agent restoring."]':
       () =>
         `右键点击 Ghostty 快捷键标签页，通过 Corgi 的标签菜单关闭它，只留下 shell。按 Ctrl-Shift-T 即可在原位置恢复标签页及智能体。`,
+    '["A smiling corgi"]': () => `一只笑眯眯的柯基`,
     '["A terminal running corgi commands. Click it to type your own."]': () =>
       `运行 corgi 命令的终端。点击后可以输入自己的命令。`,
     '["A terminal starting Corgi."]': () => `正在终端中启动 Corgi。`,
@@ -61,12 +64,16 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["Checking checksums"]': () => `校验中`,
     '["Checking release checksums"]': () => `校验发布文件`,
     '["Checking sums"]': () => `校验中`,
+    '["Click the localhost link from bun run dev on devbox to open the game in your browser."]': () =>
+      `点击 devbox 上 bun run dev 输出的 localhost 链接，即可在本机浏览器中打开游戏。`,
     '["Command menu, as Ctrl-B opens it. Press or click a shortcut to see what it does."]': () =>
       `Ctrl-B 打开的命令菜单。按下或点击快捷键即可体验。`,
     '["Compacting context"]': () => `压缩上下文`,
     '["Copy the install command"]': () => `复制安装命令`,
     '["Corgi carrying out those commands."]': () => `Corgi 正在执行这些命令。`,
     '["Corgi loves both."]': () => `Corgi 两个都喜欢。`,
+    '["Corgi uploads the image from your clipboard into the agent’s prompt on devbox."]': () =>
+      `Corgi 将剪贴板里的图片上传到 devbox，粘贴到智能体的输入框中。`,
     '["Corgi would not have been possible without their support."]': () => `没有他们的支持，就不会有 Corgi。`,
     '["Corgi\'s main inspiration. We borrow many of their ideas."]': () => `Corgi 的主要灵感来源。我们借鉴了许多点子。`,
     '["Date resume rows by reply"]': () => `按回复时间排列会话`,
@@ -92,6 +99,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["Fix sidebar flicker"]': () => `修复侧边栏闪烁`,
     '["For their pioneering work on computer terminals, and for providing such a strong foundation."]': () =>
       `感谢它们在终端领域的开创性工作，为我们打下了坚实的基础。`,
+    '["Forward"]': () => `转发`,
     '["Friendly helper for your agents."]': () => `智能体的贴心小帮手。`,
     '["Game"]': () => `游戏`,
     '["Ghostty keybindings"]': () => `Ghostty 快捷键`,
@@ -114,11 +122,17 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["Name dev server links"]': () => `给开发服务器链接命名`,
     '["New agent picker. Press / to search past conversations."]': () => `新建智能体选择器。按 / 搜索历史对话。`,
     '["Onboarding copy"]': () => `入门引导文案`,
+    '["Open image locally"]': () => `在本机打开图片`,
+    '["Open the screenshot saved on devbox in your laptop’s image viewer."]': () =>
+      `用笔记本电脑上的看图软件打开保存在 devbox 上的截图。`,
     '["Organizes your workspaces for you."]': () => `帮你整理工作区。`,
+    '["Paste"]': () => `粘贴`,
+    '["Paste with <kbd>⌘V</kbd>"]': () => `用 <kbd>⌘V</kbd> 粘贴`,
     '["Per workspace, live."]': () => `每个工作区，实时查看。`,
     '["Play Moonlander (opens in a new tab)"]': () => `玩 Moonlander（在新标签页打开）`,
     '["Plotting the burn"]': () => `绘制点火曲线`,
     '["Plotting the burn curve"]': () => `绘制点火曲线`,
+    '["Port forwarded on click"]': () => `点击链接自动转发端口`,
     '["Pushing the tag"]': () => `正在推送标签`,
     '["Reading install.sh"]': () => `读取 install.sh`,
     '["Reading the Ghostty config"]': () => `读取 Ghostty 配置`,
@@ -140,6 +154,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `审查面板，列出智能体修改的所有文件。按 ? 查看快捷键。`,
     '["Running sidebar tests"]': () => `运行侧边栏测试`,
     '["Running tests"]': () => `运行测试`,
+    '["SSH with a bite"]': () => `会咬人的 SSH`,
     '["Search past conversations"]': () => `搜索历史对话`,
     '["Shading the sprite"]': () => `给精灵图上色`,
     '["Sketching the lander"]': () => `勾勒着陆器`,
@@ -164,6 +179,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `两个终端连接同一个 Corgi。一个终端关闭后重新打开，智能体和开发服务器始终在运行。`,
     '["Undo tab closes with <kbd id=\\"undo-close\\">Ctrl-Shift-T</kbd>."]': () =>
       `按 <kbd id="undo-close">Ctrl-Shift-T</kbd> 恢复关闭的标签页。`,
+    '["Uploading..."]': () => `上传中...`,
     '["Usage bars in the picker"]': () => `在选择器中显示用量条`,
     '["Use your existing accounts. All of them."]': () => `用你现有的账号。所有账号都行。`,
     '["Verifier"]': () => `验证者`,
@@ -187,12 +203,14 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `moonlander 的开发服务器，链接显示在侧边栏中。`,
     "[\"moonlander's worktrees, each with Corgi's summary of its changes.\"]": () =>
       `moonlander 的工作树，每个都有 Corgi 生成的更改摘要。`,
+    '["over SSH"]': () => `通过 SSH 连接`,
     '["plain ssh"]': () => `普通 SSH`,
     '["replay ↻"]': () => `重播 ↻`,
     '["terminal 1 · agent"]': () => `终端 1 · 智能体`,
     '["terminal 2 · dev server"]': () => `终端 2 · 开发服务器`,
     '["usable"]': () => `可用`,
     '["window closed · agents + dev server still running"]': () => `窗口已关闭 · 智能体 + 开发服务器仍在运行`,
+    '["your laptop"]': () => `你的笔记本电脑`,
   },
   "ja": {
     '[" Push ↑2"]': () => ` プッシュ ↑2`,
@@ -221,6 +239,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["<span>embraces the modern terminal</span>"]': () => `<span>モダンなターミナルを活かす</span>`,
     '["<span>hackable</span>"]': () => `<span>自由に操る</span>`,
     '["<span>keyboard and mouse</span>"]': () => `<span>キーボードもマウスも</span>`,
+    '["<span>live like a local</span>"]': () => `<span>リモートでもローカル感覚</span>`,
     '["<span>new <s>tab</s> agent</span>"]': () => `<span>新しい<s>タブ</s>エージェント</span>`,
     '["<span>resource usage</span>"]': () => `<span>リソース使用状況</span>`,
     '["<span>see their changes</span>"]': () => `<span>変更をひと目で</span>`,
@@ -230,11 +249,13 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `Claude と Codex のエージェントが動く Corgi セッション。クリックすると切り替わります。`,
     '["A Corgi session. Tap an agent to see its pane."]': () =>
       `Corgi セッション。エージェントをタップするとペインを表示します。`,
+    '["A corgi pilots the lander down to the moon."]': () => `コーギーが着陸船を操縦して月面に降りていきます。`,
     '["A dropped connection, side by side: plain SSH replays everything it missed; Corgi catches up as soon as the link returns."]':
       () => `接続が切れたときの比較。通常の SSH は未受信の出力をすべて再生し、Corgi は接続復旧後すぐに追いつきます。`,
     '["A right-click on the Ghostty keybindings tab closes it from Corgi\'s tab menu, leaving a shell. Ctrl-Shift-T brings the tab back where it was, its agent restoring."]':
       () =>
         `Ghostty のキーバインドのタブを右クリックし、Corgi のタブメニューから閉じるとシェルだけが残ります。Ctrl-Shift-T で元の位置にタブとエージェントを復元します。`,
+    '["A smiling corgi"]': () => `笑顔のコーギー`,
     '["A terminal running corgi commands. Click it to type your own."]': () =>
       `corgi コマンドを実行するターミナル。クリックすると自分でコマンドを入力できます。`,
     '["A terminal starting Corgi."]': () => `ターミナルで Corgi を起動中。`,
@@ -253,12 +274,16 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["Checking checksums"]': () => `チェックサムを確認中`,
     '["Checking release checksums"]': () => `リリースのチェックサムを確認中`,
     '["Checking sums"]': () => `チェックサムを確認中`,
+    '["Click the localhost link from bun run dev on devbox to open the game in your browser."]': () =>
+      `devbox で bun run dev が表示した localhost リンクをクリックすると、手元のブラウザでゲームが開きます。`,
     '["Command menu, as Ctrl-B opens it. Press or click a shortcut to see what it does."]': () =>
       `Ctrl-B で開くコマンドメニュー。ショートカットを押すかクリックして試せます。`,
     '["Compacting context"]': () => `コンテキストを圧縮中`,
     '["Copy the install command"]': () => `インストールコマンドをコピー`,
     '["Corgi carrying out those commands."]': () => `コマンドを実行する Corgi。`,
     '["Corgi loves both."]': () => `Corgi はどちらも大好き。`,
+    '["Corgi uploads the image from your clipboard into the agent’s prompt on devbox."]': () =>
+      `Corgi がクリップボードの画像を devbox にアップロードし、エージェントの入力欄に貼り付けます。`,
     '["Corgi would not have been possible without their support."]': () =>
       `皆さんの支えがなければ、Corgi は生まれませんでした。`,
     '["Corgi\'s main inspiration. We borrow many of their ideas."]': () =>
@@ -287,6 +312,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["Fix sidebar flicker"]': () => `サイドバーのちらつきを修正`,
     '["For their pioneering work on computer terminals, and for providing such a strong foundation."]': () =>
       `ターミナル分野での先駆的な取り組みと、頼もしい基盤を提供してくれたことに感謝します。`,
+    '["Forward"]': () => `転送`,
     '["Friendly helper for your agents."]': () => `エージェントたちの頼れる相棒。`,
     '["Game"]': () => `ゲーム`,
     '["Ghostty keybindings"]': () => `Ghostty のキーバインド`,
@@ -310,11 +336,17 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["New agent picker. Press / to search past conversations."]': () =>
       `新規エージェントの選択画面。/ で過去の会話を検索できます。`,
     '["Onboarding copy"]': () => `初回ガイドの文章`,
+    '["Open image locally"]': () => `手元で画像を開く`,
+    '["Open the screenshot saved on devbox in your laptop’s image viewer."]': () =>
+      `devbox に保存したスクリーンショットを手元のノート PC の画像ビューアで開きます。`,
     '["Organizes your workspaces for you."]': () => `ワークスペースの整理はおまかせ。`,
+    '["Paste"]': () => `貼り付け`,
+    '["Paste with <kbd>⌘V</kbd>"]': () => `<kbd>⌘V</kbd> で貼り付け`,
     '["Per workspace, live."]': () => `ワークスペースごとに、リアルタイムで。`,
     '["Play Moonlander (opens in a new tab)"]': () => `Moonlander をプレイ（新しいタブで開く）`,
     '["Plotting the burn"]': () => `噴射をプロット中`,
     '["Plotting the burn curve"]': () => `噴射曲線をプロット中`,
+    '["Port forwarded on click"]': () => `クリックでポート転送`,
     '["Pushing the tag"]': () => `タグをプッシュ中`,
     '["Reading install.sh"]': () => `install.sh を確認中`,
     '["Reading the Ghostty config"]': () => `Ghostty の設定を確認中`,
@@ -336,6 +368,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `エージェントが変更した全ファイルを表示するレビューパネル。? でキー操作を確認できます。`,
     '["Running sidebar tests"]': () => `サイドバーのテストを実行中`,
     '["Running tests"]': () => `テストを実行中`,
+    '["SSH with a bite"]': () => `ガブッと SSH`,
     '["Search past conversations"]': () => `過去の会話を検索`,
     '["Shading the sprite"]': () => `スプライトに陰影を追加中`,
     '["Sketching the lander"]': () => `着陸船をスケッチ中`,
@@ -360,6 +393,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `同じ Corgi に接続した 2 つのターミナル。片方を閉じて開き直しても、エージェントと開発サーバーは動き続けます。`,
     '["Undo tab closes with <kbd id=\\"undo-close\\">Ctrl-Shift-T</kbd>."]': () =>
       `<kbd id="undo-close">Ctrl-Shift-T</kbd> で閉じたタブを復元。`,
+    '["Uploading..."]': () => `送信中...`,
     '["Usage bars in the picker"]': () => `選択画面に使用量バーを表示`,
     '["Use your existing accounts. All of them."]': () => `今あるアカウントを、そのまま全部。`,
     '["Verifier"]': () => `検証役`,
@@ -385,6 +419,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `moonlander の開発サーバー。リンクをサイドバーに表示します。`,
     "[\"moonlander's worktrees, each with Corgi's summary of its changes.\"]": () =>
       `moonlander のワークツリー。それぞれに Corgi がまとめた変更の要約を表示します。`,
+    '["over SSH"]': () => `SSH 接続`,
     '["plain ssh"]': () => `通常の SSH`,
     '["replay ↻"]': () => `もう一度 ↻`,
     '["terminal 1 · agent"]': () => `ターミナル 1 · エージェント`,
@@ -392,6 +427,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["usable"]': () => `操作可能`,
     '["window closed · agents + dev server still running"]': () =>
       `ウィンドウは閉じても、エージェント + 開発サーバーは実行中`,
+    '["your laptop"]': () => `手元のノート PC`,
   },
   "ko": {
     '[" Push ↑2"]': () => ` 푸시 ↑2`,
@@ -420,6 +456,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["<span>embraces the modern terminal</span>"]': () => `<span>최신 터미널과 함께</span>`,
     '["<span>hackable</span>"]': () => `<span>원하는 대로 자동화</span>`,
     '["<span>keyboard and mouse</span>"]': () => `<span>키보드와 마우스</span>`,
+    '["<span>live like a local</span>"]': () => `<span>원격에서도 로컬처럼</span>`,
     '["<span>new <s>tab</s> agent</span>"]': () => `<span>새 <s>탭</s> 에이전트</span>`,
     '["<span>resource usage</span>"]': () => `<span>리소스 사용량</span>`,
     '["<span>see their changes</span>"]': () => `<span>변경 사항 확인</span>`,
@@ -429,12 +466,14 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `Claude와 Codex 에이전트가 실행 중인 Corgi 세션입니다. 에이전트를 클릭하면 전환됩니다.`,
     '["A Corgi session. Tap an agent to see its pane."]': () =>
       `Corgi 세션입니다. 에이전트를 탭하면 해당 패널이 표시됩니다.`,
+    '["A corgi pilots the lander down to the moon."]': () => `코기가 착륙선을 조종해 달 표면으로 내려갑니다.`,
     '["A dropped connection, side by side: plain SSH replays everything it missed; Corgi catches up as soon as the link returns."]':
       () =>
         `연결 끊김 비교: 일반 SSH는 놓친 출력을 모두 재생하고, Corgi는 연결이 복구되면 즉시 최신 상태로 돌아옵니다.`,
     '["A right-click on the Ghostty keybindings tab closes it from Corgi\'s tab menu, leaving a shell. Ctrl-Shift-T brings the tab back where it was, its agent restoring."]':
       () =>
         `Ghostty 단축키 탭을 우클릭하고 Corgi 탭 메뉴에서 닫으면 셸만 남습니다. Ctrl-Shift-T로 탭과 에이전트를 원래 위치에 복원합니다.`,
+    '["A smiling corgi"]': () => `웃고 있는 코기`,
     '["A terminal running corgi commands. Click it to type your own."]': () =>
       `corgi 명령을 실행하는 터미널입니다. 클릭해서 직접 명령을 입력해 보세요.`,
     '["A terminal starting Corgi."]': () => `터미널에서 Corgi를 시작합니다.`,
@@ -453,12 +492,16 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["Checking checksums"]': () => `체크섬 확인 중`,
     '["Checking release checksums"]': () => `릴리스 체크섬 확인 중`,
     '["Checking sums"]': () => `체크섬 확인 중`,
+    '["Click the localhost link from bun run dev on devbox to open the game in your browser."]': () =>
+      `devbox에서 bun run dev가 출력한 localhost 링크를 클릭하면 내 브라우저에서 게임이 열립니다.`,
     '["Command menu, as Ctrl-B opens it. Press or click a shortcut to see what it does."]': () =>
       `Ctrl-B로 여는 명령 메뉴입니다. 단축키를 누르거나 클릭해서 동작을 확인하세요.`,
     '["Compacting context"]': () => `컨텍스트 압축 중`,
     '["Copy the install command"]': () => `설치 명령 복사`,
     '["Corgi carrying out those commands."]': () => `명령을 실행하는 Corgi입니다.`,
     '["Corgi loves both."]': () => `Corgi는 둘 다 좋아합니다.`,
+    '["Corgi uploads the image from your clipboard into the agent’s prompt on devbox."]': () =>
+      `Corgi가 클립보드의 이미지를 devbox로 업로드해 에이전트 입력란에 붙여넣습니다.`,
     '["Corgi would not have been possible without their support."]': () =>
       `이분들의 지원이 없었다면 Corgi는 세상에 나오지 못했을 것입니다.`,
     '["Corgi\'s main inspiration. We borrow many of their ideas."]': () =>
@@ -487,6 +530,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["Fix sidebar flicker"]': () => `사이드바 깜빡임 수정`,
     '["For their pioneering work on computer terminals, and for providing such a strong foundation."]': () =>
       `터미널 분야를 개척하고 든든한 기반을 마련해 주어 감사합니다.`,
+    '["Forward"]': () => `포워딩`,
     '["Friendly helper for your agents."]': () => `에이전트를 위한 다정한 도우미.`,
     '["Game"]': () => `게임`,
     '["Ghostty keybindings"]': () => `Ghostty 단축키`,
@@ -510,11 +554,17 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["New agent picker. Press / to search past conversations."]': () =>
       `새 에이전트 선택 화면입니다. /를 눌러 이전 대화를 검색하세요.`,
     '["Onboarding copy"]': () => `시작 안내 문구`,
+    '["Open image locally"]': () => `내 컴퓨터에서 이미지 열기`,
+    '["Open the screenshot saved on devbox in your laptop’s image viewer."]': () =>
+      `devbox에 저장된 스크린샷을 내 노트북의 이미지 뷰어에서 엽니다.`,
     '["Organizes your workspaces for you."]': () => `워크스페이스를 알아서 정리합니다.`,
+    '["Paste"]': () => `붙여넣기`,
+    '["Paste with <kbd>⌘V</kbd>"]': () => `<kbd>⌘V</kbd>로 붙여넣기`,
     '["Per workspace, live."]': () => `워크스페이스별로 실시간 확인.`,
     '["Play Moonlander (opens in a new tab)"]': () => `Moonlander 플레이하기(새 탭에서 열림)`,
     '["Plotting the burn"]': () => `분사 그래프 작성 중`,
     '["Plotting the burn curve"]': () => `분사 곡선 작성 중`,
+    '["Port forwarded on click"]': () => `클릭하면 포트 자동 전달`,
     '["Pushing the tag"]': () => `태그 푸시 중`,
     '["Reading install.sh"]': () => `install.sh 읽는 중`,
     '["Reading the Ghostty config"]': () => `Ghostty 설정 읽는 중`,
@@ -536,6 +586,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `에이전트가 수정한 모든 파일을 보여주는 리뷰 패널입니다. ?를 누르면 단축키가 표시됩니다.`,
     '["Running sidebar tests"]': () => `사이드바 테스트 실행 중`,
     '["Running tests"]': () => `테스트 실행 중`,
+    '["SSH with a bite"]': () => `앙칼진 SSH`,
     '["Search past conversations"]': () => `이전 대화 검색`,
     '["Shading the sprite"]': () => `스프라이트 명암 작업 중`,
     '["Sketching the lander"]': () => `착륙선 스케치 중`,
@@ -560,6 +611,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `하나의 Corgi에 연결된 두 터미널입니다. 한쪽을 닫고 다시 열어도 에이전트와 개발 서버는 계속 실행됩니다.`,
     '["Undo tab closes with <kbd id=\\"undo-close\\">Ctrl-Shift-T</kbd>."]': () =>
       `<kbd id="undo-close">Ctrl-Shift-T</kbd>로 닫은 탭을 복원하세요.`,
+    '["Uploading..."]': () => `업로드 중...`,
     '["Usage bars in the picker"]': () => `선택 화면에 사용량 막대 표시`,
     '["Use your existing accounts. All of them."]': () => `기존 계정을 그대로 쓰세요. 여러 계정도 모두요.`,
     '["Verifier"]': () => `검증 담당`,
@@ -584,12 +636,14 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `사이드바에 링크가 표시된 moonlander 개발 서버입니다.`,
     "[\"moonlander's worktrees, each with Corgi's summary of its changes.\"]": () =>
       `각 변경 사항을 Corgi가 요약해 주는 moonlander 워크트리입니다.`,
+    '["over SSH"]': () => `SSH 연결`,
     '["plain ssh"]': () => `일반 SSH`,
     '["replay ↻"]': () => `다시 보기 ↻`,
     '["terminal 1 · agent"]': () => `터미널 1 · 에이전트`,
     '["terminal 2 · dev server"]': () => `터미널 2 · 개발 서버`,
     '["usable"]': () => `사용 가능`,
     '["window closed · agents + dev server still running"]': () => `창 닫힘 · 에이전트 + 개발 서버는 계속 실행 중`,
+    '["your laptop"]': () => `내 노트북`,
   },
   "ru": {
     '[" Push ↑2"]': () => ` Отправить ↑2`,
@@ -617,6 +671,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["<span>embraces the modern terminal</span>"]': () => `<span>Возможности современных терминалов</span>`,
     '["<span>hackable</span>"]': () => `<span>Настраивайте под себя</span>`,
     '["<span>keyboard and mouse</span>"]': () => `<span>Клавиатура и мышь</span>`,
+    '["<span>live like a local</span>"]': () => `<span>как на своём компьютере</span>`,
     '["<span>new <s>tab</s> agent</span>"]': () => `<span>Новая <s>вкладка</s> — новый агент</span>`,
     '["<span>resource usage</span>"]': () => `<span>Использование ресурсов</span>`,
     '["<span>see their changes</span>"]': () => `<span>Посмотрите, что изменилось</span>`,
@@ -626,12 +681,14 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `Сессия Corgi с агентами Claude и Codex. Нажмите на агента, чтобы переключиться на него.`,
     '["A Corgi session. Tap an agent to see its pane."]': () =>
       `Сессия Corgi. Коснитесь агента, чтобы увидеть его панель.`,
+    '["A corgi pilots the lander down to the moon."]': () => `Корги ведёт посадочный модуль к поверхности Луны.`,
     '["A dropped connection, side by side: plain SSH replays everything it missed; Corgi catches up as soon as the link returns."]':
       () =>
         `Сравнение при обрыве связи: обычный SSH воспроизводит весь пропущенный вывод, а Corgi сразу показывает актуальное состояние.`,
     '["A right-click on the Ghostty keybindings tab closes it from Corgi\'s tab menu, leaving a shell. Ctrl-Shift-T brings the tab back where it was, its agent restoring."]':
       () =>
         `Щелчок правой кнопкой закрывает вкладку с настройкой клавиш Ghostty через меню Corgi, оставляя оболочку. Ctrl-Shift-T возвращает вкладку на прежнее место и восстанавливает агента.`,
+    '["A smiling corgi"]': () => `Улыбающийся корги`,
     '["A terminal running corgi commands. Click it to type your own."]': () =>
       `Терминал с командами corgi. Нажмите, чтобы ввести свою команду.`,
     '["A terminal starting Corgi."]': () => `Запуск Corgi в терминале.`,
@@ -650,12 +707,16 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["Checking checksums"]': () => `Проверяет контрольные суммы`,
     '["Checking release checksums"]': () => `Проверяет контрольные суммы релиза`,
     '["Checking sums"]': () => `Проверяет контрольные суммы`,
+    '["Click the localhost link from bun run dev on devbox to open the game in your browser."]': () =>
+      `Нажмите на ссылку localhost в выводе bun run dev на devbox, чтобы открыть игру в своём браузере.`,
     '["Command menu, as Ctrl-B opens it. Press or click a shortcut to see what it does."]': () =>
       `Меню команд, открываемое по Ctrl-B. Нажмите клавишу или щёлкните по сочетанию, чтобы попробовать его.`,
     '["Compacting context"]': () => `Сжимает контекст`,
     '["Copy the install command"]': () => `Скопировать команду установки`,
     '["Corgi carrying out those commands."]': () => `Corgi выполняет эти команды.`,
     '["Corgi loves both."]': () => `Corgi любит и то и другое.`,
+    '["Corgi uploads the image from your clipboard into the agent’s prompt on devbox."]': () =>
+      `Corgi загружает картинку из буфера обмена на devbox и вставляет её в поле ввода агента.`,
     '["Corgi would not have been possible without their support."]': () => `Без их поддержки Corgi бы не появился.`,
     '["Corgi\'s main inspiration. We borrow many of their ideas."]': () =>
       `Главный источник вдохновения для Corgi. Многие идеи мы позаимствовали у них.`,
@@ -682,6 +743,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["Fix sidebar flicker"]': () => `Исправить мерцание боковой панели`,
     '["For their pioneering work on computer terminals, and for providing such a strong foundation."]': () =>
       `За новаторскую работу над терминалами и прочную основу для нашего проекта.`,
+    '["Forward"]': () => `Проброс`,
     '["Friendly helper for your agents."]': () => `Дружелюбный помощник для ваших агентов.`,
     '["Game"]': () => `Игра`,
     '["Ghostty keybindings"]': () => `Клавиши Ghostty`,
@@ -705,11 +767,17 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
     '["New agent picker. Press / to search past conversations."]': () =>
       `Выбор нового агента. Нажмите / для поиска по прошлым диалогам.`,
     '["Onboarding copy"]': () => `Текст первого знакомства`,
+    '["Open image locally"]': () => `Открыть у себя`,
+    '["Open the screenshot saved on devbox in your laptop’s image viewer."]': () =>
+      `Снимок экрана с devbox открывается в программе просмотра изображений на вашем ноутбуке.`,
     '["Organizes your workspaces for you."]': () => `Сам организует ваши рабочие пространства.`,
+    '["Paste"]': () => `Вставить`,
+    '["Paste with <kbd>⌘V</kbd>"]': () => `Вставить по <kbd>⌘V</kbd>`,
     '["Per workspace, live."]': () => `По каждому рабочему пространству, в реальном времени.`,
     '["Play Moonlander (opens in a new tab)"]': () => `Играть в Moonlander (откроется в новой вкладке)`,
     '["Plotting the burn"]': () => `Строит график тяги`,
     '["Plotting the burn curve"]': () => `Строит кривую тяги`,
+    '["Port forwarded on click"]': () => `Проброс порта по клику`,
     '["Pushing the tag"]': () => `Отправляет тег`,
     '["Reading install.sh"]': () => `Читает install.sh`,
     '["Reading the Ghostty config"]': () => `Читает настройки Ghostty`,
@@ -731,6 +799,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `Панель просмотра всех изменённых агентом файлов. Нажмите ? для списка клавиш.`,
     '["Running sidebar tests"]': () => `Запускает тесты боковой панели`,
     '["Running tests"]': () => `Запускает тесты`,
+    '["SSH with a bite"]': () => `SSH с зубами`,
     '["Search past conversations"]': () => `Поиск по прошлым диалогам`,
     '["Shading the sprite"]': () => `Добавляет тени спрайту`,
     '["Sketching the lander"]': () => `Делает набросок модуля`,
@@ -755,6 +824,7 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `Два терминала подключены к одному Corgi. Один закрывается и открывается снова, а агент и сервер разработки продолжают работать.`,
     '["Undo tab closes with <kbd id=\\"undo-close\\">Ctrl-Shift-T</kbd>."]': () =>
       `<kbd id="undo-close">Ctrl-Shift-T</kbd> возвращает закрытые вкладки.`,
+    '["Uploading..."]': () => `Загрузка...`,
     '["Usage bars in the picker"]': () => `Показать расход в выборе агентов`,
     '["Use your existing accounts. All of them."]': () => `Используйте свои аккаунты. Все сразу.`,
     '["Verifier"]': () => `Проверяющий`,
@@ -779,11 +849,13 @@ export const messages: Record<TranslatedLocale, Record<string, Message>> = {
       `Сервер разработки moonlander со ссылкой в боковой панели.`,
     "[\"moonlander's worktrees, each with Corgi's summary of its changes.\"]": () =>
       `Рабочие деревья moonlander с краткими описаниями изменений от Corgi.`,
+    '["over SSH"]': () => `по SSH`,
     '["plain ssh"]': () => `обычный SSH`,
     '["replay ↻"]': () => `повторить ↻`,
     '["terminal 1 · agent"]': () => `терминал 1 · агент`,
     '["terminal 2 · dev server"]': () => `терминал 2 · сервер разработки`,
     '["usable"]': () => `можно работать`,
     '["window closed · agents + dev server still running"]': () => `окно закрыто · агенты + сервер разработки работают`,
+    '["your laptop"]': () => `ваш ноутбук`,
   },
 };

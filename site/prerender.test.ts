@@ -195,6 +195,84 @@ for (const [name, width] of [
   });
 }
 
+for (const cols of [42, 16]) {
+  test(`the ${cols}-column SSH demo pastes an image and opens the server and screenshot locally`, async () => {
+    const dom = await tooling.dependency("happy-dom");
+    const { Window } = await import(join(dom, "lib", "index.js"));
+    const window = new Window({
+      width: cols === 16 ? 375 : 1200,
+      settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true },
+    });
+    try {
+      window.structuredClone = structuredClone;
+      window.document.write(html.replace(/<script\b[\s\S]*?<\/script>/gi, "").replace(/<link\b[^>]*>/gi, ""));
+      const band = window.document.getElementById("local"),
+        prompt = band.querySelector("#remote-paste");
+      prompt.style.setProperty("--cols", String(cols));
+      let clock = 0;
+      const ticks: (() => void)[] = [];
+      Object.defineProperty(window.performance, "now", { value: () => clock });
+      window.setInterval = (callback: () => void) => ticks.push(callback);
+      window.setTimeout = window.requestAnimationFrame = () => 0;
+      window.IntersectionObserver = class {
+        constructor(readonly callback: (entries: { target: Element; isIntersecting: boolean }[]) => void) {}
+        observe(target: Element) {
+          if (target === prompt) this.callback([{ target, isIntersecting: true }]);
+        }
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof window.IntersectionObserver;
+      window.eval(script);
+      const advance = (ms: number) => {
+        clock = ms;
+        ticks.forEach(tick => tick());
+        return prompt.textContent;
+      };
+      const preview = prompt.querySelector("img"),
+        lane = prompt.closest(".lane");
+      expect(preview.getAttribute("src")).toBe(lane.querySelector(".copy-photo img").getAttribute("src"));
+      expect(preview.hidden).toBe(true);
+      advance(0);
+      expect(lane.dataset.phase).toBe("selecting");
+      advance(700);
+      expect(lane.dataset.phase).toBe("copied");
+      expect(lane.querySelector(".copy-source .key-flash kbd").textContent).toBe("⌘C");
+      expect(prompt.textContent).not.toContain("Uploading...");
+      expect(advance(1400)).toContain("0%");
+      expect(prompt.textContent).toContain("Uploading...");
+      expect(lane.dataset.phase).toBe("paste");
+      expect(prompt.querySelector(".key-flash kbd").textContent).toBe("⌘V");
+      expect(advance(2400)).toContain("50%");
+      expect(advance(3350)).toContain("90%");
+      expect(preview.hidden).toBe(true);
+      expect(prompt.textContent).not.toContain("[Image #1]");
+      expect(prompt.textContent).toContain("Uploading...");
+      expect(advance(3400)).toContain("[Image #1]");
+      expect(prompt.textContent).not.toContain("Uploading...");
+      expect(prompt.textContent.includes("Uploaded")).toBe(cols === 42);
+      expect(preview.hidden).toBe(false);
+      expect(advance(4400)).toContain("[Image #1]");
+      expect(prompt.textContent).not.toContain("Uploaded");
+      expect(preview.hidden).toBe(false);
+      expect(advance(6000)).not.toContain("[Image #1]");
+      expect(preview.hidden).toBe(true);
+
+      const server = band.querySelector("#remote-server");
+      expect(server.textContent).toContain("bun run dev");
+      expect(server.textContent).toContain(cols === 16 ? "localhost:3000" : "http://localhost:3000/");
+      expect(server.querySelectorAll("a")).toHaveLength(1);
+      expect(server.querySelector("a").getAttribute("href")).toBe("/en/moonlander");
+      expect(band.querySelector(".browser").getAttribute("href")).toBe("/en/moonlander");
+      const shot = band.querySelector("#remote-shot");
+      expect(shot.textContent).toContain(cols === 16 ? "descent.png" : "shots/descent.png");
+      expect(shot.querySelector("button").getAttribute("popovertarget")).toBe("remote-preview");
+      expect(band.querySelector("#remote-preview img").getAttribute("src")).toBe("./shots/descent.jpg");
+    } finally {
+      await window.happyDOM.close();
+    }
+  }, 30000);
+}
+
 for (const language of ["en", "zh", "ja", "ko", "ru"] as const) {
   test(`${language} keeps the sidebar's header and resource labels, without the scope control`, async () => {
     const result = await Bun.build({

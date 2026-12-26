@@ -29,6 +29,7 @@ import { Model, Rect, Selection, View as LayoutView } from "../src/layout";
 import * as agentRows from "../src/agent_rows";
 import * as viewerRef from "../src/viewer_ref";
 import * as sidebar from "../src/sidebar";
+import * as pasteProgress from "../src/paste_progress";
 import * as palette from "../src/palette";
 import * as corgiBadge from "../src/corgi_badge";
 import * as subagentTooltip from "../src/subagent_tooltip";
@@ -1280,6 +1281,20 @@ function cleverFrame() {
     sidebar.worktreeBadge(side, s.workspaces, viewerRef.workspace(1, 2)),
   ]);
 }
+/** "live like a local": the bar Corgi shows over a pane while a pasted image
+ * uploads to its machine, at each tenth, then done. */
+function pasteFrames() {
+  for (const width of [22, 16]) {
+    const at = new Rect(0, 0, width, 1);
+    const bars = Array.from({ length: 12 }, (_, step) => {
+      const state = new pasteProgress.State(0);
+      if (step < 11) state.update(step, 10);
+      else state.finish(true);
+      return grid(pasteProgress.draw(state, at), at.w, 1);
+    });
+    keep(`pastebar${width}`, bars);
+  }
+}
 /** The sidebar beside the resource band's card, on the GPU host: tall enough
  * for the card's GPU graphs, with a GPU reading in each workspace's row, and
  * corgi's first agent focused before "Refactor the viewer" compacts. */
@@ -1633,6 +1648,7 @@ overviewFrames();
 worktreeFrames();
 cleverFrame();
 resourceFrame();
+pasteFrames();
 reviewFrame();
 const review = [await thrustersFixture(), await spriteFixture()];
 // What each worktree's Review changes would show, as its heading's menu says
