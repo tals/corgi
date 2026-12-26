@@ -1533,9 +1533,15 @@ for await (const chunk of Bun.stdin.stream()) writeSync(fd, chunk);
       });
       return text.includes("running in the background") && text.includes("# Exited with code 1");
     }, 20);
-    // It no longer holds the conversation, so Resume starts it again.
+    // Resuming again retries the same conversation in place.
     const kept = (await this.panes()).find((p: any) => p.id === failed);
-    this.assertEqual(kept.session, "");
+    this.assertEqual(kept.session, "refused");
+    this.assertEqual(await this.resume("refused"), failed);
+    await this.until(async () => {
+      const pane = (await this.session()).panes.find((p: any) => p.id === failed);
+      return pane?.dormant && lines(this.launches).length === 2;
+    }, 20);
+    this.assertEqual(JSON.parse(lines(this.launches)[1]).args, ["--resume", "refused"]);
     // One that quits closes as before.
     const quits = await this.resume("quits");
     await this.until(async () => !(await this.panes()).some((p: any) => p.id === quits), 20);
