@@ -512,6 +512,53 @@ test("waking a dormant agent starts it in its own pane behind its old screen", a
     r.destroy();
   }
 });
+test("a failed resume keeps its error and retries the same conversation on the next wake", async () => {
+  const { r, w } = setup();
+  try {
+    const p = dormant(r, w, new Launch(undefined, "false")),
+      actor = p.attachment.actor;
+    p.sleep();
+    await r.wake(p.id, wakeOptions, false);
+    const failed = p.terminal;
+    for (let i = 0; i < 100 && !failed.exited; i++) {
+      await Bun.sleep(10);
+      failed.reap();
+    }
+    expect(p.failed()).toBe(true);
+    expect(p.keepFailed()).toBe(true);
+    expect(p.displayed().text()).toContain("Exited with code 1");
+    expect(p.dormant).toBe(true);
+    expect(p.attachment.actor).toBe(actor);
+    expect(p.keepFailed()).toBe(false);
+    await r.wake(p.id, wakeOptions, false);
+    expect(p.terminal).not.toBe(failed);
+    expect(p.restoring()).toBe("false resume agent-session");
+    expect(p.dormant).toBe(false);
+  } finally {
+    r.destroy();
+  }
+});
+test("an interrupted resume, failed fork or later agent failure stays exited", () => {
+  const { r, w } = setup();
+  try {
+    for (const kind of ["signal", "interrupt", "fork", "loaded", "fresh"]) {
+      const p = dormant(r, w, new Launch({ provider: "codex" }));
+      ghost(r, p, "OLD");
+      if (kind === "loaded") p.dropGhost();
+      if (kind === "fork") p.ghost!.fork = "codex fork source";
+      if (kind === "fresh") p.resume_hint = new ResumeHint();
+      p.terminal.exited = true;
+      p.terminal.pid = 0;
+      p.terminal.runs_command = true;
+      p.terminal.exit_status = kind === "signal" ? 15 : kind === "interrupt" ? 130 << 8 : 1 << 8;
+      expect(p.keepFailed()).toBe(true);
+      expect(p.dormant).toBe(false);
+      expect(p.attachment.actor).toBeNull();
+    }
+  } finally {
+    r.destroy();
+  }
+});
 test("waking a dormant agent into a shell types its command without running it", async () => {
   const { r, w } = setup();
   try {

@@ -708,10 +708,13 @@ export class Server {
         if (p.terminal.redrawing) p.terminal.refreshRedraw(now);
       }
       p.terminal.compressIdle();
-      if (p.watchGhost(now)) this.runtime.changed();
       if (p.failed()) {
-        if (p.keepFailed()) this.dirty = true;
+        if (p.keepFailed()) {
+          this.runtime.changed();
+          this.dirty = true;
+        }
       } else if (p.terminal.exited && !p.dormant) this.runtime.close(p.id);
+      else if (p.watchGhost(now)) this.runtime.changed();
     }
     for (const closed of this.runtime.closed) closed.terminal.compressIdle();
     this.collectStartups();

@@ -483,8 +483,14 @@ export class Pane {
     const t = this.terminal;
     if (t.pid < 0) return false;
     t.read();
+    // A failed resume keeps its conversation for the next visit. Once the
+    // agent has loaded, or if interrupted, leave the exited pane alone.
+    const signal = t.exit_status & 127,
+      code = (t.exit_status >>> 8) & 255,
+      retry = this.ghost?.fork === null && this.resume_hint.args() !== null && !signal && code < 128;
     this.dropGhost();
-    this.attachment.detach();
+    if (retry) this.dormant = true;
+    else this.attachment.detach();
     t.feed(ending(t.exit_status));
     t.stop();
     return true;
