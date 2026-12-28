@@ -180,6 +180,15 @@ export type Input = "advance" | "thrust" | "cut" | "left" | "right" | "pause" | 
 export function create(options: Options) {
   const random = options.random ?? Math.random;
   const rand = (lo: number, hi: number) => lo + random() * (hi - lo);
+  /** Shuffles in place. Sorting by a random comparator would tie the order,
+   * even a seeded one, to how often the engine calls it. */
+  function shuffle<T>(list: T[]): T[] {
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+    return list;
+  }
   // The moon: ground heights at each dot column, wrapping at the edges, with
   // flat pads; narrow pads pay more.
   let world: World,
@@ -210,7 +219,7 @@ export function create(options: Options) {
     const mults = cols < 100 ? [2, 5] : [2, 3, 5],
       shrink = Math.max(0.8, 1 - 0.04 * (round - 1)),
       zone = W / mults.length;
-    mults.sort(() => random() - 0.5);
+    shuffle(mults);
     const pads = mults.map((mult, z) => {
       const w = Math.max(23, Math.round(({ 2: 44, 3: 34, 5: 26 } as Record<number, number>)[mult] * shrink));
       const x0 = Math.round(z * zone + 8 + random() * Math.max(0, zone - w - 16)),
@@ -581,9 +590,9 @@ export function create(options: Options) {
     const age = game.t - wreck.t0,
       R = 4 * world.K;
     if (!wreck.flames && age > 0.9) {
-      const cols = [...new Set(debris.filter(d => d.rest && Math.abs(d.col - wreck!.x / 2) < 8).map(d => d.col))].sort(
-        () => random() - 0.5,
-      );
+      const cols = shuffle([
+        ...new Set(debris.filter(d => d.rest && Math.abs(d.col - wreck!.x / 2) < 8).map(d => d.col)),
+      ]);
       if (cols.length || age > 2)
         wreck.flames = cols.slice(0, 3).map(col => ({ col, until: age + rand(2.5, 4.5), puff: rand(0, 0.3) }));
     }
