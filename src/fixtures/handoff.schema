@@ -206,6 +206,7 @@ $.usage?[].context.window: u64
 $.usage?[].context.at: i64
 $.usage?[].context.model: string
 $.usage?[].context.auto_compaction: u64
+$.usage?[].context.auto_compaction_at: i64
 $.usage?[].context.in_turn: bool
 $.usage?[].name: string
 $.usage?[].name_chosen: bool

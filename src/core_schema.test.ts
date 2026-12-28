@@ -297,7 +297,7 @@ test("saved handoff format matches its version", async () => {
   expect(handoff_version).toBe(7);
   expect(checkpoint_version).toBe(6);
   expect(createHash("sha256").update(schemas.handoff).digest("hex")).toBe(
-    "3d56d0b3727f4d6294a3aa7d5fdbc2d9fb3ce93bd387027365f171960b7fc8a7",
+    "e6b4c57770cbe7478da66d8ae050f3d1f7a88c8b86cb8f2224c2ffa92af9b101",
   );
   const { server, client, dispose } = fixture();
   const summaries = new Worker();
@@ -317,6 +317,8 @@ test("saved handoff format matches its version", async () => {
   tail.live.previous = new Tokens({ input: 10n });
   tail.live.ordinal = 3n;
   tail.ended.add("task");
+  tail.context.auto_compaction = 871147n;
+  tail.context.auto_compaction_at = 1_700_000_000_000;
   usage.watchers.set(1, tail);
   server.usage = usage;
   await usage.pause();
@@ -342,6 +344,7 @@ test("saved handoff format matches its version", async () => {
     expect(captured.summaries.pool.slots).toHaveLength(4);
     expect(captured.usage[0].position.offset).toBe(42);
     expect(captured.usage[0].file.offset).toBe(42);
+    expect(Tail.restore(captured.usage[0]).context.auto_compaction_at).toBe(1_700_000_000_000);
     expect(captured.usage[0].progress.pending[0].value).toBe("Bash: ls");
     expect(() => validate(schemas.handoff, { ...captured, requester: "bad" })).toThrow();
   } finally {

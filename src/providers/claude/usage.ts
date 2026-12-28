@@ -58,8 +58,11 @@ export function context(r: Reading, value: any) {
     const meta = field(value, "compactMetadata");
     // Claude also compacts an idle session, at any size, before its prompt
     // cache expires; only a compaction inside a turn marks a full window.
-    if (str(meta, "trigger") === "auto" && r.in_turn)
-      r.auto_compaction = number(meta, "preTokens") ?? r.auto_compaction;
+    const pre = str(meta, "trigger") === "auto" && r.in_turn ? number(meta, "preTokens") : null;
+    if (pre && stamp > r.auto_compaction_at) {
+      r.auto_compaction = pre;
+      r.auto_compaction_at = stamp;
+    }
     r.used = number(meta, "postTokens") ?? 0n;
     r.at = stamp;
   }
