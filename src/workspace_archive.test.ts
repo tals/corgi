@@ -102,7 +102,46 @@ test("archive inventory keeps agent child servers, excludes other workspaces, an
   expect(processes(items, [{ ...root, start: 99n }], argv)).toEqual([]);
   expect(processes(items, [{ ...root, provider: null }], argv).map(p => p.name)).not.toContain("bash");
   expect(processes(items, [root], () => ["/bin/sh", "-c", "command"])).toEqual([]);
+  expect(processes(items, [root], () => ["bash", "-lic", "command"])).toEqual([]);
   expect(processes(items, [root], () => ["node", "/opt/bin/claude"])).toEqual([]);
+});
+
+test("archive inventory lists a script its shell runs, but no shell at its prompt", () => {
+  const root: Root = {
+    key: 1,
+    pid: 10,
+    start: 1n,
+    workspace: 1,
+    agent_pid: 0,
+    provider: null,
+    pane: 1,
+    session: null,
+  };
+  const items = [
+      { pid: 10, parent: 1, start: 1n, name: "zsh" },
+      { pid: 11, parent: 10, start: 2n, name: "bash" },
+    ],
+    running = (...argv: string[]) => processes(items, [root], pid => (pid === 10 ? ["-zsh"] : argv)).map(p => p.name);
+  // It may only wait in a builtin such as `read`, with no child to show for it.
+  expect(running("bash", "deploy.sh")).toEqual(["deploy"]);
+  expect(running("/bin/bash", "-e", "-o", "pipefail", "./deploy.sh", "prod")).toEqual(["deploy"]);
+  expect(running("bash", "-euo", "pipefail", "deploy.sh")).toEqual(["deploy"]);
+  // Only fish takes a value with -C; elsewhere it guards files from `>`.
+  expect(running("bash", "-C", "deploy.sh")).toEqual(["deploy"]);
+  expect(running("fish", "-C", "set -g EDITOR vim", "deploy.fish")).toEqual(["deploy"]);
+  for (const argv of [
+    ["bash"],
+    ["bash", "-l"],
+    ["bash", "--norc", "-i"],
+    ["bash", "--rcfile", "/tmp/rc"],
+    ["bash", "--init-file", "/tmp/rc", "-i"],
+    ["bash", "-s", "argument"],
+    ["bash", "-ec", "command"],
+    ["fish", "-C", "set -g EDITOR vim"],
+    ["fish", "--init-command", "set -g EDITOR vim"],
+    ["fish", "--command=ls"],
+  ])
+    expect(running(...argv)).toEqual([]);
 });
 
 const agent = (fields: Partial<Agent> = {}): Agent => ({

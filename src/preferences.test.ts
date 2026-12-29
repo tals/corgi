@@ -21,6 +21,7 @@ import {
   updateKeys,
   updatePrefix,
   inspectConfig,
+  inspectViewer,
   inspect,
   load,
   migrate,
@@ -289,6 +290,42 @@ test("preferences round trip, each field in its file, and fall back to defaults"
   }
 });
 
+test("the combined active section's switch goes to config.json and its order to viewer.json", async () => {
+  const { root, where } = await scratch("preferences-active");
+  try {
+    expect(read(where)).toMatchObject({ combine_active_workspaces: false, active_order: [] });
+    const order = [JSON.stringify(["laptop", 3]), JSON.stringify(["buildbox", 7])];
+    update({ combine_active_workspaces: true, active_order: order }, where);
+    expect(read(where)).toMatchObject({ combine_active_workspaces: true, active_order: order });
+    expect(inspectConfig(where).prefs?.combine_active_workspaces).toBe(true);
+    expect(inspectViewer(where.viewer)?.active_order).toEqual(order);
+    expect(await json(where.config)).toEqual({ combine_active_workspaces: true });
+    expect(await json(where.viewer)).toMatchObject({ active_order: order, format: current });
+    expect(await json(where.viewer)).not.toHaveProperty("combine_active_workspaces");
+    update({ combine_active_workspaces: false }, where);
+    expect(await json(where.config)).toEqual({ combine_active_workspaces: false });
+    expect(read(where)).toMatchObject({ combine_active_workspaces: false, active_order: order });
+    // Anything but a boolean keeps it off and is named.
+    for (const invalid of ["yes", 1, null, {}]) {
+      await put(where.config, { combine_active_workspaces: invalid, theme: "corgi" });
+      const { prefs, problems } = inspect(where);
+      expect(prefs).toMatchObject({ combine_active_workspaces: false, theme: "corgi" });
+      expect(problems.map(p => p.text.slice(0, p.text.indexOf(":")))).toEqual(["combine_active_workspaces"]);
+    }
+    // The order falls back quietly, as the workspace order does, and keeps each key once.
+    await put(where.viewer, { active_order: [order[0], order[1], order[0]] });
+    expect(read(where).active_order).toEqual(order);
+    await put(where.viewer, { active_order: Array(10000).fill("k") });
+    expect(read(where).active_order).toEqual(["k"]);
+    for (const invalid of ["x", [order[0], 3], { 0: order[0] }, Array(10001).fill("k")]) {
+      await put(where.viewer, { active_order: invalid, sidebar_width: 40 });
+      expect(read(where)).toMatchObject({ active_order: [], sidebar_width: 40 });
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("sidebar render and sort follow the default until explicitly saved", async () => {
   const { root, where } = await scratch("agent-sort");
   try {
@@ -492,6 +529,36 @@ test("rollback exports only the active sidebar choices and the next upgrade uses
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("workspace tint reads whole percents from config.json and falls back to off", async () => {
+  const { root, where } = await scratch("workspace-tint");
+  try {
+    expect(read(where).workspace_tint).toBe(0);
+    await put(where.viewer, { format: current, sidebar_width: 44 });
+    // A value saved under UI Style's Visual flourishes keeps its key, so it carries over.
+    const cases: [unknown, number][] = [
+      [0, 0],
+      [55, 55],
+      [100, 100],
+    ];
+    for (const invalid of [-1, 101, 2.5, "50", null, true]) cases.push([invalid, 0]);
+    for (const [saved, tint] of cases) {
+      await put(where.config, { corgi_intensity: 70, workspace_tint: saved });
+      const reading = inspect(where);
+      expect(reading.prefs).toMatchObject({ workspace_tint: tint, sidebar_width: 44, corgi_intensity: 70 });
+      // One this build can't use names itself without costing the others.
+      expect(reading.problems.map(p => p.text.split(":")[0])).toEqual(tint === saved ? [] : ["workspace_tint"]);
+    }
+    await put(where.config, {});
+    expect(read(where).workspace_tint).toBe(0);
+    update({ workspace_tint: 35 }, where);
+    expect(await json(where.config)).toEqual({ workspace_tint: 35 });
+    expect(await json(where.viewer)).not.toHaveProperty("workspace_tint");
+    expect(read(where)).toMatchObject({ workspace_tint: 35, sidebar_width: 44 });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 test("a closing viewer saves only its scroll after a rollback to single-sort preferences", async () => {
   const { root, where } = await scratch("viewer-scroll");
   try {
@@ -666,6 +733,32 @@ test("rollback restamps an unconfigured sidebar and leaves unreadable or future 
     expect(preferenceFiles.prepareRollback(undefined, where)).toBeNull();
     expect(await readFile(where.viewer, "utf8")).toBe("{");
     expect(await json(where.config)).toEqual({ sidebar_render: "dual_all" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("active tint reads whole percents from config.json and falls back to off", async () => {
+  const { root, where } = await scratch("workspace-active-tint");
+  try {
+    expect(read(where).workspace_active_tint).toBe(0);
+    const cases: [unknown, number][] = [
+      [0, 0],
+      [40, 40],
+      [100, 100],
+    ];
+    for (const invalid of [-1, 101, 2.5, "50", null, true]) cases.push([invalid, 0]);
+    for (const [saved, tint] of cases) {
+      await put(where.config, { workspace_tint: 20, workspace_active_tint: saved });
+      const reading = inspect(where);
+      expect(reading.prefs).toMatchObject({ workspace_active_tint: tint, workspace_tint: 20 });
+      expect(reading.problems.map(p => p.text)).toEqual(
+        tint === saved ? [] : [expect.stringMatching(/^workspace_active_tint: .*use a whole number from 0 to 100/)],
+      );
+    }
+    update({ workspace_active_tint: 35 }, where);
+    expect(await json(where.config)).toEqual({ workspace_tint: 20, workspace_active_tint: 35 });
+    expect(read(where)).toMatchObject({ workspace_active_tint: 35, workspace_tint: 20 });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
