@@ -593,6 +593,8 @@ export class Runtime {
   revision = 1n;
   durable = 1n;
   shown = 1n;
+  /** `durable` at the last change of more than terminal output or focus. */
+  altered = 1n;
   git_push = new trackers.git_push.Manager();
   git_status = new trackers.git_status.Tracker();
   worktree_tracker = new trackers.worktrees.Tracker();
@@ -603,7 +605,7 @@ export class Runtime {
   changed() {
     telemetry.count("runtime.changed");
     this.revision = BigInt.asUintN(64, this.revision + 1n);
-    this.durable = BigInt.asUintN(64, this.durable + 1n);
+    this.altered = this.durable = BigInt.asUintN(64, this.durable + 1n);
     this.shown = BigInt.asUintN(64, this.shown + 1n);
   }
   refreshed() {

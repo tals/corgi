@@ -129,6 +129,7 @@ export class Server {
   private watched = new WeakSet<object>();
   private frozen = false;
   private savedDurable = 0n;
+  private savedAltered = 0n;
   private durableAt = 0;
   private lastRecovery = 0;
   private workspaceWrites: Promise<void> = Promise.resolve();
@@ -770,12 +771,15 @@ export class Server {
     for (const c of this.clients) launch.publish(this, c);
     telemetry.end("daemon.launcher", launcher_started);
     if (this.savedDurable !== this.runtime.durable) {
-      if (!this.durableAt) this.durableAt = now;
-      if (now - this.durableAt >= 2000 || now - this.lastRecovery >= 10000) {
+      const altered = this.savedAltered !== this.runtime.altered;
+      if (altered && !this.durableAt) this.durableAt = now;
+      // A save writes every screen, so output alone waits for the longer interval.
+      if ((altered && now - this.durableAt >= 2000) || now - this.lastRecovery >= 10000) {
         const recovery_started = telemetry.begin();
         await recovery.save(this.runtime, this.socket);
         telemetry.end("daemon.recovery", recovery_started);
         this.savedDurable = this.runtime.durable;
+        this.savedAltered = this.runtime.altered;
         this.lastRecovery = now;
         this.durableAt = 0;
       }
