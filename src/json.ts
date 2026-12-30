@@ -10,7 +10,44 @@ export function parse(text: string): any {
     return value;
   });
 }
+const unsafe = Symbol("unsafe");
+const converts = (v: unknown): v is { toJSON(key: string): unknown } =>
+  v !== null && (typeof v === "object" || typeof v === "function") && "toJSON" in v && typeof v.toJSON === "function";
+/** `value` with each bigint as the number that spells the same, copying only what
+ * holds one. Throws `unsafe` for a value only the replacer encodes exactly, such
+ * as an integer past 2^53. */
+function narrow(value: unknown, key: string): unknown {
+  if (typeof value === "bigint") {
+    const n = Number(value);
+    if (!Number.isSafeInteger(n)) throw unsafe;
+    return n;
+  }
+  if (converts(value)) {
+    const json = value.toJSON(key);
+    // Encoding calls toJSON once, and would call this one's again.
+    if (converts(json)) throw unsafe;
+    return narrow(json, key);
+  }
+  if (value === null || typeof value !== "object") return value;
+  let copy: Record<string, unknown> | null = null;
+  const items = value as Record<string, unknown>;
+  for (const key of Object.keys(value)) {
+    const item = items[key];
+    if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") continue;
+    const next = narrow(item, key);
+    if (next === item) continue;
+    copy ??= (Array.isArray(value) ? value.slice() : { ...value }) as Record<string, unknown>;
+    copy[key] = next;
+  }
+  return copy ?? value;
+}
 export function stringify(value: unknown, space?: number): string {
+  // A replacer is called for every value, several times what encoding them takes.
+  try {
+    return JSON.stringify(narrow(value, ""), null, space);
+  } catch (error) {
+    if (error !== unsafe) throw error;
+  }
   return JSON.stringify(
     value,
     (_key, value) => (typeof value === "bigint" ? JSON.rawJSON(String(value)) : value),
