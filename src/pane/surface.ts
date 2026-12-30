@@ -4,10 +4,9 @@ export interface Image {
   id: string;
   /** The same Kitty id on the same terminal screen, across replacements. */
   slot?: string;
-  /** The original Kitty payload can itself have an outer zlib wrapper. */
-  zlib?: boolean;
   width: number;
   height: number;
+  /** Kitty format (24, 32 or 100), with bit 7 set for zlib compression. */
   format: number;
   bytes: number;
 }

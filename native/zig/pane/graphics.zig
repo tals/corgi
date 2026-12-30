@@ -10,7 +10,6 @@ pub const Image = struct {
     width: u32,
     height: u32,
     format: u8,
-    zlib: bool,
     bytes: usize,
 };
 pub const Placement = struct {
@@ -115,7 +114,7 @@ pub const Snapshot = struct {
             const data = try a.dupe(u8, source.bytes);
             errdefer a.free(data);
             try next.assets.append(a, .{
-                .image = .{ .id = id, .slot = slot, .width = image.width, .height = image.height, .format = source.format, .zlib = source.zlib, .bytes = data.len },
+                .image = .{ .id = id, .slot = slot, .width = image.width, .height = image.height, .format = source.format, .bytes = data.len },
                 .generation = image.generation,
                 .data = data,
             });

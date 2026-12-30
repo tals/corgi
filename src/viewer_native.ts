@@ -5,7 +5,8 @@ import * as telemetry from "./telemetry";
 import type { Pointer } from "bun:ffi";
 import { n, ptr } from "./native_ffi";
 import type { Key, Mods } from "./keyboard";
-import type { Image, View } from "./pane/surface";
+import type { View } from "./pane/surface";
+import type { Source } from "./host_images";
 
 function take(size: number): Buffer {
   if (size < 0) throw Error("NativeViewerFailed");
@@ -23,10 +24,10 @@ const u16 = (value: number) => Number.isInteger(value) && value >= 0 && value <=
 const spare_row = new Uint16Array(1);
 
 /** Raw pixels for pane images whose placements require rasterization. */
-export function decodeImage(image: Image, bytes: Uint8Array): Uint8Array | null {
-  const { width, height, format, zlib } = image;
+export function decodeImage(image: Source): Uint8Array | null {
+  const { width, height, format, zlib, source } = image;
   const out = new Uint8Array(width * height * (format === 24 ? 3 : 4));
-  return n.viewer_decode_image(ptr(bytes), bytes.length, format, zlib ?? false, width, height, ptr(out), out.length)
+  return n.viewer_decode_image(ptr(source), source.length, format, zlib, width, height, ptr(out), out.length)
     ? out
     : null;
 }

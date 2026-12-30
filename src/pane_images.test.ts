@@ -418,6 +418,16 @@ test("Kitty probes validate the entire PNG without touching a stored or in-fligh
     expect(pictures(t)).toHaveLength(3);
   }));
 
+test("a zlib payload the size of its raw pixels cannot look like raw RGB to an older viewer", () =>
+  using(t => {
+    const data = "eJz7/58BDgAW9QH/";
+    t.feed(command("a=T,f=24,s=4,v=1,o=z,i=71,c=4,r=1,C=1", data));
+    const { image } = pictures(t)[0];
+    expect(image.bytes).toBe(image.width * image.height * 3);
+    expect(image.format).toBe(24 | 0x80);
+    expect(t.native({ op: "image", text: image.id })).toBe(data);
+  }));
+
 test("the host receives the original payload on whole cells and exact pixels on partial cells", async () => {
   const child = Terminal.create(20, 5),
     host = Terminal.create(20, 5),
@@ -443,7 +453,7 @@ test("the host receives the original payload on whole cells and exact pixels on 
         const keys = `a=T,i=71,f=${format},s=1,v=1,c=4,r=2,z=-1,C=1,q=2${zlib ? ",o=z" : ""}`;
         child.feed(command(keys, data));
         const image = pictures(child)[0].image;
-        expect(image).toMatchObject({ width: 1, height: 1, format, zlib });
+        expect(image).toMatchObject({ width: 1, height: 1, format: zlib ? format | 0x80 : format });
         expect(child.native({ op: "image", text: image.id })).toBe(data);
         draw(20);
         await images.settled();

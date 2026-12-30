@@ -256,7 +256,7 @@ test("every agent view a snapshot carries lists the same fields", () => {
 test("the viewer wire matches viewer_version.version", async () => {
   expect(protocol.viewer_version).toBe(4);
   expect(createHash("sha256").update(schemas.viewer).digest("hex")).toBe(
-    "2257a0e3803d4f1078b8a5a48ef3cdfe465fdccb8723239fbfdef157fb1dde3f",
+    "433745e4c132c256743c14354c97f1241c2e2a5cd2e87b50e50a43de6140085d",
   );
   const { server, client, dispose } = fixture();
   let view: any;

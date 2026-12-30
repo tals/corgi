@@ -170,7 +170,7 @@ Pane surfaces carry Kitty placements. For static RGB, RGBA and PNG uploads, [kit
 
 The viewer fetches each visible image through `viewer.image` in bounded chunks. [pane_images.ts](src/pane_images.ts) gives the host its own image IDs and keeps the last picture visible while a replacement for the same screen and Kitty ID loads. Whole images on cell boundaries go straight to the host for scaling. The viewer decodes only for exact pixel crops. It cuts around menus and cards and hides pictures when the pane is dimmed. The host needs Kitty graphics and a known cell size. Animation commands, Sixel and iTerm2 images are unsupported.
 
-The optional `slot` and `zlib` fields identify replacements and compressed transfers. Older daemons still supply raw pixels. Older viewers can display uncompressed RGB and RGBA but skip PNG payloads. Try `./go.ts --sandbox images` to open cards over a picture.
+The optional `slot` field identifies replacements. The high bit of the image format marks zlib compression. Older daemons still supply raw pixels. Older viewers can display uncompressed RGB and RGBA but skip PNG and zlib payloads. Try `./go.ts --sandbox images` to open cards over a picture.
 
 Pane processes identify the emulated Ghostty terminal through `TERM_PROGRAM`,
 not the daemon's original host. Outer-terminal identity hints such as

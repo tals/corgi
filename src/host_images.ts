@@ -7,11 +7,16 @@
 import type { Cell } from "./fork_hero";
 import { Rect } from "./layout";
 
-/** Corgi's own PNGs and RGBA rows, or a pane program's original Kitty payload. */
+/** A pane program's original Kitty payload. */
+export interface Source {
+  source: Uint8Array;
+  width: number;
+  height: number;
+  format: 24 | 32 | 100;
+  zlib: boolean;
+}
 export type Pixels =
-  | { png: Uint8Array; animation?: Animation }
-  | { rgba: Uint8Array; width: number; height: number }
-  | { source: Uint8Array; width: number; height: number; format: number; zlib?: boolean };
+  { png: Uint8Array; animation?: Animation } | { rgba: Uint8Array; width: number; height: number } | Source;
 export interface Animation {
   /** How long the first frame shows, in ms. */
   delay: number;

@@ -7,7 +7,7 @@ import { Rect } from "./layout";
 type Read = (id: string, offset: number) => Promise<string | null>;
 interface Asset {
   image: Image;
-  data?: Uint8Array;
+  data?: hostImages.Source;
   pixels?: Uint8Array | null;
   used: boolean;
   loading: Promise<void>;
@@ -68,7 +68,7 @@ export class Images {
       // deletion still retires the drawing at the end of this frame.
       let drawing = this.drawings.get(key);
       if (asset.data && drawing?.id !== p.image.id) {
-        const pixels = scaled ? { ...p.image, source: asset.data } : cropped(asset, p, crop);
+        const pixels = scaled ? asset.data : cropped(asset, p, crop);
         if (!pixels) continue;
         const image = new hostImages.Image(pixels);
         this.drawings.set(key, (drawing = { id: p.image.id, image, used: true }));
@@ -106,10 +106,15 @@ export class Images {
   private async load(asset: Asset, read: Read): Promise<void> {
     const { image } = asset;
     if (this.assets.get(image.id) !== asset) return;
-    const { width, height, format, bytes, zlib } = image;
+    const { width, height, bytes } = image;
+    const zlib = (image.format & 0x80) !== 0;
+    const format = image.format & 0x7f;
     const size = width * height * (format === 24 ? 3 : 4);
     if (
-      ![24, 32, 100].includes(format) ||
+      !Number.isInteger(image.format) ||
+      image.format < 0 ||
+      image.format > 255 ||
+      (format !== 24 && format !== 32 && format !== 100) ||
       ![width, height, bytes].every(n => Number.isInteger(n) && n > 0) ||
       width > 10000 ||
       height > 10000 ||
@@ -133,7 +138,7 @@ export class Images {
       // The image or pane can disappear while chunks are in flight.
       return;
     }
-    asset.data = source;
+    asset.data = { source, width, height, format, zlib };
     this.wake();
   }
 }
@@ -169,10 +174,12 @@ function cropKey(slot: string, p: ImagePlacement, crop: Crop): string {
 }
 
 function cropped(asset: Asset, p: ImagePlacement, crop: Crop): hostImages.Pixels | null {
-  if (asset.pixels === undefined) {
-    asset.pixels = p.image.format === 100 || p.image.zlib ? viewerNative.decodeImage(p.image, asset.data!) : asset.data;
-  }
-  return asset.pixels ? { rgba: raster(asset.pixels, p, crop), width: crop.width, height: crop.height } : null;
+  const data = asset.data!;
+  if (asset.pixels === undefined)
+    asset.pixels = data.format === 100 || data.zlib ? viewerNative.decodeImage(data) : data.source;
+  return asset.pixels
+    ? { rgba: raster(asset.pixels, data.format === 24 ? 3 : 4, p, crop), width: crop.width, height: crop.height }
+    : null;
 }
 
 function clip(p: ImagePlacement, rect: Rect, cell: Cell): Crop | null {
@@ -190,9 +197,8 @@ function clip(p: ImagePlacement, rect: Rect, cell: Cell): Crop | null {
 
 /** Resample the visible source rectangle into exact host pixels. Sending it at
  * native size avoids rounding a partial cell up over a divider or overlay. */
-function raster(data: Uint8Array, p: ImagePlacement, crop: Crop): Uint8Array {
+function raster(data: Uint8Array, channels: number, p: ImagePlacement, crop: Crop): Uint8Array {
   const out = new Uint8Array(crop.width * crop.height * 4);
-  const channels = p.image.format === 24 ? 3 : 4;
   for (let y = 0; y < crop.height; y++) {
     const sy = Math.max(
       p.source_y,

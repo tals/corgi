@@ -8,7 +8,6 @@ const a = @import("../os.zig").allocator;
 const Source = struct {
     id: u32,
     format: u8,
-    zlib: bool,
     bytes: []const u8,
 };
 
@@ -116,7 +115,13 @@ pub const Handler = struct {
         const owned = try load.data.toOwnedSlice(a);
         errdefer a.free(owned);
         const ticket = try storage.addPendingImage(term.io(), a, screen, img);
-        self.sources.putAssumeCapacity(ticket.transmission, .{ .id = ticket.id, .format = format, .zlib = zlib, .bytes = owned });
+        // Old viewers only accept 24 and 32. Never label compressed data as
+        // raw pixels, even when the lengths happen to match.
+        self.sources.putAssumeCapacity(ticket.transmission, .{
+            .id = ticket.id,
+            .format = if (zlib) format | 0x80 else format,
+            .bytes = owned,
+        });
         self.prune();
     }
 
