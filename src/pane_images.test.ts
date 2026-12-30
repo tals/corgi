@@ -438,6 +438,36 @@ test("a clipped replacement can change source size without blanking or spilling 
   }
 });
 
+test("an incoming source crop never exposes pixels outside the previous placement", async () => {
+  const child = Terminal.create(20, 5),
+    images = new Images(() => {}),
+    store = new hostImages.Store(),
+    cell = { width: 2, height: 2 };
+  const put = (payload: string, crop: string) =>
+    child.feed(command(`a=T,i=71,c=2,r=1,C=1,f=24,s=2,v=1,q=2${crop}`, payload));
+  const draw = () => {
+    images.begin();
+    images.draw(store.frame(cell), pictures(child), new Rect(0, 0, 2, 1), cell, read(child));
+    images.end();
+    return store.present();
+  };
+  try {
+    for (const next of [",x=1,w=1", ""]) {
+      // Only the red half of this red and green picture was ever placed.
+      put("/wAAAP8A", ",x=0,w=1");
+      draw();
+      await images.settled();
+      expect(draw().send).toContain(";" + Buffer.alloc(32, Buffer.from([255, 0, 0, 255])).toString("base64"));
+      put("AAD/AAD/", next);
+      expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+      await images.settled();
+      expect(draw().send).toContain(";AAD/");
+    }
+  } finally {
+    child.destroy();
+  }
+});
+
 test("Kitty probes validate the entire PNG without touching a stored or in-flight image", () =>
   using(t => {
     const pending = () => t.native({ op: "takePending" });
