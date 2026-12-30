@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { nativeRoot } from "./native_paths";
@@ -114,31 +114,33 @@ test("a machine's connections pass through its faults only while they're on", as
     home: "/tmp",
     bridge: "b",
   };
-  const roundTrip = async () => {
+  const shaped: string[] = [],
+    transform = lab.Shaper.prototype._transform,
+    spy = spyOn(lab.Shaper.prototype, "_transform").mockImplementation(function (this: lab.Shaper, chunk, ...rest) {
+      shaped.push(chunk.toString());
+      return transform.call(this, chunk, ...rest);
+    });
+  const exchange = async () => {
     const remote = new transport.Remote(profile);
     await remote.open();
     const client = createConnection(remote.socket);
-    const echo = async (text: string) => {
-      client.write(text);
-      await new Promise<void>(resolve => client.once("data", () => resolve()));
-    };
     try {
-      // The first exchange also waits for ssh to start.
-      await echo("warm");
-      const started = performance.now();
-      await echo("ping");
-      return performance.now() - started;
+      client.write("ping");
+      return String(await new Promise(resolve => client.once("data", resolve)));
     } finally {
       client.destroy();
       remote.close();
     }
   };
   try {
-    expect(await roundTrip()).toBeLessThan(150);
+    expect(await exchange()).toBe("ping");
+    expect(shaped).toEqual([]);
     lab.local.enable("lagged", true);
-    lab.local.apply({ machine: "lagged", latency_ms: 150 });
-    expect(await roundTrip()).toBeGreaterThanOrEqual(300);
+    expect(await exchange()).toBe("ping");
+    // There and back.
+    expect(shaped.filter(text => text.includes("ping"))).toHaveLength(2);
   } finally {
+    spy.mockRestore();
     lab.local.enable("lagged", false);
     process.env.PATH = path;
     rmSync(dir, { recursive: true, force: true });

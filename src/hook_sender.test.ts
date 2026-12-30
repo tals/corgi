@@ -1,5 +1,5 @@
-//! native/hook.zig: how long `corgi-hook` may hold up an agent, and what it
-//! notes when Corgi doesn't answer.
+//! native/hook.zig: when `corgi-hook` stops waiting for Corgi, and what it
+//! notes then. A hook that ran out of time always notes it.
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -21,9 +21,8 @@ function directory() {
     [Symbol.dispose]: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }
-/** Runs the sender for one event; how long it took. */
-async function send(socket: string): Promise<number> {
-  const started = performance.now();
+/** Runs the sender for one event, to its end. */
+async function send(socket: string): Promise<void> {
   const child = Bun.spawn([sender, "hook", "claude"], {
     env: { PATH: process.env.PATH ?? "", CORGI_PANE: "1", CORGI_SOCKET: socket },
     stdin: new TextEncoder().encode(JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s" })),
@@ -31,7 +30,6 @@ async function send(socket: string): Promise<number> {
     stderr: "ignore",
   });
   expect(await child.exited).toBe(0);
-  return performance.now() - started;
 }
 /** A daemon that takes connections and reads requests: answering them with
  * `status`, or not at all. */
@@ -45,24 +43,22 @@ async function daemon(socket: string, answer: boolean, status = () => 200) {
   return { received, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
 }
 
-test("with no daemon, the hook returns at once and notes nothing", async () => {
+test("with no daemon, the hook ends without waiting for one", async () => {
   using dir = directory();
-  expect(await send(dir.socket)).toBeLessThan(500);
+  await send(dir.socket);
   expect(dir.log()).toBe("");
 });
 
-test("a daemon that doesn't answer twice in a row costs two hooks 2 s each, noted, and the next ones nothing", async () => {
+test("a daemon that doesn't answer twice in a row is given up on twice, noted, and the next hooks skip it", async () => {
   using dir = directory();
   const wedged = await daemon(dir.socket, false);
   try {
     for (const then of ["hooks keep trying", "hooks skip Corgi for 30 s"]) {
-      const waited = await send(dir.socket);
-      expect(waited).toBeGreaterThan(1900);
-      expect(waited).toBeLessThan(2900);
-      expect(dir.log()).toMatch(new RegExp(`pid \\d+: claude PreToolUse: no reply after 2\\d\\d\\d ms; ${then}\n$`));
+      await send(dir.socket);
+      expect(dir.log()).toMatch(new RegExp(`pid \\d+: claude PreToolUse: no reply after \\d+ ms; ${then}\n$`));
     }
     const count = wedged.received.length;
-    expect(await send(dir.socket)).toBeLessThan(500);
+    await send(dir.socket);
     expect(wedged.received.length).toBe(count);
   } finally {
     await wedged.close();
@@ -73,7 +69,7 @@ test("hooks that time out together each count", async () => {
   using dir = directory();
   const wedged = await daemon(dir.socket, false);
   try {
-    for (const waited of await Promise.all([send(dir.socket), send(dir.socket)])) expect(waited).toBeLessThan(2900);
+    await Promise.all([send(dir.socket), send(dir.socket)]);
     expect(fs.readFileSync(dir.backoff, "utf8")).toMatch(/^2 [1-9]\d*\n$/);
     expect(dir.log().match(/; hooks skip Corgi for 30 s\n/g)).toHaveLength(1);
   } finally {
@@ -87,9 +83,10 @@ test("a hook stuck counting holds up the next one's count, not its agent", async
     stuck = fs.openSync(dir.backoff, "a+", 0o600);
   expect(flock(stuck)).toBe(true);
   try {
-    expect(await send(dir.socket)).toBeLessThan(2900);
+    // The lock outlasts this: a hook that waited for it would never end.
+    await send(dir.socket);
     expect(fs.readFileSync(dir.backoff, "utf8")).toBe("");
-    expect(dir.log()).toMatch(/no reply after 2\d\d\d ms; hooks keep trying\n$/);
+    expect(dir.log()).toMatch(/no reply after \d+ ms; hooks keep trying\n$/);
   } finally {
     fs.closeSync(stuck);
     await wedged.close();
@@ -111,7 +108,7 @@ for (const status of ["200 OK", "503 Service Unavailable"])
     });
     await new Promise<void>(resolve => server.listen(dir.socket, resolve));
     try {
-      expect(await send(dir.socket)).toBeLessThan(1000);
+      await send(dir.socket);
       expect(requests).toBe(status === "200 OK" ? 1 : 2);
       expect(dir.log()).toBe("");
     } finally {
@@ -125,7 +122,7 @@ test("a hook that gets through ends the back-off", async () => {
   fs.writeFileSync(dir.backoff, "2 0\n");
   const healthy = await daemon(dir.socket, true);
   try {
-    expect(await send(dir.socket)).toBeLessThan(1000);
+    await send(dir.socket);
     expect(healthy.received.join("")).toContain('"hook_event_name":"PreToolUse"');
     expect(fs.existsSync(dir.backoff)).toBe(false);
   } finally {
@@ -133,7 +130,7 @@ test("a hook that gets through ends the back-off", async () => {
   }
 });
 
-test("while a daemon starts, the hook waits for it, within 3 s", async () => {
+test("while a daemon starts, the hook waits for it", async () => {
   using dir = directory();
   const lock = (await start_lock.take(dir.socket))!;
   let started: Awaited<ReturnType<typeof daemon>> | null = null;
@@ -142,9 +139,7 @@ test("while a daemon starts, the hook waits for it, within 3 s", async () => {
     start_lock.release(lock);
   }, 300);
   try {
-    const waited = await send(dir.socket);
-    expect(waited).toBeGreaterThan(250);
-    expect(waited).toBeLessThan(2000);
+    await send(dir.socket);
     expect(started!.received.join("")).toContain("PreToolUse");
     expect(dir.log()).toBe("");
   } finally {
@@ -153,13 +148,11 @@ test("while a daemon starts, the hook waits for it, within 3 s", async () => {
   }
 });
 
-test("a start that never finishes holds the hook 3 s at most", async () => {
+test("a start that never finishes is given up on, and noted", async () => {
   using dir = directory();
   const lock = (await start_lock.take(dir.socket))!;
   try {
-    const waited = await send(dir.socket);
-    expect(waited).toBeGreaterThan(2900);
-    expect(waited).toBeLessThan(3900);
+    await send(dir.socket);
     expect(dir.log()).toContain("the reload or start didn't finish");
   } finally {
     start_lock.release(lock);

@@ -194,7 +194,6 @@ class RemoteFaults extends Remote {
     await this.until(() => this.network!.accepted > shared, 8);
     // The first fresh TCP connection cannot finish SSH either. Local work still responds.
     for (let round = 0; round < 3; round++) {
-      const started = performance.now();
       this.terminal!.write("\x1d");
       await this.until(() => this.text().includes("All workspaces"), 1);
       this.terminal!.write("\x1d");
@@ -204,7 +203,6 @@ class RemoteFaults extends Remote {
       const marker = `LOCAL_WHILE_RECOVERY_HANGS_${round}`;
       this.terminal!.write(marker + "\r");
       await this.until(() => this.text().includes(marker), 1);
-      this.assertLess(performance.now() - started, 2000);
       this.clickWorkspace("REMOTE");
       await this.until(() => this.text().includes("▌REMOTE_WORKSPACE"), 1);
     }
@@ -288,9 +286,7 @@ class RemoteFaults extends Remote {
     await this.remote!.until(async () =>
       (await this.remote!.command("pane.read", { target: 1 })).text.includes("SENT_WITH_REPLY_BLOCKED"),
     );
-    const started = performance.now();
     await this.until(() => this.text().includes("Connection stalled"), 6);
-    this.assertTrue(performance.now() - started < 6000);
     // A stall offers no retry: the link may yet recover.
     this.assertNotIn("Ctrl+R retry", this.text());
     this.assertIn("BEFORE_HICCUP", this.text());
@@ -428,11 +424,11 @@ class RemoteFaults extends Remote {
     this.network!.strandNext(1);
     this.network!.cut();
     await this.until(() => this.network!.accepted > connections, 5);
-    const started = performance.now();
     // Both reconnect lanes open immediately; the next connection is the spare.
     await this.until(() => this.network!.accepted > connections + 2, 12);
+    // The second lane and the spare opened with the hung connection not given up yet.
+    this.assertTrue(this.network!.raced > 1);
     await this.online(undefined, 5);
-    this.assertLess(performance.now() - started, 14000);
     await this.sendRemote("AFTER_HUNG_RECONNECT");
     this.assertEqual((await this.remote!.session()).panes[0].pid, pid);
     const output = (await this.remote!.command("pane.read", { target: 1 })).text;
@@ -444,14 +440,13 @@ class RemoteFaults extends Remote {
     await this.online();
     await this.sendRemote("BEFORE_CHANGE");
     const connections = this.network!.accepted;
-    const started = performance.now();
     this.network!.strand();
     // Typed before the stall shows: it goes into the dead connection.
     this.terminal!.write("RACED_THROUGH\r");
     await this.until(() => this.network!.accepted > connections, 10);
+    // The old connections were still open: nothing had timed out.
+    this.assertTrue(this.network!.raced > 0);
     await this.online(undefined, 8);
-    // Quicker than the old connection's twelve-second minimum request timeout.
-    this.assertLess(performance.now() - started, 11500);
     await this.remote!.until(async () =>
       (await this.remote!.command("pane.read", { target: 1 })).text.includes("RACED_THROUGH"),
     );

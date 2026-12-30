@@ -37,15 +37,30 @@ test("a job answers its start with its id and first news, then polls bring the r
 
 test("progress alone waits out the poll; a result or the end cuts it short", async () => {
   const all = new jobs.Jobs();
-  const { job } = await all.begin(owner, counting(150, false));
-  const started = performance.now();
-  const quiet = await all.poll(owner, job, 60);
-  expect(performance.now() - started).toBeGreaterThanOrEqual(50);
-  expect(quiet.done).toBe(false);
-  expect(quiet.results).toEqual([]);
-  expect((quiet.progress as { at: number }).at).toBeGreaterThan(0);
-  const last = await all.poll(owner, job, 2000);
-  expect([last.done, last.results]).toEqual([true, ["end"]]);
+  let work!: jobs.Job;
+  const finish = Promise.withResolvers<string>(),
+    { job } = await all.begin(owner, run => ((work = run), finish.promise));
+  // Whether `polled` has answered by now, without giving time a chance to end it.
+  const answered = async (polled: Promise<unknown>) => {
+    let done = false;
+    void polled.then(() => (done = true));
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    return done;
+  };
+  const result = all.poll(owner, job, jobs.wait_limit);
+  work.progress({ at: 1 });
+  expect(await answered(result)).toBe(false);
+  work.emit("found");
+  expect(await answered(result)).toBe(true);
+  expect(await result).toEqual({ progress: { at: 1 }, results: ["found"], done: false, error: null });
+  // With nothing but progress, it answers once its wait is over.
+  const quiet = all.poll(owner, job, 1);
+  work.progress({ at: 2 });
+  expect(await quiet).toEqual({ progress: { at: 2 }, results: [], done: false, error: null });
+  const last = all.poll(owner, job, jobs.wait_limit);
+  finish.resolve("end");
+  expect(await answered(last)).toBe(true);
+  expect(await last).toMatchObject({ done: true, results: ["end"] });
 });
 
 test("a cancel, a lost connection or the daemon stopping ends a job, which its work sees", async () => {

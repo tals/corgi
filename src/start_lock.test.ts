@@ -43,11 +43,10 @@ test("a waiting request gives up after its limit", async () => {
   using dir = directory();
   const fd = (await start_lock.take(dir.socket))!;
   try {
-    const started = performance.now();
     await expect(new rpc_http.Client(dir.socket).post({ op: "hello" }, 1000, 120)).rejects.toMatchObject({
       code: "ENOENT",
     });
-    expect(performance.now() - started).toBeGreaterThanOrEqual(100);
+    expect(start_lock.held(dir.socket)).toBe(true);
   } finally {
     start_lock.release(fd);
   }

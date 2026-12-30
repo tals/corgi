@@ -292,9 +292,10 @@ Cases cover one-way stalls, a full network blackhole, automatic recovery,
 immediate retry during an RPC or SSH handshake, repeated disconnects,
 independent local interaction, daemon replacement, and input and pastes held
 through outages.
-They also cover cached cards on reopening and compare typing echo latency with
-plain SSH through the same proxy at a simulated 120 ms round trip. Unit tests check
-stream/RPC ordering, stale frame rejection, input bounds and private cache handling.
+They also cover cached cards on reopening. Unit tests check stream/RPC ordering,
+stale frame rejection, input bounds and private cache handling.
+`bun test ./tools/benchmarks/ssh_typing.ts` compares typing echo latency with
+plain SSH through the same proxy at a simulated 120 ms round trip.
 
 For a focused recovery check:
 
