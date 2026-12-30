@@ -358,10 +358,12 @@ test("GitHub progress updates only the existing job and keeps its result owned b
   };
   const reporter = await progress.Reporter.start(env);
   try {
-    const attempt = reporter.begin("Testing", 4, 120_000);
+    const attempt = reporter.begin(null, 4, 120_000);
     writeFileSync(join(attempt.CORGI_TEST_PROGRESS_DIR, "1.events"), "++-");
     await reporter.update();
-    reporter.begin("Retrying flaky.test.ts", 2, 180_000);
+    reporter.begin(null, 2, 180_000);
+    await reporter.update();
+    reporter.begin("flaky.test.ts", 2, 180_000);
     await reporter.update();
     await reporter.update("Cleanup");
   } finally {
@@ -380,8 +382,9 @@ test("GitHub progress updates only the existing job and keeps its result owned b
     }
     expect(requests[1].body.output.title).toBe("1/4 · 25% · ~2m left");
     expect(requests[1].body.output.summary).toContain("1/4 finished · 1 running");
-    expect(requests[2].body.output.title).toBe("Retry · 0/2 · 0% · ~3m left");
-    expect(requests[3].body.output.title).toBe("Cleanup");
+    expect(requests[2].body.output.title).toBe("0/2 · 0% · ~3m left");
+    expect(requests[3].body.output.title).toBe("Retry · 0/2 · 0% · ~3m left");
+    expect(requests[4].body.output.title).toBe("Cleanup");
     expect(requests.at(-1)?.body.output.title).toBe("3/3 · 100%");
     expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toContain("2 passed · 0 failed · 1 skipped");
   } finally {
@@ -400,7 +403,7 @@ for (const code of [403, 503])
         CORGI_TEST_CHECK_ID: "123",
         GITHUB_API_URL: server.url.origin,
       });
-      reporter.begin("Testing");
+      reporter.begin();
       await reporter.update();
       await reporter.finish("success", [], []);
       expect(existsSync(reporter.directory)).toBe(false);
@@ -427,7 +430,7 @@ test("a missing or invalid job ID never falls back to creating another check or 
         CORGI_TEST_CHECK_ID: id,
         GITHUB_API_URL: server.url.origin,
       });
-      reporter.begin("Testing");
+      reporter.begin();
       await reporter.update();
       await reporter.finish("success", [], []);
     }

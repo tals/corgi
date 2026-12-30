@@ -2,7 +2,7 @@
 /** Select integration suites and let Bun schedule their execution. */
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { Scope } from "../scripts/process_scope";
 import * as progress from "./progress";
 import * as schedule from "./schedule";
@@ -115,7 +115,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
 let reportNumber = 0;
 async function run(
   files: string[],
-  phase: string,
+  retryFile: string | null,
   flags: string[],
   maxConcurrency: number,
   total: number | null = null,
@@ -156,7 +156,7 @@ async function run(
   }
   const environment = {
     ...scope.env,
-    ...reporter.begin(phase, total, duration),
+    ...reporter.begin(retryFile, total, duration),
   };
   await reporter.update();
   if (interrupted) return { code: 130, results: [] };
@@ -189,7 +189,7 @@ async function retryFailures({ code, results }: { code: number; results: progres
     if (interrupted) break;
     const rerun = await run(
       [result.file],
-      `Retrying ${result.file.split("/").at(-1)}`,
+      basename(result.file),
       ["--parallel=1"],
       1,
       result.tests,
@@ -218,12 +218,7 @@ try {
     const batches = schedule.batches(selectedFiles, availableParallelism(), jobs, env.CORGI_TEST_CONCURRENCY);
     for (const [concurrency, files] of batches) {
       if (interrupted) break;
-      const initial = await run(
-        files,
-        "Testing",
-        [`--parallel=${jobs}`, ...timingFlags, "--update-timings"],
-        concurrency,
-      );
+      const initial = await run(files, null, [`--parallel=${jobs}`, ...timingFlags, "--update-timings"], concurrency);
       const status = await retryFailures(initial);
       results.push(...initial.results);
       code ||= status;

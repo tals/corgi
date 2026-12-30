@@ -169,7 +169,7 @@ export class Reporter {
   private current = this.directory;
   private phase = "Starting";
   private total: number | null = null;
-  private testing = false;
+  private testing: "initial" | "retry" | null = null;
   private deadline: number | null = null;
   private checkId: string | null = null;
   private pending: Promise<void> = Promise.resolve();
@@ -196,10 +196,10 @@ export class Reporter {
     return reporter;
   }
 
-  begin(phase: string, total: number | null = null, duration: number | null = null) {
-    this.phase = phase;
+  begin(retryFile: string | null = null, total: number | null = null, duration: number | null = null) {
+    this.phase = retryFile === null ? "Testing" : `Retrying ${retryFile}`;
     this.total = total;
-    this.testing = true;
+    this.testing = retryFile === null ? "initial" : "retry";
     this.deadline = duration === null ? null : Date.now() + duration;
     this.current = join(this.directory, String(++this.attempt));
     mkdirSync(this.current);
@@ -209,7 +209,7 @@ export class Reporter {
   async update(phase?: string) {
     if (phase) {
       this.phase = phase;
-      this.testing = false;
+      this.testing = null;
       this.deadline = null;
     }
     const count = counts(this.current);
@@ -221,7 +221,7 @@ export class Reporter {
     const detail = `${this.phase} · ${finished} · ${count.running} running${remaining ? ` · ${remaining}` : ""}`;
     const title = this.testing
       ? [
-          this.attempt > 1 ? "Retry" : null,
+          this.testing === "retry" ? "Retry" : null,
           percent === null ? `${count.finished} finished` : `${count.finished}/${this.total}`,
           percent,
           remaining,
