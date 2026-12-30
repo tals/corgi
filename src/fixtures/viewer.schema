@@ -62,10 +62,12 @@ $.view.surfaces[].surface.cursor?.x: u16
 $.view.surfaces[].surface.cursor?.y: u16
 $.view.surfaces[].surface.cursor_style: enum default blinking_block steady_block blinking_underline steady_underline blinking_bar steady_bar
 $.view.surfaces[].surface.images[].image.id: string
+$.view.surfaces[].surface.images[].image.slot: string
 $.view.surfaces[].surface.images[].image.width: u32
 $.view.surfaces[].surface.images[].image.height: u32
 $.view.surfaces[].surface.images[].image.format: u8
 $.view.surfaces[].surface.images[].image.bytes: usize
+$.view.surfaces[].surface.images[].placement_id: u32
 $.view.surfaces[].surface.images[].x: f64
 $.view.surfaces[].surface.images[].y: f64
 $.view.surfaces[].surface.images[].width: f64

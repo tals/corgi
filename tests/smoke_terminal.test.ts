@@ -56,7 +56,14 @@ class SmokeTerminal extends Runtime {
   }
 
   async test_child_kitty_image_reaches_viewer_and_is_removed() {
-    await this.childImage("\x1b_Ga=T,f=24,s=1,v=1,i=730140,c=4,r=2,C=1,q=2;/wAA\x1b\\", 32);
+    await this.childImage("\x1b_Ga=T,f=24,s=1,v=1,i=730140,c=4,r=2,C=1,q=2;/wAA\x1b\\", "f=24,s=1,v=1");
+  }
+
+  async test_child_png_reaches_viewer_without_expanding_to_pixels() {
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACXBIWXMAAAsTAAALEwEAmpwYAAAACklEQVQIHWP4DwABAQEANl9ngAAAAABJRU5ErkJggg==";
+    await this.childImage(`\x1b_Ga=T,f=100,i=730140,c=4,r=2,C=1,q=2;${png}\x1b\\`, "f=100");
+    this.assertTrue(this.client.events.some((event: any) => event.data?.includes(`;${png}\x1b\\`)));
   }
 
   async test_child_unicode_image_reaches_viewer_and_is_removed() {
@@ -66,11 +73,11 @@ class SmokeTerminal extends Runtime {
       "\x1b_Ga=t,f=24,s=2,v=2,i=730140,q=2;/wAA/wAA/wAA/wAA\x1b\\" +
         "\x1b_Ga=p,U=1,i=730140,p=1,c=4,r=2,q=2\x1b\\" +
         `\x1b[38;2;11;36;28;58:2::0:0:1m${row("\u0305")}\r\n${row("\u030d")}\x1b[0m`,
-      16,
+      "f=32,s=32,v=16",
     );
   }
 
-  private async childImage(picture: string, height: number) {
+  private async childImage(picture: string, format: string) {
     const program = join(this.temp.name, "image-child.ts");
     writeFileSync(
       program,
@@ -83,11 +90,11 @@ process.stdin.on("data", () => process.stdout.write("\\x1b_Ga=d,d=I,i=730140,q=2
     await this.client.request({ op: "badge", visible: true });
     await this.client.request({ op: "size", cols: 100, rows: 30, cell: { width: 8, height: 16 } });
     // Corgi sends the picture under an id of its own.
-    const sent_as = new RegExp(`\\x1b_Ga=t,t=d,f=32,s=32,v=${height},i=(\\d+)`);
+    const sent_as = new RegExp(`\\x1b_Ga=t,t=d,${format},i=(\\d+)`);
     const found = () => this.client.events.map((event: any) => sent_as.exec(event.data ?? "")).find(Boolean);
     await this.until(() => found() !== undefined);
     const id = found()![1],
-      upload = `\x1b_Ga=t,t=d,f=32,s=32,v=${height},i=${id}`;
+      upload = `\x1b_Ga=t,t=d,${format},i=${id}`;
     await this.until(() => this.client.state.data.includes(`\x1b_Ga=p,i=${id}`));
     // A child's id must not overwrite Corgi's hover thumbnail id.
     this.assertNotIn("\x1b_Ga=p,i=730140", this.client.state.data);

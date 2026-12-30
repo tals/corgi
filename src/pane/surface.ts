@@ -2,13 +2,18 @@ import type { Terminal } from "./terminal";
 import type { Wire } from "../protocol";
 export interface Image {
   id: string;
+  /** The same Kitty id on the same terminal screen, across replacements. */
+  slot?: string;
   width: number;
   height: number;
+  /** Kitty format (24, 32 or 100), with bit 7 set for zlib compression. */
   format: number;
   bytes: number;
 }
 export interface ImagePlacement {
   image: Image;
+  /** The program’s placement ID, or zero for anonymous placements and placeholder runs. */
+  placement_id?: number;
   x: number;
   y: number;
   width: number;

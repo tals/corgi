@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Terminal } from "./pane/terminal";
@@ -43,13 +44,18 @@ test("Kitty RGB and PNG images survive a surface, including file transport", () 
     expect(t.surface(1).surface.lines.join("")).not.toContain("\x1b_G");
     t.feed(command("a=T,f=100,i=72,c=1,r=1,C=1,q=2", png));
     expect(pictures(t)).toHaveLength(2);
-    expect(pictures(t).find(p => p.image.format === 32)?.image.bytes).toBe(4);
+    const inline = pictures(t).find(p => p.image.format === 100)!.image;
+    expect(inline).toMatchObject({ width: 1, height: 1, bytes: Buffer.from(png, "base64").length });
+    expect(t.native({ op: "image", text: inline.id })).toBe(png);
     const dir = mkdtempSync(join(tmpdir(), "corgi-graphics-"));
     try {
       const path = join(dir, "image.png");
       writeFileSync(path, Buffer.from(png, "base64"));
       t.feed(command("a=T,t=f,f=100,i=73,c=1,r=1,C=1,q=2", Buffer.from(path).toString("base64")));
+      rmSync(path);
       expect(pictures(t)).toHaveLength(3);
+      const file = pictures(t).find(p => p.image.format === 100 && p.image.id !== inline.id)!.image;
+      expect(t.native({ op: "image", text: file.id })).toBe(png);
     } finally {
       rmSync(dir, { recursive: true });
     }
@@ -116,11 +122,19 @@ test("images retain the completed synchronized frame and replacements get a new 
     t.feed("\x1b[?2026l");
     expect(pictures(t)).toEqual([]);
     t.feed(red);
-    expect(pictures(t)[0].image.id).not.toBe(before[0].image.id);
+    const replacement = pictures(t)[0].image;
+    expect(replacement.id).not.toBe(before[0].image.id);
+    expect(replacement.slot).toBe(before[0].image.slot);
     t.feed("\x1b[?1049h");
     expect(pictures(t)).toEqual([]);
+    t.feed(red);
+    expect(pictures(t)[0].image.slot).not.toBe(replacement.slot);
     t.feed("\x1b[?1049l");
-    expect(pictures(t)).toHaveLength(1);
+    expect(pictures(t)[0].image).toEqual(replacement);
+    using(other => {
+      other.feed(red);
+      expect(pictures(other)[0].image.slot).not.toBe(replacement.slot);
+    });
   }));
 
 test("placements follow scrollback, source crops, pixel offsets and cell sizes", () =>
@@ -311,7 +325,7 @@ test("images are cut around covered cells and stay uploaded while covered", asyn
     };
     const placed = () =>
       pictures(host)
-        .map(p => [p.x, p.y, p.source_x, p.source_y, p.source_width, p.source_height])
+        .map(p => [p.x, p.y, p.width, p.height, p.source_width, p.source_height])
         .sort((a, b) => a[1] - b[1] || a[0] - b[0]);
     frame([]);
     await images.settled();
@@ -319,19 +333,255 @@ test("images are cut around covered cells and stay uploaded while covered", asyn
     // A card in the middle leaves the strips above and below it and the cells beside it.
     expect(frame([new Rect(4, 2, 2, 1), new Rect(30, 10, 5, 5)])).toBe("");
     expect(placed()).toEqual([
-      [2, 1, 0, 0, 48, 16],
-      [2, 2, 0, 16, 16, 16],
-      [6, 2, 32, 16, 16, 16],
-      [2, 3, 0, 32, 48, 32],
+      [2, 1, 6, 1, 1, 1],
+      [2, 2, 2, 1, 1, 1],
+      [6, 2, 2, 1, 1, 1],
+      [2, 3, 6, 2, 1, 1],
     ]);
     // Covering all of it places nothing but keeps the upload.
     expect(frame([rect])).toBe("");
     expect(pictures(host)).toEqual([]);
     expect(frame([])).toBe("");
-    expect(placed()).toEqual([[2, 1, 0, 0, 48, 64]]);
+    expect(placed()).toEqual([[2, 1, 6, 4, 1, 1]]);
     expect(calls).toBe(1);
   } finally {
     t.destroy();
+    host.destroy();
+  }
+});
+
+function replacementView(width = 20, cell = { width: 2, height: 2 }) {
+  const child = Terminal.create(20, 5),
+    images = new Images(() => {}),
+    store = new hostImages.Store();
+  const draw = (cols = width, load = read(child)) => {
+    images.begin();
+    images.draw(store.frame(cell), pictures(child), new Rect(0, 0, cols, 5), cell, load);
+    images.end();
+    return store.present();
+  };
+  return { child, images, draw };
+}
+
+test("replacing a Kitty image keeps the previous frame until the host can swap it", async () => {
+  const { child, images, draw } = replacementView();
+  const put = (pixel: string) => child.feed(command("a=T,f=32,s=1,v=1,i=71,c=16,r=4,z=-1,C=1,q=2", pixel));
+
+  try {
+    put("/wAA/w==");
+    draw();
+    await images.settled();
+    const first = draw();
+    expect(first.send).toContain("f=32,s=1,v=1,");
+    expect(first.send).toContain(";/wAA/w==");
+    expect(first.draw).toContain(",c=16,r=4,z=-1,");
+    const id = /i=(\d+)/.exec(first.send)![1];
+    // A frame overtaken during transfer is no longer available from the daemon.
+    put("AP8A/w==");
+    expect(draw(20, async () => null)).toMatchObject({ send: "", draw: "", free: "" });
+    await images.settled();
+    expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+    // A transfer can also finish, but be overtaken before its wake draws.
+    put("AP8A/w==");
+    expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+    await images.settled();
+    put("AAD//w==");
+    expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+    await images.settled();
+    const next = draw();
+    expect(next.send).toContain(";AAD//w==");
+    expect(next.draw).toContain(`a=d,d=i,i=${id},`);
+    expect(next.draw).toContain("a=p,");
+    expect(next.free).toContain(`a=d,d=I,i=${id},`);
+    put("/wAA/w==");
+    expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+    child.feed(command("a=d,d=I,i=71,q=2"));
+    expect(draw().free).toContain("a=d,d=I,");
+    await images.settled();
+    expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+  } finally {
+    child.destroy();
+  }
+});
+
+test("a clipped replacement can change source size without blanking or spilling out of its pane", async () => {
+  const { child, images, draw } = replacementView(2, { width: 8, height: 16 });
+  const put = (w: number, h: number, color: number) =>
+    child.feed(
+      command(
+        `a=T,f=24,s=${w},v=${h},o=z,i=71,c=4,r=2,C=1,q=2`,
+        deflateSync(Buffer.alloc(w * h * 3, color)).toString("base64"),
+      ),
+    );
+
+  const expectColumn = (send: string, color: number) => {
+    const rgba = Buffer.alloc(8 * 32 * 4, Buffer.from([color, color, color, 255]));
+    expect(send).toContain("f=32,s=8,v=32,");
+    expect(send).toContain(`;${rgba.toString("base64")}\x1b`);
+  };
+  try {
+    put(320, 144, 42);
+    draw();
+    await images.settled();
+    expect(draw().send).toContain("f=32,s=16,v=32,");
+    put(960, 576, 255);
+    expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+    // The viewer can resize before the replacement arrives.
+    expectColumn(draw(1).send, 42);
+    await images.settled();
+    const replaced = draw(1);
+    expectColumn(replaced.send, 255);
+    expect(replaced.draw).toContain("a=p,");
+    expect(replaced.free).toContain("a=d,d=I,");
+  } finally {
+    child.destroy();
+  }
+});
+
+test("an incoming source crop never exposes pixels outside the previous placement", async () => {
+  const { child, images, draw } = replacementView(2);
+  const put = (payload: string, crop: string) =>
+    child.feed(command(`a=T,i=71,c=2,r=1,C=1,f=24,s=2,v=1,q=2${crop}`, payload));
+
+  try {
+    for (const next of [",x=1,w=1", ""]) {
+      // Only the red half of this red and green picture was ever placed.
+      put("/wAAAP8A", ",x=0,w=1");
+      draw();
+      await images.settled();
+      expect(draw().send).toContain(";" + Buffer.alloc(32, Buffer.from([255, 0, 0, 255])).toString("base64"));
+      put("AAD/AAD/", next);
+      expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+      await images.settled();
+      expect(draw().send).toContain(";AAD/");
+    }
+  } finally {
+    child.destroy();
+  }
+});
+
+test("scrolling a replacement keeps each displayed source region with its picture", async () => {
+  const { child, images, draw } = replacementView();
+  const put = (data: string, named: boolean, first: number) =>
+    child.feed(
+      command("a=t,i=71,f=24,s=2,v=1,q=2", data) +
+        "\x1b[2;1H" +
+        command(`a=p,i=71,p=${named ? 5 : 0},c=2,r=1,C=1,x=${first},w=1,q=2`) +
+        "\x1b[3;1H" +
+        command(`a=p,i=71,p=${named ? 6 : 0},c=2,r=1,C=1,x=${1 - first},w=1,q=2`),
+    );
+
+  try {
+    for (const named of [false, true]) {
+      put("/wAAAP8A", named, 0);
+      draw();
+      await images.settled();
+      const first = draw();
+      const idAt = (commands: string, row: number) =>
+        new RegExp(`\\x1b\\[${row};1H\\x1b_Ga=p,i=(\\d+)`).exec(commands)?.[1];
+      const red = idAt(first.draw, 2),
+        green = idAt(first.draw, 3);
+      expect(red).toBeDefined();
+      expect(green).toBeDefined();
+      expect(red).not.toBe(green);
+      // A named placement can also change its source crop while scrolling.
+      put("AAD/AAD/", named, named ? 1 : 0);
+      child.feed("\x1b[5;1H\n");
+      const scrolled = draw();
+      expect(scrolled.free).toBe("");
+      expect(scrolled.send).toBe("");
+      expect(idAt(scrolled.draw, 1)).toBe(red);
+      expect(idAt(scrolled.draw, 2)).toBe(green);
+      await images.settled();
+      expect(draw().send).toContain(";AAD/");
+    }
+  } finally {
+    child.destroy();
+  }
+});
+
+test("Kitty probes validate the entire PNG without touching a stored or in-flight image", () =>
+  using(t => {
+    const pending = () => t.native({ op: "takePending" });
+    const invalid = Buffer.from(png, "base64").subarray(0, 33).toString("base64");
+    t.feed(red + command("a=T,f=100,i=72,p=8,c=4,r=1,m=1,C=1", png.slice(0, 32)));
+    expect(pending()).toBe("");
+    t.feed(command("a=q,i=71,f=100", png));
+    expect(pending()).toBe(command("i=71", "OK"));
+    t.feed(command("a=q,i=71,f=100", invalid));
+    expect(pending()).toContain("i=71;EINVAL");
+    expect(pictures(t).map(p => p.image.format)).toEqual([24]);
+    t.feed(command("m=0", png.slice(32)));
+    expect(pending()).toBe(command("i=72,p=8", "OK"));
+    const image = pictures(t).find(p => p.image.format === 100)!.image;
+    expect(t.native({ op: "image", text: image.id })).toBe(png);
+    t.feed(command("a=t,i=73,f=100", invalid));
+    expect(pending()).toContain("i=73;EINVAL");
+    t.feed(command("a=T,I=9,f=100,c=1,r=1,C=1", png));
+    expect(pending()).toMatch(/i=\d+,I=9;OK/);
+    expect(pictures(t)).toHaveLength(3);
+  }));
+
+test("a zlib payload the size of its raw pixels cannot look like raw RGB to an older viewer", () =>
+  using(t => {
+    const data = "eJz7/58BDgAW9QH/";
+    t.feed(command("a=T,f=24,s=4,v=1,o=z,i=71,c=4,r=1,C=1", data));
+    const { image } = pictures(t)[0];
+    expect(image.bytes).toBe(image.width * image.height * 3);
+    expect(image.format).toBe(24 | 0x80);
+    expect(t.native({ op: "image", text: image.id })).toBe(data);
+  }));
+
+test("the host receives the original payload on whole cells and exact pixels on partial cells", async () => {
+  const child = Terminal.create(20, 5),
+    host = Terminal.create(20, 5),
+    images = new Images(() => {}),
+    store = new hostImages.Store(),
+    cell = { width: 8, height: 16 };
+  const draw = (width: number) => {
+    images.begin();
+    images.draw(store.frame(cell), pictures(child), new Rect(0, 0, width, 5), cell, read(child));
+    images.end();
+    const writes = store.present();
+    host.feed(writes.send + writes.draw + writes.free);
+    return writes;
+  };
+  try {
+    for (const [format, bytes] of [
+      [100, Buffer.from(png, "base64")],
+      [24, Buffer.from([255, 255, 255])],
+      [32, Buffer.from([255, 255, 255, 255])],
+    ] as const) {
+      for (const zlib of [false, true]) {
+        const data = (zlib ? deflateSync(bytes) : bytes).toString("base64");
+        const keys = `a=T,i=71,f=${format},s=1,v=1,c=4,r=2,z=-1,C=1,q=2${zlib ? ",o=z" : ""}`;
+        child.feed(command(keys, data));
+        const image = pictures(child)[0].image;
+        expect(image).toMatchObject({ width: 1, height: 1, format: zlib ? format | 0x80 : format });
+        expect(child.native({ op: "image", text: image.id })).toBe(data);
+        draw(20);
+        await images.settled();
+        const full = draw(20);
+        expect(full.send).toContain(`a=t,t=d,f=${format},`);
+        expect(full.send).toContain(`;${data}\x1b`);
+        expect(full.send.includes("o=z")).toBe(zlib);
+        expect(full.send).not.toContain("i=71,");
+        expect(full.draw).toContain(",c=4,r=2,z=-1,");
+        expect(pictures(host)).toMatchObject([{ width: 4, height: 2, z: -1 }]);
+        child.feed(command(keys + ",X=3,Y=2", data));
+        draw(2);
+        await images.settled();
+        const crop = draw(2);
+        expect(crop.send).toContain("f=32,s=13,v=30,");
+        const cropped = pictures(host)[0];
+        expect(cropped).toMatchObject({ x: 3 / 8, y: 2 / 16, width: 13 / 8, height: 30 / 16 });
+        expect(host.native({ op: "image", text: cropped.image.id })).toBe(
+          Buffer.alloc(13 * 30 * 4, 255).toString("base64"),
+        );
+      }
+    }
+  } finally {
+    child.destroy();
     host.destroy();
   }
 });

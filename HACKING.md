@@ -166,19 +166,11 @@ the rest. The remote needs neither Bun nor a compiler.
 
 A changed dev build takes two SSH commands on the shared connection. The first reads the installed build. The second stages the transfer, installs and verifies the executable, confirms the daemon is running it, and returns the bridge path. A receiver that advertises `delta_transfer: "rsync-zstd-v1"` sends checksums of its installed binary and receives a compressed delta. The sender needs only the new build. Older receivers and first installs receive the full executable. A failed transfer cleans up the candidate so it can be retried. The Bun port of Apache-2.0 `fast_rsync` also runs over arbitrary duplex Web streams. The installer checks the basis and candidate, verifies signed release manifests when applicable, preflights saved state, and hands off live shells. Managed installations retain their existing release-history policy.
 
-Pane surfaces carry Kitty image placements; `viewer.image` transfers decoded
-pixels in bounded chunks. [pane_images.ts](src/pane_images.ts) gives each viewer
-its own image ids, clips pictures to their panes and frees images that leave
-the screen. Pictures sit above text, so `render.frame` places them last, cut
-around the cards and menus drawn over them, and only while their pane isn't
-dimmed. This supports static RGB/RGBA and PNG images sent directly or by local
-file, including Unicode placeholder placements. Ghostty resolves placeholder
-cells into visible image fragments; the text surface carries blanks instead of
-placeholder glyphs and diacritics. Animation, Sixel and iTerm2 image commands
-are not forwarded. The host must support Kitty graphics and report its
-cell pixel size. The added surface fields and cell-size hint are optional, so
-wire versions and saved formats are unchanged; older viewers continue to
-receive text. `./go.ts --sandbox images` shows a picture to open cards over.
+Pane surfaces carry Kitty placements. For static RGB, RGBA and PNG uploads, [kitty_images.zig](native/zig/pane/kitty_images.zig) lets Ghostty assemble the payload from chunks or a local file. It keeps the original bytes alongside a pending image in Ghostty, which handles placement, scrollback, Unicode placeholders and eviction. The daemon reads the PNG header for dimensions. Corrupt pixel data can therefore fail at display time. Load queries (`a=q`) still run Ghostty’s full validation and discard the result.
+
+The viewer fetches each visible image through `viewer.image` in bounded chunks. [pane_images.ts](src/pane_images.ts) gives the host its own image IDs and keeps the last picture visible while a replacement for the same screen and Kitty ID loads. Whole images on cell boundaries go straight to the host for scaling. The viewer decodes only for exact pixel crops. It cuts around menus and cards and hides pictures when the pane is dimmed. The host needs Kitty graphics and a known cell size. Animation commands, Sixel and iTerm2 images are unsupported.
+
+The optional `slot` and `placement_id` fields let the viewer track a replacement and its source crops through scrolling. The high bit of the image format marks zlib compression. Older daemons still supply raw pixels. Older viewers can display uncompressed RGB and RGBA but skip PNG and zlib payloads. Try `./go.ts --sandbox images` to open cards over a picture.
 
 Pane processes identify the emulated Ghostty terminal through `TERM_PROGRAM`,
 not the daemon's original host. Outer-terminal identity hints such as

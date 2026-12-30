@@ -5,6 +5,7 @@ const c = os.c;
 const a = os.allocator;
 const hyperlink = @import("hyperlinks.zig");
 const graphics = @import("graphics.zig");
+const kitty_images = @import("kitty_images.zig");
 const surface_rows = @import("surface_rows.zig");
 const detection = @import("../detection.zig");
 const BoundedText = @import("../bounded_text.zig").BoundedText;
@@ -20,7 +21,7 @@ const Theme = struct {
 
 pub const Terminal = struct {
     vt: vt.Terminal,
-    stream: vt.TerminalStream,
+    stream: vt.Stream(kitty_images.Handler),
     render: vt.RenderState = .empty,
     graphics: graphics.Snapshot = .{},
     // New terminal instances (including handoff imports) invalidate viewer receipts.
@@ -101,7 +102,7 @@ pub const Terminal = struct {
     }
 
     pub fn create(cols: u16, rows: u16) !*Terminal {
-        vt.sys.decode_png = graphics.decodePng;
+        vt.sys.decode_png = kitty_images.decodePng;
         const t = try a.create(Terminal);
         errdefer a.destroy(t);
         t.* = .{ .vt = try vt.Terminal.init(os.io(), a, .{ .cols = @max(1, cols), .rows = @max(1, rows), .max_scrollback_bytes = max_scrollback_bytes, .kitty_image_loading_limits = .{ .file = true, .temporary_file = .disabled, .shared_memory = false } }), .stream = undefined, .surface_identity = os.random.int(u64) };
@@ -118,7 +119,7 @@ pub const Terminal = struct {
         handler.effects.device_attributes = attributes;
         handler.effects.clipboard_write = clipboardWrite;
         handler.effects.clipboard_read = clipboardRead;
-        t.stream = .init(.{ .handler = handler, .allocator = a });
+        t.stream = .init(.{ .handler = .{ .inner = handler }, .allocator = a });
         return t;
     }
     /// Copies larger than this are dropped; each one rides in a viewer.sync reply.
@@ -172,7 +173,7 @@ pub const Terminal = struct {
         t.held = held;
         const events = t.vt.modes.get(.kitty_paste_events);
         defer if (!events) t.release();
-        return t.stream.handler.paste(.{ .contents = .{ .memory = held } });
+        return t.stream.handler.inner.paste(.{ .contents = .{ .memory = held } });
     }
     fn release(t: *Terminal) void {
         const held = t.held orelse return;
@@ -757,6 +758,7 @@ pub const Terminal = struct {
     }
     pub fn feed(t: *Terminal, bytes: []const u8) void {
         t.stream.nextSlice(bytes);
+        t.stream.handler.prune();
         if (bytes.len > 0) t.surface_revision +%= 1;
         if (t.vt.modes.get(.synchronized_output)) {
             if (t.synchronized_since == null) t.synchronized_since = os.milliTimestamp();
@@ -817,7 +819,7 @@ pub const Terminal = struct {
             // Plain link identities depend on the flattened screen's byte offsets.
             t.surface_rows.damage(t.render.row_data.items(.dirty), t.render.dirty == .full or had_links or t.links.links.len != 0);
         }
-        try t.graphics.capture(&t.vt, t.surface_identity);
+        try t.graphics.capture(&t.stream.handler, t.surface_identity);
         t.render.clean();
     }
     // Wait until the interactive shell has installed its line editor. No newline
@@ -1010,6 +1012,56 @@ test "Ghostty keeps fragmented escapes, unicode, alternate screen and resize" {
     const after = try t.text();
     defer a.free(after);
     try std.testing.expect(std.mem.indexOf(u8, after, "hello") != null);
+}
+
+test "only Kitty load queries decode PNGs in a pane" {
+    const t = try Terminal.create(20, 4);
+    defer t.destroy();
+    const Decoder = struct {
+        var calls: usize = 0;
+        fn decode(alloc: std.mem.Allocator, bytes: []const u8) vt.sys.DecodeError!vt.sys.Image {
+            calls += 1;
+            return kitty_images.decodePng(alloc, bytes);
+        }
+    };
+    vt.sys.decode_png = Decoder.decode;
+    defer vt.sys.decode_png = kitty_images.decodePng;
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACXBIWXMAAAsTAAALEwEAmpwYAAAACklEQVQIHWP4DwABAQEANl9ngAAAAABJRU5ErkJggg==";
+    t.feed("\x1b_Ga=T,f=100,i=1,C=1,q=2;" ++ png ++ "\x1b\\");
+    try t.updateRender();
+    try std.testing.expectEqual(0, Decoder.calls);
+    const images = &t.vt.screens.active.kitty_images;
+    const image = images.imageById(1).?;
+    try std.testing.expect(image.data.isPending());
+    try std.testing.expectEqual(1, t.graphics.placements.items.len);
+    // Pixel edits on a pending image must fail before decoding the frame.
+    t.feed("\x1b_Ga=f,i=1,f=100,m=1;" ++ png[0..32] ++ "\x1b\\");
+    t.feed("\x1b_Gm=0;" ++ png[32..] ++ "\x1b\\");
+    try std.testing.expect(std.mem.indexOf(u8, t.pending.items, "EINVAL") != null);
+    try std.testing.expectEqual(0, Decoder.calls);
+    t.pending.clearRetainingCapacity();
+    t.feed("\x1b_Ga=q,f=100,i=1;" ++ png ++ "\x1b\\");
+    try std.testing.expectEqual(1, Decoder.calls);
+    try std.testing.expectEqualStrings("\x1b_Gi=1;OK\x1b\\", t.pending.items);
+    try std.testing.expectEqual(image.transmission, images.imageById(1).?.transmission);
+}
+
+test "source bytes follow Kitty eviction, replacement and reset without a viewer" {
+    const t = try Terminal.create(20, 4);
+    defer t.destroy();
+    t.vt.setKittyGraphicsSizeLimit(a, 4);
+    const sources = &t.stream.handler.sources;
+    t.feed("\x1b_Ga=t,i=1,f=24,s=1,v=1;/wAA\x1b\\");
+    try std.testing.expectEqual(1, sources.count());
+    const original = sources.keys()[0];
+    t.feed("\x1b_Ga=t,i=2,f=24,s=1,v=1;AP8A\x1b\\");
+    try std.testing.expect(!sources.contains(original));
+    try std.testing.expectEqual(1, sources.count());
+    t.feed("\x1b_Ga=t,i=2,f=24,s=1,v=1;AAD/\x1b\\");
+    try std.testing.expectEqual(1, sources.count());
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255 }, sources.values()[0].bytes);
+    t.feed("\x1bc");
+    try std.testing.expectEqual(0, sources.count());
 }
 
 test "a program's clipboard copy is kept until passed on, and reads are refused" {

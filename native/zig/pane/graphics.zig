@@ -1,10 +1,12 @@
 const std = @import("std");
 const vt = @import("ghostty-vt");
+const Handler = @import("kitty_images.zig").Handler;
 const unicode = vt.kitty.graphics.unicode;
 const a = @import("../os.zig").allocator;
 
 pub const Image = struct {
     id: []const u8,
+    slot: []const u8,
     width: u32,
     height: u32,
     format: u8,
@@ -12,6 +14,9 @@ pub const Image = struct {
 };
 pub const Placement = struct {
     image: Image,
+    // Only caller-assigned placements survive retransmission. Virtual
+    // placeholder runs may share an ID and are identified by their crop.
+    placement_id: u32 = 0,
     x: f64,
     y: f64,
     width: f64,
@@ -69,7 +74,7 @@ const VirtualPlacements = struct {
     }
 };
 
-/// Owns the pixels and placements of the last completed render, including
+/// Owns the source bytes and placements of the last completed render, including
 /// while the program replaces or deletes images in a synchronized update.
 pub const Snapshot = struct {
     assets: std.ArrayList(Asset) = .empty,
@@ -78,6 +83,7 @@ pub const Snapshot = struct {
     pub fn deinit(self: *Snapshot) void {
         for (self.assets.items) |asset| {
             a.free(asset.image.id);
+            a.free(asset.image.slot);
             a.free(asset.data);
         }
         self.assets.deinit(a);
@@ -85,14 +91,15 @@ pub const Snapshot = struct {
         self.* = .{};
     }
 
-    pub fn capture(self: *Snapshot, t: *vt.Terminal, identity: u64) !void {
+    pub fn capture(self: *Snapshot, handler: *const Handler, identity: u64) !void {
+        const t = handler.inner.terminal;
         const storage = &t.screens.active.kitty_images;
         var next: Snapshot = .{};
         errdefer next.deinit();
-        // Reuse unchanged pixels; a viewport or text update only rebuilds placements.
+        // Reuse unchanged sources; a viewport or text update only rebuilds placements.
         var images = storage.images.valueIterator();
         while (images.next()) |image| {
-            const data = image.data.bytes() orelse continue;
+            const source = handler.sources.get(image.transmission) orelse continue;
             var reused = false;
             for (self.assets.items, 0..) |asset, i| {
                 if (asset.generation != image.generation) continue;
@@ -104,12 +111,15 @@ pub const Snapshot = struct {
             if (reused) continue;
             const id = try std.fmt.allocPrint(a, "{x}-{x}", .{ identity, image.generation });
             errdefer a.free(id);
-            const pixels = try a.dupe(u8, data);
-            errdefer a.free(pixels);
+            // Each update gets a unique receipt but keeps the same screen-local slot.
+            const slot = try std.fmt.allocPrint(a, "{x}-{d}-{x}", .{ identity, @backingInt(t.screens.active_key), image.id });
+            errdefer a.free(slot);
+            const data = try a.dupe(u8, source.bytes);
+            errdefer a.free(data);
             try next.assets.append(a, .{
-                .image = .{ .id = id, .width = image.width, .height = image.height, .format = if (image.format == .rgb) 24 else 32, .bytes = data.len },
+                .image = .{ .id = id, .slot = slot, .width = image.width, .height = image.height, .format = source.format, .bytes = data.len },
                 .generation = image.generation,
-                .data = pixels,
+                .data = data,
             });
         }
         const pages = &t.screens.active.pages;
@@ -154,6 +164,7 @@ pub const Snapshot = struct {
                 if (asset.generation != image.generation) continue;
                 try next.placements.append(a, .{
                     .image = asset.image,
+                    .placement_id = if (entry.key_ptr.placement_id.tag == .external) entry.key_ptr.placement_id.id else 0,
                     .x = x,
                     .y = y,
                     .width = width,
@@ -210,11 +221,3 @@ pub const Snapshot = struct {
         return null;
     }
 };
-
-pub fn decodePng(alloc: std.mem.Allocator, data: []const u8) vt.sys.DecodeError!vt.sys.Image {
-    const decoded = @import("wuffs").png.decode(alloc, data) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => error.InvalidData,
-    };
-    return .{ .width = decoded.width, .height = decoded.height, .data = decoded.data };
-}
