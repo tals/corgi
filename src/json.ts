@@ -1,5 +1,9 @@
+/** Finds what can spell an integer past 2^53, but not a fraction's digits. A
+ * match inside a string only costs the slower parse. */
+const wide = /(?<![.\d])(?:[1-9]\d{16}|9\d{15})/;
 // Preserve the integer tokens used by Zig's u64 IDs, hashes and counters.
 export function parse(text: string): any {
+  if (!wide.test(text)) return JSON.parse(text);
   return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
     if (typeof value === "number" && !Number.isSafeInteger(value) && context?.source && /^-?\d+$/.test(context.source))
       return BigInt(context.source);
