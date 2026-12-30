@@ -1,16 +1,19 @@
 import type { Image, ImagePlacement } from "./pane/surface";
 import type { Cell } from "./fork_hero";
 import * as hostImages from "./host_images";
+import * as viewerNative from "./viewer_native";
 import { Rect } from "./layout";
 
 type Read = (id: string, offset: number) => Promise<string | null>;
 interface Asset {
   image: Image;
-  pixels: Uint8Array | null;
+  data?: Uint8Array;
+  pixels?: Uint8Array | null;
   used: boolean;
   loading: Promise<void>;
 }
 interface Drawing {
+  id: string;
   image: hostImages.Image;
   used: boolean;
 }
@@ -25,8 +28,7 @@ interface Crop {
   full_height: number;
 }
 /** Images belong to the viewer, with ids isolated from both child programs and
- * Corgi's own graphics. Only visible crops are sent to the host, one picture
- * each. */
+ * Corgi's own graphics. Whole images keep their original encoding. */
 export class Images {
   private assets = new Map<string, Asset>();
   private drawings = new Map<string, Drawing>();
@@ -51,36 +53,27 @@ export class Images {
       if (!crop) continue;
       let asset = this.assets.get(p.image.id);
       if (!asset) {
-        asset = { image: p.image, pixels: null, used: true, loading: Promise.resolve() };
+        asset = { image: p.image, used: true, loading: Promise.resolve() };
         this.assets.set(p.image.id, asset);
         const pending = asset;
         asset.loading = this.transfer.then(() => this.load(pending, read));
         this.transfer = asset.loading;
       }
       asset.used = true;
-      if (!asset.pixels) continue;
-      const key = JSON.stringify([
-        p.image.id,
-        p.source_x,
-        p.source_y,
-        p.source_width,
-        p.source_height,
-        crop.width,
-        crop.height,
-        crop.left,
-        crop.top,
-        crop.full_width,
-        crop.full_height,
-      ]);
+      // XXX: Remove for next protocol bump. Older daemons only send the generation.
+      const slot = p.image.slot ?? p.image.id;
+      const scaled = canScale(p, crop);
+      const key = scaled ? slot : cropKey(slot, p, crop);
+      // Keep the previous picture until the replacement can be drawn. A
+      // deletion still retires the drawing at the end of this frame.
       let drawing = this.drawings.get(key);
-      if (!drawing) {
-        const image = new hostImages.Image({
-          rgba: raster(asset.pixels, p, crop),
-          width: crop.width,
-          height: crop.height,
-        });
-        this.drawings.set(key, (drawing = { image, used: true }));
+      if (asset.data && drawing?.id !== p.image.id) {
+        const pixels = scaled ? { ...p.image, source: asset.data } : cropped(asset, p, crop);
+        if (!pixels) continue;
+        const image = new hostImages.Image(pixels);
+        this.drawings.set(key, (drawing = { id: p.image.id, image, used: true }));
       }
+      if (!drawing) continue;
       drawing.used = true;
       if (hidden) frame.keep(drawing.image);
       else {
@@ -92,6 +85,7 @@ export class Images {
           x: x % cell.width,
           y: y % cell.height,
           z: p.z,
+          ...(scaled ? { cols: p.width, rows: p.height, slice: true } : {}),
         });
       }
     }
@@ -112,25 +106,73 @@ export class Images {
   private async load(asset: Asset, read: Read): Promise<void> {
     const { image } = asset;
     if (this.assets.get(image.id) !== asset) return;
-    const channels = image.format === 24 ? 3 : image.format === 32 ? 4 : 0;
-    if (!channels || image.bytes !== image.width * image.height * channels || image.bytes > 10_000_000) return;
-    const pixels = new Uint8Array(image.bytes);
+    const { width, height, format, bytes, zlib } = image;
+    const size = width * height * (format === 24 ? 3 : 4);
+    if (
+      ![24, 32, 100].includes(format) ||
+      ![width, height, bytes].every(n => Number.isInteger(n) && n > 0) ||
+      width > 10000 ||
+      height > 10000 ||
+      size > 10_000_000 ||
+      bytes > 10_000_000 ||
+      (!zlib && format !== 100 && bytes !== size)
+    )
+      return;
+
+    const source = new Uint8Array(bytes);
     try {
-      for (let offset = 0; offset < pixels.length;) {
+      for (let offset = 0; offset < bytes;) {
         const chunk = await read(image.id, offset);
         if (this.assets.get(image.id) !== asset || chunk === null) return;
         const data = Buffer.from(chunk, "base64");
-        if (!data.length || offset + data.length > pixels.length) return;
-        pixels.set(data, offset);
+        if (!data.length || offset + data.length > bytes) return;
+        source.set(data, offset);
         offset += data.length;
       }
     } catch {
       // The image or pane can disappear while chunks are in flight.
       return;
     }
-    asset.pixels = pixels;
+    asset.data = source;
     this.wake();
   }
+}
+
+/** Let the terminal scale the original image directly onto whole cells.
+ * Partial cells still need exact pixel crops to stay inside the pane. */
+function canScale(p: ImagePlacement, crop: Crop): boolean {
+  return (
+    p.source_x === 0 &&
+    p.source_y === 0 &&
+    p.source_width === p.image.width &&
+    p.source_height === p.image.height &&
+    crop.width === crop.full_width &&
+    crop.height === crop.full_height &&
+    [p.x, p.y, p.width, p.height].every(Number.isInteger)
+  );
+}
+
+function cropKey(slot: string, p: ImagePlacement, crop: Crop): string {
+  return JSON.stringify([
+    slot,
+    p.source_x,
+    p.source_y,
+    p.source_width,
+    p.source_height,
+    crop.width,
+    crop.height,
+    crop.left,
+    crop.top,
+    crop.full_width,
+    crop.full_height,
+  ]);
+}
+
+function cropped(asset: Asset, p: ImagePlacement, crop: Crop): hostImages.Pixels | null {
+  if (asset.pixels === undefined) {
+    asset.pixels = p.image.format === 100 || p.image.zlib ? viewerNative.decodeImage(p.image, asset.data!) : asset.data;
+  }
+  return asset.pixels ? { rgba: raster(asset.pixels, p, crop), width: crop.width, height: crop.height } : null;
 }
 
 function clip(p: ImagePlacement, rect: Rect, cell: Cell): Crop | null {
@@ -150,7 +192,7 @@ function clip(p: ImagePlacement, rect: Rect, cell: Cell): Crop | null {
  * native size avoids rounding a partial cell up over a divider or overlay. */
 function raster(data: Uint8Array, p: ImagePlacement, crop: Crop): Uint8Array {
   const out = new Uint8Array(crop.width * crop.height * 4);
-  const channels = p.image.format / 8;
+  const channels = p.image.format === 24 ? 3 : 4;
   for (let y = 0; y < crop.height; y++) {
     const sy = Math.max(
       p.source_y,

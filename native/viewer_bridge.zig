@@ -20,6 +20,11 @@ pub export fn viewer_take(dst: [*]u8, cap: usize) i64 {
     return @intCast(bytes.len);
 }
 
+pub export fn viewer_decode_image(src: [*]const u8, len: usize, format: u8, zlib: bool, width: u32, height: u32, dst: [*]u8, cap: usize) bool {
+    pane.kitty_images.decode(src[0..len], format, zlib, width, height, dst[0..cap]) catch return false;
+    return true;
+}
+
 /// Positioned row bytes and cursor controls, without a JSON round trip.
 /// Bit positions follow Modes' boolean fields, with paste_events at bit 7.
 pub export fn viewer_receive_frame(t: *pane.Terminal, data: [*]const u8, len: usize, cols: u16, rows: u16, flags: u32, kitty: u32, mouse_event: u32, mouse_format: u32, full_reset: bool, dirty_rows: [*]const u16, dirty_count: usize) i32 {

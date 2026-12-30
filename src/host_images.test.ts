@@ -266,3 +266,15 @@ test("the differ writes the pictures' changes in the frame's update, and all of 
     d.destroy();
   }
 });
+
+test("a scaled pane image leaves the exact covered cells clear, even at subpixel source sizes", () => {
+  const frame = new hostImages.FrameImages(cell),
+    image = dot(1, 2);
+  frame.show(image, { col: 1, row: 1, cols: 6, rows: 4, slice: true, z: -1 });
+  frame.cover(new Rect(2, 1, 4, 2));
+  frame.coverAll(new Rect(1, 3, 6, 2));
+  expect(frame.commands()).toBe(
+    `\x1b[2;2H\x1b_Ga=p,i=${image.id},p=1,x=0,y=0,w=1,h=1,c=1,r=2,z=-1,C=1,q=1\x1b\\` +
+      `\x1b[2;7H\x1b_Ga=p,i=${image.id},p=2,x=0,y=0,w=1,h=1,c=1,r=2,z=-1,C=1,q=1\x1b\\`,
+  );
+});

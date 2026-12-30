@@ -256,7 +256,7 @@ test("every agent view a snapshot carries lists the same fields", () => {
 test("the viewer wire matches viewer_version.version", async () => {
   expect(protocol.viewer_version).toBe(4);
   expect(createHash("sha256").update(schemas.viewer).digest("hex")).toBe(
-    "2a51d64882d5d03ae1694ddf1ec1abca8d9f71050a503f6928a07ec5f5c45814",
+    "2257a0e3803d4f1078b8a5a48ef3cdfe465fdccb8723239fbfdef157fb1dde3f",
   );
   const { server, client, dispose } = fixture();
   let view: any;
@@ -267,6 +267,7 @@ test("the viewer wire matches viewer_version.version", async () => {
   client.viewer_id = 1;
   client.view_workspace = 1;
   try {
+    server.runtime.pane(1)!.displayed().feed("\x1b_Ga=T,f=24,s=1,v=1,i=71,C=1,q=2;/wAA\x1b\\");
     await viewer.sync(
       server,
       client,
@@ -286,6 +287,7 @@ test("the viewer wire matches viewer_version.version", async () => {
     );
     validate(schemas.viewer, { view }, "partial");
     expect(view.surfaces).toHaveLength(1);
+    expect(view.surfaces[0].surface.images).toHaveLength(1);
     expect(view.surfaces[0].surface.lines.join("\n")).toContain("schema boundary");
     expect(() => validate(schemas.viewer, { view: { ...view, viewer_protocol: -1 } }, "partial")).toThrow();
   } finally {

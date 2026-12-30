@@ -69,7 +69,7 @@ function fixture() {
         ...surface,
         images: surface.images?.map(placement => ({
           ...placement,
-          image: { ...placement.image, id: "terminal-local" },
+          image: { ...placement.image, id: "terminal-local", slot: "terminal-local" },
         })),
       };
     };

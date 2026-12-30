@@ -2,6 +2,10 @@ import type { Terminal } from "./terminal";
 import type { Wire } from "../protocol";
 export interface Image {
   id: string;
+  /** The same Kitty id on the same terminal screen, across replacements. */
+  slot?: string;
+  /** The original Kitty payload can itself have an outer zlib wrapper. */
+  zlib?: boolean;
   width: number;
   height: number;
   format: number;

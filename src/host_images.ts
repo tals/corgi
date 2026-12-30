@@ -7,9 +7,11 @@
 import type { Cell } from "./fork_hero";
 import { Rect } from "./layout";
 
-/** Pixels in a form Kitty takes: PNG, or raw RGBA rows. A PNG may carry an
- * animation, which hosts that can't play show as its first frame. */
-export type Pixels = { png: Uint8Array; animation?: Animation } | { rgba: Uint8Array; width: number; height: number };
+/** Corgi's own PNGs and RGBA rows, or a pane program's original Kitty payload. */
+export type Pixels =
+  | { png: Uint8Array; animation?: Animation }
+  | { rgba: Uint8Array; width: number; height: number }
+  | { source: Uint8Array; width: number; height: number; format: number; zlib?: boolean };
 export interface Animation {
   /** How long the first frame shows, in ms. */
   delay: number;
@@ -29,6 +31,8 @@ export interface Place {
   region?: Rect;
   cols?: number;
   rows?: number;
+  /** Allow cutting a cell-aligned scaled image at the nearest source pixel. */
+  slice?: boolean;
   z?: number;
   /** It belongs to a card drawn over the rest: only what `coverAll`
    * covers cuts it. */
@@ -51,7 +55,7 @@ export class Image {
   /** The host refused it; frames go without. */
   failed = false;
   constructor(readonly pixels: Pixels) {
-    if ("rgba" in pixels) [this.width, this.height] = [pixels.width, pixels.height];
+    if (!("png" in pixels)) [this.width, this.height] = [pixels.width, pixels.height];
     else {
       // A PNG's size follows its header.
       const png = pixels.png,
@@ -132,20 +136,24 @@ export class FrameImages {
         out.push({ image, row: at.row, col: at.col, keys: region(at.region) + offset(at.x ?? 0, at.y ?? 0) + tail });
         continue;
       }
-      // A scaled picture can't be cut by the pixel: it is left out.
-      if (scaled) continue;
+      if (scaled && !at.slice) continue;
       let pieces = [area];
       for (const hole of holes) pieces = pieces.flatMap(piece => piece.cut(hole));
-      for (const piece of pieces)
+      for (const piece of pieces) {
+        const crop = scaled
+          ? scaledCrop(source, area, piece)
+          : new Rect(source.x + piece.x - left, source.y + piece.y - top, piece.w, piece.h);
         out.push({
           image,
           row: Math.floor(piece.y / height),
           col: Math.floor(piece.x / width),
           keys:
-            region(new Rect(source.x + piece.x - left, source.y + piece.y - top, piece.w, piece.h)) +
+            region(crop) +
             offset(piece.x % width, piece.y % height) +
-            tail,
+            (scaled ? `,c=${piece.w / width},r=${piece.h / height}` : "") +
+            `,z=${at.z ?? 1}`,
         });
+      }
     }
     return (this.cut = out);
   }
@@ -155,6 +163,19 @@ export class FrameImages {
       .map((p, i) => place(p, i + 1))
       .join("");
   }
+}
+function scaledCrop(source: Rect, area: Rect, piece: Rect): Rect {
+  const x = (px: number) => Math.round(((px - area.x) * source.w) / area.w);
+  const y = (py: number) => Math.round(((py - area.y) * source.h) / area.h);
+  // Even one source pixel can span several cells.
+  const left = Math.min(source.w - 1, x(piece.x)),
+    top = Math.min(source.h - 1, y(piece.y));
+  return new Rect(
+    source.x + left,
+    source.y + top,
+    Math.max(1, x(piece.x + piece.w) - left),
+    Math.max(1, y(piece.y + piece.h) - top),
+  );
 }
 const overlap = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 const region = (r: Rect | undefined) => (r ? `,x=${r.x},y=${r.y},w=${r.w},h=${r.h}` : "");
@@ -263,6 +284,11 @@ export class Store {
 const retry_ms = 10_000;
 
 function transmit(id: number, pixels: Pixels): string {
+  if ("source" in pixels) {
+    const { format, width, height, zlib, source } = pixels;
+    const size = format === 100 ? "" : `,s=${width},v=${height}`;
+    return chunks(`a=t,t=d,f=${format}${size}${zlib ? ",o=z" : ""},i=${id}`, source);
+  }
   if ("rgba" in pixels) return chunks(`a=t,t=d,f=32,s=${pixels.width},v=${pixels.height},i=${id}`, pixels.rgba);
   let out = chunks(`a=t,t=d,f=100,i=${id}`, pixels.png);
   const animation = pixels.animation;
