@@ -396,6 +396,48 @@ test("replacing a Kitty image keeps the previous frame until the host can swap i
   }
 });
 
+test("a clipped replacement can change source size without blanking or spilling out of its pane", async () => {
+  const child = Terminal.create(20, 5),
+    images = new Images(() => {}),
+    store = new hostImages.Store(),
+    cell = { width: 8, height: 16 };
+  const put = (w: number, h: number, color: number) =>
+    child.feed(
+      command(
+        `a=T,f=24,s=${w},v=${h},o=z,i=71,c=4,r=2,C=1,q=2`,
+        deflateSync(Buffer.alloc(w * h * 3, color)).toString("base64"),
+      ),
+    );
+  const draw = (width = 2) => {
+    images.begin();
+    images.draw(store.frame(cell), pictures(child), new Rect(0, 0, width, 2), cell, read(child));
+    images.end();
+    return store.present();
+  };
+  const expectColumn = (send: string, color: number) => {
+    const rgba = Buffer.alloc(8 * 32 * 4, Buffer.from([color, color, color, 255]));
+    expect(send).toContain("f=32,s=8,v=32,");
+    expect(send).toContain(`;${rgba.toString("base64")}\x1b`);
+  };
+  try {
+    put(320, 144, 42);
+    draw();
+    await images.settled();
+    expect(draw().send).toContain("f=32,s=16,v=32,");
+    put(960, 576, 255);
+    expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+    // The viewer can resize before the replacement arrives.
+    expectColumn(draw(1).send, 42);
+    await images.settled();
+    const replaced = draw(1);
+    expectColumn(replaced.send, 255);
+    expect(replaced.draw).toContain("a=p,");
+    expect(replaced.free).toContain("a=d,d=I,");
+  } finally {
+    child.destroy();
+  }
+});
+
 test("Kitty probes validate the entire PNG without touching a stored or in-flight image", () =>
   using(t => {
     const pending = () => t.native({ op: "takePending" });

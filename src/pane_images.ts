@@ -7,13 +7,16 @@ import { Rect } from "./layout";
 type Read = (id: string, offset: number) => Promise<string | null>;
 interface Asset {
   image: Image;
-  data?: hostImages.Source;
-  pixels?: Uint8Array | null;
+  ready?: Picture;
   used: boolean;
   loading: Promise<void>;
 }
-interface Drawing {
+interface Picture {
   id: string;
+  data: hostImages.Source;
+  pixels?: Uint8Array | null;
+}
+interface Drawing {
   image: hostImages.Image;
   used: boolean;
 }
@@ -51,29 +54,30 @@ export class Images {
     for (const p of placements) {
       const crop = clip(p, rect, cell);
       if (!crop) continue;
-      let asset = this.assets.get(p.image.id);
-      if (!asset) {
-        asset = { image: p.image, used: true, loading: Promise.resolve() };
-        this.assets.set(p.image.id, asset);
+      // XXX: Remove for next protocol bump. Older daemons only send the generation.
+      const slot = p.image.slot ?? p.image.id;
+      let asset = this.assets.get(slot);
+      if (asset?.image.id !== p.image.id) {
+        // Keep the last complete picture through replacements, even if the
+        // source size or visible crop changes during the transfer.
+        asset = { image: p.image, ready: asset?.ready, used: true, loading: Promise.resolve() };
+        this.assets.set(slot, asset);
         const pending = asset;
-        asset.loading = this.transfer.then(() => this.load(pending, read));
+        asset.loading = this.transfer.then(() => this.load(slot, pending, read));
         this.transfer = asset.loading;
       }
       asset.used = true;
-      // XXX: Remove for next protocol bump. Older daemons only send the generation.
-      const slot = p.image.slot ?? p.image.id;
-      const scaled = canScale(p, crop);
-      const key = scaled ? slot : cropKey(slot, p, crop);
-      // Keep the previous picture until the replacement can be drawn. A
-      // deletion still retires the drawing at the end of this frame.
+      const picture = asset.ready;
+      if (!picture) continue;
+      const source = canScale(p, crop) ? null : sourceRect(p, picture.data);
+      const key = source ? cropKey(picture.id, source, crop) : picture.id;
       let drawing = this.drawings.get(key);
-      if (asset.data && drawing?.id !== p.image.id) {
-        const pixels = scaled ? asset.data : cropped(asset, p, crop);
+      if (!drawing) {
+        const pixels = source ? cropped(picture, source, crop) : picture.data;
         if (!pixels) continue;
-        const image = new hostImages.Image(pixels);
-        this.drawings.set(key, (drawing = { id: p.image.id, image, used: true }));
+        drawing = { image: new hostImages.Image(pixels), used: true };
+        this.drawings.set(key, drawing);
       }
-      if (!drawing) continue;
       drawing.used = true;
       if (hidden) frame.keep(drawing.image);
       else {
@@ -85,7 +89,7 @@ export class Images {
           x: x % cell.width,
           y: y % cell.height,
           z: p.z,
-          ...(scaled ? { cols: p.width, rows: p.height, slice: true } : {}),
+          ...(!source ? { cols: p.width, rows: p.height, slice: true } : {}),
         });
       }
     }
@@ -103,9 +107,9 @@ export class Images {
   async settled(): Promise<void> {
     await Promise.all([...this.assets.values()].map(asset => asset.loading));
   }
-  private async load(asset: Asset, read: Read): Promise<void> {
+  private async load(slot: string, asset: Asset, read: Read): Promise<void> {
     const { image } = asset;
-    if (this.assets.get(image.id) !== asset) return;
+    if (this.assets.get(slot) !== asset) return;
     const { width, height, bytes } = image;
     const zlib = (image.format & 0x80) !== 0;
     const format = image.format & 0x7f;
@@ -128,7 +132,7 @@ export class Images {
     try {
       for (let offset = 0; offset < bytes;) {
         const chunk = await read(image.id, offset);
-        if (this.assets.get(image.id) !== asset || chunk === null) return;
+        if (this.assets.get(slot) !== asset || chunk === null) return;
         const data = Buffer.from(chunk, "base64");
         if (!data.length || offset + data.length > bytes) return;
         source.set(data, offset);
@@ -138,7 +142,7 @@ export class Images {
       // The image or pane can disappear while chunks are in flight.
       return;
     }
-    asset.data = { source, width, height, format, zlib };
+    asset.ready = { id: image.id, data: { source, width, height, format, zlib } };
     this.wake();
   }
 }
@@ -157,28 +161,27 @@ function canScale(p: ImagePlacement, crop: Crop): boolean {
   );
 }
 
-function cropKey(slot: string, p: ImagePlacement, crop: Crop): string {
-  return JSON.stringify([
-    slot,
-    p.source_x,
-    p.source_y,
-    p.source_width,
-    p.source_height,
-    crop.width,
-    crop.height,
-    crop.left,
-    crop.top,
-    crop.full_width,
-    crop.full_height,
-  ]);
+function sourceRect(p: ImagePlacement, data: hostImages.Source): Rect {
+  const region = new Rect(p.source_x, p.source_y, p.source_width, p.source_height);
+  if (data.width === p.image.width && data.height === p.image.height) return region;
+  // The placement describes the incoming image. Apply the same crop to the previous one.
+  return hostImages.scaledCrop(
+    new Rect(0, 0, data.width, data.height),
+    new Rect(0, 0, p.image.width, p.image.height),
+    region,
+  );
 }
 
-function cropped(asset: Asset, p: ImagePlacement, crop: Crop): hostImages.Pixels | null {
-  const data = asset.data!;
-  if (asset.pixels === undefined)
-    asset.pixels = data.format === 100 || data.zlib ? viewerNative.decodeImage(data) : data.source;
-  return asset.pixels
-    ? { rgba: raster(asset.pixels, data.format === 24 ? 3 : 4, p, crop), width: crop.width, height: crop.height }
+function cropKey(id: string, source: Rect, crop: Crop): string {
+  return JSON.stringify([id, source, crop.width, crop.height, crop.left, crop.top, crop.full_width, crop.full_height]);
+}
+
+function cropped(picture: Picture, source: Rect, crop: Crop): hostImages.Pixels | null {
+  const { data } = picture;
+  if (picture.pixels === undefined)
+    picture.pixels = data.format === 100 || data.zlib ? viewerNative.decodeImage(data) : data.source;
+  return picture.pixels
+    ? { rgba: raster(picture.pixels, data, source, crop), width: crop.width, height: crop.height }
     : null;
 }
 
@@ -197,35 +200,30 @@ function clip(p: ImagePlacement, rect: Rect, cell: Cell): Crop | null {
 
 /** Resample the visible source rectangle into exact host pixels. Sending it at
  * native size avoids rounding a partial cell up over a divider or overlay. */
-function raster(data: Uint8Array, channels: number, p: ImagePlacement, crop: Crop): Uint8Array {
+function raster(data: Uint8Array, image: hostImages.Source, source: Rect, crop: Crop): Uint8Array {
+  const channels = image.format === 24 ? 3 : 4;
   const out = new Uint8Array(crop.width * crop.height * 4);
   for (let y = 0; y < crop.height; y++) {
     const sy = Math.max(
-      p.source_y,
-      Math.min(
-        p.source_y + p.source_height - 1,
-        p.source_y + ((y + crop.top + 0.5) * p.source_height) / crop.full_height - 0.5,
-      ),
+      source.y,
+      Math.min(source.y + source.h - 1, source.y + ((y + crop.top + 0.5) * source.h) / crop.full_height - 0.5),
     );
     const y0 = Math.floor(sy),
-      y1 = Math.min(y0 + 1, p.source_y + p.source_height - 1),
+      y1 = Math.min(y0 + 1, source.y + source.h - 1),
       fy = sy - y0;
     for (let x = 0; x < crop.width; x++) {
       const sx = Math.max(
-        p.source_x,
-        Math.min(
-          p.source_x + p.source_width - 1,
-          p.source_x + ((x + crop.left + 0.5) * p.source_width) / crop.full_width - 0.5,
-        ),
+        source.x,
+        Math.min(source.x + source.w - 1, source.x + ((x + crop.left + 0.5) * source.w) / crop.full_width - 0.5),
       );
       const x0 = Math.floor(sx),
-        x1 = Math.min(x0 + 1, p.source_x + p.source_width - 1),
+        x1 = Math.min(x0 + 1, source.x + source.w - 1),
         fx = sx - x0;
       const positions = [
-        (y0 * p.image.width + x0) * channels,
-        (y0 * p.image.width + x1) * channels,
-        (y1 * p.image.width + x0) * channels,
-        (y1 * p.image.width + x1) * channels,
+        (y0 * image.width + x0) * channels,
+        (y0 * image.width + x1) * channels,
+        (y1 * image.width + x0) * channels,
+        (y1 * image.width + x1) * channels,
       ];
       const weights = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
       const dest = (y * crop.width + x) * 4;

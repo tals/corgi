@@ -169,7 +169,8 @@ export class FrameImages {
       .join("");
   }
 }
-function scaledCrop(source: Rect, area: Rect, piece: Rect): Rect {
+/** Map a visible part of a scaled image back to whole source pixels. */
+export function scaledCrop(source: Rect, area: Rect, piece: Rect): Rect {
   const x = (px: number) => Math.round(((px - area.x) * source.w) / area.w);
   const y = (py: number) => Math.round(((py - area.y) * source.h) / area.h);
   // Even one source pixel can span several cells.
