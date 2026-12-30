@@ -361,30 +361,6 @@ function contains(collection: any, item: any) {
   if (collection instanceof Set || collection instanceof Map) return collection.has(item);
   return Object.hasOwn(collection, item);
 }
-// Each concurrent case runs a whole Corgi, and a bare `bun test` starts 20 at once.
-export function slotLimit(env: Record<string, string | undefined> = process.env) {
-  const value = Math.floor(Number(env.CORGI_TEST_CONCURRENCY));
-  return Number.isFinite(value) && value > 0 ? value : 2;
-}
-function semaphore(limit: number) {
-  let free = limit;
-  const waiters: (() => void)[] = [];
-  return async (run: () => Promise<void>) => {
-    if (free > 0) free--;
-    else await new Promise<void>(resolve => waiters.push(resolve));
-    try {
-      await run();
-    } finally {
-      const next = waiters.shift();
-      if (next) next();
-      else free++;
-    }
-  };
-}
-const globalSlot = semaphore(slotLimit());
-export function inSlot(run: () => Promise<void>) {
-  return globalSlot(run);
-}
 export function registerCase(
   name: string,
   Suite: new () => TestCase,
@@ -395,8 +371,6 @@ export function registerCase(
     skipTests?: Record<string, string>;
     /** Cases share no state beyond their own runtime, so they may overlap. */
     concurrent?: boolean;
-    /** Optional per-suite cap below the global concurrency limit (e.g. heavy multi-daemon suites on macOS). */
-    maxConcurrency?: number;
     /** Slow tests to register first so concurrent suites avoid tail stragglers. */
     first?: string[];
   } = {},
@@ -416,10 +390,6 @@ export function registerCase(
       pb = priority.get(b) ?? Infinity;
     return pa !== pb ? pa - pb : a < b ? -1 : a > b ? 1 : 0;
   });
-  const suiteSlot =
-    options.concurrent && options.maxConcurrency && options.maxConcurrency > 0
-      ? semaphore(options.maxConcurrency)
-      : null;
   describe(name, () => {
     for (const method of ordered) {
       const register =
@@ -444,11 +414,7 @@ export function registerCase(
           }
         }
       };
-      register(
-        method,
-        options.concurrent ? () => (suiteSlot ? suiteSlot(() => inSlot(run)) : inSlot(run)) : run,
-        options.timeout ?? 120_000,
-      );
+      register(method, run, options.timeout ?? 120_000);
     }
     afterAll(async () => {
       const { drainViewerPool } = await import("./viewer_client");

@@ -30,7 +30,7 @@ async function execute(directory: string, args: string[], env: NodeJS.ProcessEnv
 }
 
 function runner(directory: string) {
-  for (const file of ["tests/run.ts", "tests/progress.ts", "scripts/process_scope.ts"]) {
+  for (const file of ["tests/run.ts", "tests/progress.ts", "tests/schedule.ts", "scripts/process_scope.ts"]) {
     mkdirSync(join(directory, file, ".."), { recursive: true });
     writeFileSync(join(directory, file), readFileSync(join(import.meta.dir, "..", file)));
   }
@@ -168,6 +168,38 @@ test("timeout", async () => { await Bun.sleep(200); }, 10);
     cleanup();
   }
 });
+
+test("Bun schedules concurrent cases at the batch limit and records every batch", async () => {
+  const { directory, cleanup } = fixture();
+  try {
+    runner(directory);
+    for (const name of ["remote", "updates"]) {
+      writeFileSync(
+        join(directory, "tests", name + ".test.ts"),
+        `import { test, afterAll, expect } from "bun:test";
+let active = 0, peak = 0;
+for (let i = 0; i < 6; i++) test.concurrent(String(i), async () => {
+  peak = Math.max(peak, ++active);
+  await new Promise(resolve => setImmediate(resolve));
+  active--;
+});
+afterAll(() => expect(peak).toBe(${name === "remote" && process.platform === "darwin" ? 2 : 4}));
+`,
+      );
+    }
+    const summary = join(directory, "summary.md");
+    const run = await execute(directory, ["tests/run.ts", "--jobs", "1"], {
+      CORGI_TEST_CONCURRENCY: "4",
+      GITHUB_STEP_SUMMARY: summary,
+    });
+    expect(run.code).toBe(0);
+    expect(readFileSync(summary, "utf8")).toContain("12 passed · 0 failed · 0 skipped");
+    const timings = JSON.parse(readFileSync(join(directory, ".zig-cache/integration-timings/local.json"), "utf8"));
+    expect(Object.keys(timings.files).sort()).toEqual(["tests/remote.test.ts", "tests/updates.test.ts"]);
+  } finally {
+    cleanup();
+  }
+}, 20_000);
 
 test("runner retries failed files alone and reports recovery without counting a nested describe twice", async () => {
   const { directory, cleanup } = fixture();

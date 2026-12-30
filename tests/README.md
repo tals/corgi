@@ -13,6 +13,12 @@ bun integration.ts        # or: bun run tests/run.ts
 The wrapper selects suites and runs them with Bun's `--parallel` worker pool
 and file isolation (`--jobs N`, default a quarter of the cores, at most 2) and
 adaptive per-worker test concurrency (`--max-concurrency`, up to 4).
+Set `CORGI_TEST_CONCURRENCY` to override the per-worker limit. On macOS,
+`remote` and `remote_faults` run in a separate batch if the limit exceeds
+two, so each worker runs at most two of these multi-daemon cases at once.
+Publishing runs `bun integration.ts release updates --jobs 1` so installer
+tests and daemon upgrades never overlap.
+
 `--list` lists eligible files before sharding; `--shard K/N` partitions suites
 by cached duration using longest-processing-time bin-packing. `--retry` reruns
 failed files once more, alone in fresh processes, and reports recovered suites
@@ -63,13 +69,14 @@ if the run takes longer, it shows `past estimate` until completion. It estimates
 test execution only, excluding build and cleanup time.
 
 Cases within a suite run one at a time unless the suite registers with
-`registerCase(..., { concurrent: true })`. Under a bare `bun test`, concurrent
-suites run at most two cases at a time; `tests/run.ts` scales up to four per
-worker based on available cores. Only mark suites whose cases share nothing
-beyond their own runtime and do not depend on tight timing. Each runtime
-uses a temporary home, provider settings, and socket; mock providers make no
-model requests. A test failure is not converted into a skip if Unix sockets or
-PTYs are unavailable in the execution environment.
+`registerCase(..., { concurrent: true })`. A direct `bun test` bypasses the runner's
+limits and defaults to 20 concurrent cases. Use `bun integration.ts` or set
+`--max-concurrency` explicitly when running these suites directly.
+Only mark suites whose cases share nothing beyond their own runtime
+and do not depend on tight timing. Each runtime uses a temporary home,
+provider settings, and socket. Mock providers make no model requests.
+A test failure is not converted into a skip if Unix sockets or PTYs are
+unavailable in the execution environment.
 
 ```sh
 bun run tests/run.ts --list

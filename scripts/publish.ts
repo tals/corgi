@@ -742,9 +742,9 @@ async function main() {
         await runCommand([process.execPath, "typecheck.ts", "--ci"]);
         step("Running unit tests");
         await runCommand([process.execPath, "test", "./src"]);
-        // The updater suite runs copies of the test build as two releases.
+        // Keep the installer's shell tests separate from concurrent daemon upgrades.
         step("Running release and updater tests");
-        await runCommand([process.execPath, "test", "./tests/release.test.ts", "./tests/updates.test.ts"]);
+        await runCommand([process.execPath, "integration.ts", "release", "updates", "--jobs", "1"]);
       }
       await mkdir(out, { recursive: true });
       const signer: Signer | null =

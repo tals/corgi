@@ -577,7 +577,6 @@ class RemoteFaults extends Remote {
 registerCase("SSH machine faults", RemoteFaults, {
   timeout: 90_000,
   concurrent: true,
-  maxConcurrency: process.platform === "darwin" ? 2 : undefined,
   skip: remoteSkip,
   first: [
     "test_raising_latency_then_reconnecting_keeps_local_navigation_responsive",
