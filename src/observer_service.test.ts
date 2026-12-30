@@ -802,6 +802,69 @@ test.each(news)("a usage result with $name is a change, and one that repeats it 
   expect(item.shows(f)).toEqual(item.as);
   expect(await f.poll(item.after())).toBe(false);
 });
+/** Conversations with one model. `pass` applies what each transcript says, that it last
+ * compacted at a size or, at 0n, never, and says which of them counted as a change. */
+function sharing() {
+  const f = counted(),
+    /** Another conversation a pane shows, without which it would be forgotten. */
+    shown = (session: string) => {
+      const pane = new Pane(f.server.runtime.panes.length + 1, f.pane.terminal, "/tmp"),
+        actor = f.registry.get("claude", session);
+      pane.attachment.select(actor);
+      f.server.runtime.panes.push(pane);
+      return actor;
+    },
+    ids = [f.actor.id, shown("second").id];
+  return {
+    ...f,
+    shown,
+    learned: () => f.registry.compaction_points.get("one"),
+    pass: async (...sizes: bigint[]) => {
+      const changes: boolean[] = [];
+      for (const [i, auto_compaction] of sizes.entries())
+        changes.push(await f.poll({ actor: ids[i], context: reading({ model: model("one"), auto_compaction }) }));
+      return changes;
+    },
+  };
+}
+test("conversations that compacted at different sizes stop changing what their model learned", async () => {
+  const f = sharing();
+  expect(await f.pass(80n, 90n)).toEqual([true, true]);
+  for (let i = 0; i < 3; i++) {
+    expect(await f.pass(80n, 90n)).toEqual([false, false]);
+    expect(f.learned()).toBe(90n);
+  }
+});
+test("a new compaction in either conversation is what their model learned last", async () => {
+  const f = sharing();
+  await f.pass(80n, 90n);
+  expect(await f.pass(70n, 90n)).toEqual([true, false]);
+  expect(f.learned()).toBe(70n);
+  expect(await f.pass(70n, 95n)).toEqual([false, true]);
+  expect(f.learned()).toBe(95n);
+  // A transcript read afresh has no compaction yet, which is no news of the model.
+  expect(await f.pass(0n, 95n)).toEqual([false, false]);
+  expect(f.learned()).toBe(95n);
+});
+test("a conversation that never compacted shows the size its model learned last", async () => {
+  const f = sharing(),
+    fresh = f.shown("fresh"),
+    limit = () => fresh.context.view(f.registry.compaction_points).compacts_at,
+    say = () => f.poll({ actor: fresh.id, context: reading({ model: model("one"), used: 5n, window: 100n, at: 5 }) });
+  await say();
+  expect(limit()).toBe(0n);
+  await f.pass(80n, 90n);
+  await say();
+  expect(limit()).toBe(90n);
+  await f.pass(70n, 90n);
+  expect(limit()).toBe(70n);
+});
+test("a compaction read before its model is known is learned once the model is", async () => {
+  const f = counted();
+  await f.poll({ context: reading({ auto_compaction: 80n }) });
+  expect(await f.poll({ context: reading({ model: model("one"), auto_compaction: 80n }) })).toBe(true);
+  expect(f.registry.compaction_points.get("one")).toBe(80n);
+});
 test("every token counted while away is a change, the same count twice too", async () => {
   const f = counted(),
     delta = () => new Counts({ input: 3n, tokens_known: true });

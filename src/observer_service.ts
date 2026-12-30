@@ -523,7 +523,12 @@ function applyUsage(server: Server, workers: Workers) {
     if (!actor.model_from_hook && result.model.id.len) actor.model = result.model;
     if (!actor.headless_usage) actor.live_usage = result.live;
     actor.observeContext(result.context);
-    runtime.conversations.compaction_points.learn(model, result.context.auto_compaction);
+    // Conversations with one model repeat the compactions they had, and would
+    // overwrite each other's every pass; only a new one is learned.
+    if (model && result.context.auto_compaction !== actor.compacted_at) {
+      actor.compacted_at = result.context.auto_compaction;
+      runtime.conversations.compaction_points.learn(model, actor.compacted_at);
+    }
     const continuation = adapter(actor.provider()).transcript?.continuation;
     if (result.continued.len && continuation && result.continued.text() !== actor.state.sessionId()) {
       const known = runtime.conversations.items.length,
