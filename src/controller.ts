@@ -4346,7 +4346,7 @@ export class Controller {
     if (this.name_dialog instanceof newWorkspace.Dialog && this.name_dialog.choosing) this.name_dialog.closeMachines();
     this.name_dialog = null;
   }
-  /** How long the viewer waits between frames: a display frame while a
+  /** How long an active viewer nobody is using waits between frames: a display frame while a
    * sidebar row glides to another group, 30 ms while overlays, fades or drag
    * scrolling run, and otherwise the corgi's own pace. */
   frameDelay(): number {
