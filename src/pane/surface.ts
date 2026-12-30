@@ -12,6 +12,8 @@ export interface Image {
 }
 export interface ImagePlacement {
   image: Image;
+  /** The program’s placement ID, or zero for anonymous placements and placeholder runs. */
+  placement_id?: number;
   x: number;
   y: number;
   width: number;

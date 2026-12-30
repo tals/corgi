@@ -7,14 +7,15 @@ import { Rect } from "./layout";
 type Read = (id: string, offset: number) => Promise<string | null>;
 interface Asset {
   image: Image;
-  ready?: Picture;
+  received?: hostImages.Source;
+  displayed?: Picture;
   used: boolean;
   loading: Promise<void>;
 }
 interface Picture {
   id: string;
   data: hostImages.Source;
-  regions: Map<string, Rect>;
+  regions: Map<number | string, Rect>;
   pixels?: Uint8Array | null;
 }
 interface Drawing {
@@ -59,24 +60,23 @@ export class Images {
       const slot = p.image.slot ?? p.image.id;
       let asset = this.assets.get(slot);
       if (asset?.image.id !== p.image.id) {
-        // Keep the last complete picture through replacements, even if the
-        // source size or visible crop changes during the transfer.
-        asset = { image: p.image, ready: asset?.ready, used: false, loading: Promise.resolve() };
+        asset = { image: p.image, displayed: asset?.displayed, used: false, loading: Promise.resolve() };
         this.assets.set(slot, asset);
         const pending = asset;
         asset.loading = this.transfer.then(() => this.load(slot, pending, read));
         this.transfer = asset.loading;
       }
-      const picture = asset.ready;
+      // A completed transfer can be overtaken before the next draw. Only
+      // replace the previous picture when we can also place the new one.
+      if (asset.received) {
+        asset.displayed = { id: p.image.id, data: asset.received, regions: new Map() };
+        asset.received = undefined;
+      }
+      const picture = asset.displayed;
       if (!asset.used && picture?.id === p.image.id) picture.regions.clear();
       asset.used = true;
       if (!picture) continue;
-      // Source coordinates belong to a particular picture. Applying the next
-      // crop to it could reveal pixels the program never placed.
-      const target = `${p.x},${p.y},${p.z}`;
-      if (picture.id === p.image.id)
-        picture.regions.set(target, new Rect(p.source_x, p.source_y, p.source_width, p.source_height));
-      const source = picture.regions.get(target);
+      const source = sourceRect(p, picture);
       if (!source) continue;
       const scaled = canScale(p, crop, source, picture.data);
       const key = scaled ? picture.id : cropKey(picture.id, source, crop);
@@ -151,9 +151,28 @@ export class Images {
       // The image or pane can disappear while chunks are in flight.
       return;
     }
-    asset.ready = { id: image.id, data: { source, width, height, format, zlib }, regions: new Map() };
+    asset.received = { source, width, height, format, zlib };
     this.wake();
   }
+}
+
+/** Source coordinates belong to the displayed picture. An incoming crop
+ * could reveal pixels the program never placed. Match by Kitty placement
+ * ID, or by the relative source region for anonymous and placeholder runs. */
+function sourceRect(p: ImagePlacement, picture: Picture): Rect | undefined {
+  const { image, source_x: x, source_y: y, source_width: w, source_height: h } = p;
+  const key = p.placement_id || [x / image.width, y / image.height, w / image.width, h / image.height].join(",");
+  if (picture.id === image.id) {
+    const region = new Rect(x, y, w, h);
+    picture.regions.set(key, region);
+    return region;
+  }
+  // A single anonymous placement can change its crop as well as its position.
+  if (!p.placement_id && picture.regions.size === 1) {
+    const [id, region] = picture.regions.entries().next().value!;
+    if (typeof id === "string") return region;
+  }
+  return picture.regions.get(key);
 }
 
 /** Let the terminal scale the original image directly onto whole cells.

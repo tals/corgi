@@ -350,19 +350,23 @@ test("images are cut around covered cells and stay uploaded while covered", asyn
   }
 });
 
-test("replacing a Kitty image keeps the previous frame until the host can swap it", async () => {
+function replacementView(width = 20, cell = { width: 2, height: 2 }) {
   const child = Terminal.create(20, 5),
     images = new Images(() => {}),
-    store = new hostImages.Store(),
-    cell = { width: 10, height: 20 },
-    rect = new Rect(2, 1, 20, 5);
-  const put = (pixel: string) => child.feed(command("a=T,f=32,s=1,v=1,i=71,c=16,r=4,z=-1,C=1,q=2", pixel));
-  const draw = (load = read(child)) => {
+    store = new hostImages.Store();
+  const draw = (cols = width, load = read(child)) => {
     images.begin();
-    images.draw(store.frame(cell), pictures(child), rect, cell, load);
+    images.draw(store.frame(cell), pictures(child), new Rect(0, 0, cols, 5), cell, load);
     images.end();
     return store.present();
   };
+  return { child, images, draw };
+}
+
+test("replacing a Kitty image keeps the previous frame until the host can swap it", async () => {
+  const { child, images, draw } = replacementView();
+  const put = (pixel: string) => child.feed(command("a=T,f=32,s=1,v=1,i=71,c=16,r=4,z=-1,C=1,q=2", pixel));
+
   try {
     put("/wAA/w==");
     draw();
@@ -374,9 +378,13 @@ test("replacing a Kitty image keeps the previous frame until the host can swap i
     const id = /i=(\d+)/.exec(first.send)![1];
     // A frame overtaken during transfer is no longer available from the daemon.
     put("AP8A/w==");
-    expect(draw(async () => null)).toMatchObject({ send: "", draw: "", free: "" });
+    expect(draw(20, async () => null)).toMatchObject({ send: "", draw: "", free: "" });
     await images.settled();
     expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+    // A transfer can also finish, but be overtaken before its wake draws.
+    put("AP8A/w==");
+    expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+    await images.settled();
     put("AAD//w==");
     expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
     await images.settled();
@@ -397,10 +405,7 @@ test("replacing a Kitty image keeps the previous frame until the host can swap i
 });
 
 test("a clipped replacement can change source size without blanking or spilling out of its pane", async () => {
-  const child = Terminal.create(20, 5),
-    images = new Images(() => {}),
-    store = new hostImages.Store(),
-    cell = { width: 8, height: 16 };
+  const { child, images, draw } = replacementView(2, { width: 8, height: 16 });
   const put = (w: number, h: number, color: number) =>
     child.feed(
       command(
@@ -408,12 +413,7 @@ test("a clipped replacement can change source size without blanking or spilling 
         deflateSync(Buffer.alloc(w * h * 3, color)).toString("base64"),
       ),
     );
-  const draw = (width = 2) => {
-    images.begin();
-    images.draw(store.frame(cell), pictures(child), new Rect(0, 0, width, 2), cell, read(child));
-    images.end();
-    return store.present();
-  };
+
   const expectColumn = (send: string, color: number) => {
     const rgba = Buffer.alloc(8 * 32 * 4, Buffer.from([color, color, color, 255]));
     expect(send).toContain("f=32,s=8,v=32,");
@@ -439,18 +439,10 @@ test("a clipped replacement can change source size without blanking or spilling 
 });
 
 test("an incoming source crop never exposes pixels outside the previous placement", async () => {
-  const child = Terminal.create(20, 5),
-    images = new Images(() => {}),
-    store = new hostImages.Store(),
-    cell = { width: 2, height: 2 };
+  const { child, images, draw } = replacementView(2);
   const put = (payload: string, crop: string) =>
     child.feed(command(`a=T,i=71,c=2,r=1,C=1,f=24,s=2,v=1,q=2${crop}`, payload));
-  const draw = () => {
-    images.begin();
-    images.draw(store.frame(cell), pictures(child), new Rect(0, 0, 2, 1), cell, read(child));
-    images.end();
-    return store.present();
-  };
+
   try {
     for (const next of [",x=1,w=1", ""]) {
       // Only the red half of this red and green picture was ever placed.
@@ -460,6 +452,46 @@ test("an incoming source crop never exposes pixels outside the previous placemen
       expect(draw().send).toContain(";" + Buffer.alloc(32, Buffer.from([255, 0, 0, 255])).toString("base64"));
       put("AAD/AAD/", next);
       expect(draw()).toMatchObject({ send: "", draw: "", free: "" });
+      await images.settled();
+      expect(draw().send).toContain(";AAD/");
+    }
+  } finally {
+    child.destroy();
+  }
+});
+
+test("scrolling a replacement keeps each displayed source region with its picture", async () => {
+  const { child, images, draw } = replacementView();
+  const put = (data: string, named: boolean, first: number) =>
+    child.feed(
+      command("a=t,i=71,f=24,s=2,v=1,q=2", data) +
+        "\x1b[2;1H" +
+        command(`a=p,i=71,p=${named ? 5 : 0},c=2,r=1,C=1,x=${first},w=1,q=2`) +
+        "\x1b[3;1H" +
+        command(`a=p,i=71,p=${named ? 6 : 0},c=2,r=1,C=1,x=${1 - first},w=1,q=2`),
+    );
+
+  try {
+    for (const named of [false, true]) {
+      put("/wAAAP8A", named, 0);
+      draw();
+      await images.settled();
+      const first = draw();
+      const idAt = (commands: string, row: number) =>
+        new RegExp(`\\x1b\\[${row};1H\\x1b_Ga=p,i=(\\d+)`).exec(commands)?.[1];
+      const red = idAt(first.draw, 2),
+        green = idAt(first.draw, 3);
+      expect(red).toBeDefined();
+      expect(green).toBeDefined();
+      expect(red).not.toBe(green);
+      // A named placement can also change its source crop while scrolling.
+      put("AAD/AAD/", named, named ? 1 : 0);
+      child.feed("\x1b[5;1H\n");
+      const scrolled = draw();
+      expect(scrolled.free).toBe("");
+      expect(scrolled.send).toBe("");
+      expect(idAt(scrolled.draw, 1)).toBe(red);
+      expect(idAt(scrolled.draw, 2)).toBe(green);
       await images.settled();
       expect(draw().send).toContain(";AAD/");
     }

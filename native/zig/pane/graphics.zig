@@ -14,6 +14,9 @@ pub const Image = struct {
 };
 pub const Placement = struct {
     image: Image,
+    // Only caller-assigned placements survive retransmission. Virtual
+    // placeholder runs may share an ID and are identified by their crop.
+    placement_id: u32 = 0,
     x: f64,
     y: f64,
     width: f64,
@@ -161,6 +164,7 @@ pub const Snapshot = struct {
                 if (asset.generation != image.generation) continue;
                 try next.placements.append(a, .{
                     .image = asset.image,
+                    .placement_id = if (entry.key_ptr.placement_id.tag == .external) entry.key_ptr.placement_id.id else 0,
                     .x = x,
                     .y = y,
                     .width = width,
