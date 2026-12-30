@@ -13,11 +13,14 @@ import * as codex from "./providers/codex";
 import { Client as CodexClient } from "./providers/codex/socket";
 import * as checklist from "./activity/checklist";
 import * as tools from "./activity/tools";
+import { Ended } from "./activity/background_tasks";
 import * as omp from "./providers/omp";
 import * as agents from "./agents";
 import * as launch_service from "./launch_service";
 import { Result as UsageResult } from "./usage/worker";
 import { Counts } from "./usage/tokens";
+import { Tokens, View as LiveUsage } from "./usage/live";
+import { Model } from "./providers/model";
 import { Reading } from "./usage/context_window";
 import { per_session } from "./held_hooks";
 import { Workspace } from "./workspace";
@@ -638,6 +641,219 @@ test("local Codex identity attaches without lifecycle authority and admits only 
   expect(stringify(actor.state)).toBe(before);
   terminal.title_revision++;
   expect(snapshotActor(server, "codex", identity)).toBeNull();
+});
+/** A pane showing a conversation in a workspace no one watches. `poll` applies
+ * one usage result, and says whether it counted as a change to show and to save. */
+function counted(provider: Provider = "claude") {
+  const { server, pane, terminal, registry } = fixture(),
+    { runtime } = server,
+    workspace = new Workspace(1, "/tmp"),
+    actor = registry.get(provider, "counted"),
+    workers = start(server);
+  terminal.exited = true;
+  runtime.workspaces.items.push(workspace);
+  actor.workspace = workspace.id;
+  pane.attachment.select(actor);
+  workers.transcripts.stop();
+  workers.usage.stop();
+  workers.summaries.stop();
+  for (const { observer } of workers.observers.values()) observer.stop();
+  workers.observers.clear();
+  const poll = async (fields: Partial<UsageResult> = {}) => {
+    const { revision, durable } = runtime;
+    // Every tick is due, however soon after the last.
+    workers.detected = 0;
+    workers.usage.results.push(
+      Object.assign(
+        new UsageResult(),
+        { actor: actor.id, workspace: workspace.id, since: workspace.away.since },
+        fields,
+      ),
+    );
+    await tick(server);
+    expect(runtime.revision !== revision).toBe(runtime.durable !== durable);
+    return runtime.durable !== durable;
+  };
+  return { server, pane, registry, workspace, actor, poll };
+}
+type Counted = ReturnType<typeof counted>;
+const model = (name: string) => new Model({ id: new Text(name) }),
+  reading = (fields: Partial<Reading>) => Object.assign(new Reading(), fields),
+  progress = (fields: Partial<tools.View>) => Object.assign(new tools.View(), fields),
+  ended = (...ids: string[]) => {
+    const list = new Ended();
+    for (const shell of ids) list.add(shell);
+    return list;
+  };
+/** What a transcript says on one pass and then the next, made anew each time as
+ * the worker makes them, and what the conversation shows for the second. */
+const news: {
+  name: string;
+  provider?: Provider;
+  setup?: (f: Counted) => void;
+  before?: () => Partial<UsageResult>;
+  after: () => Partial<UsageResult>;
+  shows: (f: Counted) => unknown;
+  as: unknown;
+}[] = [
+  {
+    name: "another model",
+    before: () => ({ model: model("one") }),
+    after: () => ({ model: model("two") }),
+    shows: f => f.actor.model.id.text(),
+    as: "two",
+  },
+  {
+    name: "more tokens",
+    before: () => ({ live: new LiveUsage({ known: true, tokens: new Tokens({ output: 5n }) }) }),
+    after: () => ({ live: new LiveUsage({ known: true, tokens: new Tokens({ output: 6n }) }) }),
+    shows: f => f.actor.live_usage.tokens.output,
+    as: 6n,
+  },
+  {
+    name: "a quieter last few minutes",
+    before: () => ({ live: new LiveUsage({ known: true, recent_tokens: 5n }) }),
+    after: () => ({ live: new LiveUsage({ known: true, recent_tokens: 0n }) }),
+    shows: f => f.actor.live_usage.recent_tokens,
+    as: 0n,
+  },
+  {
+    name: "a fuller context",
+    before: () => ({ context: reading({ used: 60n, window: 100n, at: 5 }) }),
+    after: () => ({ context: reading({ used: 61n, window: 100n, at: 5 }) }),
+    shows: f => f.actor.context.used,
+    as: 61n,
+  },
+  {
+    name: "where its model compacts",
+    before: () => ({ context: reading({ model: model("one") }) }),
+    after: () => ({ context: reading({ model: model("one"), auto_compaction: 80n }) }),
+    shows: f => f.registry.compaction_points.get("one"),
+    as: 80n,
+  },
+  {
+    name: "a finished checklist item",
+    before: () => ({ checklist: new checklist.List([{ text: "Ship", status: "active", group: "" }], false, 1000) }),
+    after: () => ({ checklist: new checklist.List([{ text: "Ship", status: "done", group: "" }], false, 2000) }),
+    shows: f => f.actor.checklist.items[0].status,
+    as: "done",
+  },
+  {
+    name: "a finished turn's tool",
+    provider: "codex",
+    setup: f => {
+      f.actor.state.state = "working";
+      f.actor.state.setTurn("turn");
+    },
+    before: () => ({ progress: progress({ turn: new Text("turn"), running: 1 }) }),
+    after: () => ({ progress: progress({ turn: new Text("turn"), running: 1, ended: true }) }),
+    shows: f => f.actor.state.tool_active,
+    as: false,
+  },
+  {
+    name: "a turn after a pause",
+    provider: sim.sim,
+    setup: f => {
+      // Its process still runs, so only the transcript ends the pause.
+      afterEach(Provider.register({ ...sim.adapter, conversation: { holds: () => true } }));
+      f.actor.pause(1000n, true);
+    },
+    before: () => ({ spoke_at: 1 }),
+    after: () => ({ spoke_at: 2 }),
+    shows: f => f.actor.state.paused,
+    as: false,
+  },
+  {
+    name: "one of two background shells ending",
+    setup: f => {
+      f.actor.shells.items = [new Text("one"), new Text("two")];
+    },
+    after: () => ({ ended: ended("one") }),
+    shows: f => f.actor.shells.slice().map(shell => shell.text()),
+    as: ["two"],
+  },
+  {
+    name: "a new name",
+    before: () => ({ name: new Text("Old") }),
+    after: () => ({ name: new Text("New") }),
+    shows: f => f.actor.state.displayName(),
+    as: "New",
+  },
+  {
+    name: "a new phase of work",
+    provider: "omp",
+    setup: f => {
+      f.actor.state.state = "working";
+    },
+    before: () => ({ update: new Text("Reading"), update_at: 1000 }),
+    after: () => ({ update: new Text("Writing"), update_at: 2000 }),
+    shows: f => f.actor.activity_timeline.points.map(point => point.label.text()),
+    as: ["Reading", "Writing"],
+  },
+];
+test.each(news)("a usage result with $name is a change, and one that repeats it is not", async item => {
+  const f = counted(item.provider),
+    before = item.before ?? (() => ({}));
+  item.setup?.(f);
+  await f.poll(before());
+  expect(await f.poll(before())).toBe(false);
+  expect(item.shows(f)).not.toEqual(item.as);
+  expect(await f.poll(item.after())).toBe(true);
+  expect(item.shows(f)).toEqual(item.as);
+  expect(await f.poll(item.after())).toBe(false);
+});
+test("every token counted while away is a change, the same count twice too", async () => {
+  const f = counted(),
+    delta = () => new Counts({ input: 3n, tokens_known: true });
+  await f.poll();
+  expect(await f.poll()).toBe(false);
+  expect(await f.poll({ delta: delta() })).toBe(true);
+  expect(await f.poll({ delta: delta() })).toBe(true);
+  expect(f.workspace.away.counts.input).toBe(6n);
+  expect(await f.poll({ delta: new Counts({ tools: 1n }) })).toBe(true);
+  expect(f.workspace.away.counts.tools).toBe(1n);
+});
+test.each([
+  ["working", "working"],
+  ["done", "idle"],
+] as const)("a %s transcript that goes on in a new session is a change where its pane follows it", async (was, is) => {
+  const f = counted();
+  f.actor.state.state = was;
+  await f.poll();
+  expect(await f.poll()).toBe(false);
+  expect(await f.poll({ continued: new Text("next") })).toBe(true);
+  expect(f.pane.agent().sessionId()).toBe("next");
+  expect(f.pane.agent().state).toBe(is);
+  expect<string>(f.actor.state.state).toBe("done");
+});
+/** A conversation no pane shows any more, and one waiting to be resumed that it may go on in. */
+function detached() {
+  const f = counted();
+  f.pane.attachment.select(f.registry.get("claude", "other"));
+  f.pane.resume_hint.provider = "claude";
+  f.pane.resume_hint.session = new Text("next");
+  return f;
+}
+test("a transcript that goes on in a new session is a change with no pane showing the old one", async () => {
+  const f = detached(),
+    go = () => f.poll({ continued: new Text("next") });
+  await f.poll();
+  expect(await f.poll()).toBe(false);
+  expect(await go()).toBe(true);
+  expect(f.registry.find("claude", "next")?.workspace).toBe(f.workspace.id);
+  expect(f.pane.agent().sessionId()).toBe("other");
+  expect(await go()).toBe(false);
+});
+test("a transcript that goes on in a session already known is a change when that session takes its state", async () => {
+  const f = detached(),
+    next = f.registry.get("claude", "next");
+  next.workspace = f.workspace.id;
+  f.actor.state.state = "working";
+  await f.poll();
+  expect(await f.poll()).toBe(false);
+  const go = await f.poll({ continued: new Text("next") });
+  expect(next.state.state).toBe("working");
+  expect(go).toBe(true);
 });
 test("pausing for a handoff applies the usage counted since the last tick", async () => {
   const { server, pane, terminal, registry } = fixture();

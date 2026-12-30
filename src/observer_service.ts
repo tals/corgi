@@ -493,6 +493,21 @@ function apply(server: Server, actor: Actor, held: Held, now: number) {
   if (held.event.initial_request) workers.summaries.names.offer(actor, held.event.initial_request);
   changed(server);
 }
+/** What a usage result can change of `actor`. A transcript at its end repeats
+ * its last result every pass, which mustn't count as a change. */
+function usageFacts(actor: Actor) {
+  const { points, len } = actor.activity_timeline;
+  return {
+    state: actor.state.comparison(),
+    checklist: actor.checklist,
+    model: actor.model,
+    usage: actor.live_usage,
+    context: actor.context,
+    shells: actor.shells.len,
+    points: len,
+    label: points.at(-1)?.label.text(),
+  };
+}
 /** Applies what usage counting found to its conversations and their workspaces. */
 function applyUsage(server: Server, workers: Workers) {
   const runtime = server.runtime;
@@ -500,14 +515,20 @@ function applyUsage(server: Server, workers: Workers) {
     telemetry.count("agent.usage.results");
     const actor = runtime.conversations.byId(result.actor);
     if (!actor) continue;
+    const before = usageFacts(actor),
+      model = result.context.model.id.text(),
+      compacts_at = runtime.conversations.compaction_points.get(model);
+    let moved = false;
     if (result.checklist) actor.observeChecklist(result.checklist);
     if (!actor.model_from_hook && result.model.id.len) actor.model = result.model;
     if (!actor.headless_usage) actor.live_usage = result.live;
     actor.observeContext(result.context);
-    runtime.conversations.compaction_points.learn(result.context.model.id.text(), result.context.auto_compaction);
+    runtime.conversations.compaction_points.learn(model, result.context.auto_compaction);
     const continuation = adapter(actor.provider()).transcript?.continuation;
     if (result.continued.len && continuation && result.continued.text() !== actor.state.sessionId()) {
-      const next = runtime.conversations.get(actor.provider(), result.continued.text());
+      const known = runtime.conversations.items.length,
+        next = runtime.conversations.get(actor.provider(), result.continued.text()),
+        was = { workspace: next.workspace, state: next.state.comparison() };
       next.workspace ||= actor.workspace;
       if (!next.state.last_seq) {
         next.state.state = actor.state.state === "done" ? "idle" : actor.state.state;
@@ -520,6 +541,10 @@ function applyUsage(server: Server, workers: Workers) {
           pane.attachment.select(next);
           followed = true;
         }
+      moved =
+        followed ||
+        runtime.conversations.items.length !== known ||
+        !Bun.deepEquals(was, { workspace: next.workspace, state: next.state.comparison() });
       if (followed) {
         if (actor.state.state !== "done")
           agentEvents.record(actor, actor.state, agentEvents.state("done"), "transcript");
@@ -542,7 +567,14 @@ function applyUsage(server: Server, workers: Workers) {
     } else if (result.progress) workers.summaries.tools(actor.id, actor.state, result.progress);
     if (!actor.headless_usage && !workspaceWatched(server, result.workspace))
       runtime.workspaces.get(result.workspace)?.away.record(result.since, result.delta);
-    changed(server);
+    if (
+      moved ||
+      result.delta.any() ||
+      result.delta.tokens_known ||
+      compacts_at !== runtime.conversations.compaction_points.get(model) ||
+      !Bun.deepEquals(before, usageFacts(actor))
+    )
+      changed(server);
   }
 }
 /** Shows `actor` in `pane`, caught up on the hooks it sent before the pane
