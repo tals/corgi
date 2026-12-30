@@ -918,14 +918,14 @@ test("selection footer buttons match their labels and leave the count and gaps i
   }
 });
 
-test("the layout menu shows per-view inline sort states and animates into Sidebar options", () => {
+test("the layout menu shows the shared sort and animates into Sidebar options", () => {
   const view = View.init(100, 30, true, 0, 0).withWorkspaces(3, 0);
   const b = ScopeMenu.bounds(view, 100, 30);
-  const sorts = { dual_workspace: "manual" } as const;
+  const sort = "manual";
   const mode = { render: "dual_workspace", sort: "manual" } as const;
   const menu = new ScopeMenu();
   expect(b.h).toBe(8);
-  expect(Array.from({ length: b.h }, (_, y) => menu.hit(view, 100, 30, b.x + 5, b.y + y, sorts))).toEqual([
+  expect(Array.from({ length: b.h }, (_, y) => menu.hit(view, 100, 30, b.x + 5, b.y + y, sort))).toEqual([
     null,
     null,
     { kind: "render", render: "unified_workspace" },
@@ -935,32 +935,32 @@ test("the layout menu shows per-view inline sort states and animates into Sideba
     { kind: "render", render: "dual_all" },
     null,
   ]);
-  expect(menu.hit(view, 100, 30, b.x + b.w - 3, b.y + 2, sorts)).toEqual({ kind: "edit", render: "unified_workspace" });
-  expect(menu.hit(view, 100, 30, b.x + b.w - 3, b.y + 5, sorts)).toEqual({ kind: "edit", render: "dual_workspace" });
-  expect(menu.hit(view, 100, 30, b.x, b.y + 1, sorts)).toBeNull();
+  expect(menu.hit(view, 100, 30, b.x + b.w - 3, b.y + 2, sort)).toEqual({ kind: "edit", render: "unified_workspace" });
+  expect(menu.hit(view, 100, 30, b.x + b.w - 3, b.y + 5, sort)).toEqual({ kind: "edit", render: "dual_workspace" });
+  expect(menu.hit(view, 100, 30, b.x, b.y + 1, sort)).toBeNull();
   const w = new Writer();
-  menu.draw(w, view, 100, 30, mode, sorts);
+  menu.draw(w, view, 100, 30, mode, sort);
   const lines = hostText(w.s).split("\n");
   expect(lines[b.y + 1]).toContain("├─ Unified View ─");
-  expect(lines[b.y + 2]).toMatch(/  By Workspace +Adaptive ▶ ● ○ ›/);
-  expect(lines[b.y + 3]).toMatch(/  All agents +Adaptive ▶ ● ○ ›/);
+  expect(lines[b.y + 2]).toMatch(/  By Workspace +Manual ›/);
+  expect(lines[b.y + 3]).toMatch(/  All agents +Manual ›/);
   expect(lines[b.y + 4]).toContain("├─ ⊟ Dual View ─");
   expect(lines[b.y + 5]).toMatch(/✓ By Workspace +Manual ›/);
-  expect(lines[b.y + 6]).toMatch(/  All agents +Adaptive ▶ ● ○ ›/);
+  expect(lines[b.y + 6]).toMatch(/  All agents +Manual ›/);
   expect(lines[b.y + 7]).toContain("╰─");
   // Opening Sidebar options starts a slide transition into the sidebar options card.
-  menu.openEdit("dual_workspace", sorts, 1000);
+  menu.openEdit("dual_workspace", sort, 1000);
   expect(menu.transition.active).toBe(true);
   const eb = menu.bounds(view, 100, 30);
   expect(eb.h).toBe(6);
   const backSpan = ScopeMenu.backSpan(eb)!;
-  expect(menu.hit(view, 100, 30, backSpan.x + 2, eb.y, sorts)).toEqual({ kind: "back" });
-  expect(menu.hit(view, 100, 30, eb.x + 5, eb.y + 2, sorts)).toEqual({
+  expect(menu.hit(view, 100, 30, backSpan.x + 2, eb.y, sort)).toEqual({ kind: "back" });
+  expect(menu.hit(view, 100, 30, eb.x + 5, eb.y + 2, sort)).toEqual({
     kind: "sort",
     render: "dual_workspace",
     sort: "activity",
   });
-  expect(menu.hit(view, 100, 30, eb.x + eb.w - 5, eb.y + 2, sorts)).toEqual({
+  expect(menu.hit(view, 100, 30, eb.x + eb.w - 5, eb.y + 2, sort)).toEqual({
     kind: "sort",
     render: "dual_workspace",
     sort: "manual",
@@ -971,7 +971,7 @@ test("the layout menu shows per-view inline sort states and animates into Sideba
   menu.transition.tick(1300);
   expect(menu.transition.active).toBe(false);
   const ew = new Writer();
-  menu.draw(ew, view, 100, 30, mode, sorts);
+  menu.draw(ew, view, 100, 30, mode, sort);
   const editLines = hostText(ew.s).split("\n");
   expect(editLines[eb.y]).toContain("← back ─ Sidebar options");
   expect(editLines[eb.y + 1]).toContain("Dual View · By Workspace");
@@ -981,7 +981,7 @@ test("the layout menu shows per-view inline sort states and animates into Sideba
 
   menu.edit_hovered = "activity";
   const focused = new Writer();
-  menu.draw(focused, view, 100, 30, mode, sorts);
+  menu.draw(focused, view, 100, 30, mode, sort);
   const row = capture(focused.s, eb).cells[2];
   const last_indicator = row.findIndex(cell => cell?.text === "▶") + 4;
   expect(row[last_indicator]?.text).toBe("○");

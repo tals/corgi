@@ -660,7 +660,7 @@ export class Menu implements LinkSource {
   }
   /** Pointer adjustments preview until release, then save once. */
   private intensity_drag: number | null = null;
-  /** The view whose sticky sort options are open in UI Style's Sidebar style box, or null. */
+  /** The view previewed while UI Style's sidebar options are open. */
   private sidebar_edit: sidebar.RenderMethod | null = null;
   /** The view whose inline sort/chevron is under the pointer. */
   private sidebar_hover_sort: sidebar.RenderMethod | null = null;
@@ -709,7 +709,7 @@ export class Menu implements LinkSource {
     const opt = this.options(s, prefs)[this.cursor];
     if (!opt) return null;
     if (this.sidebar_edit !== null && (opt.sidebar_sort !== undefined || opt.apply?.kind === "sidebar_brand_icons"))
-      return { render: this.sidebar_edit, sort: opt.sidebar_sort ?? prefs.sidebarSort(this.sidebar_edit) };
+      return { render: this.sidebar_edit, sort: opt.sidebar_sort ?? prefs.sidebarSort() };
     if (opt.sidebar_render !== undefined) return prefs.agentListMode(opt.sidebar_render);
     return null;
   }
@@ -721,7 +721,7 @@ export class Menu implements LinkSource {
     this.sidebar_edit = render;
     this.sidebar_hover_sort = null;
     this.focus = "options";
-    const active = prefs.sidebarSort(render);
+    const active = prefs.sidebarSort();
     const idx = this.options(s, prefs).findIndex(o => o.sidebar_sort === active);
     if (idx >= 0) this.cursor = idx;
   }
@@ -956,7 +956,7 @@ export class Menu implements LinkSource {
       return;
     }
     if (!next && this.sidebar_edit !== null && options[this.cursor]?.apply?.kind === "sidebar_brand_icons") {
-      this.cursor = options.findIndex(o => o.sidebar_sort === prefs.sidebarSort(this.sidebar_edit!));
+      this.cursor = options.findIndex(o => o.sidebar_sort === prefs.sidebarSort());
       return;
     }
     for (let step = 1; step < n; step++) {
@@ -1543,7 +1543,7 @@ export class Menu implements LinkSource {
         case "sort_pair": {
           out.write(at(group.x - 1, y) + border + "│" + at(group.x + group.w, y) + "│");
           const here = this.focus === "options" ? line.options[this.cursor - line.index]?.sidebar_sort : undefined;
-          sidebar.drawSortOptions(out, group.x, y, group.w, prefs.sidebarSort(this.sidebar_edit!), here ?? null);
+          sidebar.drawSortOptions(out, group.x, y, group.w, prefs.sidebarSort(), here ?? null);
           return;
         }
         case "group_subtitle": {
@@ -2193,7 +2193,7 @@ export class Menu implements LinkSource {
                 {
                   tag: "sort_pair",
                   index: -1,
-                  options: sidebar.sortOptions(prefs.sidebarSort(this.sidebar_edit)).map((opt): Option => ({
+                  options: sidebar.sortOptions(prefs.sidebarSort()).map((opt): Option => ({
                     boxed: true,
                     label: opt.text,
                     detail: opt.note,
@@ -2216,26 +2216,24 @@ export class Menu implements LinkSource {
                   action: prefs.sidebar_brand_icons ? i18n.t`turn off` : i18n.t`turn on`,
                 }),
               ]
-            : sidebar
-                .scopeOptions(prefs.agentListMode(), prefs.sidebar_sorts, this.sidebar_hover_sort)
-                .map((row, i): Line =>
-                  row.choice === null
-                    ? {
-                        tag: "group_rule",
-                        edge: i === 0 ? "top" : "middle",
-                        ...(row.text ? { text: row.text } : {}),
-                      }
-                    : option({
-                        boxed: true,
-                        label: row.text,
-                        detail: row.note,
-                        runs: row.runs,
-                        mark: row.current ? "on" : "off",
-                        apply: row.current ? null : { kind: "sidebar_style", choice: row.choice },
-                        action: i18n.t`use`,
-                        sidebar_render: row.choice,
-                      }),
-                )),
+            : sidebar.scopeOptions(prefs.agentListMode(), this.sidebar_hover_sort).map((row, i): Line =>
+                row.choice === null
+                  ? {
+                      tag: "group_rule",
+                      edge: i === 0 ? "top" : "middle",
+                      ...(row.text ? { text: row.text } : {}),
+                    }
+                  : option({
+                      boxed: true,
+                      label: row.text,
+                      detail: row.note,
+                      runs: row.runs,
+                      mark: row.current ? "on" : "off",
+                      apply: row.current ? null : { kind: "sidebar_style", choice: row.choice },
+                      action: i18n.t`use`,
+                      sidebar_render: row.choice,
+                    }),
+              )),
           { tag: "group_rule", edge: "bottom" },
           ...(this.sidebar_edit !== null ? [blank] : []),
           blank,

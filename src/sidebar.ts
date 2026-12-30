@@ -262,23 +262,10 @@ export interface AgentListMode {
 export function sameMode(a: AgentListMode | null, b: AgentListMode | null): boolean {
   return a !== null && b !== null && a.render === b.render && a.sort === b.sort;
 }
-/** Per-view sticky agent sort preferences; omitted views default to adaptive activity sorting. */
-export type SidebarSorts = Partial<Record<RenderMethod, Sort>>;
-/** The effective sort for `render`, defaulting to adaptive activity sorting. */
-export function sortFor(sorts: SidebarSorts | undefined, render: RenderMethod): Sort {
-  return sorts?.[render] ?? "activity";
-}
-/** A single pick from the sidebar style menu: either a view layout (using its sticky sort)
- * or an update to a specific view's sticky sort order. */
+/** A view selection or a sort picked while previewing a specific view. */
 export type ScopeChoice = RenderMethod | { render: RenderMethod; sort: Sort };
 export function isSortChoice(choice: ScopeChoice): choice is { render: RenderMethod; sort: Sort } {
   return typeof choice !== "string";
-}
-/** Applies a view or per-view sort pick on top of `mode` and `sorts`. */
-export function applyChoice(mode: AgentListMode, choice: ScopeChoice, sorts?: SidebarSorts): AgentListMode {
-  return isSortChoice(choice)
-    ? { render: choice.render, sort: choice.sort }
-    : { render: choice, sort: sortFor(sorts, choice) };
 }
 /** Display subtitle for a specific view, e.g. "Dual View · By Workspace". */
 export function renderTitle(render: RenderMethod): string {
@@ -4009,7 +3996,7 @@ export function sortLabel(sort: Sort): string {
 export const sortOptionsTitle = () => i18n.t`Sidebar options`;
 export const brandIconsLabel = () => i18n.t`Show brand icons`;
 export const backHeaderLabel = () => ` ← ${i18n.t`back`} `;
-/** Inline per-view sort state with a chevron to edit it. */
+/** Shared sort state beside a view, with a chevron to edit it. */
 export function sortSummary(sort: Sort, lit = false): Pick<dropdown.Choice, "note" | "runs"> {
   const tone: palette.Token = lit ? "strong" : "faint";
   if (sort === "manual") {
@@ -4031,7 +4018,7 @@ export function sortSummary(sort: Sort, lit = false): Pick<dropdown.Choice, "not
   ];
   return { note: runs.map(([part]) => part).join(""), runs };
 }
-/** Hover popover under the agents header for choosing a view and editing each view's sticky sort order. */
+/** Hover popover under the agents header for choosing a view and editing the shared sort order. */
 export class ScopeMenu {
   pinned = false;
   hovered: RenderMethod | null = null;
@@ -4068,7 +4055,7 @@ export class ScopeMenu {
       note_room = Math.max(0, room - Math.min(displayWidth(text), Math.ceil(room / 2)) - 2);
     return b.x + b.w - 2 - Math.min(displayWidth(note), note_room) - 1;
   }
-  hit(side: View, cols: number, rows: number, x: number, y: number, sorts?: SidebarSorts): ScopeHit | null {
+  hit(side: View, cols: number, rows: number, x: number, y: number, sort: Sort = "activity"): ScopeHit | null {
     const b = this.bounds(side, cols, rows);
     if (this.editing !== null) {
       if (b.h < sort_page_rows + 2) return null;
@@ -4084,11 +4071,11 @@ export class ScopeMenu {
     const index = dropdown.hit(b, layout_rows.length, x, y),
       row = index === null ? null : layout_rows[index];
     if (row === null || !selectable(row)) return null;
-    if (x >= ScopeMenu.sortHitX(b, row, sortFor(sorts, row))) return { kind: "edit", render: row };
+    if (x >= ScopeMenu.sortHitX(b, row, sort)) return { kind: "edit", render: row };
     return { kind: "render", render: row };
   }
-  hoverAt(side: View, cols: number, rows: number, x: number, y: number, sorts?: SidebarSorts): void {
-    const found = this.hit(side, cols, rows, x, y, sorts);
+  hoverAt(side: View, cols: number, rows: number, x: number, y: number, sort: Sort = "activity"): void {
+    const found = this.hit(side, cols, rows, x, y, sort);
     if (this.editing !== null) {
       this.edit_hovered = found?.kind === "sort" ? found.sort : found?.kind === "brand_icons" ? "brand_icons" : null;
       return;
@@ -4096,11 +4083,11 @@ export class ScopeMenu {
     this.hovered = found?.kind === "edit" || found?.kind === "render" ? found.render : null;
     this.hovered_sort = found?.kind === "edit";
   }
-  openEdit(render: RenderMethod, sorts?: SidebarSorts, at = milliTimestamp()): void {
+  openEdit(render: RenderMethod, sort: Sort = "activity", at = milliTimestamp()): void {
     if (this.editing === render) return;
     this.transition.start(1, at);
     this.editing = render;
-    this.edit_hovered = sortFor(sorts, render);
+    this.edit_hovered = sort;
     this.hovered_sort = false;
     this.pinned = true;
   }
@@ -4114,9 +4101,9 @@ export class ScopeMenu {
     this.hovered_sort = false;
     return true;
   }
-  move(current: AgentListMode, step: number, sorts?: SidebarSorts): void {
+  move(current: AgentListMode, step: number, sort: Sort = "activity"): void {
     if (this.editing !== null) {
-      this.edit_hovered = step > 0 ? "brand_icons" : sortFor(sorts, this.editing);
+      this.edit_hovered = step > 0 ? "brand_icons" : sort;
       return;
     }
     const choices = layout_rows.filter(selectable);
@@ -4125,25 +4112,23 @@ export class ScopeMenu {
     this.hovered_sort = false;
     this.pinned = true;
   }
-  horizontal(current: AgentListMode, step: number, sorts?: SidebarSorts): void {
+  horizontal(current: AgentListMode, step: number, sort: Sort = "activity"): void {
     if (this.editing !== null) {
-      if (step < 0 && (this.edit_hovered === "brand_icons" || this.editSort(sorts) === "activity")) this.closeEdit();
+      if (step < 0 && (this.edit_hovered === "brand_icons" || this.editSort(sort) === "activity")) this.closeEdit();
       else if (this.edit_hovered !== "brand_icons") this.edit_hovered = step < 0 ? "activity" : "manual";
-    } else if (step > 0) this.openEdit(this.hovered ?? current.render, sorts);
+    } else if (step > 0) this.openEdit(this.hovered ?? current.render, sort);
   }
-  preview(current: AgentListMode, sorts?: SidebarSorts): AgentListMode | null {
-    if (this.editing !== null) return { render: this.editing, sort: this.editSort(sorts) };
-    if (this.hovered !== null) return { render: this.hovered, sort: sortFor(sorts, this.hovered) };
+  preview(current: AgentListMode, sort: Sort = "activity"): AgentListMode | null {
+    if (this.editing !== null) return { render: this.editing, sort: this.editSort(sort) };
+    if (this.hovered !== null) return { render: this.hovered, sort };
     return null;
   }
-  private editSort(sorts?: SidebarSorts): Sort {
-    return this.edit_hovered !== null && this.edit_hovered !== "brand_icons"
-      ? this.edit_hovered
-      : sortFor(sorts, this.editing!);
+  private editSort(sort: Sort = "activity"): Sort {
+    return this.edit_hovered !== null && this.edit_hovered !== "brand_icons" ? this.edit_hovered : sort;
   }
-  confirm(sorts?: SidebarSorts): ScopeChoice | "brand_icons" | null {
+  confirm(sort: Sort = "activity"): ScopeChoice | "brand_icons" | null {
     if (this.editing !== null)
-      return this.edit_hovered === "brand_icons" ? "brand_icons" : { render: this.editing, sort: this.editSort(sorts) };
+      return this.edit_hovered === "brand_icons" ? "brand_icons" : { render: this.editing, sort: this.editSort(sort) };
     return this.hovered;
   }
   draw(
@@ -4152,7 +4137,7 @@ export class ScopeMenu {
     cols: number,
     rows: number,
     mode: AgentListMode,
-    sorts?: SidebarSorts,
+    sort: Sort = "activity",
     brand_icons = true,
     marks: Marks | null = null,
   ): Rect | null {
@@ -4161,14 +4146,14 @@ export class ScopeMenu {
     if (b.h < needed || b.w < 16) return null;
     const body = new Writer(),
       pictures = slideMarks(marks);
-    this.drawCard(body, b, mode, sorts, brand_icons, pictures.capture);
+    this.drawCard(body, b, mode, sort, brand_icons, pictures.capture);
     return this.transition.draw(w, body.s, b, cols, rows, true, pictures);
   }
   private drawCard(
     w: Writer,
     b: Rect,
     mode: AgentListMode,
-    sorts: SidebarSorts | undefined,
+    sort: Sort,
     brand_icons: boolean,
     marks: Marks | null,
   ): void {
@@ -4192,7 +4177,7 @@ export class ScopeMenu {
         hovered: false,
         heading: true,
       });
-      const active = sortFor(sorts, this.editing);
+      const active = sort;
       drawSortOptions(w, b.x + 1, b.y + 2, b.w - 2, active, this.edit_hovered);
       dropdown.row(w, b, 3, { text: "", note: "", current: false, hovered: false, divider: true });
       drawBrandIconsToggle(w, b.x + 1, b.y + 4, b.w - 2, brand_icons, this.edit_hovered === "brand_icons", marks);
@@ -4202,7 +4187,7 @@ export class ScopeMenu {
     dropdown.draw(
       w,
       b,
-      scopeOptions(mode, sorts, this.hovered_sort ? this.hovered : null).map(row => ({
+      scopeOptions(mode, this.hovered_sort ? this.hovered : null).map(row => ({
         ...row,
         divider: row.choice === null,
         hovered: row.choice !== null && this.hovered === row.choice,
@@ -4210,8 +4195,8 @@ export class ScopeMenu {
     );
   }
 }
-/** The same view rows with inline per-view sort states appear in the agents dropdown and UI Style. */
-export function scopeOptions(mode: AgentListMode, sorts?: SidebarSorts, lit_sort: RenderMethod | null = null) {
+/** The same view rows with the inline sort state appear in the agents dropdown and UI Style. */
+export function scopeOptions(mode: AgentListMode, lit_sort: RenderMethod | null = null) {
   return layout_rows.map(choice => {
     if (!selectable(choice)) {
       const text = choice === "unified_heading" ? i18n.t`Unified View` : `⊟ ${i18n.t`Dual View`}`;
@@ -4220,7 +4205,7 @@ export function scopeOptions(mode: AgentListMode, sorts?: SidebarSorts, lit_sort
     return {
       choice,
       text: isAllScope(choice) ? i18n.t`All agents` : i18n.t`By Workspace`,
-      ...sortSummary(sortFor(sorts, choice), lit_sort === choice),
+      ...sortSummary(mode.sort, lit_sort === choice),
       current: choice === mode.render,
     };
   });

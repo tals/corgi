@@ -382,7 +382,7 @@ class SmokeInput extends Runtime {
     await this.agent_frame("claude", "▶", "thinking");
   }
   async test_sidebar_headless_updates_and_selection_keep_approvals_pending() {
-    this.writeConfig({ sidebar_render: "dual_all", sidebar_sorts: { dual_all: "manual" } });
+    this.writeConfig({ sidebar: { mode: "dual", scope: "all", sort: "manual" } });
     await this.open_pane({ cwd: this.temp.name, command: "sleep 30" });
     await this.attach();
     await this.get_type("frame");
@@ -414,7 +414,7 @@ class SmokeInput extends Runtime {
     await this.frame_with("Ctrl+T");
   }
   async test_headless_tool_activity_tracks_overlapping_calls_and_clears_on_turn_end() {
-    this.writeConfig({ sidebar_render: "dual_all", sidebar_sorts: { dual_all: "manual" } });
+    this.writeConfig({ sidebar: { mode: "dual", scope: "all", sort: "manual" } });
     await this.attach();
     await this.get_type("frame");
     for (const provider of ["codex", "claude"]) {

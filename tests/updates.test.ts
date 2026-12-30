@@ -496,8 +496,7 @@ for (const stopped of [false, true]) {
       const where = preferences.paths(c.env);
       preferences.update(
         {
-          sidebar_render: "dual_all",
-          sidebar_sorts: { dual_all: "manual", dual_workspace: "manual" },
+          sidebar: { mode: "dual", scope: "all", sort: "manual" },
           sidebar_width: 42,
         },
         where,
@@ -513,7 +512,7 @@ for (const stopped of [false, true]) {
       const after = JSON.parse(await readFile(where.viewer, "utf8"));
       if (probe.viewer_formats?.includes(before.format)) {
         expect(after).toEqual(before);
-        expect(preferences.read(where).sidebar_sorts).toEqual({ dual_all: "manual", dual_workspace: "manual" });
+        expect(preferences.read(where).sidebar).toEqual({ mode: "dual", scope: "all", sort: "manual" });
         return;
       }
       expect(after).toEqual({ format: "7f791e9ff70d", sidebar_width: 42, agents: "all", agent_sort: "manual" });
@@ -523,8 +522,7 @@ for (const stopped of [false, true]) {
       preferences.migrate(where);
       expect(preferences.read(where).agentListMode()).toEqual({ render: "dual_workspace", sort: "activity" });
       expect(JSON.parse(await readFile(where.config, "utf8"))).toEqual({
-        sidebar_render: "dual_workspace",
-        sidebar_sorts: { dual_workspace: "activity" },
+        sidebar: { mode: "dual", scope: "workspace", sort: "activity" },
       });
     },
     { timeout: 60_000 },

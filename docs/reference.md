@@ -46,10 +46,27 @@ application captures the mouse. Drag workspace rows to reorder them.
 The sidebar defaults to **⊟ Dual View → By Workspace** with **Adaptive** order, showing the workspaces above
 and the current workspace's agents below grouped by activity.
 Open the dropdown next to **agents** and hover a view or move with ↑/↓ to preview it.
-Click a view or press Enter to keep it, or click a view's inline sort state (`Adaptive ▶ ● ○ ›` / `Manual ›`)
-or press → to slide to **Agent sort options** for that view. Each view remembers its own sticky sort preference (**Adaptive** by default). Esc or ← slides back to the views; Esc dismisses the menu.
-In **Corgi setup → UI Style**, **Sidebar position** selects Left, Top, or Auto.
-**Sidebar style** offers the same views and per-view **Agent sort options** (**Adaptive** or **Manual**) as the agents dropdown.
+Click a view or press Enter to keep it. Click a sort chevron (`Adaptive ▶ ● ○ ›` or `Manual ›`)
+or press → to open **Sidebar options**. Sort order and **Show brand icons** apply across views.
+Enter or click saves the focused choice. Esc returns to the views, and Esc again dismisses the menu.
+**Corgi setup → UI Style** offers the same controls and a choice of Left, Top, or Auto position.
+
+In `config.json`, the sidebar's settings share one object:
+
+```json
+{
+  "sidebar": {
+    "mode": "unified",
+    "scope": "workspace",
+    "sort": "activity",
+    "brand_icons": true,
+    "position": "left"
+  }
+}
+```
+
+The defaults are Dual, By Workspace, Adaptive (`"activity"`), brand icons on, and Left.
+Existing configs keep the active view's sort when they move to the shared setting.
 
 Under **Unified View**, **By Workspace** shows every workspace and its agents in one tree.
 With **Adaptive** order, each workspace shows starred agents first, followed by working, ready,

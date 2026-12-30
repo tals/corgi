@@ -43,6 +43,7 @@ import * as r_28c68cc7785f from "./revisions/20261212_014254_28c68cc7785f_add_re
 import * as r_aa8e37f85995 from "./revisions/20261212_031816_aa8e37f85995_store_sidebar_sort_per_view";
 import * as r_e45372a7e88f from "./revisions/20261213_205505_e45372a7e88f_keep_account_configuration_and_local_metadata_in";
 import * as r_680d913ef70f from "./revisions/20261218_000643_680d913ef70f_store_sidebar_brand_icon_preference";
+import * as r_75411f41d848 from "./revisions/20261218_062623_75411f41d848_group_sidebar_preferences_and_save_one_sort";
 
 export const revisions = [
   r_1dfaa1773956.revision,
@@ -88,6 +89,7 @@ export const revisions = [
   r_aa8e37f85995.revision,
   r_e45372a7e88f.revision,
   r_680d913ef70f.revision,
+  r_75411f41d848.revision,
 ];
 export const heads = {
   accounts: r_e45372a7e88f.revision.id,
@@ -95,7 +97,7 @@ export const heads = {
   checkpoint: r_1dfaa1773956.revision.id,
   handoff: r_3a005bd21b0d.revision.id,
   workspaces: r_f4c12b1642bd.revision.id,
-  viewer: r_680d913ef70f.revision.id,
+  viewer: r_75411f41d848.revision.id,
 };
 export const current = heads.state;
 const histories = formats.histories(heads, revisions);

@@ -1056,7 +1056,7 @@ export function frame(
     } else if (u.scope_menu !== null) {
       link_pointer =
         side.hit(pointer.x, pointer.y).tag === "agent_scope" ||
-        u.scope_menu.hit(side, width, height, pointer.x, pointer.y, u.prefs.sidebar_sorts) !== null;
+        u.scope_menu.hit(side, width, height, pointer.x, pointer.y, u.prefs.sidebarSort()) !== null;
     } else if (
       u.agent_launcher === null &&
       u.corgi_setup === null &&
@@ -1561,7 +1561,7 @@ export function frame(
         width,
         height,
         u.prefs.agentListMode(),
-        u.prefs.sidebar_sorts,
+        u.prefs.sidebarSort(),
         u.prefs.sidebar_brand_icons,
         u.agent_launcher || u.corgi_setup ? null : menu_marks,
       ),

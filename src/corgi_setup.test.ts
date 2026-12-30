@@ -1213,7 +1213,7 @@ test("Sidebar style per-view sort chevron slides into Sidebar options and saves 
     kind: "sidebar_style",
     choice: { render: "dual_workspace", sort: "manual" },
   });
-  prefs.sidebar_sorts = { dual_workspace: "manual" };
+  prefs.sidebar.sort = "manual";
   expect(draw(menu, 100, 36, settled + 1000, s, prefs).join("\n")).toContain("● Manual");
   expect(menu.enter(s, prefs)).toBeNull();
   menu.horizontal(false, s, prefs);

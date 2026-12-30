@@ -9,16 +9,7 @@ import { supportedPreset, parsePrefix, defaultPrefix, type Preset, type Prefix }
 import * as palette from "./palette";
 import { Provider } from "./providers";
 import * as effort from "./providers/effort";
-import {
-  isCompact,
-  render_methods,
-  sidebar_sorts,
-  sortFor,
-  type AgentListMode,
-  type RenderMethod,
-  type SidebarSorts,
-  type Sort,
-} from "./sidebar";
+import { isCompact, isAllScope, sidebar_sorts, type AgentListMode, type RenderMethod, type Sort } from "./sidebar";
 import * as worktreeFolder from "./worktree_folder";
 import * as keybindings from "./keybindings";
 import * as ghosttyIntegration from "./ghostty_integration";
@@ -29,6 +20,7 @@ import type { ViewerFiles as Files } from "./persist/revision_values";
 import * as locale from "./locale";
 import * as i18n from "./i18n";
 import * as viewerMigrations from "./persist/viewer_migrations";
+import { groupSidebar } from "./persist/revisions/20261218_062623_75411f41d848_group_sidebar_preferences_and_save_one_sort";
 export type { Paths } from "./preference_files";
 export const { path, configPath, paths, sharedLock } = preferenceFiles;
 const { readRaw, same } = preferenceFiles;
@@ -41,6 +33,18 @@ export type Resources = { enabled: boolean };
 /** Where an agent list was scrolled: workspace `workspace`'s own list, or the "All" list when null. */
 export type SidebarPosition = "left" | "top" | "auto";
 export const sidebar_positions: readonly SidebarPosition[] = ["left", "top", "auto"];
+const sidebar_modes = ["unified", "dual"] as const;
+const sidebar_scopes = ["workspace", "all"] as const;
+type SidebarSettings = {
+  mode?: (typeof sidebar_modes)[number];
+  scope?: (typeof sidebar_scopes)[number];
+  sort?: Sort;
+  brand_icons?: boolean;
+  position?: SidebarPosition;
+};
+export function sidebarViewSettings(render: RenderMethod): Pick<Required<SidebarSettings>, "mode" | "scope"> {
+  return { mode: isCompact(render) ? "unified" : "dual", scope: isAllScope(render) ? "all" : "workspace" };
+}
 export type AgentScroll = { workspace: number | null; offset: number };
 /** The model the Corgi prompt last picked, as `model_picker.Choice`. */
 export type PromptModel = {
@@ -56,7 +60,6 @@ export class Preferences {
   /** The last dragged agents header row, seeding new viewers like the width;
    * null splits the sidebar in half. */
   sidebar_split: number | null = null;
-  sidebar_position: SidebarPosition = "left";
   sidebar_height: number | null = null;
   /** The last viewer's agent list scroll seeds new viewers that show the same list. */
   agent_scroll: AgentScroll | null = null;
@@ -70,11 +73,7 @@ export class Preferences {
   /** Unset follows this viewer's locale; CORGI_LANG overrides an explicit choice. */
   language: locale.Locale | undefined = undefined;
   resources: Resources = { enabled: true };
-  /** Explicit sidebar render method; unset follows the default without saving it. */
-  sidebar_render: RenderMethod | undefined = undefined;
-  /** Explicit per-view sidebar agent sorts; unset views default to adaptive activity sorting. */
-  sidebar_sorts: SidebarSorts | undefined = undefined;
-  sidebar_brand_icons = true;
+  sidebar: SidebarSettings = {};
   /** Decorative sidebar corgi brightness, from off (0) to full (100). */
   corgi_intensity = 50;
   /** The theme picked in setup or onboarding; unset, the terminal picks
@@ -90,17 +89,35 @@ export class Preferences {
    * model of the agent run most. */
   prompt_model: PromptModel | "auto" | undefined = undefined;
 
-  sidebarRender(): RenderMethod {
-    return this.sidebar_render ?? "dual_workspace";
+  set sidebar_render(render: RenderMethod) {
+    Object.assign(this.sidebar, sidebarViewSettings(render));
   }
-  sidebarSort(render: RenderMethod = this.sidebarRender()): Sort {
-    return sortFor(this.sidebar_sorts, render);
+  get sidebar_render(): RenderMethod {
+    return this.sidebarRender();
+  }
+  get sidebar_position(): SidebarPosition {
+    return this.sidebar.position ?? "left";
+  }
+  set sidebar_position(position: SidebarPosition) {
+    this.sidebar.position = position;
+  }
+  get sidebar_brand_icons(): boolean {
+    return this.sidebar.brand_icons ?? true;
+  }
+  set sidebar_brand_icons(on: boolean) {
+    this.sidebar.brand_icons = on;
+  }
+  sidebarRender(): RenderMethod {
+    return `${this.sidebar.mode ?? "dual"}_${this.sidebar.scope ?? "workspace"}`;
+  }
+  sidebarSort(): Sort {
+    return this.sidebar.sort ?? "activity";
   }
   compactSidebar(): boolean {
     return isCompact(this.sidebarRender());
   }
   agentListMode(render: RenderMethod = this.sidebarRender()): AgentListMode {
-    return { render, sort: this.sidebarSort(render) };
+    return { render, sort: this.sidebarSort() };
   }
   bindings(): readonly Binding[] {
     let cached = binding_cache.get(this);
@@ -137,11 +154,8 @@ const settings: readonly string[] = [
   "theme",
   "corgi_intensity",
   "resources",
-  "sidebar_render",
-  "sidebar_sorts",
-  "sidebar_brand_icons",
+  "sidebar",
   "worktree_folder",
-  "sidebar_position",
 ];
 /** Something a file sets that this build skipped, or a file it can't read. */
 export type Problem = { file: string; text: string };
@@ -316,6 +330,7 @@ export function update(changes: Partial<Preferences>, where = paths()): void {
         assign(files.viewer, key, value);
         continue;
       }
+      if (key === "sidebar" && files.config) files.config = groupSidebar(files.config);
       // A newer build's fields in the same object stay.
       const saved = files.config?.[key],
         next = object(saved) && object(value) ? { ...saved, ...value } : value;
@@ -378,8 +393,10 @@ export function write(value: Preferences, where = paths()): void {
     files => {
       files.config = {};
       files.viewer = { format: viewerMigrations.current };
-      for (const [key, field] of Object.entries(value))
+      for (const [key, field] of Object.entries(value)) {
+        if (key === "sidebar" && Object.keys(value.sidebar).length === 0) continue;
         assign(settings.includes(key) ? files.config : files.viewer, key, field);
+      }
     },
     { strict: false, migrate: true },
   );
@@ -501,8 +518,6 @@ function readState(d: Record<string, any>, v: Preferences): void {
 }
 const enums = {
   preset: ["corgi", "tmux", "herdr", "cmux"],
-  sidebar_position: sidebar_positions,
-  sidebar_render: render_methods,
 } as const;
 /** config.json's fields, each read alone: one this build can't use keeps its
  * default and names itself, without costing the others. */
@@ -523,27 +538,25 @@ function readSettings(d: Record<string, any>, v: Preferences): Skipped[] {
       skip(key, i18n.t`use one of ${list}`);
     }
   }
-  if ("sidebar_brand_icons" in d) {
-    if (typeof d.sidebar_brand_icons === "boolean") v.sidebar_brand_icons = d.sidebar_brand_icons;
-    else unexpected("sidebar_brand_icons");
-  }
-  if ("sidebar_sorts" in d) {
-    const written = d.sidebar_sorts;
-    if (!written || typeof written !== "object" || Array.isArray(written)) unexpected("sidebar_sorts");
+  const config = groupSidebar(d);
+  if ("sidebar" in config) {
+    const sidebar = config.sidebar;
+    if (!object(sidebar)) unexpected("sidebar");
     else {
-      const sorts: SidebarSorts = {};
-      for (const [key, value] of Object.entries(written)) {
-        if (!(render_methods as readonly string[]).includes(key)) {
-          const list = render_methods.join(", ");
-          skip(`sidebar_sorts.${key}`, i18n.t`use one of ${list}`);
-        } else if (!(sidebar_sorts as readonly string[]).includes(value as string)) {
-          const list = sidebar_sorts.join(", ");
-          skip(`sidebar_sorts.${key}`, i18n.t`use one of ${list}`);
-        } else {
-          sorts[key as RenderMethod] = value as Sort;
+      const choices = { mode: sidebar_modes, scope: sidebar_scopes, sort: sidebar_sorts, position: sidebar_positions };
+      for (const [key, values] of Object.entries(choices)) {
+        if (!(key in sidebar)) continue;
+        const value = sidebar[key];
+        if ((values as readonly unknown[]).includes(value)) Object.assign(v.sidebar, { [key]: value });
+        else {
+          const list = values.join(", ");
+          skip(`sidebar.${key}`, i18n.t`use one of ${list}`);
         }
       }
-      if (Object.keys(sorts).length > 0) v.sidebar_sorts = sorts;
+      if ("brand_icons" in sidebar) {
+        if (typeof sidebar.brand_icons === "boolean") v.sidebar.brand_icons = sidebar.brand_icons;
+        else unexpected("sidebar.brand_icons");
+      }
     }
   }
   if ("prefix" in d) {

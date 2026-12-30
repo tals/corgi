@@ -33,8 +33,7 @@ ${reject ? "printf 'InvalidHandoffCore\\n' >&4; exit 1" : `exec ${support.quote(
   async test_reload_exports_sidebar_preferences_only_after_the_candidate_is_ready() {
     const where = preferences.paths(this.env);
     this.writeConfig({
-      sidebar_render: "dual_all",
-      sidebar_sorts: { dual_all: "manual", unified_workspace: "activity" },
+      sidebar: { mode: "dual", scope: "all", sort: "manual" },
       sidebar_width: 42,
       theme: "corgi",
     });
