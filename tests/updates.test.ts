@@ -171,6 +171,9 @@ class Context {
       ctx.env = {
         ...ctx.scope.env,
         HOME: ctx.home,
+        // Keep the launcher from probing providers installed on the host.
+        PATH: "/usr/bin:/bin",
+        CORGI_TEST_SYSTEM_ROOT: join(ctx.home, "system"),
         XDG_CONFIG_HOME: join(ctx.home, "config"),
         XDG_STATE_HOME: join(ctx.home, "state"),
         XDG_RUNTIME_DIR: join(ctx.home, "runtime"),
