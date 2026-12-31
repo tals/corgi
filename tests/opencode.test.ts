@@ -260,10 +260,10 @@ else if (args[0] === 'api') {
     // A real executable named mise remains in the pane, as an installing shim does.
     const mise = join(this.temp.name, "mise"),
       ready = join(this.temp.name, "mise.pid");
-    // macOS sh re-execs another shell; bash keeps the copied executable's identity.
-    copyFileSync("/bin/bash", mise);
-    const idle = `printf '%s' "$$" > ${quote(ready)}; read -r line`,
-      command = `/bin/bash -c ${quote(`exec -a pi ${quote(mise)} -c ${quote(idle)}`)}`;
+    // macOS can refuse to launch a copy of a system binary such as /bin/bash.
+    copyFileSync(process.execPath, mise);
+    const idle = `await Bun.write(${JSON.stringify(ready)}, String(process.pid)); await Bun.stdin.text()`,
+      command = `/bin/bash -c ${quote(`exec -a pi ${quote(mise)} -e ${quote(idle)}`)}`;
     const { pane } = await this.command("pane.create", { workspace: 1, command });
     const pid = await this.until(async () => (existsSync(ready) ? Number(await Bun.file(ready).text()) : 0));
     this.assertEqual(basename(processPath(pid) ?? ""), "mise");
