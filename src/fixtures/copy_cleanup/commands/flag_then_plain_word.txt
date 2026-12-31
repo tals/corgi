@@ -1,0 +1,8 @@
+width: 44
+start_x: 2
+first_indent: 2
+
+  helm upgrade grafana ./chart --namespace
+  monitoring --wait
+---
+helm upgrade grafana ./chart --namespace monitoring --wait

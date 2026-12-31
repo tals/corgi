@@ -1,0 +1,11 @@
+width: 14
+start_x: 2
+first_indent: 2
+
+  cat <<EOF
+  hello |
+  EOF
+---
+cat <<EOF
+hello |
+EOF

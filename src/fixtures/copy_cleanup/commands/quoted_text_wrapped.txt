@@ -1,0 +1,8 @@
+width: 56
+start_x: 2
+first_indent: 2
+
+  git commit -m 'sidebar: keep the order machines that
+  share it show'
+---
+git commit -m 'sidebar: keep the order machines that share it show'

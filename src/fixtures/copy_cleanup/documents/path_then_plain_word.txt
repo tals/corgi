@@ -1,0 +1,9 @@
+width: 24
+start_x: 2
+first_indent: 2
+
+  rm -rf ./build/output
+  helm install web ./chart
+---
+rm -rf ./build/output
+helm install web ./chart
