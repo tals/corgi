@@ -54,16 +54,16 @@ test("assertion adapter catches empty collections and missing await", () => {
 });
 test("publish and integration suites share the per-worker CPU budget", () => {
   const files = ["release.test.ts", "updates.test.ts"];
-  expect([...schedule.batches(files, 8, 2)]).toEqual([[4, files]]);
+  expect([...schedule.batches(files, 8, 1)]).toEqual([[4, files]]);
   expect([...schedule.batches(files, 2, 1)]).toEqual([[2, files]]);
   expect([...schedule.batches(files, 16, 2, "1")]).toEqual([[1, files]]);
 });
-test("only macOS remote suites need a separate run when concurrency exceeds two", () => {
-  const remote = ["/tests/remote.test.ts", "/tests/remote_faults.test.ts"];
-  const other = ["/tests/updates.test.ts"];
-  const files = [...remote, ...other];
+test("macOS caps multi-daemon suites when workers share the machine", () => {
+  const heavy = ["/tests/remote.test.ts", "/tests/remote_faults.test.ts", "/tests/updates.test.ts"];
+  const other = ["/tests/smoke.test.ts"];
+  const files = [...heavy, ...other];
   expect([...schedule.batches(files, 8, 2, undefined, "darwin")]).toEqual([
-    [2, remote],
+    [2, heavy],
     [4, other],
   ]);
   expect([...schedule.batches(files, 8, 2, "1", "darwin")]).toEqual([[1, files]]);

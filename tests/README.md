@@ -16,8 +16,9 @@ adaptive per-worker test concurrency (`--max-concurrency`, up to 4).
 Set `CORGI_TEST_CONCURRENCY` to override the per-worker limit. On macOS,
 `remote` and `remote_faults` run in a separate batch if the limit exceeds
 two, so each worker runs at most two of these multi-daemon cases at once.
-Publishing runs `bun integration.ts release updates --jobs 1` so installer
-tests and daemon upgrades never overlap.
+With multiple workers on macOS, `updates` joins the same batch. Publishing
+runs `bun integration.ts release updates --jobs 1` so installer tests and
+daemon upgrades never overlap and updates can use the full per-worker limit.
 
 `--list` lists eligible files before sharding; `--shard K/N` partitions suites
 by cached duration using longest-processing-time bin-packing. `--retry` reruns
