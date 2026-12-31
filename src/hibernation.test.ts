@@ -190,22 +190,21 @@ test("archive program counts combine agents and other programs, largest first", 
   ]);
 });
 
-test("archiving converts headless agents into dormant panes with their session and output", () => {
+test("archiving stops and removes headless agents without creating panes", () => {
   using r = world();
-  const session = new Session(1, "claude", "/tmp", new FakeClient());
+  const ws = r.getWorkspace(1),
+    layout = json.stringify(ws.model),
+    client = new FakeClient(),
+    session = new Session(1, "claude", "/tmp", client);
   session.workspace_id = 1;
   r.sessions.push(session);
-  session.attachment.provisional.session = new Text("headless-session");
-  session.attachment.provisional.name = new Text("Headless work");
   r.archiveWorkspace(1);
-  expect(r.workspaces.items[0].archived).toBe(true);
+  expect(ws.archived).toBe(true);
+  expect(client.closed).toBe(true);
   expect(r.sessions).toHaveLength(0);
-  expect(r.panes).toHaveLength(3);
+  expect(json.stringify(ws.model)).toBe(layout);
+  expect(r.panes).toHaveLength(2);
   expect(r.panes.every(p => p.dormant)).toBe(true);
-  const recovered = r.panes[2];
-  expect(recovered.resume_hint.session.text()).toBe("headless-session");
-  expect(recovered.resumeLaunch()?.agent?.provider).toBe("claude");
-  expect(recovered.terminal.history()).toContain("Headless work");
 });
 
 test("the Corgi prompt's session isn't a workspace's agent: archiving and closing leave it running", () => {

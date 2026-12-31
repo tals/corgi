@@ -81,8 +81,8 @@ current pane focused and leaves unread agents unread. Tab returns to the actions
 Page Up/Page Down scroll through long lists. Cancel keeps everything running; press
 `a` again or click **Archive workspace** to confirm. Archiving
 hibernates its panes and hides it from the normal sidebar list. Processes stop
-and release memory; saved output and agent sessions remain, but unsaved process
-state is lost and served links go offline. A collapsed **N archived** section
+and release memory. Hibernated panes keep their saved output and agent sessions.
+Unsaved process state is lost and served links go offline. A collapsed **N archived** section
 at the bottom of the workspace pane keeps archived workspaces accessible.
 Click it, or select it with `prefix w` and press Enter or Right, to expand it.
 Each entry shows its saved agent states and program counts, largest first.
@@ -96,8 +96,8 @@ workspace, and last workspace pass over archived workspaces.
 
 Hibernation accepts working, blocked and newly starting agents, including
 those that have not reported a session yet. A batch checks that all pane IDs
-exist before stopping any. Archiving converts live headless agents to hibernated
-tabs, keeping their session identity and event output for later recovery.
+exist before stopping any. Archiving stops running headless agents and removes
+their workspace entries and Corgi's saved event output.
 Saved hibernation and archive state survive daemon reloads and restarts.
 
 The CLI exposes the same operations directly, without the review window, for scripts and future parking tricks:

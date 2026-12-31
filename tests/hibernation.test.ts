@@ -454,29 +454,39 @@ class Hibernation extends Runtime {
     this.assertNotIn("Archive workspace", screen_text(viewer.state.data, 100, 30).join("\n"));
     this.assertEqual((await this.session()).workspaces[0].archived, false);
   }
-  async test_starting_headless_work_reveals_archived_workspace_and_archiving_keeps_a_dormant_pane() {
+  async test_starting_headless_work_reveals_archived_workspace_and_archiving_removes_the_session() {
     const first = await this.shell();
     const other = await this.command("workspace.create", { name: "active", cwd: this.temp.name });
     await this.idle(other.pane);
     await this.command("workspace.archive", { target: 1 });
-    const headless = await this.rpc({
+    await this.rpc({
       op: "headless.start",
       provider: "codex",
       prompt: "test/init",
       cwd: this.temp.name,
       workspace: 1,
     });
-    this.assertEqual((await this.session()).workspaces[0].archived, false);
+    const active = await this.session();
+    this.assertEqual(active.workspaces[0].archived, false);
+    this.assertEqual(active.headless_sessions.length, 1);
     this.assertEqual((await this.pane(first)).dormant, true);
     await this.command("workspace.archive", { target: 1 });
     const archived = await this.session();
     this.assertEqual(archived.workspaces[0].archived, true);
     this.assertEqual(archived.headless_sessions.length, 0);
-    const recovered = archived.panes.find((p: any) => p.workspace === 1 && p.id !== first);
-    this.assertEqual(recovered.dormant, true);
-    this.assertEqual(recovered.agent.provider, "codex");
+    this.assertEqual(
+      archived.panes.filter((p: any) => p.workspace === 1).map((p: any) => p.id),
+      [first],
+    );
     await this.restart_runtime();
-    this.assertEqual((await this.pane(recovered.id)).dormant, true);
+    const restarted = await this.session();
+    this.assertEqual(restarted.workspaces[0].archived, true);
+    this.assertEqual(restarted.headless_sessions.length, 0);
+    this.assertEqual(
+      restarted.panes.filter((p: any) => p.workspace === 1).map((p: any) => p.id),
+      [first],
+    );
+    this.assertEqual((await this.pane(first)).dormant, true);
   }
 }
 registerCase("Hibernation", Hibernation, { inherited: false, concurrent: true });
