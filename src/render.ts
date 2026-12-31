@@ -1562,7 +1562,7 @@ export function frame(
         height,
         u.prefs.agentListMode(),
         u.prefs.sidebarSort(),
-        u.prefs.sidebar_brand_icons,
+        { brand_icons: u.prefs.sidebar_brand_icons, turn_status: u.prefs.sidebar_turn_status },
         u.agent_launcher || u.corgi_setup ? null : menu_marks,
       ),
     );

@@ -60,17 +60,23 @@ In `config.json`, the sidebar's settings share one object:
     "scope": "workspace",
     "sort": "activity",
     "brand_icons": true,
+    "turn_status": false,
     "position": "left"
   }
 }
 ```
 
-The defaults are Dual, By Workspace, Adaptive (`"activity"`), brand icons on, and Left.
+The defaults are Dual, By Workspace, Adaptive (`"activity"`), brand icons on, turn status off, and Left.
 Existing configs keep the active view's sort when they move to the shared setting.
+
+Open **›** beside either **Unified View** layout and turn on **Show turn status** to see a working
+agent's activity below its name. The line disappears when the agent stops working. While you point at
+the list, no line comes or goes, so rows don't move under a click; typing lets them again. This setting
+applies to both Unified layouts and defaults to off.
 
 Under **Unified View**, **By Workspace** shows every workspace and its agents in one tree.
 With **Adaptive** order, each workspace shows starred agents first, followed by working, ready,
-idle, and done agents without section headers. **Unified View → All agents** shows one row per agent across
+idle, and done agents without section headers. **Unified View → All agents** shows one row per agent by default across
 workspaces—grouped by activity sections under **Adaptive** order, or by workspace under **Manual** order.
 As you scroll, the workspace name stays above its agents, with the linked worktree name beneath it
 when applicable. Click a workspace heading to fold or expand it. Ctrl-click to apply the same change

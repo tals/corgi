@@ -190,6 +190,11 @@ process.stdout.write("PREFIX_READY");
     await viewer.input("\x1b[C\r");
     this.assertTrue(rows().some(row => /○ Adaptive ▶ ● ○ +● Manual as dragged/.test(row)));
     this.assertIn("← back ─ Sidebar options", rows().join("\n"));
+    this.assertTrue(rows().some(row => /Show turn status +○ Off/.test(row)));
+    await viewer.input("\x1b[B\x1b[B\r");
+    this.assertTrue(rows().some(row => /Show turn status +● On/.test(row)));
+    this.assertTrue(JSON.parse(readFileSync(this.configFile(), "utf8")).sidebar.turn_status);
+    await viewer.input("\x1b[A\x1b[A");
     await viewer.input("\x1b[D\x1b[D");
     await viewer.advance(0.3);
     this.assertTrue(rows().some(row => /✓ All agents +Manual ›/.test(row)));
@@ -202,6 +207,35 @@ process.stdout.write("PREFIX_READY");
     await viewer.close();
     viewer = await this.newViewer();
     this.assertIn("Unified", rows()[2]);
+  }
+
+  async test_unified_turn_status_collapses_when_a_turn_ends() {
+    this.writeConfig({ sidebar: { mode: "unified", scope: "workspace", turn_status: true } });
+    const first = await this.new(),
+      second = await this.new();
+    await this.mark_agent(second, "Other-agent");
+    await this.mark_agent(first, "Active-agent");
+    const hook = (seq: number, event: object) =>
+      this.rpc({
+        op: "hook",
+        pane: first,
+        provider: "claude",
+        seq,
+        event: { ...event, session_id: String(first) },
+      });
+    await hook(2, { hook_event_name: "UserPromptSubmit" });
+    const viewer = await this.newViewer();
+    const spacing = async () => {
+      const rows = screen_text((await viewer.poll()).data, 100, 30).map(row => row.slice(0, 27));
+      const active = rows.findIndex(row => row.includes("Active-agent"));
+      const other = rows.findIndex(row => row.includes("Other-agent"));
+      this.assertTrue(active >= 0 && other >= 0);
+      return Math.abs(active - other);
+    };
+    this.assertEqual(await spacing(), 2);
+    // A plain Stop is provisional until the transcript confirms completion.
+    await hook(3, { hook_event_name: "Stop", corgi_team_complete: true });
+    await this.until(async () => (await spacing()) === 1);
   }
 
   async test_top_sidebar_previews_and_restores_unified_and_dual_views() {

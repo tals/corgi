@@ -209,7 +209,7 @@ export type Apply =
   | { kind: "corgi_intensity"; value: number }
   | { kind: "sidebar_position"; position: SidebarPosition }
   | { kind: "sidebar_style"; choice: sidebar.ScopeChoice }
-  | { kind: "sidebar_brand_icons"; on: boolean }
+  | { kind: "sidebar_toggle"; toggle: sidebar.SidebarToggle; on: boolean }
   | { kind: "theme"; theme: palette.Theme }
   | { kind: "language"; language: i18n.Locale | undefined }
   | { kind: "shell"; entry: shellPicker.Entry }
@@ -708,7 +708,7 @@ export class Menu implements LinkSource {
     if (this.item !== "ui_style" || this.focus !== "options") return null;
     const opt = this.options(s, prefs)[this.cursor];
     if (!opt) return null;
-    if (this.sidebar_edit !== null && (opt.sidebar_sort !== undefined || opt.apply?.kind === "sidebar_brand_icons"))
+    if (this.sidebar_edit !== null && (opt.sidebar_sort !== undefined || opt.apply?.kind === "sidebar_toggle"))
       return { render: this.sidebar_edit, sort: opt.sidebar_sort ?? prefs.sidebarSort() };
     if (opt.sidebar_render !== undefined) return prefs.agentListMode(opt.sidebar_render);
     return null;
@@ -951,11 +951,15 @@ export class Menu implements LinkSource {
       n = options.length;
     if (this.sidebar_edit !== null && options[this.cursor]?.sidebar_sort !== undefined) {
       this.cursor = next
-        ? options.findIndex(o => o.apply?.kind === "sidebar_brand_icons")
+        ? options.findIndex(o => o.apply?.kind === "sidebar_toggle")
         : options.findIndex(o => o.sidebar_sort !== undefined) - 1;
       return;
     }
-    if (!next && this.sidebar_edit !== null && options[this.cursor]?.apply?.kind === "sidebar_brand_icons") {
+    if (
+      !next &&
+      this.sidebar_edit !== null &&
+      this.cursor === options.findIndex(o => o.apply?.kind === "sidebar_toggle")
+    ) {
       this.cursor = options.findIndex(o => o.sidebar_sort === prefs.sidebarSort());
       return;
     }
@@ -1683,13 +1687,14 @@ export class Menu implements LinkSource {
         case "option":
           if (line.option.boxed) {
             out.write(at(group.x - 1, y) + border + "│" + at(group.x + group.w, y) + "│");
-            if (line.option.apply?.kind === "sidebar_brand_icons")
-              return sidebar.drawBrandIconsToggle(
+            if (line.option.apply?.kind === "sidebar_toggle")
+              return sidebar.drawViewToggle(
                 out,
                 group.x,
                 y,
                 group.w,
-                prefs.sidebar_brand_icons,
+                line.option.apply.toggle,
+                prefs[`sidebar_${line.option.apply.toggle}`],
                 this.focus === "options" && this.cursor === line.index,
                 out === box_writer ? box_marks.capture : this.marks,
               );
@@ -2206,14 +2211,17 @@ export class Menu implements LinkSource {
                   })),
                 } as Line,
                 { tag: "group_rule", edge: "middle" } as Line,
-                option({
-                  boxed: true,
-                  label: sidebar.brandIconsLabel(),
-                  detail: "",
-                  mark: "none",
-                  toggle: prefs.sidebar_brand_icons,
-                  apply: { kind: "sidebar_brand_icons", on: !prefs.sidebar_brand_icons },
-                  action: prefs.sidebar_brand_icons ? i18n.t`turn off` : i18n.t`turn on`,
+                ...sidebar.viewToggles(this.sidebar_edit).map(toggle => {
+                  const on = prefs[`sidebar_${toggle}`];
+                  return option({
+                    boxed: true,
+                    label: sidebar.toggleLabel(toggle),
+                    detail: "",
+                    mark: "none",
+                    toggle: on,
+                    apply: { kind: "sidebar_toggle", toggle, on: !on },
+                    action: on ? i18n.t`turn off` : i18n.t`turn on`,
+                  });
                 }),
               ]
             : sidebar.scopeOptions(prefs.agentListMode(), this.sidebar_hover_sort).map((row, i): Line =>
@@ -2235,7 +2243,7 @@ export class Menu implements LinkSource {
                     }),
               )),
           { tag: "group_rule", edge: "bottom" },
-          ...(this.sidebar_edit !== null ? [blank] : []),
+          ...(this.sidebar_edit !== null && sidebar.viewToggles(this.sidebar_edit).length === 1 ? [blank] : []),
           blank,
           { tag: "section", text: i18n.t`Visual flourishes` },
           option({
