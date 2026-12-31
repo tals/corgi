@@ -139,7 +139,7 @@ test("frames that change something and failures wake the viewer; unchanged frame
     expect(f.stream.take()?.news).toBe(true);
     // An answer that changes nothing waits for the next step.
     f.send({ type: "viewer.frame", sequence, view: frame() });
-    await f.until(() => f.stream.age() < 5 && f.stream.take() !== null);
+    await f.until(() => f.stream.take()?.news === false);
     expect(wakes).toBe(1);
     let acknowledged = false;
     f.stream.send(async () => {
