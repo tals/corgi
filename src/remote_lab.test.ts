@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { Local, Policy, Shaper } from "./remote_lab";
 
 test("recurring hangs run on a start-to-start cadence and can be disabled mid-hang", () => {
@@ -29,26 +29,35 @@ test("manual outages overlap recurring hangs, and delayed ticks skip missed cycl
 });
 
 test("a shaper holds bytes for the lag, keeps their order, and withholds them through an outage", async () => {
-  const policy = new Policy();
-  policy.apply({ latency_ms: 40 });
-  const shaper = new Shaper(policy),
-    out: string[] = [];
-  shaper.on("data", (chunk: Buffer) => out.push(chunk.toString()));
-  shaper.write("a");
-  policy.apply({ latency_ms: 0 });
-  shaper.write("b");
-  await Bun.sleep(10);
-  expect(out).toEqual([]);
-  await Bun.sleep(50);
-  expect(out).toEqual(["a", "b"]);
-  policy.apply({ outage_seconds: 1 });
-  shaper.write("c");
-  await Bun.sleep(30);
-  expect(out).toEqual(["a", "b"]);
-  policy.apply({ outage_seconds: 0 });
-  await Bun.sleep(150);
-  expect(out).toEqual(["a", "b", "c"]);
-  shaper.destroy();
+  jest.useFakeTimers();
+  try {
+    const policy = new Policy();
+    policy.apply({ latency_ms: 40 });
+    const shaper = new Shaper(policy),
+      out: string[] = [];
+    shaper.on("data", (chunk: Buffer) => out.push(chunk.toString()));
+    const pass = async (ms: number) => {
+      jest.advanceTimersByTime(ms);
+      await new Promise<void>(resolve => process.nextTick(resolve));
+    };
+    shaper.write("a");
+    policy.apply({ latency_ms: 0 });
+    shaper.write("b");
+    await pass(39);
+    expect(out).toEqual([]);
+    await pass(1);
+    expect(out).toEqual(["a", "b"]);
+    policy.apply({ outage_seconds: 1 });
+    shaper.write("c");
+    await pass(900);
+    expect(out).toEqual(["a", "b"]);
+    policy.apply({ outage_seconds: 0 });
+    await pass(100);
+    expect(out).toEqual(["a", "b", "c"]);
+    shaper.destroy();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("turning a machine's faults on or off reconnects it, and only on puts shapers in its path", () => {

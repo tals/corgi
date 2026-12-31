@@ -26,12 +26,6 @@ test("exit codes and signals come back as terms", async () => {
   expect((await sh("exit 3")).term).toEqual({ exited: 3 });
   expect((await sh("kill -9 $$")).term).toEqual({ signal: "KILL" });
 });
-test("exit, not the end of the output, ends a run", async () => {
-  const begin = Date.now();
-  const output = await sh("sleep 5 & printf done");
-  expect(output.stdout.toString()).toBe("done");
-  expect(Date.now() - begin).toBeLessThan(1000);
-});
 test("the deadline kills the whole group", async () => {
   await expect(sh("sleep 20 & wait", { timeout_ms: 30 })).rejects.toThrow("TimedOut");
 });
@@ -41,7 +35,8 @@ test("an exit reported before the run listens still ends it", async () => {
 test("the deadline ends a run whose exit never arrives", async () => {
   await lostExit(null, () => expect(sh("sleep 20", { timeout_ms: 30 })).rejects.toThrow("TimedOut"));
 });
-test("a child that exits leaves what it started running", async () => {
+test("exit, not the end of the output, ends a run, and what it started keeps running", async () => {
+  // The sleep still has the output open.
   const out = await sh("sleep 20 & printf %s $!");
   const pid = Number(out.stdout.toString());
   expect(() => process.kill(pid, 0)).not.toThrow();
@@ -60,11 +55,10 @@ test("stdout past the cap fails, stderr keeps its tail", async () => {
   expect(out.stderr.toString()).toBe("56789");
 });
 test("a cut run keeps the head of its output and ends the process", async () => {
-  const begin = Date.now(),
-    out = await sh("printf 123456789; sleep 5", { max_output: 5, cut: true });
+  const out = await sh("printf 123456789; sleep 20", { max_output: 5, cut: true });
   expect(out.cut).toBe(true);
+  expect(out.term).toEqual({ signal: "KILL" });
   expect(out.stdout.toString()).toBe("12345");
-  expect(Date.now() - begin).toBeLessThan(1000);
   const whole = await sh("printf 12345", { max_output: 5, cut: true });
   expect([whole.cut, whole.ok(), whole.stdout.toString()]).toEqual([false, true, "12345"]);
 });

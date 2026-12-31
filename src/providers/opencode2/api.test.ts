@@ -1,5 +1,5 @@
 import { Quit } from "../../subprocess";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -184,33 +184,44 @@ test("with a login, reads borrow a private server unless told not to", async () 
   expect(runs()).toBe("serve --stdio --port 0\n");
 });
 
-test("a user startup streams installation past ten seconds before starting the API deadline", async () => {
+test("a user startup streams an installation of any length, and the API deadline starts after it", async () => {
   const http = serve("secret", () => Response.json({ data: { ready: true } })),
     url = `http://127.0.0.1:${http.port}`;
   advertise(url, "secret");
   const state = process.env.XDG_STATE_HOME!,
     file = join(state, "opencode/service.json"),
     helper = join(state, "opencode-cli"),
-    messages: string[] = [],
-    phases: string[] = [];
+    go = join(state, "go"),
+    phases: string[] = [],
+    downloading = Promise.withResolvers<string>();
   rmSync(file);
   writeFileSync(
     helper,
-    `#!/bin/sh\necho 'mise opencode@2 downloading' >&2\nsleep 10.2\nprintf '%s' '${JSON.stringify({ url, password: "secret" })}' > '${file}'\n`,
+    `#!/bin/sh\necho 'mise opencode@2 downloading' >&2\nuntil [ -e '${go}' ]; do sleep 0.02; done\nprintf '%s' '${JSON.stringify({ url, password: "secret" })}' > '${file}'\n`,
     { mode: 0o755 },
   );
   const api = new API(helper, state, true, {
     quit: new Quit(),
     update: phase => phases.push(phase),
-    output: bytes => messages.push(bytes.toString()),
+    output: bytes => downloading.resolve(bytes.toString()),
   });
-  const started = Date.now(),
-    result = await api.call("GET", "/api/info", undefined, undefined, 1000);
-  expect(Date.now() - started).toBeGreaterThan(10000);
-  expect(result).toEqual({ data: { ready: true } });
-  expect(messages.join("")).toContain("mise opencode@2 downloading");
-  expect(phases).toEqual(["service", "session"]);
-}, 15000);
+  const timeout = AbortSignal.timeout,
+    deadline = spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      phases.push(`deadline ${ms}`);
+      return timeout.call(AbortSignal, ms);
+    });
+  jest.useFakeTimers();
+  cleanup.push(() => {
+    jest.useRealTimers();
+    deadline.mockRestore();
+  });
+  const result = api.call("GET", "/api/info", undefined, undefined, 1000);
+  expect(await downloading.promise).toContain("mise opencode@2 downloading");
+  jest.advanceTimersByTime(3_600_000);
+  writeFileSync(go, "");
+  expect(await result).toEqual({ data: { ready: true } });
+  expect(phases).toEqual(["service", "session", "deadline 1000"]);
+});
 
 test("a user can cancel an unbounded service startup", async () => {
   advertise("http://127.0.0.1:1", "secret");

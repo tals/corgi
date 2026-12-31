@@ -169,8 +169,7 @@ test("while a daemon is starting, a refused WebSocket opens once it answers", as
 });
 test("a refused WebSocket fails at once when no daemon is starting", async () => {
   const conn = new rpc.Connection("/tmp/corgi-does-not-exist-ws", { timeout_ms: 3000 });
-  const started = performance.now();
-  await expect(conn.call("ping")).rejects.toThrow();
-  expect(performance.now() - started).toBeLessThan(1000);
+  // The refusal itself, not the request running out of time.
+  await expect(conn.call("ping")).rejects.toMatchObject({ code: "ENOENT" });
   conn.close();
 });

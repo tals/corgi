@@ -17,6 +17,7 @@ export class TcpFault {
       download: null,
     };
     this.accepted++;
+    if ([...this.pairs].some(pair => pair.stranded && !pair.client.destroyed)) this.raced++;
     this.pairs.add(pair);
     client.setNoDelay(true);
     upstream.setNoDelay(true);
@@ -30,7 +31,11 @@ export class TcpFault {
       upstream.destroy();
       this.pairs.delete(pair);
     };
-    client.on("error", close).on("close", close);
+    // The far end never hears that a stranded client left.
+    const left = () => {
+      if (!pair.stranded) close();
+    };
+    client.on("error", left).on("close", left);
     upstream.on("error", close).on("close", close);
     const drain = (direction: "upload" | "download", target: Socket) => {
       timers[direction] = null;
@@ -70,6 +75,7 @@ export class TcpFault {
       }
     };
     client.on("data", bytes => {
+      if (pair.stranded) return;
       this.uploaded += bytes.length;
       forward(client, upstream, bytes);
     });
@@ -82,6 +88,8 @@ export class TcpFault {
     this.flow(pair);
   });
   accepted = 0;
+  /** Those accepted while a client still held a stranded one open. */
+  raced = 0;
   uploaded = 0;
   downloaded = 0;
   port = 0;
@@ -118,7 +126,9 @@ export class TcpFault {
     download: number;
     stranded: boolean;
   }): void {
-    if (stranded || this.mode === "blackhole" || upload >= 1024 * 1024) client.pause();
+    // A stranded client's bytes are lost; reading them shows when it leaves.
+    if (stranded) client.resume();
+    else if (this.mode === "blackhole" || upload >= 1024 * 1024) client.pause();
     else if (!upstream.writableNeedDrain) client.resume();
     if (stranded || this.mode !== "healthy" || download >= 1024 * 1024) upstream.pause();
     else if (!client.writableNeedDrain) upstream.resume();

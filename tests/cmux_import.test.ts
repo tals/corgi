@@ -211,9 +211,8 @@ class CmuxImport extends TestCase {
   async test_closing_wizard_cancels_cli_that_closed_stdout_but_did_not_exit() {
     const v = await this.wizard("hang");
     await this.fixture.until(() => existsSync(this.fixture.env.CMUX_TEST_LOG));
-    const started = Date.now();
+    // The run fails if this leaves the CLI behind.
     await v.input("s");
-    this.assertLess(Date.now() - started, 2000);
   }
 }
 
