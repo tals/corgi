@@ -209,6 +209,11 @@ export class Parser {
         this.append(byte, now);
         if (byte === 27) this.escaped = true;
         else if (byte === 7 && this.state === "osc") this.finish(out);
+        else if (this.state === "osc" && this.discard_until === null) {
+          // Scan a clipboard payload up to BEL or ESC without re-entering the key parser per byte.
+          const end = Math.min(bytes.length, i + 1 + string_limit - this.pending.length);
+          while (i + 1 < end && bytes[i + 1] !== 7 && bytes[i + 1] !== 27) this.pending.push(bytes[++i]);
+        }
         continue;
       }
       if (byte === 27) {

@@ -134,6 +134,17 @@ test("an unterminated reply cannot indefinitely consume later typing", () => {
   }
 });
 
+test("long clipboard replies keep their terminators and leave the next key alone", () => {
+  for (const end of ["\x07", "\x1b\\"]) {
+    const parser = new Parser();
+    const packet = "\x1b]5522;" + "A".repeat(16000) + end;
+    expect(parser.feed(Buffer.from(packet.slice(0, -1)), 0)).toEqual([]);
+    const events = parser.feed(Buffer.from(packet.slice(-1) + "x"), 100);
+    expect(events.map(e => e.kind)).toEqual(["sequence", "text"]);
+    expect(text(events)).toBe(packet + "x");
+  }
+});
+
 test("oversized replies stop draining on a fixed deadline", () => {
   const parser = new Parser();
   parser.feed(Buffer.from("\x1b]5522;" + "x".repeat(20000)), 0);

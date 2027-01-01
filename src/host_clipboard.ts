@@ -50,7 +50,7 @@ export function relayTypes(listing: string): string[] {
 }
 /** The type of the image `head` starts, by its magic bytes; null for anything else. */
 export function sniff(head: Uint8Array): string | null {
-  const bytes = Buffer.from(head);
+  const bytes = Buffer.from(head.buffer, head.byteOffset, head.byteLength);
   const image = images.find(i => bytes.subarray(0, i.magic.length).equals(i.magic));
   return image && (image.extension !== "webp" || bytes.subarray(8, 12).toString() === "WEBP") ? image.mime : null;
 }
@@ -397,7 +397,7 @@ export class State {
 const capitalized = (text: string) => (text ? text[0].toUpperCase() + text.slice(1) : "");
 export function saveImage(folder: string, mime: string, data: Uint8Array, now: number): string {
   const image = images.find(i => i.mime === mime),
-    bytes = Buffer.from(data);
+    bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
   if (!image || sniff(bytes) !== mime) throw Error("NotImage");
   if (!isAbsolute(folder)) throw Error("RelativeFolder");
   mkdirSync(folder, { recursive: true, mode: 0o700 });

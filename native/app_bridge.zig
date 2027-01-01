@@ -3,7 +3,7 @@ const pane = @import("pane");
 const a = std.heap.c_allocator;
 const Theme = @typeInfo(@TypeOf(pane.Terminal.applyTheme)).@"fn".param_types[1].?;
 const Request = struct {
-    op: enum { info, surface, image, pixels, search, pick, select, selection, clearSelection, text, history, snapshot, fadedSnapshot, theme, paste, prefill, refreshRedraw, takeCopied, takePending, pending, restore, adopt, stop, reap, links },
+    op: enum { info, surface, image, pixels, search, pick, select, selection, clearSelection, text, history, snapshot, fadedSnapshot, theme, prefill, refreshRedraw, takeCopied, takePending, pending, restore, adopt, stop, reap, links },
     pane: u32 = 0,
     offset: ?usize = null,
     text: []const u8 = "",
@@ -23,7 +23,6 @@ const Request = struct {
     imported: bool = false,
     pid: i32 = -1,
     title_pid: i32 = 0,
-    contents: ?[]const struct { mime: []const u8, data: []const u8 } = null,
 };
 
 pub export fn app_terminal_fd(t: *pane.Terminal, fd: i32, pid: i32) void {
@@ -31,6 +30,29 @@ pub export fn app_terminal_fd(t: *pane.Terminal, fd: i32, pid: i32) void {
     t.pid = pid;
     // The Bun owner handles process lifetime; Ghostty may write protocol replies.
     t.owner = .candidate;
+}
+/// Borrow the clipboard buffers for the call. pasteEvent keeps its own copy
+/// until the program reads it with the event's password.
+pub export fn app_terminal_paste(
+    t: *pane.Terminal,
+    text: ?[*]const u8,
+    text_len: usize,
+    mime: ?[*]const u8,
+    mime_len: usize,
+    image: ?[*]const u8,
+    image_len: usize,
+) i32 {
+    var contents: [2]pane.terminal.vt.clipboard.Content = undefined;
+    var count: usize = 0;
+    if (text) |bytes| {
+        contents[count] = .{ .mime = "text/plain", .data = bytes[0..text_len] };
+        count += 1;
+    }
+    if (mime) |name| {
+        contents[count] = .{ .mime = name[0..mime_len], .data = if (image) |bytes| bytes[0..image_len] else "" };
+        count += 1;
+    }
+    return @intFromBool(t.pasteEvent(contents[0..count]) catch return -1);
 }
 pub export fn app_terminal_json(t: *pane.Terminal, data: [*]const u8, len: usize, out: [*]u8, cap: usize) i64 {
     var arena = std.heap.ArenaAllocator.init(a);
@@ -103,19 +125,6 @@ fn perform(t: *pane.Terminal, alloc: std.mem.Allocator, req: Request, out: [*]u8
             return result(alloc, text, out, cap);
         },
         .theme => if (req.theme) |theme| t.applyTheme(theme),
-        .paste => {
-            if (req.contents) |contents| {
-                if (contents.len > 2) return error.InvalidContents;
-                const decoded = try alloc.alloc(pane.terminal.vt.clipboard.Content, contents.len);
-                for (contents, decoded) |content, *item| {
-                    const bytes = try alloc.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(content.data));
-                    try std.base64.standard.Decoder.decode(bytes, content.data);
-                    item.* = .{ .mime = content.mime, .data = bytes };
-                }
-                return result(alloc, try t.pasteEvent(decoded), out, cap);
-            }
-            return result(alloc, try t.pasteEvent(&.{.{ .mime = "text/plain", .data = req.text }}), out, cap);
-        },
         .prefill => try t.prefill(req.text),
         .refreshRedraw => {
             const owner = t.owner;

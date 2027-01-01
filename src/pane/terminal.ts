@@ -407,13 +407,22 @@ export class Terminal extends EventEmitter {
     this.native({ op: "prefill", text: command });
     this.waiting = true;
   }
-  pasteEvent(contents: { mime: string; data: string | Uint8Array }[]): boolean {
-    const pasted = this.native({
-      op: "paste",
-      contents: contents.map(c => ({ mime: c.mime, data: Buffer.from(c.data).toString("base64") })),
-    });
-    if (pasted) this.input_revision++;
-    return pasted;
+  pasteEvent(text: Uint8Array | null, image: { mime: string; data: Uint8Array } | null): boolean {
+    if (this.destroyed) throw Error("TerminalClosed");
+    const mime = image && Buffer.from(image.mime);
+    // A null pointer means absent. An empty text offer still has a MIME type.
+    const result = symbols.app_terminal_paste(
+      this.handle,
+      text && ptr(text.length ? text : Buffer.alloc(1)),
+      text?.length ?? 0,
+      mime && ptr(mime),
+      mime?.length ?? 0,
+      image?.data.length ? ptr(image.data) : null,
+      image?.data.length ?? 0,
+    );
+    if (result < 0) throw Error("OutOfMemory");
+    if (result) this.input_revision++;
+    return result !== 0;
   }
   takeCopied(): string | null {
     if (this.destroyed) throw Error("TerminalClosed");

@@ -386,20 +386,21 @@ export function markUnread(s: Server, cl: Client, q: Request<"pane.mark_unread">
 export async function paste(s: Server, cl: Client, q: Request<"pane.paste">, reply = new Reply(cl)) {
   const p = s.runtime.pane(q.pane);
   if (!p) throw new Error("NoPane");
-  const contents: { mime: string; data: Uint8Array }[] = [];
+  let text: Buffer | null = null,
+    image: { mime: string; data: Buffer } | null = null;
   if (q.text != null) {
     if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(q.text))
       throw new Error("InvalidBase64");
-    contents.push({ mime: "text/plain", data: Buffer.from(q.text, "base64") });
+    text = Buffer.from(q.text, "base64");
   }
   if (q.image) {
     const folder = join(dirname(s.socket), "paste");
     if (!q.image.mime.startsWith("image/") || dirname(q.image.path) !== folder) throw new Error("InvalidTarget");
     const data = await readFile(q.image.path);
     if (data.length > 32 * 1024 * 1024) throw new Error("StreamTooLong");
-    contents.push({ mime: q.image.mime, data });
+    image = { mime: q.image.mime, data };
   }
-  reply.ok({ pasted: await p.terminal.pasteEvent(contents) });
+  reply.ok({ pasted: p.terminal.pasteEvent(text, image) });
 }
 export async function resize(s: Server) {
   for (const p of s.runtime.panes) {
