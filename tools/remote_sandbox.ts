@@ -195,6 +195,8 @@ async function serve(dir: string, exe: string): Promise<void> {
       for (let i = 0; i < 100; i++) {
         if (daemon.exitCode !== null) throw Error(`${name} daemon exited`);
         try {
+          // __remote-info can start a second daemon if the supervised one is still booting.
+          await run([exe, "ping"], remoteEnv);
           info = JSON.parse(await run([exe, "__remote-info"], remoteEnv));
           break;
         } catch {

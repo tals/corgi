@@ -75,7 +75,11 @@ jobs:
         run: bun typecheck.ts --ci
       # tools/benchmarks need Linux and run by hand.
       - name: Unit tests
-        run: bun test --parallel --no-isolate src ./tools/*.test.ts
+        # macOS process startup can exhaust short probe deadlines with a worker per core.
+        run: |
+          parallel=--parallel
+          if [ "$RUNNER_OS" = macOS ]; then parallel=--parallel=2; fi
+          bun test "$parallel" --no-isolate src ./tools/*.test.ts
       # Suites that never start corgi-test; the integration shards leave them out.
       - name: Standalone suites
         run: bun integration.ts --standalone

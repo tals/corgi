@@ -30,7 +30,7 @@ async function execute(directory: string, args: string[], env: NodeJS.ProcessEnv
 }
 
 function runner(directory: string) {
-  for (const file of ["tests/run.ts", "tests/progress.ts", "scripts/process_scope.ts"]) {
+  for (const file of ["tests/run.ts", "tests/progress.ts", "tests/schedule.ts", "scripts/process_scope.ts"]) {
     mkdirSync(join(directory, file, ".."), { recursive: true });
     writeFileSync(join(directory, file), readFileSync(join(import.meta.dir, "..", file)));
   }
@@ -168,6 +168,38 @@ test("timeout", async () => { await Bun.sleep(200); }, 10);
     cleanup();
   }
 });
+
+test("Bun schedules concurrent cases at the batch limit and records every batch", async () => {
+  const { directory, cleanup } = fixture();
+  try {
+    runner(directory);
+    for (const name of ["remote", "updates"]) {
+      writeFileSync(
+        join(directory, "tests", name + ".test.ts"),
+        `import { test, afterAll, expect } from "bun:test";
+let active = 0, peak = 0;
+for (let i = 0; i < 6; i++) test.concurrent(String(i), async () => {
+  peak = Math.max(peak, ++active);
+  await new Promise(resolve => setImmediate(resolve));
+  active--;
+});
+afterAll(() => expect(peak).toBe(${name === "remote" && process.platform === "darwin" ? 2 : 4}));
+`,
+      );
+    }
+    const summary = join(directory, "summary.md");
+    const run = await execute(directory, ["tests/run.ts", "--jobs", "1"], {
+      CORGI_TEST_CONCURRENCY: "4",
+      GITHUB_STEP_SUMMARY: summary,
+    });
+    expect(run.code).toBe(0);
+    expect(readFileSync(summary, "utf8")).toContain("12 passed · 0 failed · 0 skipped");
+    const timings = JSON.parse(readFileSync(join(directory, ".zig-cache/integration-timings/local.json"), "utf8"));
+    expect(Object.keys(timings.files).sort()).toEqual(["tests/remote.test.ts", "tests/updates.test.ts"]);
+  } finally {
+    cleanup();
+  }
+}, 20_000);
 
 test("runner retries failed files alone and reports recovery without counting a nested describe twice", async () => {
   const { directory, cleanup } = fixture();
@@ -326,10 +358,12 @@ test("GitHub progress updates only the existing job and keeps its result owned b
   };
   const reporter = await progress.Reporter.start(env);
   try {
-    const attempt = reporter.begin("Testing", 4, 120_000);
+    const attempt = reporter.begin(null, 4, 120_000);
     writeFileSync(join(attempt.CORGI_TEST_PROGRESS_DIR, "1.events"), "++-");
     await reporter.update();
-    reporter.begin("Retrying flaky.test.ts", 2, 180_000);
+    reporter.begin(null, 2, 180_000);
+    await reporter.update();
+    reporter.begin("flaky.test.ts", 2, 180_000);
     await reporter.update();
     await reporter.update("Cleanup");
   } finally {
@@ -348,8 +382,9 @@ test("GitHub progress updates only the existing job and keeps its result owned b
     }
     expect(requests[1].body.output.title).toBe("1/4 · 25% · ~2m left");
     expect(requests[1].body.output.summary).toContain("1/4 finished · 1 running");
-    expect(requests[2].body.output.title).toBe("Retry · 0/2 · 0% · ~3m left");
-    expect(requests[3].body.output.title).toBe("Cleanup");
+    expect(requests[2].body.output.title).toBe("0/2 · 0% · ~3m left");
+    expect(requests[3].body.output.title).toBe("Retry · 0/2 · 0% · ~3m left");
+    expect(requests[4].body.output.title).toBe("Cleanup");
     expect(requests.at(-1)?.body.output.title).toBe("3/3 · 100%");
     expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toContain("2 passed · 0 failed · 1 skipped");
   } finally {
@@ -368,7 +403,7 @@ for (const code of [403, 503])
         CORGI_TEST_CHECK_ID: "123",
         GITHUB_API_URL: server.url.origin,
       });
-      reporter.begin("Testing");
+      reporter.begin();
       await reporter.update();
       await reporter.finish("success", [], []);
       expect(existsSync(reporter.directory)).toBe(false);
@@ -395,7 +430,7 @@ test("a missing or invalid job ID never falls back to creating another check or 
         CORGI_TEST_CHECK_ID: id,
         GITHUB_API_URL: server.url.origin,
       });
-      reporter.begin("Testing");
+      reporter.begin();
       await reporter.update();
       await reporter.finish("success", [], []);
     }

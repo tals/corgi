@@ -2,9 +2,10 @@
 /** Select integration suites and let Bun schedule their execution. */
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { Scope } from "../scripts/process_scope";
 import * as progress from "./progress";
+import * as schedule from "./schedule";
 
 const args = process.argv.slice(2),
   selected: string[] = [],
@@ -99,13 +100,6 @@ const baselineFiles = existsSync(baseline)
       .map(file => resolve(baseline, file))
   : [];
 const timings = [...baselineFiles, timingOutput];
-const envConcurrency = Math.floor(Number(env.CORGI_TEST_CONCURRENCY));
-const concurrency = Math.max(
-  1,
-  Number.isFinite(envConcurrency) && envConcurrency > 0
-    ? envConcurrency
-    : Math.max(2, Math.min(4, Math.floor(availableParallelism() / jobs))),
-);
 const scope = await Scope.start(env);
 const reporter = await progress.Reporter.start();
 const reports = resolve(reporter.directory, "reports");
@@ -121,7 +115,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
 let reportNumber = 0;
 async function run(
   files: string[],
-  phase: string,
+  retryFile: string | null,
   flags: string[],
   maxConcurrency: number,
   total: number | null = null,
@@ -162,8 +156,7 @@ async function run(
   }
   const environment = {
     ...scope.env,
-    CORGI_TEST_CONCURRENCY: String(maxConcurrency),
-    ...reporter.begin(phase, total, duration),
+    ...reporter.begin(retryFile, total, duration),
   };
   await reporter.update();
   if (interrupted) return { code: 130, results: [] };
@@ -186,8 +179,31 @@ async function run(
   return { code, results };
 }
 let code = 1;
-let results: progress.Result[] = [];
+const results: progress.Result[] = [];
 const flaky: string[] = [];
+async function retryFailures({ code, results }: { code: number; results: progress.Result[] }) {
+  const failed = results.filter(result => result.failures > 0);
+  if (!retry || code !== 1 || !failed.length) return code;
+  let recovered = true;
+  for (const result of failed) {
+    if (interrupted) break;
+    const rerun = await run(
+      [result.file],
+      basename(result.file),
+      ["--parallel=1"],
+      1,
+      result.tests,
+      result.seconds * 1000 || null,
+    );
+    const replacement = rerun.results.find(item => item.file === result.file);
+    if (replacement) results[results.indexOf(result)] = replacement;
+    if (rerun.code === 0 && replacement && replacement.failures === 0) {
+      flaky.push(result.file);
+      console.log(`${env.GITHUB_ACTIONS ? "::warning::" : ""}${result.file} failed, then passed when run again`);
+    } else recovered = false;
+  }
+  return recovered && !interrupted ? 0 : code;
+}
 try {
   const allFiles = suites.map(file => resolve(import.meta.dir, file));
   const selectedFiles = shard ? progress.shard(allFiles, timings, root, shard[0], shard[1]) : allFiles;
@@ -198,35 +214,14 @@ try {
     const timingFlags = shard
       ? [`--timings=${timingOutput}`]
       : [timingOutput, ...baselineFiles].map(path => `--timings=${path}`);
-    const initial = await run(
-      selectedFiles,
-      "Testing",
-      [`--parallel=${jobs}`, ...timingFlags, "--update-timings"],
-      concurrency,
-    );
-    code = initial.code;
-    results = initial.results;
-    const failed = results.filter(result => result.failures > 0);
-    if (retry && code === 1 && failed.length) {
-      let recovered = true;
-      for (const result of failed) {
-        if (interrupted) break;
-        const rerun = await run(
-          [result.file],
-          `Retrying ${result.file.split("/").at(-1)}`,
-          ["--parallel=1"],
-          1,
-          result.tests,
-          result.seconds * 1000 || null,
-        );
-        const replacement = rerun.results.find(item => item.file === result.file);
-        if (replacement) results[results.indexOf(result)] = replacement;
-        if (rerun.code === 0 && replacement && replacement.failures === 0) {
-          flaky.push(result.file);
-          console.log(`${env.GITHUB_ACTIONS ? "::warning::" : ""}${result.file} failed, then passed when run again`);
-        } else recovered = false;
-      }
-      if (recovered && !interrupted) code = 0;
+    code = 0;
+    const batches = schedule.batches(selectedFiles, availableParallelism(), jobs, env.CORGI_TEST_CONCURRENCY);
+    for (const [concurrency, files] of batches) {
+      if (interrupted) break;
+      const initial = await run(files, null, [`--parallel=${jobs}`, ...timingFlags, "--update-timings"], concurrency);
+      const status = await retryFailures(initial);
+      results.push(...initial.results);
+      code ||= status;
     }
   } else {
     if (shard) writeFileSync(timingOutput, JSON.stringify({ version: 1, files: {} }));

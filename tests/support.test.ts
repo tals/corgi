@@ -2,7 +2,8 @@ import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
-import { Lines, Pty, TestCase, deadline, registerCase, run, slotLimit, tempDir } from "./support";
+import * as schedule from "./schedule";
+import { Lines, Pty, TestCase, deadline, run, tempDir } from "./support";
 import { TcpFault } from "./tcp_fault";
 
 test("line reader keeps fragmented, coalesced and queued replies in order", async () => {
@@ -51,35 +52,22 @@ test("assertion adapter catches empty collections and missing await", () => {
   assertions.assertFalse([]);
   assertions.assertIn({ id: 1 }, [{ id: 1 }]);
 });
-let overlapping = 0,
-  mostOverlapping = 0;
-class Overlap extends TestCase {}
-for (let i = 0; i < 8; i++)
-  Object.assign(Overlap.prototype, {
-    async [`test_${i}`]() {
-      mostOverlapping = Math.max(mostOverlapping, ++overlapping);
-      // Real time: keep the slot so the other cases have to overlap this one.
-      await Bun.sleep(50);
-      overlapping--;
-    },
-  });
-registerCase("overlap", Overlap, { concurrent: true });
-let capped = 0,
-  mostCapped = 0;
-class CappedOverlap extends TestCase {}
-for (let i = 0; i < 4; i++)
-  Object.assign(CappedOverlap.prototype, {
-    async [`test_${i}`]() {
-      mostCapped = Math.max(mostCapped, ++capped);
-      for (let j = 0; j < 10; j++) await Promise.resolve();
-      capped--;
-    },
-  });
-registerCase("capped overlap", CappedOverlap, { concurrent: true, maxConcurrency: 1 });
-test("concurrent cases respect the slot limit and default to two without the runner", () => {
-  expect(slotLimit({})).toBe(2);
-  expect(mostOverlapping).toBe(Math.min(8, slotLimit()));
-  expect(mostCapped).toBe(1);
+test("publish and integration suites share the per-worker CPU budget", () => {
+  const files = ["release.test.ts", "updates.test.ts"];
+  expect([...schedule.batches(files, 8, 1)]).toEqual([[4, files]]);
+  expect([...schedule.batches(files, 2, 1)]).toEqual([[2, files]]);
+  expect([...schedule.batches(files, 16, 2, "1")]).toEqual([[1, files]]);
+});
+test("macOS caps multi-daemon suites when workers share the machine", () => {
+  const heavy = ["/tests/remote.test.ts", "/tests/remote_faults.test.ts", "/tests/updates.test.ts"];
+  const other = ["/tests/smoke.test.ts"];
+  const files = [...heavy, ...other];
+  expect([...schedule.batches(files, 8, 2, undefined, "darwin")]).toEqual([
+    [2, heavy],
+    [4, other],
+  ]);
+  expect([...schedule.batches(files, 8, 2, "1", "darwin")]).toEqual([[1, files]]);
+  expect([...schedule.batches(files, 8, 2, undefined, "linux")]).toEqual([[4, files]]);
 });
 test("PTY settings capture control characters beyond Bun flag words", async () => {
   const pty = new Pty();

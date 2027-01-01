@@ -21,7 +21,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { hostname } from "node:os";
 import { createServer } from "node:net";
-import { EXE, Lines, Pty, deadline, inSlot, versioned, quote, waitUntil } from "./support";
+import { EXE, Lines, Pty, deadline, versioned, quote, waitUntil } from "./support";
 import { running } from "./runtime";
 import { channelKeys, installer, targets as releaseTargets } from "../scripts/publish.ts";
 import { Scope } from "../scripts/process_scope";
@@ -171,6 +171,9 @@ class Context {
       ctx.env = {
         ...ctx.scope.env,
         HOME: ctx.home,
+        // Keep the launcher from probing providers installed on the host.
+        PATH: "/usr/bin:/bin",
+        CORGI_TEST_SYSTEM_ROOT: join(ctx.home, "system"),
         XDG_CONFIG_HOME: join(ctx.home, "config"),
         XDG_STATE_HOME: join(ctx.home, "state"),
         XDG_RUNTIME_DIR: join(ctx.home, "runtime"),
@@ -368,15 +371,14 @@ function updateTest(
   const register = options.skip ? test.concurrent.skip : test.concurrent;
   register(
     name,
-    () =>
-      inSlot(async () => {
-        const ctx = await Context.create();
-        try {
-          await fn(ctx);
-        } finally {
-          await ctx.close();
-        }
-      }),
+    async () => {
+      const ctx = await Context.create();
+      try {
+        await fn(ctx);
+      } finally {
+        await ctx.close();
+      }
+    },
     options.timeout ?? 30_000,
   );
 }
