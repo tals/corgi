@@ -6070,7 +6070,7 @@ test("compact links follow their workspace bar, coalesce duplicate binds and ope
   }
 });
 
-test("compact local links stay in place through a stall and disappear on disconnect", () => {
+test("compact local links stay usable through a stall and disappear on disconnect", async () => {
   const { s, done } = linking();
   try {
     s.prefs.sidebar_render = "unified_workspace";
@@ -6083,8 +6083,22 @@ test("compact local links stay in place through a stall and disappear on disconn
     const presence = s.machine.presence();
     s.machine.presence = () => ({ ...presence, online: false, stalled: true, description: "Busy" });
     expect(labels()).toEqual(before);
+    const entries: sidebar.Entry[] = s.sidebarEntries(),
+      target = entries.find(e => sidebar.isLink(e.target))!.target,
+      view = s.sidebarView(entries, s.workspaceRows()),
+      slot = view.compactWorkspaceSlot(s.workspaceRef(id))!;
+    for (const sequence of [`0;5;${slot.y + 3}M`, `0;5;${slot.y + 3}m`]) await mouseInput(s, "\x1b[<" + sequence);
+    expect(s.effects).toEqual([{ open_url: "http://localhost:4000" }]);
+    s.clearEffects();
+    s.enterSidebar("agents");
+    s.sidebar_focus.cursor = { entry: target };
+    await s.openSidebarRow(false);
+    expect(s.effects).toEqual([{ open_url: "http://localhost:4000" }]);
+    s.clearEffects();
     s.machine.presence = () => ({ ...presence, online: false, description: "Disconnected" });
     expect(labels()).not.toContain("localhost:4000");
+    await s.openSidebarRow(false);
+    expect(s.effects).toEqual([]);
   } finally {
     done();
   }

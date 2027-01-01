@@ -1508,7 +1508,7 @@ export class Controller {
     if (sidebar.isLink(target)) {
       const ws = this.portWorkspaceEntry(target.workspace),
         machine = this.portMachine(ws);
-      if (machine && !ws.unavailable) this.openLink(target.url, machine);
+      if (machine && !entries[index].exit) this.openLink(target.url, machine);
       return;
     }
     if ("group" in target || "section" in target || "machine" in target) return this.selectAgent(target);
