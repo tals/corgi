@@ -52,6 +52,8 @@ export class Actor {
   checklist = new checklist.List();
   /** The background shells its last Stop listed, each of which can wake it. */
   shells = new background_tasks.Shells();
+  /** The tokens its last automatic compaction started at, once its model has learned them. */
+  compacted_at = 0n;
   live_usage = new View();
   context = new Reading();
   private context_report_seq = 0n;
