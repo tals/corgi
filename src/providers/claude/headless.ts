@@ -6,6 +6,7 @@ import { field, hostSummary, imageData, number, str } from "../common";
 import type { Client, Event, Host, Inference, Input, Place, Saved } from "../adapter";
 import { Stdio } from "../stdio";
 import * as instructions from "../instructions";
+import { unnest } from "./process";
 import { Tokens } from "../../usage/live";
 const stream_json = [
   "--print",
@@ -120,17 +121,11 @@ export class Claude implements Client {
     this.ready = ready;
   }
   static start(at: Place, args: string[], summary: { schema: boolean } | null) {
-    const client = new Claude(
-      Stdio.spawn([at.executable, ...args], {
-        cwd: at.cwd,
-        env:
-          at.account || at.env
-            ? { ...process.env, ...at.env, ...(at.account ? { CLAUDE_CONFIG_DIR: at.account } : {}) }
-            : undefined,
-      }),
-      summary,
-      !summary,
-    );
+    // Markers go before the launch's own variables, which a user chose, as in a pane.
+    const env: Record<string, string | undefined> = { ...process.env };
+    unnest(env);
+    Object.assign(env, at.env, at.account ? { CLAUDE_CONFIG_DIR: at.account } : {});
+    const client = new Claude(Stdio.spawn([at.executable, ...args], { cwd: at.cwd, env }), summary, !summary);
     if (summary)
       client.io.write({ type: "control_request", request_id: "corgi-initialize", request: { subtype: "initialize" } });
     return client;
