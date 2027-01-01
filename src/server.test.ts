@@ -19,6 +19,12 @@ import * as worktreeAdd from "./worktree_add";
 import * as link from "./link";
 import * as client_socket from "./fixtures/client_socket";
 import { scopedEnv } from "./fixtures/env";
+import { FakeClient } from "./fixtures/headless_client";
+import * as headless from "./headless";
+import * as launch from "./launch_service";
+import * as observers from "./observer_service";
+import { Reply } from "./peer";
+import * as recovery from "./persist/recovery";
 function fixture() {
   const server = new Server("", "", "0".repeat(64));
   return {
@@ -294,6 +300,82 @@ test("idle collection uses elapsed time and still collects on the first timer ti
     wall.mockRestore();
     monotonic.mockRestore();
     dispose();
+  }
+});
+/** A daemon ticked by hand at the idle cadence, on a clock that starts at 0 with everything saved. */
+async function ticking() {
+  const { server, dispose } = fixture(),
+    cadence = 250,
+    start = 1_700_000_000_000,
+    saves: number[] = [];
+  let at = -cadence;
+  const spies = [
+    spyOn(Date, "now").mockImplementation(() => start + at),
+    spyOn(recovery, "save").mockImplementation(async () => {
+      saves.push(at);
+    }),
+    // The agents' and launcher's workers have nothing to do with it.
+    spyOn(observers, "tick").mockResolvedValue(undefined),
+    spyOn(launch, "sample").mockReturnValue(undefined),
+  ];
+  /** Ticks through `end`, telling `before` when each tick comes. */
+  const until = async (end: number, before: (at: number) => void = () => {}) => {
+    while (at < end) {
+      at += cadence;
+      before(at);
+      await Reflect.get(server, "collect").call(server);
+    }
+  };
+  const close = () => {
+    for (const spy of spies) spy.mockRestore();
+    dispose();
+  };
+  try {
+    server.runtime.changed();
+    await until(0);
+    expect(saves.splice(0)).toEqual([0]);
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return { server, saves, until, close };
+}
+test("output alone is saved ten seconds after the last save, and nothing new not at all", async () => {
+  const { server, saves, until, close } = await ticking();
+  try {
+    await until(21_000, () => server.runtime.wrote());
+    expect(saves).toEqual([10_000, 20_000]);
+    // The output since the last save still gets one, then a quiet daemon writes nothing.
+    await until(60_000);
+    expect(saves).toEqual([10_000, 20_000, 30_000]);
+  } finally {
+    close();
+  }
+});
+test("a change is saved within about two seconds, also while output keeps coming", async () => {
+  const { server, saves, until, close } = await ticking();
+  try {
+    await until(13_500, at => {
+      server.runtime.wrote();
+      if (at === 3_000) server.runtime.changed();
+    });
+    expect(saves).toHaveLength(1);
+    expect(saves[0]).toBeGreaterThanOrEqual(3_000);
+    expect(saves[0]).toBeLessThanOrEqual(5_250);
+    // Once saved, the change is behind it: output waits its ten seconds again.
+    await until(saves[0] + 10_000, () => server.runtime.wrote());
+    expect(saves[1]).toBe(saves[0] + 10_000);
+    // Changes that never stop don't push the save ahead of them.
+    saves.splice(0);
+    const from = 20_000;
+    await until(from + 10_000, at => {
+      if (at > from) server.runtime.changed();
+    });
+    const gaps = saves.map((at, i) => at - (saves[i - 1] ?? from));
+    expect(saves.length).toBeGreaterThanOrEqual(4);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(2_500);
+  } finally {
+    close();
   }
 });
 test("a viewer's protocol version is checked before its request is decoded", async () => {

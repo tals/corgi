@@ -87,6 +87,27 @@ test("all wrapping runtime revisions retain u64 bounds", () => {
     r.destroy();
   }
 });
+test("only a change moves `altered`, to where it left `durable`, across the u64 wrap too", () => {
+  const r = new Runtime(),
+    max = 0xffffffffffffffffn;
+  try {
+    for (const from of [1n, max - 2n]) {
+      r.durable = from;
+      r.changed();
+      const altered = r.altered;
+      expect(altered).toBe(from + 1n);
+      r.wrote();
+      r.refreshed();
+      expect([r.altered, r.durable]).toEqual([altered, from + 2n]);
+      r.changed();
+      expect(r.altered).toBe(BigInt.asUintN(64, from + 3n));
+      expect(r.altered).toBe(r.durable);
+      expect(r.altered).not.toBe(altered);
+    }
+  } finally {
+    r.destroy();
+  }
+});
 test("a resumed pane survives conversation capacity errors", async () => {
   const { r, opts } = fixture(),
     hint = new ResumeHint();
