@@ -56,8 +56,22 @@ export function shells(value: any) {
 export function wakeup(crons: any) {
   return Array.isArray(crons) && crons.some(c => field(c, "recurring") === false);
 }
+/** The tool calls, by subagent, whose permission prompts a conversation
+ * shows, each with the hook that asked. As the first one asked, the
+ * conversation may have waited on its subagents, or been blocked by a prompt
+ * of its own, which only its own hooks end. The prompt's notification names
+ * no agent, so it blocks the conversation itself. A reload forgets them, and
+ * the next hook of the conversation's own ends the block. */
+type Prompts = { agents: Map<string, Map<bigint, bigint>>; waiting: boolean; blocked: boolean };
+const prompts = new WeakMap<Actor, Prompts>();
+/** The hook each of a conversation's latest subagent calls ended with, so a
+ * prompt that arrives after its own answer isn't taken for an open one. */
+const ended = new WeakMap<Actor, Map<string, bigint>>();
+const max_ended = 256;
+const callKey = (event: { subagent: string; tool_call: bigint }) => `${event.subagent}\0${event.tool_call}`;
 /** Keeps an actor's background shells and tasks as a hook reports them. */
 export function hooked(actor: Actor, event: any, now: number) {
+  if (!event.permission_notification) prompts.delete(actor);
   actor.state.subagents.waiting = false;
   const tasks = inventory(event.background_tasks, now);
   if (tasks) actor.background_tasks = tasks;
@@ -138,13 +152,63 @@ export function applied(registry: Registry, actor: Actor, event: any, seq: bigin
     actor.pause(seq, wakes);
   }
 }
-/** A subagent's start or stop, which leaves its parent's own state alone. */
-export function child(registry: Registry, parent: Actor, event: any, now: number) {
+/** Ends the block subagents' prompts raised once each prompted call ends, or
+ * its subagent stops (`call` null). A denied call sends no hook of its own,
+ * and an end older than the prompt is an earlier run of the same call. */
+function answered(parent: Actor, subagent: string, call: bigint | null, seq: bigint, now: number) {
+  const asked = prompts.get(parent),
+    calls = asked?.agents.get(subagent);
+  if (!asked || !calls) return;
+  if (call !== null) {
+    const opened = calls.get(call);
+    if (opened === undefined || seq < opened) return;
+    calls.delete(call);
+  }
+  if (call === null || !calls.size) asked.agents.delete(subagent);
+  if (asked.agents.size) return;
+  prompts.delete(parent);
+  const own = parent.state;
+  if (own.state !== "blocked" || asked.blocked) return;
+  own.state = "working";
+  own.subagents.waiting = asked.waiting && own.subagents.running > 0;
+  own.tool_active = false;
+  own.attention = own.observation.unread() ? "finished" : "none";
+  own.changed_at = now;
+}
+/** A subagent's start, stop, permission prompt or tool. Only going on from
+ * its prompt changes its parent's own state. */
+export function child(registry: Registry, parent: Actor, event: any, seq: bigint, now: number) {
+  if (event.kind === "subagent_permission") {
+    if (seq < (ended.get(parent)?.get(callKey(event)) ?? 0n) || Buffer.byteLength(event.subagent) > 96) return;
+    const asked: Prompts = prompts.get(parent) ?? {
+      agents: new Map(),
+      waiting: parent.state.subagents.waiting,
+      blocked: parent.state.state === "blocked",
+    };
+    const calls = asked.agents.get(event.subagent) ?? new Map<bigint, bigint>();
+    if (calls.size < capacity) calls.set(event.tool_call, seq);
+    if (asked.agents.size < capacity) asked.agents.set(event.subagent, calls);
+    prompts.set(parent, asked);
+    return;
+  }
+  if (event.kind === "subagent_tool") {
+    if (Buffer.byteLength(event.subagent) > 96) return;
+    const calls = ended.get(parent) ?? new Map<string, bigint>(),
+      key = callKey(event);
+    if (seq > (calls.get(key) ?? 0n)) {
+      // Set anew, so the oldest goes first.
+      calls.delete(key);
+      calls.set(key, seq);
+      if (calls.size > max_ended) calls.delete(calls.keys().next().value!);
+      ended.set(parent, calls);
+    }
+    return answered(parent, event.subagent, event.tool_call, seq, now);
+  }
   if (event.kind === "subagent_stop") {
     // The list still has the stopping subagent running.
     const listed = children(event.background_tasks);
     if (listed) follow(registry, parent, listed.without(event.subagent), now);
-    return;
+    return answered(parent, event.subagent, null, seq, now);
   }
   // A launch adopts a new subagent; a start only revives one a message resumed.
   const known = registry.find(parent.provider(), event.subagent);
