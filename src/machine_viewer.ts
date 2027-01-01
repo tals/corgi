@@ -955,8 +955,14 @@ export async function run(
     if (!waiting && probe.clipboard.event.phase === "ready" && drops(now)) probe.clipboard.takeEvent();
   };
   const feed = (bytes: Uint8Array) => {
-    for (const input of parser.feed(bytes)) route(input);
-    notify();
+    // The image arrives in many PTY reads. Only its completion needs a frame.
+    let redraw = !bytes.length;
+    for (const input of parser.feed(bytes)) {
+      const size = probe.clipboard.reading?.size;
+      route(input);
+      if (size === undefined || probe.clipboard.reading?.size === size) redraw = true;
+    }
+    if (redraw || !probe.clipboard.reading || (parser.due() !== Infinity && !parser.inClipboardPacket())) notify();
   };
   probe.clipboard.folder = join(dirname(local), "paste");
   // The badge's picture is made in the background; it wakes the loop to upload it.

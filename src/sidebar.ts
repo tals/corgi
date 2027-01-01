@@ -3932,7 +3932,8 @@ export function portAt(
     const entry = hit.tag === "entry" ? v.entries[hit.entry] : null;
     if (!entry || entry.exit || !isLink(entry.target)) return null;
     const target = entry.target;
-    const workspace = workspaces.find(ws => ws.id === target.workspace && !ws.unavailable);
+    // Only live link rows are actionable, including those kept through a local stall.
+    const workspace = workspaces.find(ws => ws.id === target.workspace);
     return workspace ? { workspace, url: target.url } : null;
   }
   if (v.width === 0 || x < 1) return null;

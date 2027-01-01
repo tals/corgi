@@ -300,12 +300,12 @@ let input = "";
 let asked = false;
 process.stdin.on("data", (chunk) => {
   input += chunk.toString("latin1");
-  const event = input.match(/status=OK:pw=([^\\x1b]+)\\x1b\\\\[\\s\\S]*status=DONE/);
+  const event = !asked && input.match(/status=OK:pw=([^\\x1b]+)\\x1b\\\\[\\s\\S]*status=DONE/);
   if (!asked && event) {
     asked = true;
     input = "";
     process.stdout.write("\\x1b]5522;type=read:pw=" + event[1] + ":name=YXBw;aW1hZ2UvcG5n\\x1b\\\\");
-  } else if (asked && input.includes("status=DONE")) {
+  } else if (asked && input.slice(-100).includes("status=DONE")) {
     const chunks = [...input.matchAll(/status=DATA[^;]*;([A-Za-z0-9+/=]+)/g)];
     fs.writeFileSync(process.argv[2], Buffer.concat(chunks.map((m) => Buffer.from(m[1], "base64"))));
   }
@@ -321,12 +321,16 @@ process.stdin.on("data", (chunk) => {
     await pty.waitFor(read("relay", "text/plain image/png"));
     const png = Buffer.concat([
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      Buffer.from("relayed image"),
+      // More than a PTY can take at once, with distinct bytes across partial writes.
+      Buffer.from("relayed image".repeat(100_000)),
     ]);
+    const packets = [];
+    for (let i = 0; i < png.length; i += 3072)
+      packets.push(packet("DATA", `:id=corgi:mime=${b64("image/png")};${b64(png.subarray(i, i + 3072))}`));
     pty.write(
       packet("OK", ":id=corgi") +
         packet("DATA", `:id=corgi:mime=${b64("text/plain")};${b64("caption")}`) +
-        packet("DATA", `:id=corgi:mime=${b64("image/png")};${b64(png)}`) +
+        packets.join("") +
         packet("DONE", ":id=corgi"),
     );
     await this.until(() => existsSync(received) && readFileSync(received).equals(png));

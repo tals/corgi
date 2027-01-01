@@ -56,12 +56,9 @@ test("a program's clipboard copy is kept until passed on, and reads are refused"
 test("a paste event's password grants the program one read of the held clipboard", () =>
   terminals(20, 4, 1, ([t]) => {
     t.feed("\x1b[?5522h");
-    expect(
-      t.pasteEvent([
-        { mime: "text/plain", data: "hi" },
-        { mime: "image/png", data: "PNG" },
-      ]),
-    ).toBe(true);
+    const source = Buffer.from([1, 0, 255, 128, 2]);
+    expect(t.pasteEvent(Buffer.from("hi"), { mime: "image/png", data: source.subarray(1, 4) })).toBe(true);
+    source.fill(0);
     const event = pending(t);
     expect(event.startsWith("\x1b]5522;type=read:status=OK:pw=")).toBe(true);
     const password = /pw=([^\x1b]+)/.exec(event)![1];
@@ -71,12 +68,21 @@ test("a paste event's password grants the program one read of the held clipboard
     t.feed(read);
     const data = pending(t);
     expect(data).toContain("status=DATA");
-    expect(data).toContain(";UE5H");
+    expect(data).toContain(";AP+A");
     t.feed(read);
     expect(pending(t)).toContain("status=EPERM");
     t.feed("\x1b[?5522l\x1b[?2004h");
-    expect(t.pasteEvent([{ mime: "text/plain", data: "hi" }])).toBe(true);
+    expect(t.pasteEvent(Buffer.from("hi"), null)).toBe(true);
     expect(pending(t)).toBe("\x1b[200~hi\x1b[201~");
+  }));
+test("empty text is offered separately from an image-only paste", () =>
+  terminals(20, 4, 1, ([t]) => {
+    t.feed("\x1b[?5522h");
+    const image = { mime: "image/png", data: Buffer.from("PNG") };
+    expect(t.pasteEvent(null, image)).toBe(true);
+    expect(pending(t)).toContain(Buffer.from("image/png\n").toString("base64"));
+    expect(t.pasteEvent(Buffer.alloc(0), null)).toBe(true);
+    expect(pending(t)).toContain(Buffer.from("text/plain\n").toString("base64"));
   }));
 test("synchronized redraw retains completed cells and cursor even during text capture", () =>
   terminals(40, 8, 1, ([t]) => {

@@ -88,7 +88,7 @@ export class Parser {
     if (this.discard_until !== null) return this.discard_until;
     if (this.state === "ground" || this.state === "paste") return Infinity;
     const ambiguous = this.pending.length <= 2 && this.state !== "utf8" && this.state !== "alt";
-    return this.touched + (ambiguous ? escape_ms : this.slow() ? string_ms : sequence_ms);
+    return this.touched + (ambiguous ? escape_ms : this.inClipboardPacket() ? string_ms : sequence_ms);
   }
   expire(now = performance.now()): Input[] {
     const due = this.due();
@@ -209,6 +209,11 @@ export class Parser {
         this.append(byte, now);
         if (byte === 27) this.escaped = true;
         else if (byte === 7 && this.state === "osc") this.finish(out);
+        else if (this.state === "osc" && this.discard_until === null) {
+          // Scan a clipboard payload up to BEL or ESC without re-entering the key parser per byte.
+          const end = Math.min(bytes.length, i + 1 + string_limit - this.pending.length);
+          while (i + 1 < end && bytes[i + 1] !== 7 && bytes[i + 1] !== 27) this.pending.push(bytes[++i]);
+        }
         continue;
       }
       if (byte === 27) {
@@ -254,7 +259,7 @@ export class Parser {
     return out;
   }
   /** A clipboard packet can take a slow link seconds; every other reply is short. */
-  private slow(): boolean {
+  inClipboardPacket(): boolean {
     return this.state === "osc" && clipboard.every((byte, at) => this.pending[at] === byte);
   }
   private string(): boolean {
@@ -271,6 +276,13 @@ export class Parser {
   private finish(out: Input[]): void {
     if (this.discard_until === null) {
       const bytes = Uint8Array.from(this.pending);
+      // Completed OSC, APC and DCS replies cannot be key chords. In particular,
+      // avoid decoding every clipboard packet as a possible Alt key.
+      if (this.string()) {
+        out.push({ kind: "sequence", bytes });
+        this.reset();
+        return;
+      }
       if (Buffer.from(bytes).toString("latin1") === keys.paste_start) {
         this.reset();
         this.state = "paste";

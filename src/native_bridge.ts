@@ -9,6 +9,7 @@ import { nativeRoot } from "./native_paths";
 export { nativeRoot };
 const lib = dlopen(`${nativeRoot}/lib/libcorgi_term.${suffix}`, {
   app_terminal_fd: { args: ["ptr", "i32", "i32"], returns: "void" },
+  app_terminal_paste: { args: ["ptr", "ptr", "usize", "ptr", "usize", "ptr", "usize"], returns: "i32" },
   app_terminal_json: { args: ["ptr", "ptr", "usize", "ptr", "usize"], returns: FFIType.i64_fast },
 });
 export const symbols = lib.symbols;

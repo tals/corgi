@@ -45,7 +45,7 @@ pub export fn terminal_send(t: *pane.Terminal, data: [*]const u8, len: usize) i3
     return 0;
 }
 pub export fn terminal_pending(t: *pane.Terminal) usize {
-    return t.pending.items.len;
+    return t.pendingInput().len;
 }
 pub export fn terminal_flush(t: *pane.Terminal) void {
     t.flush();

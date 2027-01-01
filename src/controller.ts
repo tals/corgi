@@ -1508,7 +1508,7 @@ export class Controller {
     if (sidebar.isLink(target)) {
       const ws = this.portWorkspaceEntry(target.workspace),
         machine = this.portMachine(ws);
-      if (machine && !ws.unavailable) this.openLink(target.url, machine);
+      if (machine && !entries[index].exit) this.openLink(target.url, machine);
       return;
     }
     if ("group" in target || "section" in target || "machine" in target) return this.selectAgent(target);
@@ -3088,7 +3088,8 @@ export class Controller {
     if (folded && !unfolded) return [header];
     const rows = this.machineAgents(ws.id, machine, conversations);
     const links =
-      compact && !compact.unavailable
+      // A busy local daemon can miss a heartbeat while the servers keep running.
+      compact && (!compact.unavailable || (!machine.remote && machine.presence().stalled))
         ? sidebar.workspaceLinks(compact).map(link =>
             sidebar.entry({
               target: { workspace: compact.id, url: link.url },
