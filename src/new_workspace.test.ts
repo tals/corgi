@@ -727,6 +727,7 @@ function machines() {
     (online: boolean, quality: 0 | 1 | 2 | 3 | 4 | null = null) =>
     () => ({
       online,
+      stalled: false,
       link_quality: quality,
       connecting: !online,
       stopped: false,

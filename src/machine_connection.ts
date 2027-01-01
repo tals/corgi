@@ -246,6 +246,7 @@ export class Endpoint {
       const { status, quiet } = this.display();
       return {
         online: status === "online",
+        stalled: status === "stalled",
         link_quality: remote ? (status === "online" ? this.stats.quality : quiet ? null : 0) : null,
         connecting: !quiet && (status === "connecting" || status === "stalled" || status === "offline"),
         stopped: status === "attention" || status === "incompatible",

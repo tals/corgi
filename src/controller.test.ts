@@ -6070,6 +6070,26 @@ test("compact links follow their workspace bar, coalesce duplicate binds and ope
   }
 });
 
+test("compact local links stay in place through a stall and disappear on disconnect", () => {
+  const { s, done } = linking();
+  try {
+    s.prefs.sidebar_render = "unified_workspace";
+    const id = s.machine.runtime.workspaces.items[1].id;
+    const endpoint = { port: 4000, scheme: "http", http_status: 200, bind_address: "127.0.0.1", interfaces: [] };
+    s.machine.runtime.ports = { workspaces: [{ id, endpoints: [endpoint] }] };
+    const labels = () => s.agentEntries().map((e: sidebar.Entry) => e.name);
+    const before = labels();
+    expect(before).toContain("localhost:4000");
+    const presence = s.machine.presence();
+    s.machine.presence = () => ({ ...presence, online: false, stalled: true, description: "Busy" });
+    expect(labels()).toEqual(before);
+    s.machine.presence = () => ({ ...presence, online: false, description: "Disconnected" });
+    expect(labels()).not.toContain("localhost:4000");
+  } finally {
+    done();
+  }
+});
+
 test("the tab indicator on the right of a compact link takes the viewer to its server's split pane", async () => {
   const snapshot = pair(),
     model = snapshot.workspaces[0].model;
@@ -9138,6 +9158,7 @@ test("all agents lists each online machine's under its name, and its rows switch
   let online = true;
   other.presence = () => ({
     online,
+    stalled: false,
     link_quality: null,
     connecting: false,
     stopped: false,

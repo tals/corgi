@@ -3088,7 +3088,8 @@ export class Controller {
     if (folded && !unfolded) return [header];
     const rows = this.machineAgents(ws.id, machine, conversations);
     const links =
-      compact && !compact.unavailable
+      // A busy local daemon can miss a heartbeat while the servers keep running.
+      compact && (!compact.unavailable || (!machine.remote && machine.presence().stalled))
         ? sidebar.workspaceLinks(compact).map(link =>
             sidebar.entry({
               target: { workspace: compact.id, url: link.url },

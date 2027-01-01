@@ -33,6 +33,7 @@ export type Focus = { workspace: number } | OrderTarget;
 /** How a machine's connection stands, as its sidebar rows say. */
 export interface Presence {
   online: boolean;
+  stalled: boolean;
   link_quality: WorkspaceEntry["link_quality"];
   connecting: boolean;
   /** Retries have stopped: it failed or is incompatible, and waits for you. */
@@ -132,6 +133,7 @@ export class Machine {
   }
   presence: () => Presence = () => ({
     online: true,
+    stalled: false,
     link_quality: null,
     connecting: false,
     stopped: false,
