@@ -47,6 +47,7 @@ pub const Terminal = struct {
     exited: bool = false,
     exit_status: c_int = 0,
     pending: std.ArrayList(u8) = .empty,
+    pending_start: usize = 0,
     /// The text the program last copied with OSC 52, until the daemon
     /// passes it to a viewer.
     copied: ?[]u8 = null,
@@ -201,7 +202,7 @@ pub const Terminal = struct {
         if (t.restoring) return;
         // A clipboard answer, bounded by the paste it answers.
         if (t.answering) {
-            t.pending.appendSlice(a, bytes) catch return;
+            t.queueInput(bytes) catch return;
             return t.flush();
         }
         t.send(bytes) catch {};
@@ -433,7 +434,7 @@ pub const Terminal = struct {
         t.fd = -1;
         t.pid = -1;
         t.exited = true;
-        t.pending.clearRetainingCapacity();
+        t.clearPending();
         if (t.initial_input) |command| a.free(command);
         t.initial_input = null;
     }
@@ -838,17 +839,36 @@ pub const Terminal = struct {
         t.initial_input = null;
     }
     pub fn send(t: *Terminal, bytes: []const u8) !void {
-        if (t.pending.items.len + bytes.len > 1024 * 1024) return error.InputBackpressure;
-        try t.pending.appendSlice(a, bytes);
+        if (t.pendingInput().len + bytes.len > 1024 * 1024) return error.InputBackpressure;
+        try t.queueInput(bytes);
         t.flush();
     }
+    pub fn pendingInput(t: *const Terminal) []const u8 {
+        return t.pending.items[t.pending_start..];
+    }
+    pub fn clearPending(t: *Terminal) void {
+        t.pending.clearRetainingCapacity();
+        t.pending_start = 0;
+    }
+    fn queueInput(t: *Terminal, bytes: []const u8) !void {
+        // Reclaim a spent prefix only when an append needs the room and
+        // at least half the buffer has drained.
+        const rest = t.pendingInput();
+        if (bytes.len > t.pending.unusedCapacitySlice().len and t.pending_start >= rest.len) {
+            std.mem.copyForwards(u8, t.pending.items[0..rest.len], rest);
+            t.pending.items.len = rest.len;
+            t.pending_start = 0;
+        }
+        try t.pending.appendSlice(a, bytes);
+    }
     pub fn flush(t: *Terminal) void {
-        while (t.pending.items.len > 0 and t.fd >= 0) {
-            const n = c.write(t.fd, t.pending.items.ptr, t.pending.items.len);
+        // A clipboard reply can take thousands of partial PTY writes.
+        while (t.fd >= 0 and t.pendingInput().len != 0) {
+            const rest = t.pendingInput();
+            const n = c.write(t.fd, rest.ptr, rest.len);
             if (n <= 0) break;
-            const used: usize = @intCast(n);
-            std.mem.copyForwards(u8, t.pending.items[0 .. t.pending.items.len - used], t.pending.items[used..]);
-            t.pending.items.len -= used;
+            t.pending_start += @intCast(n);
+            if (t.pendingInput().len == 0) t.clearPending();
         }
     }
     /// Work pending without new output: a launch command waiting for
@@ -1039,7 +1059,7 @@ test "only Kitty load queries decode PNGs in a pane" {
     t.feed("\x1b_Gm=0;" ++ png[32..] ++ "\x1b\\");
     try std.testing.expect(std.mem.indexOf(u8, t.pending.items, "EINVAL") != null);
     try std.testing.expectEqual(0, Decoder.calls);
-    t.pending.clearRetainingCapacity();
+    t.clearPending();
     t.feed("\x1b_Ga=q,f=100,i=1;" ++ png ++ "\x1b\\");
     try std.testing.expectEqual(1, Decoder.calls);
     try std.testing.expectEqualStrings("\x1b_Gi=1;OK\x1b\\", t.pending.items);
@@ -1076,6 +1096,21 @@ test "a program's clipboard copy is kept until passed on, and reads are refused"
     try std.testing.expectEqual(null, t.copied);
 }
 
+test "partial PTY writes leave only unsent input for appends and handoff" {
+    const t = try Terminal.create(20, 4);
+    defer t.destroy();
+    try t.send("already written:tail");
+    t.pending_start = "already written:".len;
+    try std.testing.expectEqualStrings("tail", t.pendingInput());
+    const extra = "an append large enough to reclaim the written prefix";
+    try t.send(extra);
+    try std.testing.expectEqualStrings("tail" ++ extra, t.pendingInput());
+    t.pending_start = 2;
+    t.clearPending();
+    try t.send("next");
+    try std.testing.expectEqualStrings("next", t.pendingInput());
+}
+
 test "a paste event's password grants the program one read of the held clipboard" {
     const t = try Terminal.create(20, 4);
     defer t.destroy();
@@ -1087,22 +1122,22 @@ test "a paste event's password grants the program one read of the held clipboard
     var pw_buf: [64]u8 = undefined;
     const pw = pw_buf[0 .. std.mem.indexOfPos(u8, event, start, "\x1b\\").? - start];
     @memcpy(pw, event[start..][0..pw.len]);
-    t.pending.clearRetainingCapacity();
+    t.clearPending();
     // Without the password the read is refused.
     t.feed("\x1b]5522;type=read;aW1hZ2UvcG5n\x1b\\");
     try std.testing.expect(std.mem.indexOf(u8, t.pending.items, "status=EPERM") != null);
-    t.pending.clearRetainingCapacity();
+    t.clearPending();
     var read_buf: [128]u8 = undefined;
     const read = try std.fmt.bufPrint(&read_buf, "\x1b]5522;type=read:pw={s}:name=YXBw;aW1hZ2UvcG5n\x1b\\", .{pw});
     t.feed(read);
     try std.testing.expect(std.mem.indexOf(u8, t.pending.items, "status=DATA") != null);
     try std.testing.expect(std.mem.indexOf(u8, t.pending.items, ";UE5H") != null);
     try std.testing.expect(t.held == null);
-    t.pending.clearRetainingCapacity();
+    t.clearPending();
     // Once.
     t.feed(read);
     try std.testing.expect(std.mem.indexOf(u8, t.pending.items, "status=EPERM") != null);
-    t.pending.clearRetainingCapacity();
+    t.clearPending();
     // A program that doesn't take paste events gets the text as a paste.
     t.feed("\x1b[?5522l\x1b[?2004h");
     try std.testing.expect(try t.pasteEvent(&.{.{ .mime = "text/plain", .data = "hi" }}));
@@ -1446,7 +1481,7 @@ test "terminal reports host colors and keeps application overrides" {
     defer t.destroy();
     t.feed("\x1b]10;?\x1b\\\x1b]11;?\x1b\\");
     try std.testing.expectEqualStrings("\x1b]10;rgb:ffff/ffff/ffff\x1b\\\x1b]11;rgb:0000/0000/0000\x1b\\", t.pending.items);
-    t.pending.clearRetainingCapacity();
+    t.clearPending();
     var theme: Theme = .{
         .foreground = .{ .r = 220, .g = 220, .b = 220 },
         .background = .{ .r = 30, .g = 30, .b = 30 },

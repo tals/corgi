@@ -142,14 +142,14 @@ fn perform(t: *pane.Terminal, alloc: std.mem.Allocator, req: Request, out: [*]u8
             return written;
         },
         .takePending => {
-            const written = result(alloc, t.pending.items, out, cap);
-            if (written >= 0) t.pending.clearRetainingCapacity();
+            const written = result(alloc, t.pendingInput(), out, cap);
+            if (written >= 0) t.clearPending();
             return written;
         },
         .pending => {
             const encoder = std.base64.standard.Encoder;
-            const bytes = try alloc.alloc(u8, encoder.calcSize(t.pending.items.len));
-            return result(alloc, encoder.encode(bytes, t.pending.items), out, cap);
+            const bytes = try alloc.alloc(u8, encoder.calcSize(t.pendingInput().len));
+            return result(alloc, encoder.encode(bytes, t.pendingInput()), out, cap);
         },
         .restore => {
             t.restoring = true;
