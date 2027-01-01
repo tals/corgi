@@ -54,6 +54,24 @@ test("a link found to name a file waits for its peek rather than showing its cop
   expect(s.ready({ link: pointed, file: true }, 249)).toBe(false);
   expect(s.ready({ link: pointed, file: true }, 250)).toBe(true);
 });
+test("a card offers to resume only once a click opened the offer, until it closes or changes", () => {
+  const s = new State();
+  s.move();
+  s.ready({ link: pointed }, 0);
+  expect(s.ready({ link: pointed }, 150)).toBe(true);
+  expect(s.target?.offer).toBeUndefined();
+  for (const close of [
+    () => s.cancel(),
+    () => s.move(),
+    () => s.ready(null, 200),
+    () => s.ready({ link: retargeted }, 200),
+  ]) {
+    s.openOffer(pointed);
+    expect([s.ready({ link: pointed }, 200), s.target?.offer]).toEqual([true, true]);
+    close();
+    expect([s.target?.offer, s.shown]).toEqual([undefined, false]);
+  }
+});
 test("a pending file check counts its hover wait past the machine's latency", () => {
   const s = new State();
   s.move();
@@ -354,6 +372,18 @@ test.each(["pane", "signin"] as const)(
     }
   },
 );
+
+test("a pane's number is a reference in a pane but not in a sign-in", async () => {
+  for (const host of ["pane", "signin"] as const) {
+    const s = linkViewer("see pane 1 now", host);
+    try {
+      await s.input(mouse(35, 6, 1));
+      expect(s.frame().includes("\x1b[4mp")).toBe(host === "pane");
+    } finally {
+      close(s);
+    }
+  }
+});
 
 test("the sign-in copies the whole wrapped URL from a continuation row", async () => {
   const wrapped = "https://example.com/authorize?state=" + "abcdef".repeat(30);

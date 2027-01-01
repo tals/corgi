@@ -1404,6 +1404,16 @@ export function elapsedCells(window: Window, now: number): number {
   return Math.ceil((into * limit_history.cells) / span);
 }
 
+/** Where a pane's text refers to an agent: the screen rows of the reference,
+ * which its card leaves readable, and the agent's place in so many columns,
+ * which only a sidebar row shows by itself. */
+export interface Reference {
+  top: number;
+  bottom: number;
+  place: (room: number) => string;
+}
+/** The fewest rows a referenced agent's card is cut to; a shorter one opens whole. */
+const min_height = 9;
 export function draw(
   w: Writer,
   all: readonly Conversation[],
@@ -1413,6 +1423,7 @@ export function draw(
   px: number,
   py: number,
   accounts: Accounts = new Accounts(),
+  reference: Reference | null = null,
 ): Rect | null {
   if (cols < 40 || rows < 13) return null;
   const parent = entry.conversation;
@@ -1462,9 +1473,17 @@ export function draw(
     task_height +
     todo_height +
     (model.children > 0 ? model.children + 3 : Number(child_footer));
-  const height = Math.min(wanted, rows - 2);
+  let height = Math.min(wanted, rows - 2);
   const x = Math.min(px + 2, cols - width);
-  const y = Math.min(py + 1, rows - 1 - height);
+  let y = Math.min(py + 1, rows - 1 - height);
+  if (reference) {
+    const below = rows - 2 - reference.bottom,
+      above = reference.top - 1,
+      under = below >= height || below >= above;
+    height = Math.min(height, under ? below : above);
+    if (height < Math.min(wanted, min_height)) return null;
+    y = under ? reference.bottom + 1 : reference.top - height;
+  }
   w.write("\x1b7\x1b]8;;\x1b\\");
   for (let row = 0; row < height; row++) {
     w.write(`\x1b[${y + row + 1};${x + 1}H${base}${Tone.ansi("border")}`);
@@ -1517,6 +1536,7 @@ export function draw(
   if (metered) card.meter(top + 1, root.context, root_agent.state === "working" && root_agent.compacting);
   const header = top + 2 + Number(activity_row);
   if (activity_row) card.line(top + 2, root_activity, "", "muted", "muted");
+  if (reference) card.cell(header, 0, card.textWidth(), reference.place(card.textWidth()), "muted", false);
   card.tokenColumns(header, null, false, "faint");
   card.cell(header + 1, 0, card.textWidth(), i18n.t`Total`, "text", false);
   card.tokenColumns(header + 1, root.usage, false, root.usage.known ? "title" : "muted");

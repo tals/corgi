@@ -54,10 +54,10 @@ pub fn capture(allocator: std.mem.Allocator, id: PaneId, t: *terminal.Terminal) 
 }
 
 pub fn writeRow(w: *std.Io.Writer, state: *const vt.RenderState, links: []const hyperlink.Link, pane: PaneId, row: usize, cols: u16, dimmed: bool) !void {
-    return writeRowHovered(w, state, links, pane, row, cols, dimmed, null);
+    return writeRowHovered(w, state, links, pane, row, cols, dimmed, null, &.{});
 }
 
-pub fn writeRowHovered(w: *std.Io.Writer, state: *const vt.RenderState, links: []const hyperlink.Link, pane: PaneId, row: usize, cols: u16, dimmed: bool, hovered: ?u64) !void {
+pub fn writeRowHovered(w: *std.Io.Writer, state: *const vt.RenderState, links: []const hyperlink.Link, pane: PaneId, row: usize, cols: u16, dimmed: bool, hovered: ?u64, marked: []const u64) !void {
     const cells = state.row_data.items(.cells)[row];
     var active_link: ?u64 = null;
     var link_index: usize = 0;
@@ -74,6 +74,9 @@ pub fn writeRowHovered(w: *std.Io.Writer, state: *const vt.RenderState, links: [
             links[link_index].start <= col and col < links[link_index].end;
         const link: ?hyperlink.Link = if (!style.flags.invisible and at_link) links[link_index] else null;
         const link_id: ?u64 = if (link) |value| value.id else null;
+        const dotted = link_id != null and link_id != hovered and style.flags.underline == .none and
+            std.mem.indexOfScalar(u64, marked, link_id.?) != null;
+        if (dotted) style.flags.underline = .dotted;
         if (hovered != null and link_id == hovered) style.flags.underline = .single;
         // A path found in plain text stays Corgi's: the host can't open a relative one.
         const target: ?hyperlink.Link = if (link != null and !link.?.path) link else null;
@@ -98,7 +101,7 @@ pub fn writeRowHovered(w: *std.Io.Writer, state: *const vt.RenderState, links: [
             if (style.flags.bold) try w.writeAll("\x1b[1m");
             if (style.flags.faint) try w.writeAll("\x1b[2m");
             if (style.flags.italic) try w.writeAll("\x1b[3m");
-            if (style.flags.underline != .none) try w.writeAll("\x1b[4m");
+            if (style.flags.underline != .none) try w.writeAll(if (dotted) "\x1b[4:4m" else "\x1b[4m");
             if (style.flags.strikethrough) try w.writeAll("\x1b[9m");
             last_style = style;
             last_fg = fg;
@@ -395,9 +398,236 @@ test "plain file paths underline on hover without a host link" {
     t.feed("see src/a.ts:3 now");
     try t.updateRender();
     const link = t.hyperlinks()[0];
-    try writeRowHovered(&out.writer, &t.render, t.hyperlinks(), @enumFromInt(1), 0, 30, false, link.id);
+    try writeRowHovered(&out.writer, &t.render, t.hyperlinks(), @enumFromInt(1), 0, 30, false, link.id, &.{});
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "\x1b[4m") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "\x1b]8;") == null);
+}
+
+const conversation = "codex:01a28e03-8ece-7821-9675-1c303a722314";
+/// Expects a screen showing only `text` to have just the reference `want`, or none.
+fn expectReference(text: []const u8, want: ?[]const u8) !void {
+    const t = try terminal.Terminal.create(100, 2);
+    defer t.destroy();
+    t.feed(text);
+    try t.updateRender();
+    const links = t.hyperlinks();
+    errdefer std.debug.print("in \"{s}\"\n", .{text});
+    try std.testing.expectEqual(@as(usize, if (want == null) 0 else 1), links.len);
+    if (want) |uri| {
+        try std.testing.expectEqualStrings(uri, links[0].uri);
+        try std.testing.expect(links[0].path);
+        try std.testing.expectEqual(uri.len, links[0].end - links[0].start);
+    }
+}
+
+test "plain pane and conversation references stand alone" {
+    for ([_][]const u8{
+        "pane 945",                 "(pane 945)",       "pane 945.",                  "pane 945:",
+        "in pane 945, run",         "\u{2192}pane 945", "\u{2502}pane 945\u{2502}",   "\u{8bf7}\u{770b}pane 945\u{3002}",
+        "\u{201c}pane 945\u{201d}", "pane 945\u{2026}", "src/app.ts\u{ff0c}pane 945", "\u{2502} pane 945 \u{2502} done \u{2502}",
+        // A viewer gets concealed cells as blanks.
+        "pane\x1b[8m \x1b[0m945",
+    }) |text| try expectReference(text, "pane 945");
+    for ([_][]const u8{ "Pane 945", "session 945", "Session 945" }) |text| try expectReference(text, text);
+    for ([_][]const u8{
+        conversation,
+        "see " ++ conversation ++ ".",
+        "@" ++ conversation,
+        "\u{2502}" ++ conversation ++ "\u{2502}",
+        "\u{2192}" ++ conversation,
+    }) |text| try expectReference(text, conversation);
+    for ([_][]const u8{
+        "PANE 945",        "pane  945", "pane #945", "pane945",         "pane 0",
+        "pane 007",        "subpane 3", "my-pane 3", "pane 3rd",        "pane 2.5",
+        "pane 3-5",        "pane 3/4",  "pane 3:1",  "pane 1234567890", "pane three",
+        "claude:0f315d2b", "obsession 3", "session 3rd", "sessions 3rd",
+    }) |text| try expectReference(text, null);
+    // Files keep their lines.
+    try expectReference("Makefile:42", "Makefile:42");
+    try expectReference("claude:12", "claude:12");
+}
+
+test "a plain pane reference carries the machine named after it" {
+    for ([_][2][]const u8{
+        .{ "pane 10 on trurl, close", "pane 10 on trurl" },
+        .{ "pane 10 on my-server.lan.", "pane 10 on my-server.lan" },
+        .{ "paste it into the pane 10 on\r\n  trurl", "pane 10 on trurl" },
+        .{ "pane 10 \x1b[8m\u{65e5}\x1b[0m on trurl", "pane 10 on trurl" },
+        .{ "pane 10 on this Mac", "pane 10" },
+        .{ "pane 10 only", "pane 10" },
+        .{ "pane 10, on trurl", "pane 10" },
+    }) |case| {
+        const t = try terminal.Terminal.create(40, 3);
+        defer t.destroy();
+        t.feed(case[0]);
+        try t.updateRender();
+        errdefer std.debug.print("in \"{s}\"\n", .{case[0]});
+        try std.testing.expectEqualStrings(case[1], t.hyperlinks()[0].uri);
+        try std.testing.expectEqual(7, t.hyperlinks()[0].end - t.hyperlinks()[0].start);
+    }
+}
+
+test "each number in a plain list of panes is a reference of its own" {
+    for ([_]struct { []const u8, []const []const u8, []const []const u8 }{
+        .{ "panes 12345/53535", &.{ "panes 12345", "pane 53535" }, &.{ "panes 12345", "53535" } },
+        .{ "Sessions 12/15.", &.{ "Sessions 12", "pane 15" }, &.{ "Sessions 12", "15" } },
+        .{ "(panes 945, 933 and 12)", &.{ "panes 945", "pane 933", "pane 12" }, &.{ "panes 945", "933", "12" } },
+        .{ "panes 9,8, and 7: go", &.{ "panes 9", "pane 8", "pane 7" }, &.{ "panes 9", "8", "7" } },
+        .{ "panes 1 and\r\n  2 wait", &.{ "panes 1", "pane 2" }, &.{ "panes 1", "2" } },
+        .{ "panes 1\r\nand 2", &.{ "panes 1", "pane 2" }, &.{ "panes 1", "2" } },
+        .{ "panes 1 and 2/3", &.{ "panes 1", "pane 2", "pane 3" }, &.{ "panes 1", "2", "3" } },
+        // "and" brings the last number, and a list goes on no further than the next row.
+        .{ "panes 1 and 2, 20 minutes ago", &.{ "panes 1", "pane 2" }, &.{ "panes 1", "2" } },
+        .{ "panes 1,\r\n\r\n2 files", &.{"panes 1"}, &.{"panes 1"} },
+        .{ "\u{2705} \u{65e5}\u{672c}\r\npanes 1,\r\n\r\n2 files", &.{"panes 1"}, &.{"panes 1"} },
+        .{ "panes 12/15 on trurl", &.{ "panes 12 on trurl", "pane 15 on trurl" }, &.{ "panes 12", "15" } },
+        .{ "panes 12", &.{"panes 12"}, &.{"panes 12"} },
+        // What follows the last number that stands alone is text.
+        .{ "panes 12 and 15.5", &.{"panes 12"}, &.{"panes 12"} },
+        .{ "panes 12, 3rd", &.{"panes 12"}, &.{"panes 12"} },
+        .{ "panes 12 android 7", &.{"panes 12"}, &.{"panes 12"} },
+        .{ "pane 12, 15", &.{"pane 12"}, &.{"pane 12"} },
+        .{ "pane 12 and 15", &.{"pane 12"}, &.{"pane 12"} },
+        .{ "pane 3/4", &.{}, &.{} },
+        .{ "panes 3-5", &.{}, &.{} },
+        // Such a path is the viewer's to check, as any file's name.
+        .{ "panes 12/15rd", &.{"12/15rd"}, &.{"12/15rd"} },
+        .{ "panes 0/4", &.{}, &.{} },
+        .{ "subpanes 3/4", &.{}, &.{} },
+    }) |case| {
+        const t = try terminal.Terminal.create(60, 5);
+        defer t.destroy();
+        t.feed(case[0]);
+        try t.updateRender();
+        const viewer = try received(t);
+        defer viewer.destroy();
+        errdefer std.debug.print("in \"{s}\"\n", .{case[0]});
+        for ([_]*terminal.Terminal{ t, viewer }) |shown| {
+            const links = shown.hyperlinks();
+            try std.testing.expectEqual(case[1].len, links.len);
+            for (links, case[1], case[2], 0..) |link, uri, text, n| {
+                try std.testing.expectEqualStrings(uri, link.uri);
+                try std.testing.expect(link.path);
+                try std.testing.expectEqual(text.len, link.end - link.start);
+                for (links[0..n]) |other| try std.testing.expect(other.id != link.id);
+            }
+        }
+    }
+}
+
+test "a list of panes wraps at the pane's edge and leaves explicit links alone" {
+    const link = "\x1b]8;;https://a.example/\x1b\\";
+    const end = "\x1b]8;;\x1b\\";
+    for ([_]struct { []const u8, []const []const u8 }{
+        .{ "panes 1/" ++ link ++ "2" ++ end ++ "/3", &.{ "panes 1", "https://a.example/", "pane 3" } },
+        .{ link ++ "panes 1" ++ end ++ ", 2 and 3", &.{ "https://a.example/", "pane 2", "pane 3" } },
+        // The edge falls inside the first reference, a later number, and around "and".
+        .{ "0123456789012345 panes 1/2", &.{ "panes 1", "panes 1", "pane 2" } },
+        .{ "01234567 panes 1/23456", &.{ "panes 1", "pane 23456", "pane 23456" } },
+        .{ "01234567890 panes 1,and 2", &.{ "panes 1", "pane 2" } },
+        .{ "0123456 panes 1 and 2", &.{ "panes 1", "pane 2" } },
+        .{ "01234567 panes 1 and2", &.{ "panes 1", "pane 2" } },
+        .{ "\u{2705}\r\n01234567 panes 1 and2", &.{ "panes 1", "pane 2" } },
+    }) |case| {
+        const t = try terminal.Terminal.create(20, 4);
+        defer t.destroy();
+        t.feed(case[0]);
+        try t.updateRender();
+        errdefer std.debug.print("in \"{s}\"\n", .{case[0]});
+        const links = t.hyperlinks();
+        try std.testing.expectEqual(case[1].len, links.len);
+        for (links, case[1], 0..) |found, uri, n| {
+            try std.testing.expectEqualStrings(uri, found.uri);
+            const again = n > 0 and std.mem.eql(u8, uri, case[1][n - 1]);
+            try std.testing.expectEqual(again, found.joined);
+            if (n > 0) try std.testing.expectEqual(again, found.id == links[n - 1].id);
+        }
+    }
+}
+
+test "a machine's name after a list stays short, however long the word is" {
+    const t = try terminal.Terminal.create(200, 20);
+    defer t.destroy();
+    t.feed("panes ");
+    for (0..900) |_| t.feed("1/");
+    t.feed("1 on ");
+    for (0..1500) |_| t.feed("x");
+    try t.updateRender();
+    const links = t.hyperlinks();
+    try std.testing.expect(links.len > 900);
+    for (links) |link| {
+        try std.testing.expect(link.uri.len < 90);
+        // Cut to none, it would name a pane of the machine shown.
+        try std.testing.expect(std.mem.indexOf(u8, link.uri, " on x") != null);
+    }
+}
+
+test "plain references leave explicit links alone and write no host link" {
+    const t = try terminal.Terminal.create(60, 4);
+    defer t.destroy();
+    t.feed("\x1b]8;;https://a.example/\x1b\\pane 12\x1b]8;;\x1b\\\r\n" ++
+        "pane\x1b]8;;https://b.example/\x1b\\ \x1b]8;;\x1b\\12\r\npane 12\r\n" ++
+        "pane 9\x1b]8;;https://c.example/\x1b\\45\x1b]8;;\x1b\\");
+    try t.updateRender();
+    const links = t.hyperlinks();
+    try std.testing.expectEqual(@as(usize, 4), links.len);
+    for ([_][]const u8{ "https://a.example/", "https://b.example/", "pane 12", "https://c.example/" }, links) |uri, link|
+        try std.testing.expectEqualStrings(uri, link.uri);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try writeRowHovered(&out.writer, &t.render, links, @enumFromInt(1), 2, 60, false, null, &.{links[2].id});
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\x1b[4:4mpane 12\x1b[0;") != null);
+    out.clearRetainingCapacity();
+    try writeRowHovered(&out.writer, &t.render, links, @enumFromInt(1), 2, 60, false, links[2].id, &.{links[2].id});
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\x1b[4mpane 12") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "\x1b]8;") == null);
+}
+
+/// Shows `t` as a viewer does, which places each row by itself.
+fn received(t: *terminal.Terminal) !*terminal.Terminal {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const sent = try capture(arena.allocator(), @enumFromInt(1), t);
+    const shown = try terminal.Terminal.create(sent.cols, sent.rows);
+    errdefer shown.destroy();
+    for (sent.lines, 1..) |line, row| {
+        shown.feed(try std.fmt.allocPrint(arena.allocator(), "\x1b[{d};1H", .{row}));
+        shown.feed(line);
+    }
+    try shown.updateRender();
+    return shown;
+}
+
+test "plain references span the rows a pane's edge wraps them over, in a viewer too" {
+    for ([_]struct { []const u8, ?[]const u8, usize }{
+        .{ "0123456789012 pane 945 now", "pane 945", 2 },
+        .{ "tests ran, see pane 945 now", "pane 945", 2 },
+        .{ "see how it goes pane 945", "pane 945", 2 },
+        .{ conversation, conversation, 3 },
+        .{ "0123456789 " ++ conversation ++ ".", conversation, 3 },
+        .{ "01234567890123456subpane 3 x", null, 0 },
+        .{ "01234567890123 pane 3rd", null, 0 },
+        // A program's own line break ends it.
+        .{ "see pane\r\n945 and pane \r\n945", null, 0 },
+        .{ "see codex:\r\n01a28e03-8ece-7821-9675-1c303a722314", null, 0 },
+    }) |case| {
+        const t = try terminal.Terminal.create(20, 6);
+        defer t.destroy();
+        t.feed(case[0]);
+        try t.updateRender();
+        const viewer = try received(t);
+        defer viewer.destroy();
+        errdefer std.debug.print("in \"{s}\"\n", .{case[0]});
+        for ([_]*terminal.Terminal{ t, viewer }) |shown| {
+            const links = shown.hyperlinks();
+            try std.testing.expectEqual(case[2], links.len);
+            for (links, 0..) |link, n| {
+                try std.testing.expectEqualStrings(case[1].?, link.uri);
+                try std.testing.expectEqual(links[0].id, link.id);
+                try std.testing.expectEqual(n > 0, link.joined);
+            }
+        }
+    }
 }
 
 test "plain links span soft wraps but not hard newlines and remain snapshot owned" {

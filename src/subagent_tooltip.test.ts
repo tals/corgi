@@ -218,6 +218,29 @@ test("both agent rows open one safe card before a session is bound and exiting r
   expect(sidebar.agentAt(view, entries, 5, top)).toBeNull();
 });
 
+test("a referenced agent's card names its place, stays off the reference's rows and shrinks to fit", () => {
+  const e = entry({ provider: "claude", state: "working", name: "Fix the parser", conversation: 1 });
+  const steps = Array.from({ length: 12 }, (_, i) => ({ at: i + 1, activity: `Step ${i}`, usage: usage({}) }));
+  const busy = convo({ id: 1, agent: agent({ provider: "claude", state: "working", activity: "Step 11" }) });
+  busy.timeline.points = steps;
+  const at = (all: Conversation[], top: number, bottom = top, rows = 30, w = new Writer()) =>
+    draw(w, all, e, 100, rows, 5, top, new Accounts(), { place: () => "in api on work", top, bottom });
+  expect(render(w => at([], 10, 10, 30, w))).toContain("in api on work");
+  for (const all of [[], [busy]])
+    for (let row = 1; row < 29; row++) {
+      const box = at(all, row)!;
+      expect(box.y > row || box.y + box.h <= row).toBe(true);
+      expect(box.y).toBeGreaterThanOrEqual(1);
+      expect(box.y + box.h).toBeLessThanOrEqual(29);
+    }
+  // One wrapped onto a second row keeps both readable.
+  expect(at([], 10, 11)!.y).toBe(12);
+  expect(at([], 26, 27)!.y + at([], 26, 27)!.h).toBe(26);
+  // A tall card is cut to nine rows, not to eight.
+  expect(at([busy], 10, 10, 21)!.h).toBe(9);
+  expect(at([busy], 9, 9, 19)).toBeNull();
+});
+
 test("agent details show provider and model names with the selected variant", () => {
   const model = ProviderModel.resolve("openai/gpt-6.1-sol#high");
   const root = convo({
