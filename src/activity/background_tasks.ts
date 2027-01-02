@@ -12,19 +12,71 @@ export const Group = {
     })[g],
 };
 export type Task = { id: Text; label: Text; group: Group };
+const managers = ["npm", "pnpm", "yarn", "bun"];
+/** Programs that run a script by path, whose own flags may come before it. */
+const launchers = /^(node|nodejs|bun|deno|tsx|go|ruby|python[\d.]*)$/;
+/** Programs that serve until they are stopped. */
+const servers = new Set([
+  ...["vite", "nodemon", "uvicorn", "gunicorn", "hypercorn", "http-server", "live-server", "json-server"],
+  ...["webpack-dev-server", "serve", "server", "redis-server"],
+]);
+/** What a background command does, by the programs it runs: a server in any
+ * of its steps keeps it going; otherwise the first step with a kind names it. */
 export function classify(command: string): Group {
-  const words = command.trim().split(/\s+/),
-    exe = path.basename(words.shift() ?? "");
+  // Quoted text is an argument, whatever it says.
+  const steps = command.replace(/"(\\.|[^"\\])*"|'[^']*'/g, "_").split(/&&|\|\||[;|\n]|(?<![>&])&(?![>&\d])/),
+    groups = steps.map(classifyStep);
+  return groups.includes("servers") ? "servers" : (groups.find(group => group !== "commands") ?? "commands");
+}
+function classifyStep(step: string): Group {
+  let words = step.trim().split(/\s+/);
+  // What may stand before the command, as in `JOBS=4 bun test` or `nohup`.
+  while (/^([A-Za-z_][A-Za-z0-9_]*=.*|nohup|exec|env|time)$/.test(words[0] ?? "")) words.shift();
+  // Past `npx`, `pnpm exec`, `uv run` and the like to what they run.
+  for (;;) {
+    const [exe, next] = [path.basename(words[0] ?? ""), words[1] ?? ""],
+      skip = ["npx", "bunx", "pnpx", "uvx"].includes(exe)
+        ? 1
+        : (managers.includes(exe) && ["exec", "dlx", "x"].includes(next)) ||
+            (["uv", "poetry", "pipenv"].includes(exe) && next === "run")
+          ? 2
+          : 0;
+    if (!skip) break;
+    words = words.slice(skip);
+    while (words[0]?.startsWith("-")) words.shift();
+  }
+  const exe = path.basename(words.shift() ?? ""),
+    launches = launchers.test(exe);
   if (["pytest", "jest", "vitest"].includes(exe)) return "tests";
+  if (exe === "php" && words[0] === "-S") return "servers";
+  if (managers.includes(exe)) {
+    // Where a package manager runs its script, as in `pnpm --filter web dev`.
+    const at = words.findIndex(
+      (w, i) => !w.startsWith("-") && !/^(-C|-F|--(filter|prefix|dir|cwd))$/.test(words[i - 1] ?? ""),
+    );
+    words = words.slice(Math.max(0, at));
+    if (words[0] === "workspace") words = words.slice(2);
+  }
+  if (launches) words = words.filter(w => !w.startsWith("-") || w === "-m");
+  // Detached, or waiting only until its services are up, compose itself ends.
+  if (exe === "docker" && words[0] === "compose" && words.includes("up"))
+    return words.some(w => ["-d", "--detach", "--wait"].includes(w)) ? "commands" : "servers";
   for (let i = 0; i < 2; i++) {
-    const w = words.shift();
+    // A package script's variant, as in `bun run test:unit`, keeps its kind.
+    const w = words.shift()?.split(":")[0];
     if (!w) break;
     if (w === "test" || (w === "pytest" && exe.startsWith("python"))) return "tests";
     if (w === "build") return words.shift() === "test" ? "tests" : "builds";
     if (["dev", "serve", "http.server"].includes(w)) return "servers";
-    if (!["run", "-m"].includes(w)) break;
+    if (i > 0 && launches && servers.has(w)) return "servers";
+    if (w === "start" && (managers.includes(exe) || exe === "next")) return "servers";
+    if (w === "server" && ["rails", "hugo"].includes(exe)) return "servers";
+    if (w === "run" && exe === "flask") return "servers";
+    if (launches && (/^server(\.\w+)?$/.test(path.basename(w)) || (w === "manage.py" && words[0] === "runserver")))
+      return "servers";
+    if (!["run", "-m", "watch"].includes(w)) break;
   }
-  return "commands";
+  return servers.has(exe) ? "servers" : "commands";
 }
 export function summarize(description: string, command: string, group: Group) {
   const prose = description.trim();
