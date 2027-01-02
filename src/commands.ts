@@ -5,6 +5,7 @@ import * as dropdown from "./dropdown";
 import * as palette from "./palette";
 import { Style, keycap } from "./palette";
 import type { Direction } from "./layout";
+import type { ResumeEntry } from "./protocol";
 import { Writer, displayWidth, clipped, sat, shortPath } from "./text";
 
 /** A resize menu row: the key it shows and the resize a click performs. */
@@ -33,6 +34,7 @@ export type Item =
   | "zoom"
   | "break"
   | "fork"
+  | "resume-as"
   | "copy-details"
   | "copy-path"
   | "mark-unread"
@@ -68,7 +70,8 @@ const actions = () => [
   row("rename", "r", i18n.t`Rename`),
   row("close", "x", i18n.t`Close`),
 ];
-/** Naming, layout, then moves; Swap joins the moves only on a pane other than the focused one. */
+/** Naming, layout, then moves; Swap joins the moves only on a pane other than the focused one.
+ * "Resume as…" starts hidden; it shows for a pane that lists no agent, such as one kept after its agent failed. */
 const pane_actions = (swap: boolean) => [
   row("rename", "r", i18n.t`Rename pane`),
   row("clear-name", "c", i18n.t`Clear pane name`),
@@ -77,6 +80,7 @@ const pane_actions = (swap: boolean) => [
   row("zoom", "z", i18n.t`Zoom / unzoom`),
   ...(swap ? [row("swap", "s", i18n.t`Swap with focused pane`, { rule: true })] : []),
   row("break", "!", i18n.t`Move to new tab`, { rule: !swap }),
+  row("resume-as", "a", i18n.t`Resume as…`, { rule: true }),
   row("close", "x", i18n.t`Close pane`, { rule: true }),
 ];
 const agent_actions = () => [
@@ -86,6 +90,7 @@ const agent_actions = () => [
   row("star", "s", i18n.t`Star`),
   row("rename", "r", i18n.t`Rename`, { rule: true }),
   row("fork", "f", i18n.t`Fork`),
+  row("resume-as", "a", i18n.t`Resume as…`),
   row("close", "x", i18n.t`Close`, { rule: true }),
 ];
 let border: string;
@@ -150,8 +155,17 @@ export class TabMenu {
   hidden = new Set<Item>();
   /** A second line under a row, such as what Review changes would show. */
   details = new Map<Item, Detail>();
+  /** The launcher entries an agent's "Resume as…" offers, as the daemon listed them. */
+  resume_entries: ResumeEntry[] = [];
   constructor(fields: Partial<TabMenu> & { tab: number; anchor_x: number }) {
     Object.assign(this, fields);
+    if (this.pane && !this.resume_entries.length) this.hidden.add("resume-as");
+  }
+  /** Takes the entries "Resume as…" offers; a pane's menu shows the row only
+   * with some, its highlight staying on the row it was on. */
+  offer(entries: ResumeEntry[]): void {
+    this.resume_entries = entries;
+    if (this.pane) this.setHidden("resume-as", !entries.length);
   }
   /** Shows `runs` as `item`'s second line, or placeholder bars while they're null.
    * Runs that replace the bars, or different runs, fade in from `now`. */
