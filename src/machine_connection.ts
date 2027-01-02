@@ -209,6 +209,8 @@ export class Endpoint {
   }
   folder: string | null = null;
   onChange: () => void = () => {};
+  /** Something arrived for the next step to read; the screen is as it was. */
+  onArrival: () => void = () => {};
   onMachines: () => void = () => {};
   onEffects: (view: Controller) => void = () => {};
   onClipboard: (view: Controller) => Promise<void> = async () => {};
@@ -1128,7 +1130,9 @@ export class Endpoint {
       this.stream = new Stream(
         this.connection!,
         () => {
-          if (generation === this.generation && !this.stopped) this.wake();
+          if (generation !== this.generation || this.stopped) return;
+          this.next = 0;
+          this.onArrival();
         },
         this.incremental,
         data,

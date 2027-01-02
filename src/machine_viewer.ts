@@ -565,6 +565,7 @@ export async function run(
   /** Hooks a machine's connection to this viewer's screen, links and clipboard. */
   const wire = (endpoint: Endpoint) => {
     endpoint.onChange = notify;
+    endpoint.onArrival = () => wake.notify();
     const forwards = endpoint.machine.forwards;
     if (forwards) {
       forwards.onChange = notify;
@@ -949,14 +950,22 @@ export async function run(
     }
     active!.enqueue(input, drops());
   };
+  // When someone last typed, clicked or moved the pointer, or had a menu open.
+  let used_at = Date.now();
   const route = (input: Input, now = Date.now()) => {
     const waiting = probe.clipboard.event.phase === "ready";
-    if (!probe.accept(input, now)) accept(input);
+    if (!probe.accept(input, now)) {
+      used_at = now;
+      accept(input);
+    }
     if (!waiting && probe.clipboard.event.phase === "ready" && drops(now)) probe.clipboard.takeEvent();
   };
   const feed = (bytes: Uint8Array) => {
     for (const input of parser.feed(bytes)) route(input);
-    notify();
+    // The host saying it showed a frame changes nothing on screen; the loop
+    // wakes for a frame held until then.
+    if (framePacing.onlyAnswers(bytes)) wake.notify();
+    else notify();
   };
   probe.clipboard.folder = join(dirname(local), "paste");
   // The badge's picture is made in the background; it wakes the loop to upload it.
@@ -979,6 +988,7 @@ export async function run(
   let active_at = Date.now();
   let scroll_saved = 0;
   let next_draw = 0;
+  let drawn_at = 0;
   // A frame the host wasn't ready for, drawn once it is.
   let held = false;
   try {
@@ -1050,11 +1060,13 @@ export async function run(
       if (endpoints[0].uninstalled) break;
       // This computer's daemon going away ends the viewer, whichever machine is shown.
       if (active.detached || endpoints[0].detached || !view.input_state.attached) break;
+      // Active, it draws at full rate for someone using it, and otherwise as
+      // often as what moves on it needs.
       // Idle with nothing new, the screen is as it was; it's drawn now and
       // then for its clocks, and when an animation on it takes its next step.
       if (
         changed ||
-        !idle ||
+        (!idle && (now - used_at < idle_after_ms || now - drawn_at >= view.frameDelay())) ||
         view.dirty ||
         workspaces.open ||
         connectivity.open ||
@@ -1065,7 +1077,8 @@ export async function run(
         performance.now() >= connection_hover.due()
       ) {
         changed = false;
-        next_draw = Date.now() + quiet_ms;
+        drawn_at = Date.now();
+        next_draw = drawn_at + quiet_ms;
         let frame: composition.Output;
         view.hide_connection_signals = workspaces.open || connectivity.open;
         view.width = cols;
@@ -1129,6 +1142,7 @@ export async function run(
         // Unreachable, the screen changes only with the notice's countdown:
         // that's no reason to draw at full rate.
         const moved = !composition.same(frame, previous) && active.status === "online";
+        if (view.overlayOpen() || workspaces.open) used_at = Date.now();
         if (view.dirty || moved || view.overlayOpen() || workspaces.open) active_at = Date.now();
         view.dirty = false;
         if (viewer.ready(probe)) {
@@ -1152,7 +1166,10 @@ export async function run(
       const due = Math.min(parser.due(), ...endpoints.map(endpoint => endpoint.due())) - performance.now();
       await wake.wait(
         now - active_at < idle_after_ms
-          ? Math.max(1, Math.min(16, due, view.nextFrame() - Date.now()))
+          ? Math.max(
+              1,
+              Math.min(now - used_at < idle_after_ms ? 16 : view.frameDelay(), due, view.nextFrame() - Date.now()),
+            )
           : Math.max(
               1,
               Math.min(
